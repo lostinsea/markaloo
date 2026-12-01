@@ -141,6 +141,7 @@ const HARNESS = path.join(ROOT, "scripts", "prove-table-fixes.js");
 const F22_NEWLINE_EVIDENCE_SUITE = "test:f22-newline-evidence";
 const F22_ACK_EVIDENCE_SUITE = "test:f22-ack-evidence";
 const F22_CTIME_R660_EVIDENCE_SUITE = "test:f22-ctime-r660-evidence";
+const F22_R659_EVIDENCE_SUITE = "test:f22-r659-evidence";
 const F22_QUEUE_EVIDENCE_SUITE = "test:f22-queue-evidence";
 const SEC08_LOADER_EVIDENCE_SUITE = "test:sec08-loader-evidence";
 const SEC08_FILE_HELPERS_PUBLICATION_EVIDENCE_SUITE =
@@ -517,6 +518,10 @@ const VIRTUAL_SUITES = Object.freeze({
       F22_FOCUSED_HARNESS: "1",
       F22_CTIME_R660_PROOF_HARNESS: "1",
     }),
+  }),
+  [F22_R659_EVIDENCE_SUITE]: Object.freeze({
+    npmScript: "test:tabs",
+    environment: Object.freeze({ F22_R659_PROOF_HARNESS: "1" }),
   }),
   [F22_QUEUE_EVIDENCE_SUITE]: Object.freeze({
     npmScript: "test:tabs",
@@ -24624,7 +24629,7 @@ const REVERTS = [
   },
   {
     id: "R659",
-    suite: "test:tabs",
+    suite: F22_R659_EVIDENCE_SUITE,
     what: "let the phase-two readiness gate accept any tracking record without its physical-owner witness",
     why: "The original selection assertion must reject missing accepted-owner evidence. " +
       "A separate genuine native selection keeps continuation safe without healing that failed claim.",
@@ -24640,7 +24645,7 @@ const REVERTS = [
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
       from:
         '{\n' +
-        '  "suite": "d60b9d6d5ca17c9c9c546564183ef2babc5d391b644f76e69049600ff0b49df0",\n' +
+        '  "suite": "23a4ba39ef651820bbd8b5fe74d538bef79667aa528c1d8fceffb28751774d6f",\n' +
         '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
@@ -24651,7 +24656,7 @@ const REVERTS = [
         '}\n',
       to:
         '{\n' +
-        '  "suite": "4f1dc3acca3d31b8c8c7d66bfdb0fbc41d79ff1fd9fa3514b5e4c311f590651e",\n' +
+        '  "suite": "5c60f19b4a6f251be4536719a09fb0ac7ecd76a3ea8946b5c06ef65ad0790b92",\n' +
         '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +

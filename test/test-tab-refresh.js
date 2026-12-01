@@ -168,6 +168,7 @@ function createBaseUpdaterBranchBorrow() {
 const portableHarness = process.env.F22_PORTABLE_HARNESS === "1";
 const focusedF22Harness = process.env.F22_FOCUSED_HARNESS === "1";
 const f22CtimeR660ProofHarness = process.env.F22_CTIME_R660_PROOF_HARNESS === "1";
+const r659ProofHarness = process.env.F22_R659_PROOF_HARNESS === "1";
 const newlineFocusedHarness = process.env.F22_NEWLINE_FOCUSED_HARNESS === "1";
 const focusedCommitHarness = process.env.F22_COMMIT_FOCUSED_HARNESS === "1";
 const retainedLauncherFreezeHarness = process.env.F22_RETAINED_LAUNCHER_FREEZE_HARNESS === "1";
@@ -222,7 +223,7 @@ const teardownCase = process.env.F22_TEARDOWN_CASE || "";
 const finalizerSelfcheck = process.env.F22_FINALIZER_SELFCHECK === "1";
 if ((initialBoundaryHarness || earlyRefreshHarness) && (
     (initialBoundaryHarness && earlyRefreshHarness) ||
-    portableHarness || focusedF22Harness || f22CtimeR660ProofHarness ||
+    portableHarness || focusedF22Harness || f22CtimeR660ProofHarness || r659ProofHarness ||
     newlineFocusedHarness || focusedCommitHarness || retainedLauncherFreezeHarness || queueFocusedHarness ||
     ownedReadFocusedHarness || approvedRequestFocusedHarness ||
     nativeAuthorityFocusedHarness || ownedMetadataFocusedHarness ||
@@ -264,6 +265,8 @@ if (portableHarness) {
   process.argv.splice(1, 0, "test-f22-queue-focused.js");
 } else if (f22CtimeR660ProofHarness) {
   process.argv.splice(1, 0, "test-f22-ctime-r660-proof.js");
+} else if (r659ProofHarness) {
+  process.argv.splice(1, 0, "test-f22-r659-proof.js");
 } else if (focusedF22Harness) {
   process.argv.splice(1, 0, "test-f22-focused.js");
 } else if (newlineFocusedHarness) {
@@ -49018,7 +49021,7 @@ app.whenReady().then(async () => {
     : dialogExtraFocusedHarness && process.env.SEC08_DIALOG_BATCH_ONLY !== "1" &&
       process.env.SEC08_ADMISSION_LIFECYCLE_ONLY !== "1" && !admissionConsumersOnly
     ? 120000
-    : newlineFocusedHarness || focusedCommitHarness || retainedLauncherFreezeHarness || queueFocusedHarness ||
+    : r659ProofHarness || newlineFocusedHarness || focusedCommitHarness || retainedLauncherFreezeHarness || queueFocusedHarness ||
       ownedReadFocusedHarness || dialogExtraFocusedHarness || approvedRequestFocusedHarness || nativeAuthorityFocusedHarness || ownedMetadataFocusedHarness
     ? 90000
     : portableHarness
@@ -49131,6 +49134,22 @@ app.whenReady().then(async () => {
     } else if (newlineFocusedHarness) {
       await runF22SaveAndReloadScenarios(win, (code) =>
         win.webContents.executeJavaScript(code, true));
+    } else if (r659ProofHarness) {
+      const sentinel = startErrorSentinel(win, { label: "tabs-r659" });
+      const alive = await proveSentinelAlive(win, sentinel);
+      check(
+        "the R659 proof sentinel watches both renderer error channels before shutdown generation controls",
+        alive.console === true && alive.dom === true,
+        JSON.stringify(alive),
+      );
+      await runShutdownScenarios(win, (code) =>
+        win.webContents.executeJavaScript(code, true), sentinel);
+      const report = await sentinel.stop();
+      check(
+        "nothing rendered a visible error at any point during the R659 proof",
+        report.hits.length === 0 && report.stalls.length === 0,
+        JSON.stringify({ hits: report.hits, stalls: report.stalls }),
+      );
     } else if (focusedCommitHarness) {
       await runF22CommitSendThrowScenario(win, (code) =>
         win.webContents.executeJavaScript(code, true));
@@ -49428,7 +49447,7 @@ app.whenReady().then(async () => {
     if (shot) console.log("failure screenshot: " + shot);
   }
   if (!win.isDestroyed() && (newlineFocusedHarness || f22CtimeR660ProofHarness ||
-      retainedLauncherFreezeHarness || dialogExtraFocusedHarness)) {
+      r659ProofHarness || retainedLauncherFreezeHarness || dialogExtraFocusedHarness)) {
     // Let Main's real destruction diagnostics settle before the proof footer.
     restoreBatchQuit = replaceMethod(app, "quit", () => {});
     const wc = win.webContents;
