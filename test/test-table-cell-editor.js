@@ -5399,7 +5399,8 @@ require("./test-userdata-isolation");
   async function wait(label, expression, timeoutMs = 6000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if (await bounded(label + " DOM probe", exec(expression), Math.min(2000, deadline - Date.now()))) return;
+      if (await bounded(label + " DOM probe", exec(expression),
+        Math.min(timeoutMs, deadline - Date.now()))) return;
       await sleep(25);
     }
     throw new Error("Timed out waiting for " + label);
