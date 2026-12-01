@@ -254,8 +254,6 @@ function verifyPhysicalDirectory(directory) {
     if (parent === current) break;
     current = parent;
   }
-  requireCondition(path.relative(directory, fs.realpathSync.native(directory)) === "",
-    "ERR_PROBE_DIRECTORY", "The storage directory has a different physical path");
 }
 
 function verifyLevelDbPreconditions(directory) {
