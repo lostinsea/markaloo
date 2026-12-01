@@ -285,10 +285,15 @@ function verifiedDirectory(directory) {
 }
 
 function ownerRecordRoot(app, profile) {
-  const appData = path.resolve(app.getPath("appData"));
-  verifiedDirectory(appData);
+  const appDataInput = path.resolve(app.getPath("appData"));
+  verifiedDirectory(appDataInput);
+  const appData = fs.realpathSync.native(appDataInput);
+  const resolvedProfile = path.resolve(profile);
+  const canonicalProfile = fs.existsSync(resolvedProfile)
+    ? fs.realpathSync.native(resolvedProfile)
+    : resolvedProfile;
   const root = path.join(appData, ".markaloo-startup");
-  const relative = path.relative(profile, root);
+  const relative = path.relative(canonicalProfile, root);
   if (relative === "" || (!relative.startsWith(`..${path.sep}`) &&
       relative !== ".." && !path.isAbsolute(relative))) {
     refuse("ERR_ADMISSION_METADATA", "Owner metadata must be outside the selected profile");
