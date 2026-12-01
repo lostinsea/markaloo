@@ -289,9 +289,18 @@ function ownerRecordRoot(app, profile) {
   verifiedDirectory(appDataInput);
   const appData = fs.realpathSync.native(appDataInput);
   const resolvedProfile = path.resolve(profile);
-  const canonicalProfile = fs.existsSync(resolvedProfile)
-    ? fs.realpathSync.native(resolvedProfile)
-    : resolvedProfile;
+  const missingProfileParts = [];
+  let existingProfile = resolvedProfile;
+  while (!fs.existsSync(existingProfile)) {
+    const parent = path.dirname(existingProfile);
+    if (parent === existingProfile) break;
+    missingProfileParts.unshift(path.basename(existingProfile));
+    existingProfile = parent;
+  }
+  const canonicalProfile = path.join(
+    fs.realpathSync.native(existingProfile),
+    ...missingProfileParts,
+  );
   const root = path.join(appData, ".markaloo-startup");
   const relative = path.relative(canonicalProfile, root);
   if (relative === "" || (!relative.startsWith(`..${path.sep}`) &&
