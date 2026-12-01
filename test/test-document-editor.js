@@ -1039,25 +1039,42 @@ async function runNativeReadingModePositionCases() {
       throw error;
     }
   };
-  const capturePoint = async kind => {
-    const captured = await nativeExec("capture:" + kind, "window.readingLocationAdapter.capture()");
+  const capturePoint = async (kind, { proseRow = 12, placement = null } = {}) => {
+    let captured, reference, geometry, locationError;
+    const geometryDeadline = Date.now() + 4000;
+    while (true) {
+      captured = await nativeExec("capture:" + kind, "window.readingLocationAdapter.capture()");
+      const owns = captured.status === "captured" &&
+        (kind === "text" ? captured.location.text.runKind === "text" :
+          captured.location.text.runKind === kind &&
+          captured.location.text.alignment.nested.some(owner => owner.kind === kind));
+      if (owns) {
+        const text = captured.location.text;
+        ({ reference, geometry, error: locationError } = await nativeExec("locate:" + kind, `(() => {
+          ${rangeProbe}
+          try {
+            const reference=fixtureReference(${JSON.stringify(text)},${JSON.stringify(kind)});
+            return {reference,geometry:rangeProbe(reference),error:null};
+          } catch(error) {
+            if(!/^(Native fixture reference|Native mode )/.test(String(error?.message)))throw error;
+            return {reference:null,geometry:null,error:String(error?.message||error)};
+          }
+        })()`));
+      } else {
+        reference = geometry = locationError = null;
+      }
+      if (owns && !locationError && geometry.exposed) break;
+      if (Date.now() >= geometryDeadline) break;
+      await sleep(25);
+      if (placement) placement = await position(kind, proseRow);
+    }
+    if (placement) provePosition(kind, placement);
     need("native " + kind + " setup captures actual displayed text", captured.status === "captured", captured);
     need("native " + kind + " setup owns the expected text and nested chain",
-      kind === "text" ? captured.location.text.runKind === "text" :
-        captured.location.text.runKind === kind && captured.location.text.alignment.nested.some(owner => owner.kind === kind), captured);
-    const text = captured.location.text;
-    let reference, geometry;
-    const geometryDeadline = Date.now() + 4000;
-    do {
-      ({ reference, geometry } = await nativeExec("locate:" + kind, `(() => {
-        ${rangeProbe}
-        const reference=fixtureReference(${JSON.stringify(text)},${JSON.stringify(kind)});
-        return {reference,geometry:rangeProbe(reference)};
-      })()`));
-      if (geometry.exposed) break;
-      await sleep(25);
-    } while (Date.now() < geometryDeadline);
-    need("native " + kind + " setup exposes its independently located DOM fragment", geometry.exposed, geometry);
+      captured.status === "captured" && (kind === "text" ? captured.location.text.runKind === "text" :
+        captured.location.text.runKind === kind && captured.location.text.alignment.nested.some(owner => owner.kind === kind)), captured);
+    need("native " + kind + " setup exposes its independently located DOM fragment",
+      !locationError && geometry?.exposed, { geometry, locationError });
     if (kind === "table") need("native table setup reads a body cell rather than a fixed header", geometry.bodyCell, geometry);
     return { reference, geometry, captured };
   };
@@ -1082,6 +1099,9 @@ async function runNativeReadingModePositionCases() {
         innerTop:target.scrollTop,innerLeft:target.scrollLeft,
         x:target.scrollWidth-target.clientWidth,y:target.scrollHeight-target.clientHeight};
     })()`);
+    return setup;
+  };
+  const provePosition = (kind, setup) => {
     need("native " + kind + " setup really travels inside an overflowing document",
       setup.outer > 500 && setup.overflow > 500, setup);
     if (kind !== "text") need("native " + kind + " setup really travels on both inner axes",
@@ -1140,8 +1160,8 @@ async function runNativeReadingModePositionCases() {
     })()`);
     await ready(baseline);
     await focusReader();
-    await position("text", 8);
-    historyOrigin = await capturePoint("text");
+    const placement = await position("text", 8);
+    historyOrigin = await capturePoint("text", { proseRow: 8, placement });
     await exec("viewer.querySelector('a[href=\"#mode-code\"]').click();true");
     await wait("native fixture seeds a real reading jump", "window.readingHistoryControls.availability().back");
   };
@@ -1271,8 +1291,8 @@ async function runNativeReadingModePositionCases() {
           "innerWidth===1100&&zoomLevel===120&&scrollerScale(viewer)>1"), await state());
       }
       const image = (varied ? "zoom-width-" : "") + kind;
-      await position(kind);
-      const reader = await capturePoint(kind), before = await state(), warningStart = warnings.length;
+      const placement = await position(kind);
+      const reader = await capturePoint(kind, { placement }), before = await state(), warningStart = warnings.length;
       const readerWidth = modeGate ? await exec("viewer.getBoundingClientRect().width") : null;
       await gateCapture(image + "-reader-before", baseline, false);
       await transition(true);
@@ -1356,8 +1376,9 @@ async function runNativeReadingModePositionCases() {
       need("native " + kind + " edit really reaches its rendered fixture block", await exec(kind === "refused"
         ? "[...viewer.querySelectorAll('p')].some(p=>p.textContent==='First separated insertion.')&&[...viewer.querySelectorAll('p')].some(p=>p.textContent==='Second separated insertion.')"
         : `viewer.querySelector(${JSON.stringify(kind === "table" ? "tbody" : "pre code")}).textContent.includes(${JSON.stringify(token + "inserted-safe-native-token-")})`));
-      await position(kind === "table" ? "table" : "code");
-      const point = await capturePoint(kind === "table" ? "table" : "code"), dirty = await state();
+      const captureKind = kind === "table" ? "table" : "code";
+      const placement = await position(captureKind);
+      const point = await capturePoint(captureKind, { placement }), dirty = await state();
       need("native " + kind + " Discard really owns an edited dirty Undo state",
         dirty.dirty && dirty.source === edited && dirty.value === edited && dirty.start < dirty.end &&
         dirty.undoRedo !== baselineState.undoRedo, dirty);
@@ -1475,7 +1496,7 @@ async function runNativeReadingModePositionCases() {
         }
       } finally {
         await exec("window.__modeGateNoText?.restore();delete window.__modeGateNoText;true");
-        await position("text");
+        provePosition("text", await position("text"));
         await ready(baseline);
       }
     });
