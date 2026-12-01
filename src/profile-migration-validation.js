@@ -51,11 +51,16 @@ function physicalDirectory(directory) {
   requireCondition(typeof directory === "string" && path.isAbsolute(directory) &&
     path.resolve(directory) === directory,
   "ERR_VALIDATION_PATH", "Expected an absolute normalized directory");
-  const stat = fs.lstatSync(directory);
-  requireCondition(stat.isDirectory() && !stat.isSymbolicLink() &&
-    path.relative(directory, fs.realpathSync.native(directory)) === "",
-  "ERR_VALIDATION_PATH", "A validation directory is redirected");
-  return stat;
+  const { root } = path.parse(directory);
+  const parts = path.relative(root, directory).split(path.sep).filter(Boolean);
+  let current = root, stat = null;
+  for (const part of parts) {
+    current = path.join(current, part);
+    stat = fs.lstatSync(current);
+    requireCondition(stat.isDirectory() && !stat.isSymbolicLink(),
+      "ERR_VALIDATION_PATH", "A validation directory is redirected");
+  }
+  return stat || fs.lstatSync(directory);
 }
 
 function databaseProfile(directory) {
