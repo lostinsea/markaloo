@@ -284,10 +284,7 @@ function verifiedDirectory(directory) {
   }
 }
 
-function ownerRecordRoot(app, profile) {
-  const appDataInput = path.resolve(app.getPath("appData"));
-  verifiedDirectory(appDataInput);
-  const appData = fs.realpathSync.native(appDataInput);
+function canonicalProfileSpelling(profile) {
   const resolvedProfile = path.resolve(profile);
   const missingProfileParts = [];
   let existingProfile = resolvedProfile;
@@ -297,10 +294,16 @@ function ownerRecordRoot(app, profile) {
     missingProfileParts.unshift(path.basename(existingProfile));
     existingProfile = parent;
   }
-  const canonicalProfile = path.join(
+  return path.join(
     fs.realpathSync.native(existingProfile),
     ...missingProfileParts,
   );
+}
+
+function ownerRecordRoot(app, canonicalProfile) {
+  const appDataInput = path.resolve(app.getPath("appData"));
+  verifiedDirectory(appDataInput);
+  const appData = fs.realpathSync.native(appDataInput);
   const root = path.join(appData, ".markaloo-startup");
   const relative = path.relative(canonicalProfile, root);
   if (relative === "" || (!relative.startsWith(`..${path.sep}`) &&
@@ -376,8 +379,10 @@ function prepareApplicationStartup(electron) {
     let context = null;
     try {
       if (process.platform === "win32") {
+        const canonicalProfile = canonicalProfileSpelling(profile);
         const result = await admission.admitStartup({
-          canonicalProfilePath: profile, ownerRecordRoot: ownerRecordRoot(app, profile),
+          canonicalProfilePath: canonicalProfile,
+          ownerRecordRoot: ownerRecordRoot(app, canonicalProfile),
           request: initial,
         });
         if (result.role === "forwarded") {
