@@ -45,6 +45,7 @@ module.exports = async function lifecycleControls(check) {
       querySelector: () => state.modal ? {} : null, getElementById: () => viewer };
     const window = {
       CustomTabs: { getActiveTab: () => state.active },
+      retireFailedSaveForClosedTab: () => false,
       addEventListener(type, callback, options) {
         if (!listeners.has(type)) listeners.set(type, []);
         listeners.get(type).push({ callback, options });
@@ -100,6 +101,7 @@ module.exports = async function lifecycleControls(check) {
   }
   function loadComplete(f) {
     Object.assign(f.c, {
+      failedSaves: new Set(), failedSaveOwners: new Map(),
       fileOpenSequence: 4, editorInteractionRevision: 0, pendingEditorScrollRestore: null,
       isEditMode: true, supersededFileOpenCompletionCount: 0, frozenFileOpenCompletionCount: 0,
       markReloadConflict() { f.state.conflicts = (f.state.conflicts || 0) + 1; },
@@ -108,6 +110,7 @@ module.exports = async function lifecycleControls(check) {
     });
     vm.runInContext(body("function cancelEditorScrollRestore(", "\nfunction cancelEditorDeferredWork(") +
       body("function completeFileOpen(", "\n// Upstream fallback"), f.c);
+    vm.runInContext(body("function clearFailedSave(", "\nfunction retireFailedSaveForClosedTab("), f.c);
     return (type = "caller") => {
       const context = {
         sequence: f.c.fileOpenSequence, editorInteraction: f.c.editorInteractionRevision,
@@ -656,8 +659,10 @@ module.exports = async function lifecycleControls(check) {
         showNotification() {}, cancelEditorDeferredWork() {}, historyClear() { f.state.cleared = true; },
         editorModeRevision: 0, tableCellSession: null, editSessionBaseline: {}, currentFilePath: "same.md",
         withFileTrackingResumeHeld: run => run(), failedSaves: new Set(["same.md"]),
+        failedSaveOwners: new Map([["same.md", "owner"]]),
         setDocumentDirtyState: value => { f.state.dirty = value; }, captureEditSessionBaseline() {},
         data: { content: "disk source", trackingSelection: { accepted: true } } });
+      vm.runInContext(body("function clearFailedSave(", "\nfunction retireFailedSaveForClosedTab("), f.c);
       f.window.customTabsOwnsReloadResults = true;
       const accepted = body("    const approvedBeforeDisplay =", "\n    // Re-render the markdown");
       if (approved) {
@@ -704,11 +709,12 @@ module.exports = async function lifecycleControls(check) {
     const f = fixture(), release = loadRender(f);
     let captureCalls = 0, restoreCalls = 0;
     Object.assign(f.c, { isEditMode: true, fileOpenSequence: 1, editorModeRevision: 1,
-      readingRenderCompletion: null,
-      captureReadingLocation() { captureCalls++; return { status: "captured", location: { fixture: true } }; },
+      readingRenderCompletion: null, readingPresentationRevision: 1,
+      getViewerScroller: () => f.wrapper,
       restoreReadingLocation() { restoreCalls++; throw new Error("Superseded discard must not restore"); },
       editorExitOperation: null, hasUnsavedChanges: true, currentFilePath: "same.md",
       editSessionBaseline: { document: "baseline", dirty: false, history: { saved: true } },
+      fileTrackingPathKey: value => value, failedSaves: new Map(),
       fileMenu: { classList: { remove() {} } }, currentDocumentActionOwner: () => f.first,
       currentSaveDocumentIdentity: () => ({ documentGeneration: 3 }), pendingSaveFor: () => null,
       confirmUnsavedAction: async () => ({ approved: true, isCurrent: () => true }),
@@ -719,10 +725,27 @@ module.exports = async function lifecycleControls(check) {
       setDocumentDirtyState: dirty => { f.c.hasUnsavedChanges = dirty; },
       retainCurrentDocumentEditor: () => { f.state.retained = (f.state.retained || 0) + 1; },
       assertFileTrackingOwnership: () => { f.state.tracking = true; } });
-    f.window.CustomTabs.updateTabContent = value => { f.state.cached = value; };
+    f.window.CustomTabs.reconcileEditorContentForExit = owner => {
+      if (f.window.CustomTabs.getActiveTab() !== owner || !f.c.isEditMode) return false;
+      f.state.cached = f.editor.value;
+      return true;
+    };
+    f.window.CustomTabs.restoreEditorBaseline = (owner, baseline) => {
+      if (f.window.CustomTabs.getActiveTab() !== owner || !f.c.isEditMode || !baseline) return false;
+      f.state.cached = baseline.exactDocument ?? baseline.document;
+      return { clearedSaveFailure: false };
+    };
     f.c.editorScroll.leave = () => {};
+    f.wrapper.scrollLeft = 0;
+    f.c.editorScroll.captureVisibleText = scroller => {
+      assert.equal(scroller, f.wrapper);
+      captureCalls++;
+      return { status: "captured", value: { fixture: true }, receipt: { scroller, nested: [] } };
+    };
     vm.runInContext(body("function createModeReadingHandoff(", "\nasync function restoreReadingLocation("), f.c);
-    vm.runInContext(body("async function changeCurrentDocumentEditor(", "})();\nconst editorScroll = window.createEditorScroll("), f.c);
+    vm.runInContext(body("function readingLocationResult(", "\n// Classic-script declarations") +
+      "var changeCurrentDocumentEditor = " +
+      body("return async function changeCurrentDocumentEditor(", "\n})();").slice("return ".length), f.c);
     f.wrapper.scrollTop = 17;
     const discarded = f.c.changeCurrentDocumentEditor(false);
     await Promise.race([release.started, discarded.then(() => {
@@ -1235,6 +1258,9 @@ module.exports = async function lifecycleControls(check) {
     };
     function matches(element, selector) {
       return selector.split(",").some(part => {
+        const code = /^(th|td) code\.prism-highlighted$/.exec(part.trim());
+        if (code) return element.tagName === "CODE" && element.classList.contains("prism-highlighted") &&
+          !!element.parentElement?.closest(code[1]);
         const pattern = /^([.#]?[\w-]+)(?:\[([\w-]+)\])?$/.exec(part.trim());
         assert(pattern, "Unsupported exact-fixture selector: " + part);
         const [ , name, attribute ] = pattern;
@@ -1312,6 +1338,9 @@ module.exports = async function lifecycleControls(check) {
     document.createTreeWalker = (root, show, filter) => {
       assert.equal(show, 4, "Actual search asks for text nodes");
       const texts = descendants(root, item => item.nodeType === 3 && filter.acceptNode(item) === 1);
+      for (const text of texts) Object.defineProperty(text, "parentElement", {
+        configurable: true, get() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; },
+      });
       let index = 0; return { nextNode: () => texts[index++] || null };
     };
     const f = fixture();
@@ -1320,6 +1349,7 @@ module.exports = async function lifecycleControls(check) {
       readingAttributeRecords: new WeakMap(), readingPseudoRecords: new WeakMap(), readingCollapsibleSections: new WeakMap(),
       refreshReadingPresentation() {}, // This fixture never admits a reading Source.
       searchMatches: [], currentMatchIndex: -1, currentMatchEl: null, pendingSearchTerm: null,
+      tableCodeSearchParts: new WeakMap(),
       searchPrevBtn: {}, searchNextBtn: {}, searchCounter: {}, i18n: key => key,
       editorScroll: { previewNavigation() { jumpPort.previews++; } },
       MutationObserver: class {
@@ -1458,6 +1488,7 @@ module.exports = async function lifecycleControls(check) {
       searchCloseBtn: control("close"), searchPanel: { classList: { contains: () => true } },
       searchDebounceTimer: null, pendingSearchTerm: null, pendingSearchRequest: null,
       searchMatches: [], currentMatchIndex: -1, currentMatchEl: null, TIMING: { searchDebounceDelay: 120 },
+      tableCodeSearchParts: new WeakMap(),
       syncSearchNavDisabled() {}, updateSearchCounter() {}, toggleSearchPanel() {},
       clearSearchHighlights() { f.c.searchMatches = []; f.c.currentMatchIndex = -1; f.c.currentMatchEl = null; },
       editorScroll: { previewNavigation() {} },

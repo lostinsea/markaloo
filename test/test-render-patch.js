@@ -4075,6 +4075,13 @@ async function run(win) {
       JSON.stringify(unclassified),
     );
 
+    const ABSENT = { "Ctrl+B": "b", "Ctrl+I": "i", "Ctrl+`": "`", "Ctrl+D": "d" };
+    check(
+      "the README no longer claims the four shortcuts that were never implemented",
+      Object.keys(ABSENT).every((key) => !documented.includes(key)),
+      JSON.stringify(documented),
+    );
+
     const kbFile = path.join(dir, "shortcuts.md");
     fs.writeFileSync(kbFile, "# Shortcuts\n\nbody\n", "utf8");
     await admitTestDocument(win, kbFile, fs.readFileSync(kbFile, "utf8"));
@@ -4113,6 +4120,10 @@ async function run(win) {
           }
           handled[label] = fire(s.key);
         }
+        isEditMode = false;
+        const absent = Object.fromEntries(
+          Object.entries(${JSON.stringify(ABSENT)}).map(([label, key]) => [label, fire(key)]),
+        );
         // Put back everything the sweep was allowed to move.
         zoomLevel = zoomBefore;
         updateZoom();
@@ -4122,7 +4133,7 @@ async function run(win) {
         hasUnsavedChanges = false;
         updateUnsavedIndicator();
         historyClear();
-        return { handled, zoom: zoomLevel };
+        return { handled, absent, zoom: zoomLevel };
       })()
     `);
     // Ctrl+R really does reload, and Ctrl+S really does write; let both land
@@ -4140,6 +4151,11 @@ async function run(win) {
       "the dispatch probe can observe a handled key, so an unhandled result means something",
       probe.handled["Ctrl+F"] === true && probe.handled["Ctrl+0"] === true,
       JSON.stringify(probe.handled),
+    );
+    check(
+      "the four shortcuts the README used to claim really are unimplemented",
+      Object.keys(ABSENT).every((key) => probe.absent[key] === false),
+      JSON.stringify(probe.absent),
     );
     check(
       "the shortcut sweep left the zoom level where it found it",

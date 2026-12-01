@@ -583,10 +583,12 @@ check("accepted reload clears old history and seeds the next pre-input source", 
   seed("old"); input("old changed"); c.undoButton.click();
   assert(!c.redoButton.disabled, "Reload begins with a real old Redo branch");
   Object.assign(c, { data: { content: "reloaded\r\n" }, currentFilePath: "reload.md",
-    acceptedStateKey: "reload", failedSaves: new Set(["reload"]),
+    acceptedStateKey: "reload", failedSaves: new Set(["reload"]), failedSaveOwners: new Map(),
     unresolvedEvidence: false, trackingConflict: false,
     withFileTrackingResumeHeld: run => run(), setDocumentDirtyState() {},
     captureEditSessionBaseline() { c.baselineSource = run("exactTypingSource"); } });
+  vm.runInContext(between(renderer,
+    "function clearFailedSave(", "\nfunction retireFailedSaveForClosedTab("), c);
   vm.runInContext(between(renderer,
     "    originalMarkdown = data.content;",
     "\n    // Re-render the markdown"), c);

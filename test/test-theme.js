@@ -4035,11 +4035,11 @@ app.whenReady().then(async () => {
         `rules ${varFallbacks.rules} -> ${varFb.plantedRules} (delta ${varFb.plantedRules - varFallbacks.rules}, want ${PLANT_RULES}); ` +
         `fallbacks ${varFallbacks.fallbacks} -> ${varFb.plantedFallbacks} (delta ${varFb.plantedFallbacks - varFallbacks.fallbacks}, want ${PLANT_FALLBACKS})`,
     );
-    /* Both fallbacks are layout, not palette: the breakout budget has a
-       percentage default and the scoped workspace inset has a drawer-width
-       default. New fallbacks still require an explicit inventory decision. */
+    /* These fallbacks are layout or typography, not palette. New fallbacks
+       still require an explicit inventory decision. */
     const VAR_FALLBACK_INVENTORY = [
       ".markdown-body .table-container.table-breakout | --mv-breakout-budget -> 100%",
+      ".table-cell-grid .table-cell-literal | --font-mono -> monospace",
       "body > .container > .main-content > .content-wrapper:has(> #indexPanel.visible) | --workspace-toc-inset -> var(--toc-panel-width)",
     ];
     const invActual = (varFallbacks.inventory || []).slice().sort();
@@ -4108,7 +4108,7 @@ app.whenReady().then(async () => {
       "--workspace-toc-inset": {
         host: "body > .container",
         consumer: "body > .container > .search-anchor > #searchPanel",
-        property: "left",
+        property: "margin-left",
       },
     };
     const VAR_PROBE = `(() => {
@@ -4895,8 +4895,36 @@ app.whenReady().then(async () => {
        them still puts its element into the state in both. Otherwise a deleted
        rule would simply stop being measured - and a deletion that changes the
        picture is precisely what this exists to catch. */
+    function splitSelectorAtTopLevel(selector, delimiter) {
+      const parts = [];
+      let start = 0, depth = 0, quote = "";
+      for (let i = 0; i < selector.length; i++) {
+        const ch = selector[i];
+        if (ch === "\\") i++;
+        else if (quote) {
+          if (ch === quote) quote = "";
+        } else if (ch === "'" || ch === '"') quote = ch;
+        else if (ch === "(" || ch === "[") depth++;
+        else if (ch === ")" || ch === "]") depth--;
+        else if (!depth && delimiter.test(ch)) {
+          parts.push(selector.slice(start, i));
+          start = i + 1;
+        }
+      }
+      parts.push(selector.slice(start));
+      return parts;
+    }
+    const selectorSplitCases = [
+      [':is(.a, .b)[data-name="x,y"], .c', /,/, [':is(.a, .b)[data-name="x,y"]', ' .c']],
+      [String.raw`.a\,.b, .c`, /,/, [String.raw`.a\,.b`, ' .c']],
+      [':nth-child(2n + 1):not(.a, .b) ~ .c', /[>+~]/, [':nth-child(2n + 1):not(.a, .b) ', ' .c']],
+    ];
+    check("state selector splitting ignores delimiters inside CSS constructs",
+      selectorSplitCases.every(([input, delimiter, expected]) =>
+        JSON.stringify(splitSelectorAtTopLevel(input, delimiter)) === JSON.stringify(expected)));
     const COLLECT_STATE_SELECTORS = `(() => {
       ${CASCADE_HELPERS}
+      ${splitSelectorAtTopLevel.toString()}
       const found = {};
       const walk = (rules) => {
         for (const rule of rules) {
@@ -4924,16 +4952,21 @@ app.whenReady().then(async () => {
                  combinator) and the measure target is the full bare selector,
                  scoped to that host at query time. */
               const tok = '.' + cls;
-              const bare = rule.selectorText.split(',')
+              const bare = splitSelectorAtTopLevel(rule.selectorText, /,/)
                 .map((s) => s.trim())
                 .filter((s) => s.indexOf(tok) !== -1)
                 .map((s) => {
                   const at = s.indexOf(tok);
                   const head = s.slice(0, at);
                   const tail = s.slice(at + tok.length);
-                  const m = tail.match(/[\\s>+~]/);
-                  const flip = (head + (m ? tail.slice(0, m.index) : tail)).trim();
-                  const meas = (head + tail).trim();
+                  const boundary = /[\\s>+~]/;
+                  const suffix = splitSelectorAtTopLevel(tail, boundary)[0];
+                  const prefix = splitSelectorAtTopLevel(head, boundary).at(-1);
+                  // A bare state such as ".notes :focus-visible" still
+                  // belongs to a descendant, not the ancestor before it.
+                  const host = prefix || suffix ? '' : '*';
+                  const flip = (head + host + suffix).trim();
+                  const meas = (head + host + tail).trim();
                   /* THE THIRD PART IS THE PROOF THAT THE FLIP LANDED. The
                      installed generation sheets have already had \`:hover\` and
                      friends rewritten to \`.__st_hov\`, so this comma part, AS
@@ -5176,12 +5209,15 @@ app.whenReady().then(async () => {
       ".notes-item",
       ".note-label",
       ".note-tooltip > .note-tooltip-close",
-      "dialog.table-cell-dialog[open] > .table-cell-grid > table > thead > tr > th[scope='row']",
-      "dialog.table-cell-dialog[open] > .table-cell-grid > table > thead > tr > th[scope='col'] > [contenteditable='true'][role='textbox'][aria-multiline='false']",
-      "dialog.table-cell-dialog[open] > .table-cell-grid > table > tbody > tr > th[scope='row']",
-      "dialog.table-cell-dialog[open] > .table-cell-grid > table > tbody > tr > td > [contenteditable='true'][role='textbox'][aria-multiline='false']",
+      ".table-container > .table-column-controls > .table-column-handle[role='separator']",
+      "dialog.table-cell-dialog[open] > .table-cell-grid > .table-cell-sizing-container > table > thead > tr > th[scope='row']",
+      ".table-cell-sizing-container > table > thead > tr > th[scope='col'] > [contenteditable='true'][role='textbox'][aria-multiline='false']",
+      ".table-cell-sizing-container > table > tbody > tr > th[scope='row']",
+      ".table-cell-sizing-container > table > tbody > tr > td > [contenteditable='true'][role='textbox'][aria-multiline='false']",
+      ".table-cell-sizing-container > table > tbody > tr > td.table-cell-selected > textarea.table-cell-literal",
+      ".table-cell-sizing-container > .table-column-controls > .table-column-handle[role='separator']",
     ];
-    const SCAFFOLD_NODES = 33;
+    const SCAFFOLD_NODES = 46;
     const SCAFFOLD = `(() => {
       const d = document.createElement('div');
       d.id = '__st_scaffold';
@@ -5199,14 +5235,18 @@ app.whenReady().then(async () => {
         '<div class="notes-item"><span>A scaffolded note</span></div>' +
         '<span class="note-label">label</span>' +
         '<div class="note-tooltip"><button class="note-tooltip-close">x</button></div>' +
-        '<dialog class="table-cell-dialog" open><div class="table-cell-grid">' +
+        '<div class="table-container"><table><tbody><tr><td>First</td><td>Second</td></tr></tbody></table>' +
+        '<div class="table-column-controls"><div class="table-column-handle" role="separator" tabindex="0"></div></div></div>' +
+        '<dialog class="table-cell-dialog" open><div class="table-cell-grid"><div class="table-cell-sizing-container">' +
         '<table><thead><tr><th scope="row">Header</th><th scope="col">' +
         '<div contenteditable="true" role="textbox" aria-multiline="false" ' +
         'aria-label="Header, column 1">Heading</div></th></tr></thead>' +
         '<tbody><tr><th scope="row">Row 1</th><td>' +
         '<div contenteditable="true" role="textbox" aria-multiline="false" ' +
-        'aria-label="Row 1, column 1">Cell text</div></td></tr></tbody>' +
-        '</table></div></dialog>';
+        'aria-label="Row 1, column 1">Cell text</div></td>' +
+        '<td class="table-cell-selected"><textarea class="table-cell-literal" aria-label="Row 1, column 2">Raw cell</textarea></td>' +
+        '</tr></tbody>' +
+        '</table><div class="table-column-controls"><div class="table-column-handle" role="separator" tabindex="0"></div></div></div></div></dialog>';
       document.body.appendChild(d);
       const missing = [];
       for (const sel of ${JSON.stringify(SCAFFOLD_MANIFEST)}) {
@@ -5238,11 +5278,56 @@ app.whenReady().then(async () => {
         plan[cls] = [...new Set((plan[cls] || []).concat(list))];
       }
     }
+    const gripPaint = {};
     for (const which of ["tree", "head"]) {
       await exec(installGen(genSheets[which], which));
       for (const mode of ["light", "dark"]) {
         await applySettled(mode, null, `${mode} default (${which} stylesheets)`);
         gen[which].byMode[mode] = JSON.parse(await exec(measureStates(plan)));
+        // The text/SVG sweep cannot see the generated paint on empty grips.
+        if (which === "tree") gripPaint[mode] = await exec(`(() => {
+          return [...document.querySelectorAll('#__st_scaffold .table-column-controls > .table-column-handle')].map(handle => {
+            const surface = handle.closest('.table-container,.table-cell-grid');
+            const overlay = handle.parentElement;
+            const table = surface.querySelector('table');
+            const firstCell = table.querySelector('tbody td');
+            overlay.style.left = overlay.style.top = '0px';
+            const origin = overlay.getBoundingClientRect();
+            const tableBox = table.getBoundingClientRect();
+            const boundary = firstCell.getBoundingClientRect().right;
+            Object.assign(overlay.style, { left: (tableBox.left - origin.left) + 'px',
+              top: (tableBox.top - origin.top) + 'px', width: tableBox.width + 'px',
+              height: tableBox.height + 'px' });
+            handle.style.left = (boundary - tableBox.left) + 'px';
+            const read = () => {
+              const paint = getComputedStyle(handle, '::after');
+              const grip = getComputedStyle(handle);
+              const box = handle.getBoundingClientRect();
+              const clip = surface.getBoundingClientRect();
+              const tipX = box.right - 0.5;
+              return { opacity: Number(grip.opacity), content: paint.content,
+                width: paint.width, height: parseFloat(paint.height),
+                gripHeight: box.height, background: paint.backgroundColor,
+                insideSurface: tipX >= clip.left && tipX < clip.left + surface.clientWidth &&
+                  Math.min(box.bottom, clip.top + surface.clientHeight) > Math.max(box.top, clip.top),
+                leftColor: paint.borderLeftColor, rightColor: paint.borderRightColor,
+                leftStyle: paint.borderLeftStyle, rightStyle: paint.borderRightStyle,
+                leftWidth: paint.borderLeftWidth, rightWidth: paint.borderRightWidth };
+            };
+            const idle = read();
+            const withState = (nodes, state) => {
+              for (const node of nodes) node.classList.add(state);
+              try { return read(); } finally {
+                for (const node of nodes) node.classList.remove(state);
+              }
+            };
+            // Hovering a grip also hovers its enclosing surface; the more
+            // specific surface rule still controls opacity.
+            return { idle, revealed: withState([surface], '__st_hov'),
+              hovered: withState([surface, handle], '__st_hov'),
+              focused: withState([handle], '__st_fv') };
+          });
+        })()`);
       }
     }
     const leftOver = await exec(removeHead);
@@ -5253,6 +5338,21 @@ app.whenReady().then(async () => {
     })()`);
     await applySettled("light", null, "restore working-tree stylesheets");
 
+    check(
+      "both table grips paint their indicator on hover and keyboard focus in each default",
+      ["light", "dark"].every(mode => gripPaint[mode].length === 2 &&
+        gripPaint[mode].every(({ idle, revealed, hovered, focused }) =>
+          idle.opacity === 0 && revealed.opacity === 0.6 && hovered.opacity === 0.6 &&
+          focused.opacity === 1 && revealed.width === "1px" &&
+          revealed.background !== "rgba(0, 0, 0, 0)" &&
+          [revealed, hovered, focused].every(state =>
+            state.insideSurface && state.gripHeight > 0 && state.height > 0 && state.content === '""') &&
+          [hovered, focused].every(state =>
+            state.width === "4px" && state.leftStyle === "solid" && state.rightStyle === "solid" &&
+            state.leftWidth === "1px" && state.rightWidth === "1px" &&
+            state.leftColor === revealed.background && state.rightColor === revealed.background))),
+      JSON.stringify(gripPaint),
+    );
     check(
       "both stylesheet generations really were installed and then removed again",
       installedCount === 2 && leftOver === 0 && scaffoldLeft === 0,
@@ -7593,7 +7693,7 @@ app.whenReady().then(async () => {
              payload to its key NAMES, which is exactly enough to miss the
              likeliest scheme leak of all: the key stays `isDarkMode` and its
              VALUE learns about the scheme, e.g. `isDarkMode || dataset.theme
-             === "ember"`. Two of the five sites spell the boolean as a
+             === "ember"`. Two sites spell the boolean as a
              shorthand backed by a local const on the preceding line, so the
              expression is not inside the literal at all and has to be resolved
              backwards from the send site before it can be compared. */
@@ -7646,20 +7746,16 @@ app.whenReady().then(async () => {
        leaks. Every channel must have been found and every site parsed, or
        "no leaks" is describing nothing.
 
-       THE COUNTS ARE MEASURED, NOT A FLOOR. A `>= 5` bar stood here and 5 was
-       a number with nothing behind it: it happened to equal the real total, so
-       it read like a measurement while being unable to notice a site
-       DISAPPEARING as long as another appeared. The per-channel counts below
-       were read off the source (renderer.js: mermaid at 4545 and 7988, table
-       at 4891 and 8069, image at 5193 - the context-menu path and the
-       maximise-button path for each surface that has both). An added site is a
-       new payload literal that nobody has looked at, and a removed one silently
-       narrows every leak claim below; both must be a decision. */
+       The two Mermaid paths are the context menu and maximize button. Table
+       and image each open from one button; the table context-menu sender was
+       removed with the wide-content and table-edit changes. Keep exact
+       per-channel counts so an added site cannot mask a disappearing one. */
     const POPUP_SITE_COUNTS = {
       "open-mermaid-popup": 2,
       "open-image-popup": 1,
-      "open-table-popup": 2,
+      "open-table-popup": 1,
     };
+    const expectedPopupSites = Object.values(POPUP_SITE_COUNTS).reduce((total, count) => total + count, 0);
     const siteCountFaults = POPUP_CHANNELS.filter(
       (c) => popupSites.filter((s) => s.channel === c && s.keys).length !== POPUP_SITE_COUNTS[c],
     ).map(
@@ -8062,25 +8158,23 @@ app.whenReady().then(async () => {
     }
     check(
       "10i: every popup payload derives its mode boolean from the mode alone, and carries nothing else",
-      popupValueFaults.length === 0 && popupSites.filter((s) => s.keys).length === 5,
-      `${popupSites.filter((s) => s.keys).length}/5 sites resolved; ${
+      popupValueFaults.length === 0 && popupSites.filter((s) => s.keys).length === expectedPopupSites,
+      `${popupSites.filter((s) => s.keys).length}/${expectedPopupSites} sites resolved; ${
         popupValueFaults.join(" | ") || "no faults"
       } - the key name is not the boundary, the expression behind it is`,
     );
-    /* THE POSITIVE CONTROL FOR THE RESOLVER, and it is not optional: two of the
-       five sites spell the boolean as a bare shorthand, so the expression lives
-       on a preceding line and is found by searching BACKWARDS. A resolver that
-       silently returned null for those would make the check above pass on three
-       sites while reporting five, which is the same shape as every vacuity this
-       suite has been bitten by. Both spellings must therefore be present. */
+    /* Two sites use shorthand, which must resolve through a preceding
+       declaration. The remaining sites must resolve inline. */
+    const expectedShorthandSites = 2;
+    const expectedInlineSites = expectedPopupSites - expectedShorthandSites;
     const shorthandSites = popupSites.filter((s) => s.keys && !/isDarkMode\s*:/.test(s.raw));
     const inlineSites = popupSites.filter((s) => s.keys && /isDarkMode\s*:/.test(s.raw));
     check(
       "10i: the payload resolver really read both spellings of the mode boolean (control)",
-      shorthandSites.length === 2 &&
-        inlineSites.length === 3 &&
+      shorthandSites.length === expectedShorthandSites &&
+        inlineSites.length === expectedInlineSites &&
         shorthandSites.every((s) => s.darkExpr && s.darkExpr.includes("classList")),
-      `${shorthandSites.length} shorthand site(s) (expected 2), ${inlineSites.length} inline (expected 3); shorthand resolved to: ${
+      `${shorthandSites.length} shorthand site(s) (expected ${expectedShorthandSites}), ${inlineSites.length} inline (expected ${expectedInlineSites}); shorthand resolved to: ${
         shorthandSites.map((s) => JSON.stringify(s.darkExpr)).join(", ") || "nothing"
       }`,
     );
@@ -9699,8 +9793,32 @@ app.whenReady().then(async () => {
     const groupedDarkCodeCompared = [];
     const GROUPED_BASELINE_SELECTORS = {
       "styles.css|.markdown-body code": ".markdown-body code, .inline-source-editor code",
+      "styles.css|.markdown-body .table-container.table-breakout":
+        ".markdown-body .table-container.table-breakout, .markdown-body .mermaid-container.mermaid-breakout",
       "custom-styles.css|.tools-menu-item.has-flyout": ".tools-menu-item.has-flyout, button.tools-menu-item",
     };
+    // c0ddcf3 replaced the old Insert dialog with the cell grid. Account for
+    // exact removed declarations instead of lowering the historical coverage floor.
+    const INSERT_LAYOUT_REMOVED = [
+      [".table-insert-dialog", ["width: 540px", "max-height: 95vh", "min-width: min(360px, 90vw)",
+        "min-height: min(320px, 95vh)", "resize: both", "overflow: auto", "display: flex", "flex-direction: column"]],
+      [".table-insert-dialog .note-dialog-body", ["flex: 1 1 auto", "overflow: auto", "min-height: 0"]],
+      [".table-insert-dialog #tableInsertMarkdown", ["flex: 1 1 auto", "min-height: 80px"]],
+      [".table-dialog-controls", ["display: flex", "gap: 20px", "align-items: center", "margin-bottom: 14px", "flex-wrap: wrap"]],
+      [".table-dialog-controls label", ["display: flex", "align-items: center", "gap: 6px", "font-size: 13px"]],
+      [".table-num-input", ["width: 70px !important", "padding: 4px 8px !important", "text-align: center"]],
+      [".table-header-label", ["font-size: 13px"]],
+      [".table-insert-preview", ["border-radius: 6px", "padding: 10px", "max-height: 180px", "overflow: auto"]],
+      [".table-insert-preview table", ["width: 100%", "table-layout: fixed", "font-size: 12px", "border-collapse: collapse"]],
+      [".table-insert-preview th, .table-insert-preview td", ["padding: 4px 8px", "text-align: left"]],
+    ].flatMap(([selector, declarations]) => declarations.map(decl => `styles.css {${selector}} ${decl}`));
+    // Search must sit above pinned headers (07ce96a) without obscuring more of
+    // the reader than needed (ae3313e). These known layout changes are exact.
+    const searchLayout = new Map([
+      ["styles.css|.search-anchor|z-index|1", "20"],
+      ["styles.css|.search-panel|padding|12px 20px", "6px 20px"],
+    ]);
+    const seenSearchLayout = new Set();
     for (const o of oldDecls) {
       if (o.prop.startsWith("--")) continue;
       if (/\[data-theme/.test(o.sel)) continue;
@@ -9719,7 +9837,10 @@ app.whenReady().then(async () => {
           ((o.prop === "transform" && o.val === "translateX(100%)" && got === "translateX(-100%)") ||
            (o.prop === "box-shadow" && o.val === "-2px 0 10px rgba(0, 0, 0, 0.1)" &&
              got === "2px 0 10px rgba(0, 0, 0, 0.1)"));
-        if (normCss(got) !== normCss(o.val) && !tocMirror)
+        const layoutKey = `${o.file}|${o.sel}|${o.prop}|${o.val}`;
+        const intentionalSearchLayout = searchLayout.get(layoutKey) === got;
+        if (intentionalSearchLayout) seenSearchLayout.add(layoutKey);
+        if (normCss(got) !== normCss(o.val) && !tocMirror && !intentionalSearchLayout)
           sameSelDrift.push(`{${o.sel}} ${o.prop}: was ${o.val}, now ${survivor.val} => ${got}`);
         continue;
       }
@@ -9750,14 +9871,14 @@ app.whenReady().then(async () => {
        and `>= 200` retied to `>= 62`/`>= 632` below, and the `>= 4` against 9
        that R340 exposed. Pinned just under the measurement so a deliberate
        addition moves it, and the count is printed either way. */
-    const SAME_SEL_MIN = 1440; // measured: 1455
+    const SAME_SEL_MIN = 1440 - INSERT_LAYOUT_REMOVED.length;
     console.log(`      10m measured: ${sameSelSeen} same-selector, ${deScopedSeen} de-scoped`);
     check(
       "10m: every baseline declaration that kept its selector still paints the baseline value",
-      sameSelDrift.length === 0 && sameSelSeen >= SAME_SEL_MIN,
+      sameSelDrift.length === 0 && sameSelSeen >= SAME_SEL_MIN && seenSearchLayout.size === searchLayout.size,
       `${sameSelSeen} baseline declaration(s) re-resolved through the live cascade, ${sameSelDrift.length} drifted${
         sameSelDrift.length ? ": " + sameSelDrift.join(" | ") : ""
-      }`,
+      }; ${seenSearchLayout.size}/${searchLayout.size} exact recorded Search layout changes`,
     );
     check(
       "10m: every dark override this work tokenised still paints the baseline value through its token",
@@ -9802,6 +9923,11 @@ app.whenReady().then(async () => {
        is bucketed by the reason it is excused and every bucket is pinned. An
        unclassified remainder fails by name. */
     const REMOVAL_REASONS = [
+      {
+        why: "retired table Insert dialog replaced by the cell grid",
+        match: (u) => INSERT_LAYOUT_REMOVED.includes(u),
+        count: INSERT_LAYOUT_REMOVED.length,
+      },
       {
         why: "left TOC layout and metric-stable active rows",
         match: (u) => [

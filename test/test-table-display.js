@@ -4244,8 +4244,8 @@ async function run(win) {
           // rounding of a 1007px divisor could explain, so it must survive
           // untouched - otherwise the estimator is just rounding everything and
           // would mangle any scale that is genuinely off-grid.
-          unitSnap: window.snapScrollerScale(1.000331, 1007),
-          unitPass: window.snapScrollerScale(1.0123, 1007),
+          unitSnap: window.snapScrollerScale(1.000331 * 1007, 1007),
+          unitPass: window.snapScrollerScale(1.0123 * 1007, 1007),
         };
         return JSON.stringify({
           cells,

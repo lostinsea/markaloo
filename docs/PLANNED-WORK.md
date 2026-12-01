@@ -40,7 +40,7 @@ section is kept here so the register has a visible edge.
 
 - `windows-baseline-suite-recovery` - **OPEN; SEPARATE FROM THE VIEW → EDIT MERGE**.
   - The maintainer waived only failures reproduced on the pinned control for
-    merging the Windows View → Edit optimizations (`96666f4`, `e43041d`).
+    merging the Windows View → Edit optimizations (`96666f4`, `c0a6270`).
     See [Performance Audit](PERF-AUDIT.md#follow-up-reuse-root-verification-within-an-edit-restore)
     for paired timings and bounded native results. Two independent review
     rounds closed with the legacy R1487 mutation behavior confirmed unchanged.
@@ -50,8 +50,153 @@ section is kept here so the register has a visible edge.
     suite formatter check. Repair that check's inputs and the companion
     inventory, then classify and fix the full suite's failures without
     weakening coverage. Unexecuted tests are not passes.
+  - Offline Windows targeted runs clear the deletion startup blocker and the
+    reading-mode, viewport, landmarks, Search consumer, Mermaid and dialog
+    fixture failures already repaired. R104 produces its intended failure
+    without losing either calibration control. Independent Sol and Sonnet
+    reviews agreed that the teardown re-pin also needs the R659 companion
+    anchor updated; Sol additionally found invalid terminal table-code
+    footers. Luna reported no blocking fixture issue. The corrected proof
+    and footer changes are pending verification and fresh review.
+  - The intermediate full Sandbox run reached `test:reading-panels` and
+    stopped at the two saved Notes restart assertions. Astra traced the fault
+    to the Notes context-menu bindings; a real-process restart captured the
+    initialization `ReferenceError` with the stored Notes choice intact.
+    Sol moved those bindings before synchronous drawer restoration. All
+    targeted drawer checks passed; R1541 reproduced the exact restart
+    failures with the controls still green and restored the source bytes.
+    The native All Notes empty-state image was viewed. Independent Sol, Luna
+    and Sonnet reviews found no blocker for this fix.
+  - The repaired action-dialog and table-code fixtures pass in Windows.
+    Search's short-panel fixture now scrolls a fractional clipping correction
+    away from the boundary without relaxing the geometry or hit-test oracle.
+    R659 resolves its anchor; its actual mutation run is still required.
+    The repaired R1191, R1293, R1294, R1422 and classic loader-order proofs
+    completed with their exact failures. The global anchor sweep remains red.
+  - Separate native runs still fail the Split/200% TOC and pinned-header
+    assertions and several theme checks with full Git history available.
+    The browser file-helper fixture also needs its shipping `table-source.js`
+    dependency. Keep the remaining routes and both release gates open.
+  - Both Split/200% failures reported a 763 px viewport height against a
+    rounded 382 px local height. Astra traced the rejected 2× candidate to
+    the estimated rounding bound. Sol switched to an exact bound on the
+    measured height. Native TOC, Reading (including both pinned headers),
+    zoom, tables and the controlled mode matrix pass. R1542 reproduced the
+    boundary failure with passing controls; R1533–R1536 still distinguish
+    their Mermaid behaviors using a separate off-grid measurement. The
+    original 160% Split image was viewed; it is not the 200% geometry oracle.
+    Independent Sol, Luna and Sonnet reviews found no blocker. The R418
+    rerun is open.
+  - Astra isolated the Theme contrast failures to toolbar separator ink in
+    the four curated schemes. Sol scoped the paint change to those schemes
+    and repaired stale Theme fixtures without changing paint tolerances.
+    The first native Theme run passed 449/449. Sol and Sonnet found the
+    historical comparison excused the still-live grouped breakout placement.
+    Sol also identified missing resize-indicator paint coverage. Luna found
+    no blocking issue. The corrected scaffold, grouped comparison and
+    selector controls were re-reviewed by Sol and Sonnet. Both found that
+    real grip hover also hovers the surrounding surface; Sol additionally
+    found that the sample controls had no vertical paint area. The fixture
+    now checks the combined hover cascade and positive paint height.
+    The latest Luna reviewer was unavailable; native evidence, a fresh
+    review of these corrections and R1543 remain open.
+  - The actual browser loader and missing-global refusal now pass the full
+    renderer-security suite (506/506). R1025 reached its target failure, but
+    the document-editor suite emitted a diagnostic after its terminal footer;
+    its footer order is corrected and the mutation remains to be rerun.
+    R659 stopped before its intended mutation surface: the tabs suite's Save
+    fixture timed out awaiting its real Preview and exact ownership witness.
+    The full-suite rerun and a diagnostic-only predicate trace are needed
+    before classifying the Save failure. Both exact preload exposure checks
+    also detected six missing entries in the tabs fixture's allowlist.
+  - The next full run reached Tabs and stopped on the same Save fixture.
+    Its failure image shows the new marker in Raw Markdown and Preview, with
+    the unsaved indicator active. Both Preview render paths admit the live
+    source to the tab cache before painting it, so the fixture's old-cache
+    expectation belongs before that admission. The follow-up separates the
+    immediate input witness from the painted source and keeps the switch and
+    background Save fold cases in the same renderer task as input. The
+    refreshed Windows Sandbox source/VM companion passed, including a
+    paint-without-admission control. Native qualification and independent
+    review are still open.
+  - The assertion audit reached the standalone heading probe but did not
+    recognize its labeled terminal footer. Recognize it only for that
+    standalone route: the chained `test:patch` run has a different Electron
+    parent footer. The isolated Windows source probe emits the exact
+    expected failures for the heading-selection mutation and restores the
+    renderer source. `HEADING-MOUSE-SELECTION` then passed the official
+    harness in the isolated Windows source copy.
+  - The fresh Windows anchor sweep has one unresolved setup: R568's
+    content setter now installs its reading cache before updating the
+    maintained dirty flag. The maintainer approved re-pinning the setter
+    and fingerprint only. The mutation still removes just the dirty update,
+    and R568 remains explicitly DEFERRED/UNPROVEN. The replacement Windows
+    guest passed the full read-only anchor sweep on the re-pinned input.
+  - The focused queue route tried to construct a tab without native file
+    admission. The fixture now uses the fixed chooser port for both
+    documents, waits for current Preview and editable text, and checks the
+    native admission before exercising the same-task Saves. Its clean
+    execution and R102 are still open.
+  - The offline Windows guest stopped before the queued proof batches
+    returned verified receipts. Their uncollected results are not passes.
+    A fresh guest is replaying the latest pinned recovery inputs, with
+    separate raw F22 and Patch logs for the failing routes.
+  - The installed-update fixture had the same old-cache expectation after
+    an actual Preview paint. Its follow-up checks the old cache immediately
+    after input and the exact admitted content after paint, keeping the
+    native owner, disk baseline, pending Save and selection unchanged.
+    This correction is newer than the running native snapshot.
+  - The replacement Windows snapshot passed Patch (344/344) and Theme
+    (451/451). Tabs passed the earlier Save and preload inventory checks and
+    reached 400/401 before an updater-latch fixture timed out. Its viewed
+    failure image showed the exact preflight refusal with the edit still
+    unsaved. On Windows the test must observe that fresh public refusal and
+    the absence of a shutdown request, not wait for an install continuation.
+    The non-Windows continuation check is retained. The next dirty close
+    must still ask; native verification and the affected proof remain open.
+  - Focused F22 reached native Save serialization but found that replacing
+    the frozen preload bridge never observed or faulted the real transport.
+    The next snapshot observes scoped native Main dispatch and acknowledgement
+    against the renderer's real synchronous reservations. Its failure leg
+    drives the shipping preload's validation and checks that settlement
+    leaves no queue entry or disk write and preserves the edit. The newline
+    spelling route uses the fixed result subscription and an exact Main
+    dispatch match. ACK and ctime fixture migration is still open.
+  - The revised Theme scaffold positions its two grips against actual
+    in-flow cell boundaries and requires visible scrollport intersection.
+    Theme passes 451/451 on that snapshot. The Clarity Split Edit toolbar
+    image was viewed; it shows all separator positions, and the native
+    color witness reports `#59636e` on each. R1543 and R372 both reproduced
+    the expected failures and restored the inputs on the revised snapshot.
+    The geometry correction follows the final review round's finding, not
+    a consensus or a new independent sign-off.
+  - The focused runs on the next snapshot stopped in the installed-update
+    source/VM companion before running Electron. Its mock painted without
+    admitting the cache. The companion now models the two boundaries and
+    rejects eager admission and paint without admission independently.
+    All 39 companion controls and the read-only anchor sweep passed in the
+    offline Windows Sandbox.
+    ACK and ctime's dangling-link setup now observes the real correlated
+    Save paths and current dialog call without altering the frozen bridge.
+    Both routes now pass the dangling-link refusal, then stop at the next
+    legacy raw-IPC fixture. R660 and the remaining ACK controls did not run.
+  - The native queue route passed 67/67, including exact dispatch/result
+    matching and the synchronous preload refusal. R102 stopped in the
+    teardown source binding before Electron; its compound record now pins
+    the exact queue-mutant Main bytes and leaves every other pin intact.
+    Its mutation still needs a native verdict.
+  - All LF, CRLF, bare-CR and mixed spelling cases passed their exact
+    editor, disk and cached bytes checks. Two operation-count assertions
+    still failed: the old total omitted the second spelling restoration,
+    and the fold-wide probe counted reading-cache reconciliation against
+    the dirty comparison. Their follow-up checks both calls per spelling
+    and accounts for the reading work separately at its call sites without
+    increasing the dirty-comparison allowance. Native and mutation runs
+    on those assertions are pending.
   - Track the matching deep wrapped-table history/resize behavior separately
-    as a product defect. The waiver is not release qualification.
+    as a product defect. The waiver is not release qualification. Leave 0.14.10
+    published as-is. The 0.15 candidate requires the entire repaired suite to
+    pass locally and a green CI build for the same commit before release.
 
 - `saved-table-code-paste-padding` / `v0142-release` - **PUBLISHED AND VERIFIED; PHASE ONE COMPLETE**.
   - New report: popup paste/Update/Save leaves escaped fences and `<br>` literal.

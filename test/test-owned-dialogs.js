@@ -171,23 +171,130 @@ async function checkMainContinuations() {
   outcome = await presentation.showOwnedMessage(owner, warning);
   check("ordinary file consent still requires a live owning document",
     independentOptions === null && outcome.cause === "stale");
-  let thawSends = 0;
+  const thawSends = [];
+  let startupPumps = 0;
+  const thawTarget = {
+    isDestroyed: () => false, isCrashed: () => true, isLoading: () => false,
+    mainFrame: { isDestroyed: () => false, detached: true, parent: null },
+    send: (...args) => { thawSends.push(args); },
+  };
+  const installedLaunchDocument = {
+    contents: thawTarget, generation: 7, pageSession: "recovered-document",
+  };
   const thawContext = {
     shutdownCommitIngressBlocked: true,
     markalooUpdaterAttemptRetainsFreeze: () => false,
-    shutdownOwnerWindow: () => ({
-      webContents: {
-        isDestroyed: () => false, isCrashed: () => true,
-        send: () => { thawSends += 1; },
-      },
-    }),
+    scheduleStartupDocumentPump() {
+      assert.equal(thawContext.shutdownCommitIngressBlocked, false);
+      startupPumps += 1;
+    },
+    shutdownOwnerWindow: () => ({ webContents: thawTarget }),
+    approvalRendererState: "unusable",
+    approvalRendererGeneration: 7,
+    approvalRendererPageSession: null,
     ownerRendererAvailable, QUIT_APPROVAL_THAW: "thaw",
   };
   vm.createContext(thawContext);
   vm.runInContext(extract(source, "releaseShutdownFreeze"), thawContext);
   thawContext.releaseShutdownFreeze();
   check("Main clears its freeze without sending thaw to a crashed renderer",
-    thawContext.shutdownCommitIngressBlocked === false && thawSends === 0);
+    thawContext.shutdownCommitIngressBlocked === false && startupPumps === 1 && thawSends.length === 0);
+  thawSends.length = 0;
+  thawTarget.isCrashed = () => false;
+  thawContext.shutdownCommitIngressBlocked = true;
+  thawContext.releaseShutdownFreeze({ installedLaunchDocument });
+  check("a detached frame without a ready document receives no thaw",
+    thawContext.shutdownCommitIngressBlocked === false && startupPumps === 2 && thawSends.length === 0);
+  thawContext.approvalRendererState = "ready";
+  thawContext.approvalRendererPageSession = "recovered-document";
+  thawTarget.isCrashed = () => true;
+  thawContext.shutdownCommitIngressBlocked = true;
+  thawContext.releaseShutdownFreeze({ installedLaunchDocument });
+  check("an installed launch cannot notify its matched document while the renderer is crashed",
+    thawContext.shutdownCommitIngressBlocked === false && startupPumps === 3 && thawSends.length === 0);
+  thawTarget.isCrashed = () => false;
+  thawContext.shutdownCommitIngressBlocked = true;
+  thawContext.releaseShutdownFreeze({ installedLaunchDocument });
+  check("Main thaws the ready recovered document even when Electron reports its frame detached",
+    !ownerRendererAvailable(thawTarget) &&
+      thawContext.shutdownCommitIngressBlocked === false && startupPumps === 4 &&
+      thawSends.length === 1 && thawSends[0].length === 1 && thawSends[0][0] === "thaw");
+  thawSends.length = 0;
+  thawContext.approvalRendererPageSession = "replacement-document";
+  thawContext.shutdownCommitIngressBlocked = true;
+  thawContext.releaseShutdownFreeze({ installedLaunchDocument });
+  check("a replaced page in the same window cannot receive the old installer's thaw",
+    thawContext.shutdownCommitIngressBlocked === false && startupPumps === 5 && thawSends.length === 0);
+
+  function runCommitDeadline({ replacement = false, rejectThaw = false } = {}) {
+    const sent = [], reraised = [], logs = [];
+    let deadline;
+    const contents = {
+      ...thawTarget,
+      send: (...args) => {
+        sent.push(args);
+        if (rejectThaw && args[0] === "thaw") throw new Error("test transport refused");
+      },
+    };
+    const ctx = {
+      approvalRendererState: "ready", approvalRendererGeneration: 7,
+      approvalRendererPageSession: "commit-page",
+      shutdownRequestSeq: 32, shutdownCommitSeq: 0, pendingShutdownCommit: null,
+      shutdownCommitIngressBlocked: false, shutdownCommitRefusedCount: 0,
+      shutdownCommitTimeoutCount: 0, lastShutdownCommitRefusedWhy: null,
+      shutdownOwnerWindow: () => ({ webContents: contents }),
+      currentShutdownIntents: intents => intents,
+      isUpdaterShutdownReason: reason => reason === "update-install",
+      cancelDocumentReplacementConsents() {},
+      revokeShutdownAuthorization() {},
+      markalooUpdaterAttemptRetainsFreeze: () => false,
+      scheduleStartupDocumentPump() {},
+      ownerRendererAvailable, QUIT_APPROVAL_THAW: "thaw", QUIT_APPROVAL_COMMIT: "commit",
+      SHUTDOWN_COMMIT_TIMEOUT_MS: 5000,
+      setTimeout: (callback, ms) => {
+        assert.equal(ms, 5000);
+        assert.equal(deadline, undefined);
+        deadline = callback;
+        return { unref() {} };
+      },
+      clearTimeout() {},
+      log(...args) { logs.push(args); },
+      requestShutdown(reason, continuation, options) { reraised.push({ reason, continuation, options }); },
+    };
+    vm.createContext(ctx);
+    for (const name of ["commitThenRun", "finishShutdownCommit", "releaseShutdownFreeze"]) {
+      vm.runInContext(extract(source, name), ctx);
+    }
+    const continuation = () => { throw new Error("The unconfirmed continuation must not run"); };
+    ctx.commitThenRun(
+      { id: 32, reason: "window-close", revision: 1, responseGeneration: 7 },
+      [{ reason: "window-close", continuation }], {},
+    );
+    const armed = ctx.shutdownCommitIngressBlocked && ctx.pendingShutdownCommit?.id === 32 &&
+      sent.length === 1 && sent[0][0] === "commit" && typeof deadline === "function";
+    if (replacement) ctx.approvalRendererPageSession = "replacement";
+    deadline();
+    return {
+      armed, thaw: sent.slice(1), logs,
+      fellBack: ctx.pendingShutdownCommit === null && !ctx.shutdownCommitIngressBlocked &&
+        ctx.shutdownCommitTimeoutCount === 1 &&
+        ctx.lastShutdownCommitRefusedWhy === "commit-timeout" &&
+        reraised.length === 1 && reraised[0].reason === "window-close" &&
+        reraised[0].continuation === continuation &&
+        reraised[0].options.forceFresh === true && reraised[0].options.fallbackCause === "unresponsive",
+    };
+  }
+  const liveDeadline = runCommitDeadline();
+  check("the real commit deadline thaws its ready detached document and asks again",
+    liveDeadline.armed && liveDeadline.fellBack && liveDeadline.thaw.length === 1 &&
+      liveDeadline.thaw[0].length === 1 && liveDeadline.thaw[0][0] === "thaw");
+  const replacedDeadline = runCommitDeadline({ replacement: true });
+  check("the real commit deadline cannot thaw a replacement page in the same window",
+    replacedDeadline.armed && replacedDeadline.fellBack && replacedDeadline.thaw.length === 0);
+  const refusedThaw = runCommitDeadline({ rejectThaw: true });
+  check("a failed deadline thaw send is logged and cannot suppress the fallback question",
+    refusedThaw.armed && refusedThaw.fellBack && refusedThaw.thaw.length === 1 &&
+      refusedThaw.logs.some(args => args.includes("test transport refused")));
   let resolveQuestion;
   let settled;
   const shutdown = {

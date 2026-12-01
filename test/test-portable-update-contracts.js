@@ -172,6 +172,7 @@ function documents() {
   const state = { maintained: true, dirty: false, mutationRevision: 4, deletionTombstone: false };
   const options = { frozen: false, known: true, unresolved: false, mainCurrent: true,
     admitted: true, selection: 9, registrationAccepted: true, thawDrift: false,
+    mainDialogVisible: false,
     retainMain: false, malformedClose: false, pendingId: 0, lastRequestId: 9,
     installing: false, absorbedId: 0, replayScheduled: false,
     replaceAtRendererTurn: null, replaceDuringSettlement: false,
@@ -216,6 +217,10 @@ function documents() {
       },
     },
     markaloo: {
+      onMainDialogVisibility(callback) {
+        callback(options.mainDialogVisible);
+        return () => {};
+      },
       queryDocumentDeletionState: () => ({
         known: options.known, unresolved: options.unresolved, revision: 1,
       }),
@@ -710,6 +715,15 @@ async function main() {
     vm.runInContext(installSource + "\nglobalThis.start = startInstall;", context);
     await context.start();
     assert.deepEqual(calls, ["window.markaloo.installUpdate(); null;", "public-install"]);
+  });
+  await check("portable retirement refuses a Main-owned question without an inline dialog", async () => {
+    const h = documents();
+    h.context.document.getElementById = () => null;
+    await h.actor.inspectPortableFixture();
+    h.options.mainDialogVisible = true;
+    await assert.rejects(h.actor.retirePortableFixture(), /original work or a question outstanding/);
+    assert.equal(h.closes.length, 0);
+    assert.equal(h.trace.includes("reset-main"), false);
   });
   await check("portable cleanup captures the actual lazy editor text without changing its older cache", async () => {
     const h = documents();

@@ -123,12 +123,12 @@ function documents() {
   const tab = { id: 1, filePath: "fixture.md", content: body, originalContent: body,
     hasUnsavedChanges: false, diskVersion: { mtimeMs: 1 } };
   const state = { maintained: true, dirty: false, mutationRevision: 4,
-    deletionTombstone: false, reloadConflict: false };
+    deletionTombstone: false, reloadConflict: false, liveWitnessMatchesContent: true };
   const tabs = [tab];
   const viewer = { textContent: "Installed commit fixture" };
   const question = { open: false };
   const options = { ownerCurrent: true, mainCurrent: true, pending: 0,
-    eagerCache: false, mutate: true, paint: true, retarget: false, mainDialogVisible: false };
+    eagerCache: false, mutate: true, admit: true, paint: true, retarget: false, mainDialogVisible: false };
   const visibility = { subscriptions: 0, unsubscriptions: 0, callbacks: new Set() };
   const window = {
     currentFilePath: "fixture.md", originalMarkdown: body,
@@ -164,6 +164,7 @@ function documents() {
     },
   };
   const calls = [];
+  let previewInput;
   const context = vm.createContext({
     window, viewer, isEditMode: true, hasUnsavedChanges: false,
     markdownEditor: { value: body, dispatchEvent() {
@@ -171,7 +172,7 @@ function documents() {
       context.hasUnsavedChanges = true;
       if (options.mutate) state.mutationRevision += 1;
       if (options.eagerCache) tab.content = this.value;
-      if (options.paint) viewer.textContent = this.value;
+      previewInput = this.value;
       if (options.retarget) owner.documentGeneration += 1;
     } },
     toggleEditBtn: { click() { context.isEditMode = true; } },
@@ -181,7 +182,7 @@ function documents() {
       documentAdmissionIsCurrent: ref => options.mainCurrent && ref === descriptor.ref,
       documentSessionState: () => ({ owners: [{ ...owner, readTarget: descriptor.readTarget }] }),
     },
-    AggregateError, Map,
+    AggregateError, Map, isDeepStrictEqual,
   });
   const exec = async code => structuredClone(await vm.runInContext(code, context));
   const closeCalls = [];
@@ -193,7 +194,19 @@ function documents() {
     return { records, remaining: [] };
   };
   Object.assign(context, {
-    exec, commitFile: "fixture.md", waitForCondition: (_exec, code) => exec(code),
+    exec, commitFile: "fixture.md", async waitForCondition(_exec, code) {
+      if (previewInput !== undefined && code.includes("viewer.textContent")) {
+        if (options.admit) {
+          calls.push("preview-admit");
+          tab.content = previewInput;
+          state.dirty = true;
+          state.mutationRevision += 1;
+        }
+        if (options.paint) viewer.textContent = previewInput;
+        previewInput = undefined;
+      }
+      return exec(code);
+    },
     closeOwnedFixtureTabs: (...args) => closeImplementation(...args),
   });
   vm.runInContext(documentSource + editSource +
@@ -441,18 +454,30 @@ async function main() {
       const originalSpawn = childProcess.spawn;
       const processPort = new EventEmitter();
       const nativeUpdater = new EventEmitter();
+      const dialog = { showMessageBox() { throw new Error("Forbidden real dialog"); } };
+      const originalShowMessageBox = dialog.showMessageBox;
       const context = vm.createContext({
         path, dir: path.dirname(__filename), __dirname,
         actualHostPlatform: "win32", process: processPort,
-        electronAutoUpdater: nativeUpdater,
+        electronAutoUpdater: nativeUpdater, dialog,
         require: dependency => {
           if (dependency === "electron-updater") return { autoUpdater: updater };
           if (dependency === "child_process") return childProcess;
           throw new Error("Forbidden app dependency: " + dependency);
         },
         createBaseUpdaterBranchBorrow: () => ({ restore: async () => restored.push("branch") }),
-        createInstalledUpdaterFixture: () => { throw failure; },
-        shutdownRig: () => ({ restore: () => restored.push("rig") }),
+        createInstalledUpdaterFixture: () => {
+          if (name === "installed updater") assert.notEqual(dialog.showMessageBox, originalShowMessageBox);
+          throw failure;
+        },
+        shutdownRig: () => ({ restore: () => {
+          assert.equal(dialog.showMessageBox, originalShowMessageBox);
+          restored.push("rig");
+        } }),
+        installOrdinaryShutdownQuestions: () => ({
+          join: async () => restored.push("dialog join"),
+          restore: () => restored.push("dialog restore"),
+        }),
         replaceMethod, AggregateError,
         __shutdown: {
           state: () => ({ rendererGeneration: 7 }),
@@ -463,12 +488,18 @@ async function main() {
         ? "runInstalledUpdateCommitScenarios" : "runWindowsInstalledLauncherScenarios";
       const run = vm.runInContext(body + "\n" + symbol, context);
       await assert.rejects(run({ webContents: {} }, async () => ({ manualOnly: false })),
-        error => error instanceof AggregateError && error.errors[0] === failure);
+        error => {
+          assert.ok(error instanceof AggregateError);
+          assert.deepEqual(error.errors, [failure]);
+          return true;
+        });
       assert.equal(updater.quitAndInstall, originalInstall);
       assert.equal(childProcess.spawn, originalSpawn);
       assert.equal(restored.includes("rig"), true);
       assert.equal(restored.includes("reset"), true);
-      if (name === "installed updater") assert.equal(restored.includes("branch"), true);
+      if (name === "installed updater") {
+        assert.deepEqual(restored, ["reset", "dialog join", "dialog restore", "branch", "rig", "reset"]);
+      }
     });
   }
   await check("ordinary input needs an explicit nonempty discard reason", async () => {
@@ -477,12 +508,15 @@ async function main() {
     assert.equal(h.calls.includes("input"), false);
     assert.equal(h.actor.expectedDiscards.size, 0);
   });
-  await check("ordinary actor input preserves the independent cache and captures exact consent", async () => {
+  await check("ordinary actor input admits the cache at Preview and captures exact consent", async () => {
     const h = documents();
     const content = "# Installed commit fixture\nEXACT_NEW_EDIT\n";
     await h.actor.editInstalledFixture(content, "discard the deliberate fixture edit");
     assert.equal(h.context.markdownEditor.value, content);
-    assert.equal(h.tab.content, "# Installed commit fixture\n");
+    assert.deepEqual(h.calls, ["input", "preview-admit"]);
+    assert.equal(h.tab.content, content);
+    assert.equal(h.tab.originalContent, "# Installed commit fixture\n");
+    assert.equal(h.state.dirty, true);
     assert.equal(h.tab.hasUnsavedChanges, false);
     assert.equal(h.context.hasUnsavedChanges, true);
     const permission = h.actor.expectedDiscards.get(h.tab.id);
@@ -512,7 +546,8 @@ async function main() {
     const content = "# Installed commit fixture\nQUEUE_IDLE_INPUT\n";
     await h.actor.editInstalledFixture(content, "discard the deliberate idle fixture edit");
     assert.equal(h.context.markdownEditor.value, content);
-    assert.equal(h.tab.content, original);
+    assert.equal(h.tab.content, content);
+    assert.equal(h.tab.originalContent, original);
     assert.equal(h.actor.expectedDiscards.get(h.tab.id).content, content);
     assert.equal(h.visibility.subscriptions, 4);
     assert.equal(h.visibility.unsubscriptions, 4);
@@ -531,17 +566,17 @@ async function main() {
       assert.equal(h.actor.expectedDiscards.size, 0);
     });
   }
-  for (const [name, change] of [
-    ["an eager cache write", h => { h.options.eagerCache = true; }],
-    ["a missing mutation witness", h => { h.options.mutate = false; }],
-    ["an owner replacement during input", h => { h.options.retarget = true; }],
-    ["a missing preview", h => { h.options.paint = false; }],
+  for (const [name, change, error] of [
+    ["an eager cache write", h => { h.options.eagerCache = true; }, /before Preview admission/],
+    ["a missing mutation witness", h => { h.options.mutate = false; }, /before Preview admission/],
+    ["an owner replacement during input", h => { h.options.retarget = true; }, /lost its live edit/],
+    ["a missing preview", h => { h.options.paint = false; }, /lost its live edit/],
+    ["a paint without admission", h => { h.options.admit = false; }, /lost its live edit/],
   ]) {
     await check(name + " cannot pass the live-input actor oracle", async () => {
       const h = documents();
       change(h);
-      await assert.rejects(h.actor.editInstalledFixture("EXACT", "ordinary discard"),
-        /lost its live edit/);
+      await assert.rejects(h.actor.editInstalledFixture("EXACT", "ordinary discard"), error);
       assert.equal(h.actor.expectedDiscards.size, 0);
     });
   }

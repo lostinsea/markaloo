@@ -97,6 +97,17 @@ function createFixture() {
       };
     };
     const __nodes = new Map(${JSON.stringify(ids)}.map(id => [id, __node(id)]));
+    const __fileMenu = __nodes.get('fileMenu');
+    let __retryStartupOpensButton;
+    __fileMenu.appendChild = function (child) {
+      if (__fixture.phase !== 'load' || !__retryStartupOpensButton || child !== __retryStartupOpensButton ||
+          child.type !== 'button' || child.className !== 'tools-menu-item' ||
+          child.textContent !== 'Retry retained opens' || this.children.length !== 0) {
+        return __fail('fileMenu.appendChild')(child);
+      }
+      this.children.push(child);
+      return child;
+    };
     const __dialogs = ${JSON.stringify(dialogIds)}.map(id => __nodes.get(id));
     const __wrapper = __node('content-wrapper');
     const __footer = __node('reload-dialog-footer');
@@ -139,7 +150,14 @@ function createFixture() {
         return __fail('document.querySelectorAll')(selector);
       },
       addEventListener(name, callback) { __fixture.registrations.push({ id: 'document', name, callback }); },
-      createElement: __fail('document.createElement'),
+      createElement(tag) {
+        if (__fixture.phase !== 'load' || tag !== 'button' || __retryStartupOpensButton) {
+          return __fail('document.createElement')(tag);
+        }
+        __retryStartupOpensButton = __node('retryStartupOpensButton');
+        __retryStartupOpensButton.tagName = 'BUTTON';
+        return __retryStartupOpensButton;
+      },
     };
     globalThis.navigator = { platform: ${JSON.stringify(process.platform === "win32" ? "Win32" : process.platform)} };
     globalThis.crypto = { randomUUID() {

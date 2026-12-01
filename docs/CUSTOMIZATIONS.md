@@ -151,6 +151,15 @@ println!("{answer}");
 
 - The installed updater launches interactive NSIS with `--updated` and optional
   `--force-run`. It does not add `/S` or hide the setup window.
+- A retry-safe launch failure releases the exact ready document that approved
+  the launch. Electron can still report its frame as detached after renderer
+  crash recovery; the release checks the live window, generation, and page
+  session rather than that flag. An ambiguous launch stays frozen, and ordinary
+  dialog ownership is unchanged.
+- The ordinary Close/Quit commit deadline also uses the exact ready document
+  captured at commit. If the renderer misses the deadline, Main releases that
+  document and asks again. A lost or replaced page cannot receive this thaw,
+  and a failed notification does not bypass the fallback question.
 - For interactive `--updated` without explicit scope or destination options,
   setup lets stock NSIS skip the scope chooser only when exactly one registration
   matches the effective target and that folder contains the app and uninstaller.
@@ -410,6 +419,10 @@ println!("{answer}");
 - `test\test-edit-mode-position.js` uses native scrolling, the real Edit/Exit
   event handlers, and the saved-position restoration code. It does not cover
   full app startup, the Main process, or the customer's document.
+- Discard retires an existing-file Save permission denial only when Main
+  reports that its non-creating open failed, and approval restores that edit
+  session's exact clean checkpoint. Uncertain failures (including possible
+  partial writes), conflicts, and deletion evidence remain protected.
 - Discard restores captured nested horizontal offsets only after its private
   Source handoff validates the replacement owners. Layout-only mode changes and
   clean pending previews keep their current horizontal positions; Reader and
@@ -503,6 +516,12 @@ println!("{answer}");
   Stack changes, editor mode, active-owner changes and shutdown freeze/thaw
   refresh availability without changing document state.
 - The toolbar wraps inside a narrow editor pane so Save and Exit remain reachable.
+- Exit's discard question covers the text already in the editor, even if its
+  preview is still pending. New edits made after the question still invalidate it.
+  If mixed line endings cannot be reconstructed, Discard can still restore the
+  exact baseline without treating the unsaved text as safe to write. A checkpoint
+  taken after a failed Reader autosave restores its retained tab bytes, not a
+  new alignment of the discarded edit. The failure and unsaved note remain.
 - Candidate grouping is `| Undo Redo | Save || Exit`. Separators are decorative;
   each group stays together when the pane wraps.
 - Typing records its pre-change source immediately. The 800ms idle window groups
@@ -1070,6 +1089,11 @@ flowchart LR
 - Startup restores it before documents render, without rewriting the setting.
 - Other same-profile readers follow preference changes without writing them back.
 - The range stays 50% to 400%, in 10-point steps. Reset saves 100%.
+- TOC and pinned table headers convert coordinates using the actual scroll
+  owner. The 1/20 scale grid is accepted only within the rounded local
+  height's half-pixel bound, including the boundary. This keeps a Split pane
+  measuring 763 viewport px and 382 rounded local px at 2×, without rounding
+  unrelated off-grid scales or changing the Reader wrapper's 1× conversion.
 - Missing or invalid values use 100%. Storage failures warn without disabling zoom.
 - Diagram-local zoom and export behavior stay unchanged.
 - Focused hidden Chromium wheel checks confirm the same reader step exactly
@@ -1108,6 +1132,8 @@ flowchart LR
   closed. A user choice made on Welcome wins over that pending default.
 - Only user toggles, close buttons and Escape save that choice.
 - Startup restores it without moving focus. TOC and All Notes remain exclusive.
+  The Notes menu bindings are initialized before restore, because populating the
+  drawer dismisses any open menu even when there are no notes.
 - `notesVisible` still controls inline annotations, not the All Notes drawer.
 - Long tables keep their original header visible until that table ends.
 - Horizontal scrolling, column sizing, links and selection use the same table.
@@ -1368,6 +1394,10 @@ threshold. Labels and controls wrap at that bound; returning wide restores
 left-opening flyouts. Document zoom does not resize the toolbar. Preserve the
 wide frozen declarations as well as compact reachability when picking later
 upstream menu changes; R741/R742 protect the two layouts.
+
+Curated themes paint the editor toolbar's decorative separators with
+secondary text ink rather than border ink. The two default themes keep their
+released border color; the glyphs, spacing and accessibility markup are unchanged.
 
 **"File Updated" prompt behaviour.** The bottom-left toast
 (`#fileUpdateToast`) is only appropriate for the tab the user is actually
@@ -1861,3 +1891,67 @@ When adding new customizations:
 3. Document here in CUSTOMIZATIONS.md
 4. Use descriptive console.log prefixes like `[CustomFeature]`
 5. Wrap JS in IIFE to avoid global scope pollution
+## Revert catalogue bindings
+
+The table-cell proof routes select one group directly; they are not the
+partitioned UI run used by `npm test`. The focused owned-metadata route creates
+its evidence directory before launching Electron, including when CI starts
+from a clean checkout.
+
+R172–R174 still probe distinct absences: no shipped language-switcher wiring,
+no Ukrainian overlay on disk or in the package, and no empty Tools menu.
+Their assertions were retired but these product facts did not change.
+R220/R221 keep the README check separate from the dispatch check: an unhandled
+Ctrl key dispatched at the document in reading mode says nothing about a
+focused editor control.
+
+R1174 still denies column authority in selected-row mode. Since whole-table
+column reordering is supported, its structural control now refuses duplicate
+original identities without mutating source. R469 still protects relocated
+development profiles; its independent packaged control keeps Markaloo's
+current default rather than forbidding the supported legacy-brand migration.
+R947 follows the same current profile identity: it still proves creation
+before Electron selects the path and preserves the upgrade data check. Its
+unchanged-default control is a profile decision check, not an Electron
+single-instance lock check.
+R1174 requires the selected-mode column permission and both deletion
+refusals to fail together when the scope check is removed. R469 requires
+all profile relocation cases affected by the removed guard to fail while
+the current default remains unchanged.
+
+R1140 follows the live compact-footer check, which now measures the grid
+below its row controls. `TABLE-INSERT-LATE-WARNING` keeps its two early
+placement refusals. Its independent passing control opens a valid draft by
+click, then invalidates that placement before Update so draft preservation
+is checked whether or not the mutation lets an invalid location reach setup.
+
+The portable updater reverts use the actual generated batch as their
+portable-branch control: it checks for the downloaded file and only
+acknowledges after the launch command. R609 retains the `dirtyFiles:null`
+requirement at the real response boundary. R621 follows the native held
+commit and its single Main prompt; R649 follows the installed receiver
+and rechecks the committed document after refused mutations.
+
+R549 and R596 run the standalone shutdown response contract because a replay
+failure stops the native Tabs suite at startup. The contract still runs through
+the production listener and checks newest-answer replay and older-request
+silence separately. Its distinct terminal footer accounts for every assertion;
+the same contract still fails startup when the native Tabs suite calls it.
+
+R607 uses the Windows launcher fixture's ambiguous child close, not a forged
+retention packet. It observes Main's next Close request through the installed
+bridge after the production listener answers. Main must accept that answer
+and issue the matching commit; the fixture holds only that follow-on delivery
+so it cannot re-freeze the page or retry before the observation. Setup and
+cleanup separately check the exact frozen page and its later thaw.
+
+R897 still requires an unused admission to be retired by a fresh native
+open. That independent control uses the finite-time mismatch leg, which
+always refuses; recovery in the ticket-reread leg only runs if creation fails.
+
+R1555 covers a Save result arriving after the editor has accepted newer
+mixed-newline input that cannot be folded into the exact cache. Save failure
+protection is recorded before the fold. A known alignment refusal keeps both
+the live editor text and the cache intact, while an unexpected error still
+propagates. Discard can clear a definitive pre-write denial only by restoring
+the retained clean checkpoint; it cannot clear possible partial writes.

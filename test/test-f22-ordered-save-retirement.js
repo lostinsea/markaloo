@@ -18,7 +18,7 @@ const between = (text, start, end) => {
   return text.slice(first, last);
 };
 const authored = between(source, "  const retireOrderedSaveE = async () => {",
-  "  try {\n    producerCapturedSaves = await exec(");
+  "  try {\n    for (const [channel, observe] of orderedObserve) ipcMain.on(channel, observe);");
 const args = process.argv.slice(2);
 assert.ok(args.length === 0 || args.length === 2 && args[0] === "--negative",
   "Use no arguments or --negative permission|owner|mode");
@@ -182,18 +182,19 @@ test("actual actor parses and keeps the selected ordinary closer", () => {
     "25299256f98a6872bbba85a33065b786ed112ab4188918d1283241ff8dc44844");
 });
 test("retirement follows every original measured assertion and producer restoration", () => {
-  const call = source.indexOf("  await retireOrderedSaveE();");
-  assert.ok(call > source.indexOf(
-    '"F22 shutdown dirty-list oracle refuses for exactly the two held D and E saves'));
-  assert.ok(call < source.indexOf("  // Notification mutations are the user-visible oracle."));
   const actor = between(source, "  const orderedSaveFile =",
     "  // Notification mutations are the user-visible oracle.");
   assert.ok(!actor.includes("window.confirm") && !actor.includes("__f22OrderedSaveConfirm"));
+  const call = actor.indexOf("  await retireOrderedSaveE();");
+  assert.ok(call >= 0, "Retirement stays within the ordered Save actor");
   for (const marker of ["restoreOrderedSaveOpen();", "restoreOrderedSaveSend();",
+    "for (const [channel, observe] of orderedObserve) ipcMain.off(channel, observe);",
     "if (orderedEaccesMute) await sentinel.unmute();",
     "orderedSaveEvidence.afterOldSuccess.content === \"F22_SAVE_E_NEWER_FAILURE\"",
-    "orderedSaveEvidence.afterOldSuccess.original === \"F22_SAVE_B_NEWER\""]) {
-    assert.ok(actor.includes(marker), "Preserved original witness: " + marker);
+    "orderedSaveEvidence.afterOldSuccess.original === \"F22_SAVE_B_NEWER\"",
+    '"F22 shutdown dirty-list oracle refuses for exactly the two held D and E saves']) {
+    const position = actor.indexOf(marker);
+    assert.ok(position >= 0 && position < call, "Witness precedes retirement: " + marker);
   }
   assert.ok(!/clearDocumentEditor\s*\(|\.click\s*\(|(?:\.value|\.content|originalMarkdown)\s*=(?!=)/
     .test(authored), "Caller neither clears buffers nor performs a second mode action");

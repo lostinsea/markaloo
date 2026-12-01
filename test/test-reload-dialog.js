@@ -6,9 +6,10 @@ const { randomUUID } = require("crypto");
 const root = path.resolve(__dirname, "..");
 const batch = process.env.MARKALOO_RELOAD_EVIDENCE ||
   path.join(root, "tmp", "reload-dialog-" + randomUUID());
-fs.mkdirSync(batch, { recursive: true });
+const isolation = path.join(batch, "isolation");
+fs.mkdirSync(isolation, { recursive: true });
 const originalTmpdir = os.tmpdir;
-os.tmpdir = () => path.join(batch, "isolation");
+os.tmpdir = () => isolation;
 require("./test-userdata-isolation");
 os.tmpdir = originalTmpdir;
 const { app, BrowserWindow, dialog } = require("electron");

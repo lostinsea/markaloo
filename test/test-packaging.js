@@ -1399,12 +1399,65 @@ async function main() {
         'tabIpc.invoke("read-dialog-extra"',
       ),
   );
+  check(
+    "SEC-08 dialog extras keep direct disk snapshot reads out of the renderer",
+    !read("src/custom-tabs.js").includes("readStableDiskSnapshot(") &&
+      read("src/custom-tabs.js").includes(
+        "const snapshot = await window.markaloo.readDialogExtra({",
+      ),
+  );
+  const approvalSenderSource = read("src/main.js");
+  const approvalSenderBody = approvalSenderSource.split(
+    "function isApprovalSender(",
+  )[1]?.split("\n}", 1)[0] || "";
+  check(
+    "SEC-08 approval sender source requires the owner document main frame",
+    approvalSenderBody.includes("return frame.parent === null;") &&
+      approvalSenderBody.includes("wc.id !== win.webContents.id"),
+  );
+  const dialogExtraBridge = read("src/main-preload.js").split(
+    "  async readDialogExtra(request) {",
+  )[1]?.split("\n  },", 1)[0] || "";
+  check(
+    "SEC-08 dialog bridge rejects malformed envelopes before main IPC",
+    dialogExtraBridge.includes(
+      'typeof payload.grant !== "string" || !payload.grant',
+    ) &&
+      dialogExtraBridge.includes("payload.grant.includes(\"\\0\")") &&
+      dialogExtraBridge.includes("Invalid dialog extra request") &&
+      dialogExtraBridge.indexOf("Invalid dialog extra request") <
+        dialogExtraBridge.indexOf('ipcRenderer.invoke("read-dialog-extra"'),
+  );
+  check(
+    "SEC-08 dialog bridge forwards only its grant envelope and preserves the valid snapshot",
+    /const payload = \{\s+grant: request\.grant,\s+pageSession: request\.pageSession,\s+rendererGeneration: request\.rendererGeneration,\s+\};/.test(
+      dialogExtraBridge,
+    ) &&
+      dialogExtraBridge.includes('ipcRenderer.invoke("read-dialog-extra", payload)') &&
+      dialogExtraBridge.includes('...copyDiskSnapshot(snapshot, "dialog extra snapshot")'),
+  );
+  check(
+    "SEC-08 dialog bridge rejects malformed snapshots without hiding authorized read failures",
+    dialogExtraBridge.includes('snapshot.path.includes("\\0")') &&
+      dialogExtraBridge.includes("Invalid dialog extra snapshot response") &&
+      dialogExtraBridge.indexOf("Invalid dialog extra snapshot response") <
+        dialogExtraBridge.indexOf("return Object.freeze"),
+  );
+  check(
+    "failed Save checkpoint retirement is wired into final tab close",
+    read("src/custom-tabs.js").includes(
+        "window.retireFailedSaveForClosedTab(tab);",
+    ) &&
+        read("src/renderer.js").includes(
+          "window.retireFailedSaveForClosedTab = retireFailedSaveForClosedTab;",
+        ),
+  );
   const ownedFixtureSource = read("test/test-tab-refresh.js");
   const ownedAbortFixture = ownedFixtureSource.split(
     "async function abortOwnedMetadataFixtureFreeze(exec, label) {",
   )[1]?.split("async function closeOwnedMetadataFixtureTabs")[0] || "";
   const ownedCloseFixture = ownedFixtureSource.split(
-    "async function closeOwnedMetadataFixtureTabs(exec, ids, label) {",
+    "async function closeOwnedMetadataFixtureTabs(",
   )[1]?.split("async function runOwnedMetadataScenarios")[0] || "";
   const ownedFreezeCallers = [
     "runOwnedMetadataScenarios", "runRendererReloadBoundaryScenarios",
@@ -1649,7 +1702,8 @@ async function main() {
   const actorContractCommands = [
     ...actorContractFiles.map(file => file === "test-shutdown-lifecycle-source.js"
       ? lifecycleSourceCommand : file === "test-mermaid-popup-contracts.js"
-        ? mermaidCompanionCommand : "node test/" + file), teardownQuestionCommand,
+        ? mermaidCompanionCommand : "node test/" + file +
+          (file === "test-shutdown-response-contract.js" ? " --companion" : "")), teardownQuestionCommand,
   ];
   const actorContractCommand = actorContractCommands.join(" && ");
   const preservedOrdinaryGroups = [
@@ -1743,7 +1797,7 @@ async function main() {
     };
   }
   const defaultFixtureSourceSummary =
-    "1201 source/VM controls passed; 0 groups failed; native execution NOT RUN";
+    "1213 source/VM controls passed; 0 groups failed; native execution NOT RUN";
   const defaultFixtureSourcePassed = (output, error) =>
     !error && output.trim() === defaultFixtureSourceSummary;
   check("default fixture source controls preserve SPLIT admission and original failure evidence",
@@ -1751,8 +1805,8 @@ async function main() {
     JSON.stringify(defaultFixtureSourceError || { stdout: defaultFixtureSourceOutput }));
   check("default fixture source gate rejects zero partial duplicate and failed control results",
     defaultFixtureSourcePassed(defaultFixtureSourceSummary, null) &&
-      [defaultFixtureSourceSummary.replace("1201 ", "0 "),
-        defaultFixtureSourceSummary.replace("1201 ", "1200 "),
+      [defaultFixtureSourceSummary.replace("1213 ", "0 "),
+        defaultFixtureSourceSummary.replace("1213 ", "1212 "),
         defaultFixtureSourceSummary + "\n" + defaultFixtureSourceSummary,
         defaultFixtureSourceSummary.replace("0 groups failed", "1 groups failed")]
         .every(output => !defaultFixtureSourcePassed(output, null)) &&
@@ -7642,6 +7696,12 @@ async function main() {
       `${shippedScripts.length}: ${shippedScripts.join(", ")}`,
     );
 
+    check(
+      "the language switcher is gone from every shipped script",
+      !/interfaceLang|applyInterfaceLang|langSubmenu|data-lang=/.test(allSrc),
+      (allSrc.match(/interfaceLang|applyInterfaceLang|langSubmenu|data-lang=/g) || []).join(", "),
+    );
+
     // The instance-level check lives in test:security (N10). This is the CLASS:
     // no Turkish-SPECIFIC letter survives anywhere in shipped source (see the
     // narrower claim spelled out below - this is not "no Turkish text"). It is
@@ -7760,6 +7820,21 @@ async function main() {
         (body.match(/.*\.\s*innerHTML.*/g) || []).join(" | "),
       );
     }
+
+    check(
+      "the Ukrainian overlay file is deleted, not merely unregistered",
+      !fs.existsSync(path.join(ROOT, "custom-language.js")) &&
+        !fs.existsSync(path.join(SRC, "custom-language.js")) &&
+        !/custom-language\.js/.test(htmlSrc) &&
+        !JSON.stringify(pkg.build.files).includes("custom-language.js"),
+      "custom-language.js still present on disk, in index.html, or in build.files",
+    );
+    check(
+      "the emptied Tools menu was removed rather than left as a dead button",
+      !/id="toolsBtn"|id="toolsMenu"/.test(htmlSrc) &&
+        !/toolsBtn|toolsMenu/.test(rendererSrc),
+      "toolsBtn/toolsMenu references survive",
+    );
 
     // The View menu shares the .tools-* CSS class family with the removed
     // Tools menu, and custom-theme.js injects its Theme submenu into it. A

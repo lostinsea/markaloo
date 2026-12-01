@@ -440,7 +440,7 @@ const DOCUMENT_EVENT_FIELDS = {
     "error", "reloadRequest", "reloadSession"],
   "save-markdown-result": ["success", "path", "requestId", "saveRequestSession",
     "saveRequest", "saveResultAttempt", "savedContent", "modifiedTime", "diskVersion",
-    "error", "conflict", "deleted", "settlementOnly", "pathReplaced", "originalPathKey",
+    "error", "failurePhase", "conflict", "deleted", "settlementOnly", "pathReplaced", "originalPathKey",
     "saveBlocked", "saveBlockedStage", "saveBlockedWhy"],
   "file-changed-externally": ["path", "modifiedTime", "watcher"],
   "prepare-for-pdf-export": [],

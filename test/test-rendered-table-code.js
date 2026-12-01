@@ -27,7 +27,7 @@ fs.mkdirSync(runtime, { recursive: true });
 if (!process.versions.electron) {
   const child = require("child_process").spawnSync(require("electron"),
     [__filename, ...process.argv.slice(2)], { stdio: "inherit", windowsHide: true, timeout: 60000 });
-  if (child.pid) console.log("OWNED_ELECTRON_LAUNCH_PID=" + child.pid);
+  if (child.pid) console.error("OWNED_ELECTRON_LAUNCH_PID=" + child.pid);
   if (child.error) fatal(child.error);
   if (!Number.isInteger(child.status)) fatal(new Error("Electron child exited without a status: " + child.signal));
   process.exit(child.status);
@@ -51,7 +51,7 @@ const fixture = require("./fixtures/language-highlighting");
 const results = [];
 function check(name, ok, detail) {
   results.push({ name, ok: !!ok });
-  console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : " -> " + JSON.stringify(detail)}`);
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : "  -> " + JSON.stringify(detail)}`);
 }
 
 async function run() {
@@ -90,7 +90,8 @@ async function run() {
     await win.webContents.insertCSS(read("src/styles.css").replace(/@font-face\s*\{[^}]*\}/g, "") +
       "\nbody {display:block;padding:24px;} #editor {display:none;} #viewer {overflow:auto;height:700px;}");
     for (const file of ["libs/vendor/marked.min.js", "libs/vendor/purify.min.js",
-      "src/utils.js", "src/inline-formatting.js", "src/table-cell-editor.js", "src/editor-scroll.js"]) {
+      "src/utils.js", "src/inline-formatting.js", "src/table-source.js", "src/table-marked.js",
+      "src/table-cell-editor.js", "src/editor-scroll.js"]) {
       await win.webContents.executeJavaScript(read(file) + "\n; void 0;");
     }
     await win.webContents.executeJavaScript("window.Prism = {manual:true};\n" +
@@ -338,7 +339,7 @@ const watchdog = setTimeout(() => {
 run().then(() => {
   clearTimeout(watchdog);
   const failed = results.filter(result => !result.ok).length;
-  console.log(`\n${results.length - failed} passed, ${failed} failed`);
+  console.log(`\n=== ${results.length - failed} passed, ${failed} failed ===`);
   require("electron").app.exit(failed ? 1 : 0);
 }, error => {
   clearTimeout(watchdog);

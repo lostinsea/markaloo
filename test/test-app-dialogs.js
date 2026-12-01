@@ -6,9 +6,10 @@ const { randomUUID } = require("crypto");
 const root = path.resolve(__dirname, "..");
 const batch = process.env.MARKALOO_DIALOG_EVIDENCE ||
   path.join(root, "tmp", "app-dialogs-" + randomUUID());
-fs.mkdirSync(batch, { recursive: true });
+const isolation = path.join(batch, "isolation");
+fs.mkdirSync(isolation, { recursive: true });
 const originalTmpdir = os.tmpdir;
-os.tmpdir = () => path.join(batch, "isolation");
+os.tmpdir = () => isolation;
 require("./test-userdata-isolation");
 os.tmpdir = originalTmpdir;
 const { app, BrowserWindow, dialog } = require("electron");
@@ -72,7 +73,7 @@ async function open(name, body) {
     }true`);
   await pageWait("opened " + name, `currentFilePath===${JSON.stringify(chosen)}&&
     currentReloadSnapshot()===${JSON.stringify(body)}&&
-    viewer.querySelector('h1')?.textContent===${JSON.stringify(body.split("\n")[0].slice(2))}`);
+    viewer.querySelector('h1')?.textContent===${JSON.stringify(body.split(/\r\n?|\n/)[0].slice(2))}`);
   await settle();
   return chosen;
 }
@@ -239,6 +240,8 @@ async function run() {
   const baseline = "# Dialog document\n\nSaved text.\n";
   const file = await open("dialog-document.md", baseline);
   await edit("# Dialog document\n\nUnsaved text.\n");
+  await pageWait("initial unsaved preview has finished",
+    "previewDebounceTimer===null&&readingRenderCompletion===null&&viewer.querySelector('p')?.textContent==='Unsaved text.'");
   await captureRootMatrix("action", async () => {
     await exec("document.getElementById(isEditMode ? 'exitEditBtn' : 'toggleEdit').click();true");
     await rootQuestion("Discard unsaved changes?");
@@ -254,11 +257,61 @@ async function run() {
     staleExitClosed && await exec("isEditMode&&hasUnsavedChanges&&currentReloadSnapshot().includes('Newer edit during')"));
   if (!staleExitClosed) await rootChoice("cancel");
   await settle();
+  await pageWait("newer edit preview has finished",
+    "previewDebounceTimer===null&&readingRenderCompletion===null&&viewer.querySelector('p')?.textContent==='Newer edit during the question.'");
   await exec("document.getElementById(isEditMode ? 'exitEditBtn' : 'toggleEdit').click();true");
   await rootQuestion("Discard unsaved changes?");
   await rootChoice("proceed");
   await pageWait("explicit edit discard", `!isEditMode&&!hasUnsavedChanges&&currentReloadSnapshot()===${JSON.stringify(baseline)}`);
   check("explicit exit-edit discard restores the saved baseline", fs.readFileSync(file, "utf8") === baseline);
+
+  await exec("document.getElementById('toggleEdit').click();true");
+  await pageWait("clean editor ready for pending-preview discard",
+    `isEditMode&&!hasUnsavedChanges&&!editorExitOperation&&readingRenderCompletion===null&&
+      currentReloadSnapshot()===${JSON.stringify(baseline)}&&viewer.querySelector('p')?.textContent==='Saved text.'`);
+  const pendingText = "# Dialog document\n\nEdit awaiting preview.\n";
+  const pendingSetup = await exec(`(() => {
+    const tab = window.CustomTabs.getActiveTab();
+    markdownEditor.value=${JSON.stringify(pendingText)};
+    markdownEditor.dispatchEvent(new Event('input',{bubbles:true}));
+    const before = { cached: tab.content, dirty: hasUnsavedChanges, timer: previewDebounceTimer!==null };
+    document.getElementById('exitEditBtn').click();
+    const dialog = document.getElementById('appMessageDialog');
+    return { before, open: dialog.open, title: document.getElementById('appMessageTitle').textContent,
+      timer: previewDebounceTimer!==null, preview: viewer.querySelector('p')?.textContent,
+      original: tab.originalContent, owner: currentDocumentActionOwner()===tab };
+  })()`);
+  const pendingPromptProved = pendingSetup.before.cached === baseline && pendingSetup.before.dirty &&
+    pendingSetup.before.timer && pendingSetup.timer && pendingSetup.open &&
+    pendingSetup.title === "Discard unsaved changes?" && pendingSetup.preview === "Saved text." &&
+    pendingSetup.original === baseline && pendingSetup.owner;
+  check("fresh exit consent opens before the already-typed text reaches Preview", pendingPromptProved, pendingSetup);
+  if (!pendingPromptProved) throw new Error("Pending-preview discard fixture did not establish its question");
+  await pageWait("already-typed text completes Preview while deciding exit",
+    `previewDebounceTimer===null&&readingRenderCompletion===null&&
+      viewer.querySelector('p')?.textContent==='Edit awaiting preview.'&&
+      currentReloadSnapshot()===${JSON.stringify(pendingText)}&&isEditMode&&hasUnsavedChanges`);
+  const stillOpen = await exec("document.getElementById('appMessageDialog').open");
+  if (stillOpen) await rootChoice("proceed");
+  await pageWait("pending-preview discard decision settles",
+    "!editorExitOperation&&!document.getElementById('appMessageDialog').open");
+  const discarded = await exec(`!isEditMode&&!hasUnsavedChanges&&
+    currentReloadSnapshot()===${JSON.stringify(baseline)}&&viewer.querySelector('p')?.textContent==='Saved text.'`);
+  check("exit consent survives Preview admitting the text it already covered",
+    stillOpen && discarded && fs.readFileSync(file, "utf8") === baseline, { stillOpen, discarded });
+  if (!discarded) {
+    // Recover only from the refused, still-owned fixture so the revert can
+    // distinguish this assertion from failures in the independent dialogs.
+    if (fs.readFileSync(file, "utf8") !== baseline || !await exec(`isEditMode&&hasUnsavedChanges&&
+      !!currentDocumentActionOwner()&&currentReloadSnapshot()===${JSON.stringify(pendingText)}`)) {
+      throw new Error("Pending-preview discard left an unexpected document state");
+    }
+    await exec("document.getElementById('exitEditBtn').click();true");
+    await rootQuestion("Discard unsaved changes?");
+    await rootChoice("proceed");
+    await pageWait("fresh settled discard restores the fixture", `!isEditMode&&!hasUnsavedChanges&&
+      currentReloadSnapshot()===${JSON.stringify(baseline)}&&viewer.querySelector('p')?.textContent==='Saved text.'`);
+  }
   await captureRootMatrix("input", async () => {
     await exec("openNoteDialog();noteTitleInput.value='A note about this document';noteContentInput.value='This is only a disposable input preview.';true");
     await pageWait("themed input editor", "document.getElementById('noteDialogOverlay').classList.contains('visible')");
@@ -435,6 +488,124 @@ async function run() {
   check("Main refuses a disk snapshot changed during its large-file question",
     await exec(`!window.CustomTabs.getTabs().some(t=>t.filePath===${JSON.stringify(largePath)})&&
       currentReloadSnapshot().includes('A clean document.')`));
+  for (const [kind, disk, deleted] of [
+    ["LF", "# Exit LF\n\nA\nB\n\nC\n\nD\n\nE", "# Exit LF\n\nA\n\nC\n\nD\n\nE"],
+    ["CRLF", "# Exit CRLF\r\n\r\nA\r\nB\r\n\r\nC\r\n\r\nD\r\n\r\nE", "# Exit CRLF\r\n\r\nA\r\n\r\nC\r\n\r\nD\r\n\r\nE"],
+    ["mixed", "# Exit mixed\n\nA\rB\n\nC\n\nD\r\n\r\nE", "# Exit mixed\n\nA\r\nC\n\nD\r\n\r\nE"],
+  ]) for (const dirty of [false, true]) {
+    const mixed = kind === "mixed";
+    const lane = `${kind}${dirty ? " dirty" : ""}`;
+    const note = dirty ? " <span class=\"note-label\">Retained note</span>" : "";
+    const original = disk + note, cached = deleted + note;
+    const deletionFile = await open(`delete-${kind}${dirty ? "-dirty" : ""}.md`, disk);
+    if (dirty) {
+      const openFile = fs.promises.open;
+      let failedWrites = 0;
+      fs.promises.open = function (requested, flags, ...args) {
+        if (requested === deletionFile && flags === "r+" && failedWrites === 0) {
+          failedWrites++;
+          return Promise.reject(Object.assign(new Error("EISDIR: disposable note autosave refusal"), { code: "EISDIR" }));
+        }
+        return openFile.call(this, requested, flags, ...args);
+      };
+      await sentinel.mute("Intentional owned note autosave refusal");
+      try {
+        if (!await exec(`commitViewModeNote(originalMarkdown+${JSON.stringify(note)}, 0)`)) {
+          throw new Error(`Could not dispatch the ${lane} note autosave`);
+        }
+        await rootQuestion("File could not be saved");
+        await rootChoice("close");
+        await pageWait(`${lane} note autosave settled`, `!isEditMode&&hasUnsavedChanges&&saveFailedFor(currentFilePath)&&
+          !hasPendingSaveFor(currentFilePath)&&readingRenderCompletion===null&&
+          currentDocumentActionOwner()?.content===${JSON.stringify(original)}&&viewer.textContent.includes('Retained note')`);
+        await sentinel.drain();
+        const failures = sentinel.currentMute().suppressed;
+        if (failedWrites !== 1 || fs.readFileSync(deletionFile, "utf8") !== disk ||
+            failures.length !== 1 || failures[0].kind !== "console-error" ||
+            !/^Save failed:.*disposable note autosave refusal/.test(failures[0].detail)) {
+          throw new Error(`The owned ${lane} note save did not fail as expected: ${JSON.stringify(failures)}`);
+        }
+      } finally {
+        fs.promises.open = openFile;
+        await sentinel.unmute();
+      }
+    }
+    const liveBefore = original.replace(/\r\n?/g, "\n");
+    const from = liveBefore.indexOf("B\n");
+    const liveAfter = liveBefore.slice(0, from) + liveBefore.slice(from + 2);
+    if (from < 0 || !await exec(`(async () => {
+      await changeCurrentDocumentEditor(true);
+      return isEditMode&&hasUnsavedChanges===${dirty}&&markdownEditor.value===${JSON.stringify(liveBefore)}&&
+        currentDocumentActionOwner()?.content===${JSON.stringify(original)}&&
+        editSessionBaseline?.exactDocument===${JSON.stringify(original)};
+    })()`)) throw new Error(`Could not establish the owned ${lane} editor baseline`);
+    const historyBefore = await exec("JSON.stringify(historySnapshot())");
+    if (mixed) await sentinel.mute("Known raw line-spelling refusal in mixed preview");
+    const mute = mixed ? sentinel.currentMute() : null;
+    try {
+      win.focus();
+      await exec(`(() => { window.__lineDeletion=null;
+        const deletionEditor=markdownEditor;
+        deletionEditor.focus();
+        deletionEditor.setSelectionRange(${from},${from + 2});
+        deletionEditor.addEventListener('input', event => queueMicrotask(() => {
+          const owner=currentDocumentActionOwner();
+          const before={trusted:event.isTrusted, type:event.inputType, live:deletionEditor.value,
+            cached:owner?.content, original:owner?.originalContent, path:owner?.filePath,
+            dirty:hasUnsavedChanges, timer:previewDebounceTimer!==null, generation:renderGeneration};
+          document.getElementById('exitEditBtn').click();
+          window.__lineDeletion={before, open:document.getElementById('appMessageDialog').open,
+            title:document.getElementById('appMessageTitle').textContent, live:deletionEditor.value,
+            cached:owner?.content};
+        }), {once:true});return true; })()`);
+      win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Delete" });
+      win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Delete" });
+      await pageWait(`trusted ${kind} deletion`, "window.__lineDeletion");
+      const evidence = await exec("window.__lineDeletion");
+      const { before } = evidence;
+      const established = before.trusted && before.type === "deleteContentForward" &&
+        before.live === liveAfter && before.cached === cached && before.original === disk &&
+        before.path === deletionFile && before.dirty && before.timer && fs.readFileSync(deletionFile, "utf8") === disk;
+      if (!established) throw new Error(`The ${kind} deletion did not establish its exact state: ${JSON.stringify(evidence)}`);
+      check(`native ${lane} deletion offers Discard without rewriting the editor or cache`,
+        evidence.open && evidence.title === "Discard unsaved changes?" &&
+        evidence.live === liveAfter && evidence.cached === cached, evidence);
+      if (!evidence.open) throw new Error(`The owned ${kind} discard question did not open`);
+      await pageWait(`${kind} preview attempt finishes while deciding`, `renderGeneration>${before.generation}&&
+        previewDebounceTimer===null&&readingRenderCompletion===null&&
+        viewer.textContent.includes('B')===${mixed}`);
+      await rootQuestion("Discard unsaved changes?");
+      if (mixed) await screenshot(dirty ? "mixed-dirty-newline-discard" : "mixed-newline-discard");
+      await rootChoice("proceed");
+      await pageWait(`${lane} discard completes`, "!editorExitOperation&&readingRenderCompletion===null");
+      const restored = await exec(`({
+        edit: isEditMode, dirty: hasUnsavedChanges, visibleLine: viewer.textContent.includes('B'),
+        reader: currentReloadSnapshot(), editor: markdownEditor.value, history: JSON.stringify(historySnapshot()),
+        cache: currentDocumentActionOwner()?.content, persisted: currentDocumentActionOwner()?.originalContent,
+        failed: saveFailedFor(currentFilePath), pending: hasPendingSaveFor(currentFilePath)
+      })`);
+      restored.disk = fs.readFileSync(deletionFile, "utf8");
+      check(`native ${lane} Discard restores the exact baseline without a disk write`,
+        !restored.edit && restored.dirty === dirty && restored.visibleLine &&
+        restored.reader === original && restored.editor === liveBefore && restored.history === historyBefore &&
+        restored.cache === original && restored.persisted === disk && restored.disk === disk &&
+        restored.failed === dirty && !restored.pending, restored);
+    } finally {
+      if (mixed) await sentinel.unmute();
+    }
+    if (mixed) check(`${lane} Preview reports only the established spelling refusal`,
+      mute.suppressed.length === 1 && mute.suppressed[0].kind === "console-error" &&
+      /^Error completing markdown render:.*Mixed-newline line identity is ambiguous; save was not sent\./.test(
+        mute.suppressed[0].detail), mute.suppressed);
+    if (dirty) {
+      await exec(`(async () => { await changeCurrentDocumentEditor(true); return saveMarkdownFile(); })()`);
+      await pageWait(`${lane} explicit retry saves the retained note`, `!hasPendingSaveFor(currentFilePath)&&
+        !saveFailedFor(currentFilePath)&&!hasUnsavedChanges`);
+      check(`native ${lane} explicit Save writes the retained bytes`, fs.readFileSync(deletionFile, "utf8") === original);
+      await exec(`changeCurrentDocumentEditor(false)`);
+      await pageWait(`${lane} clean editor exits after retry`, "!editorExitOperation&&!isEditMode");
+    }
+  }
   const faultBody = "# Save refusal\n\nSaved original.\n";
   const faultFile = await open("save-refusal.md", faultBody);
   const faultEdit = "# Save refusal\n\nKeep this unsaved edit.\n";

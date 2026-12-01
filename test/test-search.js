@@ -1806,12 +1806,14 @@ async function runSearchLayoutCases(win) {
         const owners=()=>[scrollX,scrollY,contentWrapper.scrollLeft,contentWrapper.scrollTop,viewer.scrollLeft,viewer.scrollTop];
         const before=owners();
         const r=document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(),p=searchPanel.getBoundingClientRect();
-        searchPanel.scrollTop+=r.top<p.top?r.top-p.top:r.bottom>p.bottom?r.bottom-p.bottom:0;
+        // The native scroll position can round a fractional correction back to the clipped edge.
+        const bottom=Math.min(p.bottom,innerHeight);
+        searchPanel.scrollTop+=r.top<p.top?Math.floor(r.top-p.top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
         return owners().every((value,index)=>value===before[index]);
       })()`);
       const state=await exec(measure);
       const control=state.controls.find(value=>value.id===id);
-      reached.push({id,control,scrollTop:state.panelScrollTop,localOnly});
+      reached.push({id,control,clipBottom:Math.min(state.panel.bottom,state.height),scrollTop:state.panelScrollTop,localOnly});
     }
     check("short search layout exposes each complete control after local vertical scrolling",
       usable&&reached.every(({control,localOnly})=>localOnly&&control.complete&&control.iconComplete&&control.points.every(point=>point.owned))&&
@@ -2123,6 +2125,7 @@ async function finish(error, completed) {
     }
     check("the complete search scenario sequence reached its terminal path",
       completed === true && !error, error ? error.message : "scenario sequence did not complete");
+    if (completed === true && !error) check("harness ran to completion", true);
     // Artifact existence alone is not evidence: report only this bounded
     // attempt's result. A timeout does not cancel capture or certify an old PNG.
     if (results.some(result => !result.ok) && ownedWindow && !ownedWindow.isDestroyed()) {

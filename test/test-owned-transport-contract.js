@@ -6,9 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { EventEmitter } = require("node:events");
 
-function run(report = (name, ok, detail) => {
-  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : "  -> " + detail}`);
-}) {
+function collect() {
   const page = {};
   const transport = new EventEmitter();
   for (const method of ["send", "sendSync", "invoke"]) {
@@ -336,15 +334,29 @@ function run(report = (name, ok, detail) => {
   if (outcome.completed !== true || outcome.error || outcome.results.length !== 19) {
     throw new Error("Owned preload contract did not complete all nineteen checks: " + JSON.stringify(outcome));
   }
-  for (const result of outcome.results) report(result.name, result.ok, result.detail);
-  const failures = outcome.results.filter(result => !result.ok);
+  return outcome.results;
+}
+
+function run(report) {
+  const results = collect();
+  for (const result of results) report(result.name, result.ok, result.detail);
+  const failures = results.filter(result => !result.ok);
   if (failures.length) throw new Error(JSON.stringify(failures));
-  return outcome.results.length;
+  return results.length;
 }
 
 module.exports = { run };
 if (require.main === module) {
-  try { run(); }
+  try {
+    const results = collect();
+    const passed = results.filter(result => result.ok).length;
+    for (const { name, ok, detail } of results) {
+      console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : "  -> " + detail}`);
+    }
+    // Chained tabs preflights leave the terminal footer to the native suite.
+    if (process.argv[2] === "--proof") console.log(`\n=== ${passed}/${results.length} passed ===`);
+    if (passed !== results.length) process.exitCode = 1;
+  }
   catch (error) {
     console.error(error);
     process.exitCode = 1;

@@ -65,8 +65,7 @@ function between(text, start, end) {
 }
 
 function check(name, condition, evidence) {
-  console.log((condition ? "PASS " : "FAIL ") + name +
-    (condition ? "" : "  -> " + JSON.stringify(evidence)));
+  console.log(`${condition ? "PASS" : "FAIL"} ${name}${condition ? "" : "  -> " + JSON.stringify(evidence)}`);
   if (condition) passed++;
   else failed++;
 }

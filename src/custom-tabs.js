@@ -925,6 +925,8 @@
     return { ambiguous, matches };
   }
 
+  class NewlineAlignmentRefusal extends Error {}
+
   // Preserve every unchanged raw line ending and use the nearest existing
   // convention for new/changed lines. Textarea input cannot tell CRLF, CR and
   // LF apart, so the tab's last exact spelling is the only valid authority.
@@ -1213,7 +1215,7 @@
           (lineMatches !== true &&
             interiorTexts.has(text)))
       ) {
-        throw new Error(
+        throw new NewlineAlignmentRefusal(
           "Mixed-newline line identity is ambiguous; save was not sent.",
         );
       }
@@ -1228,7 +1230,7 @@
           !matchedEndings[index] &&
           referenceSpellings.has(contentLines[index])
         ) {
-          throw new Error(
+          throw new NewlineAlignmentRefusal(
             "Mixed-newline alignment exceeded its proof limit; save was not sent.",
           );
         }
@@ -1290,7 +1292,7 @@
     return result;
   }
 
-  function cachedSpellingFor(tab, content, differentFromCache = false) {
+  function cachedSpellingFor(tab, content, differentFromCache = false, reportAlignmentRefusal = true) {
     if (typeof content !== "string") return content;
     const original = tab.originalContent;
     if (typeof original === "string" && sameDocument(content, original)) {
@@ -1305,15 +1307,17 @@
         // established this is a real edit; alignment must not repeat it.
         return restoreNewlineSpelling(content, tab.content);
       } catch (error) {
-        notify(error.message, 6000);
+        if (reportAlignmentRefusal || !(error instanceof NewlineAlignmentRefusal)) {
+          notify(error.message, 6000);
+        }
         throw error;
       }
     }
     return content;
   }
 
-  function foldDocumentContent(tab, content) {
-    const cached = cachedSpellingFor(tab, content, true);
+  function foldDocumentContent(tab, content, reportAlignmentRefusal = true) {
+    const cached = cachedSpellingFor(tab, content, true, reportAlignmentRefusal);
     const state = documentState.get(tab);
     if (!state || cached === tab.originalContent) {
       tab.content = cached;
@@ -1339,9 +1343,9 @@
   // live document moved since the last fold?", and the live document really is
   // the normalised copy even when the cache keeps the file's own spelling of
   // the same text.
-  function adoptDocumentContent(tab, content) {
+  function adoptDocumentContent(tab, content, { reportAlignmentRefusal = true } = {}) {
     if (!mayMutateDocument("tab:adopt-document-content")) return false;
-    tab.content = cachedSpellingFor(tab, content);
+    tab.content = cachedSpellingFor(tab, content, false, reportAlignmentRefusal);
     const state = documentState.get(tab);
     if (state) state.foldedLive = content;
     return true;
@@ -2481,7 +2485,7 @@
 
   // Fold whatever the renderer currently holds back into the tab record.
   // Must run before anything trusts tab.content / tab.hasUnsavedChanges.
-  function snapshotActiveTab({ capturePosition = true } = {}) {
+  function snapshotActiveTab({ capturePosition = true, settledSaveFailure = false } = {}) {
     if (!activeTabId) return null;
     const currentTab = tabs.find((t) => t.id === activeTabId);
     if (!currentTab) return null;
@@ -2512,7 +2516,13 @@
       // it" means, so the file's own string is what the cache takes back.
       const edited = window.markdownEditor.value;
       if (!sameDocument(edited, currentTab.content)) {
-        foldDocumentContent(currentTab, edited);
+        try {
+          foldDocumentContent(currentTab, edited, !settledSaveFailure);
+        } catch (error) {
+          // A settled Save must publish its failure without respelling newer text
+          // or saying the request was never sent.
+          if (!settledSaveFailure || !(error instanceof NewlineAlignmentRefusal)) throw error;
+        }
       }
     } else if (typeof window.originalMarkdown === "string") {
       // View-mode edits (tables, checkboxes, notes) are applied by
@@ -3078,7 +3088,7 @@
       }
 
       if (inEditMode() && window.rebaseEditSession) {
-        window.rebaseEditSession();
+        window.rebaseEditSession(tab.content);
       }
     }
 
@@ -3324,6 +3334,7 @@
       console.log("[CustomTabs] Closing tab:", tab.filename);
       tabIndex = tabs.indexOf(tab);
       if (tabIndex === -1) return;
+      window.retireFailedSaveForClosedTab(tab);
       window.readingViewport.retireTab(tab);
       const closingLastActive =
         tab.id === activeTabId && tabs.length === 1;
@@ -3407,10 +3418,6 @@
         // against the old original in between, at full document cost, for an
         // answer overwritten one line later.
         setCleanDocument(tab, content);
-        // This path is also used when discarding an edit session. `content`
-        // then comes from the tab's existing clean baseline, not from a fresh
-        // disk read, so re-statting here would pair old bytes with a newer
-        // external version and make the next switch skip the needed reload.
       }
 
       tab.hasUnsavedChanges = hasChanges;
@@ -3419,10 +3426,46 @@
     }
   }
 
+  function restoreEditorBaseline(tab, baseline, discardSaveFailure = false) {
+    if (!mayMutateDocument("tab:restore-editor-baseline")) return false;
+    const state = documentState.get(tab);
+    // Older checkpoint producers (save and disk adoption) already supply
+    // exact bytes in document. A Reader entry can have a different spelling.
+    const exact = baseline?.exactDocument ?? baseline?.document;
+    if (!state || getActiveTab() !== tab || !inEditMode() ||
+        typeof exact !== "string" || !sameDocument(exact, baseline.document)) return false;
+    // The edit being discarded is not a newline reference or a disk authority.
+    tab.content = exact;
+    state.foldedLive = baseline.document;
+    const clearedSaveFailure = discardSaveFailure && state.saveFailure &&
+      baseline.dirty === false && exact === state.originalContent &&
+      !state.reloadConflict && !state.deletionTombstone;
+    if (clearedSaveFailure) state.saveFailure = false;
+    tab.hasUnsavedChanges = isDirty(tab);
+    renderTabs();
+    saveTabs();
+    return { clearedSaveFailure };
+  }
+
   function snapshotExactEditorContent() {
     const tab = getActiveTab();
     if (!tab || !inEditMode()) throw new Error("An active editor is required.");
     return cachedSpellingFor(tab, liveDocument());
+  }
+
+  function reconcileEditorContentForExit(tab) {
+    const state = documentState.get(tab);
+    if (!state || getActiveTab() !== tab || !inEditMode() || !window.markdownEditor) return false;
+    const live = window.markdownEditor.value;
+    if (sameDocument(state.content, live)) return true;
+    try {
+      return adoptDocumentContent(tab, live, { reportAlignmentRefusal: false });
+    } catch (error) {
+      if (!(error instanceof NewlineAlignmentRefusal)) throw error;
+      // Discard restores the baseline; it does not need a saveable spelling
+      // of the current text. Ask against the unchanged live text and revisions.
+      return true;
+    }
   }
 
   function adoptExactEditorContent(content) {
@@ -4077,10 +4120,15 @@
     if (!tab) return false;
     if (!mayMutateDocument("ipc:save-result")) return false;
 
-    if (tab.id === activeTabId) {
-      snapshotActiveTab({ capturePosition: false });
-    }
     const state = documentState.get(tab);
+    const recordFailure = !decision.success && !decision.deleted;
+    if (recordFailure) {
+      state.saveFailure = true;
+      if (decision.conflict) state.reloadConflict = true;
+    }
+    if (tab.id === activeTabId) {
+      snapshotActiveTab({ capturePosition: false, settledSaveFailure: recordFailure });
+    }
     if (decision.success) {
       const savedContent = decision.savedContent;
       if (typeof savedContent !== "string") return false;
@@ -4116,10 +4164,6 @@
           : null,
       });
     } else {
-      if (!decision.deleted) {
-        state.saveFailure = true;
-        if (decision.conflict) state.reloadConflict = true;
-      }
       tab.hasUnsavedChanges = isDirty(tab);
     }
     bumpDocumentRevision(tab);
@@ -6535,6 +6579,8 @@
     requestReloadWithConfirmation,
     confirmDocumentReplacement,
     captureDialogContext,
+    reconcileEditorContentForExit,
+    restoreEditorBaseline,
     snapshotExactEditorContent,
     adoptExactEditorContent,
     showDocumentConfirmation,
@@ -6678,6 +6724,24 @@
     getActiveTab,
     getDocumentDescriptor: (tabId = activeTabId) =>
       documentState.get(tabs.find(tab => tab.id === tabId))?.admission || null,
+    // A fixture must keep a real admitted Main owner while forcing the renderer
+    // into its provisional layout state; manufacturing a tab would bypass both.
+    __provisionalizeDocumentAdmission: (tabId) => {
+      const tab = tabs.find(item => item.id === tabId);
+      const state = tab && documentState.get(tab);
+      if (!state?.admission || state.provisionalHeldAdmission) return null;
+      state.provisionalHeldAdmission = state.admission;
+      state.admission = null;
+      return state.provisionalHeldAdmission;
+    },
+    __restoreProvisionalDocumentAdmission: (tabId) => {
+      const tab = tabs.find(item => item.id === tabId);
+      const state = tab && documentState.get(tab);
+      if (!state?.provisionalHeldAdmission) return false;
+      state.admission = state.provisionalHeldAdmission;
+      delete state.provisionalHeldAdmission;
+      return true;
+    },
     settleSessionLayout,
     getActiveDocumentIdentity,
     getApprovalRendererGeneration: () => approvalRendererGeneration,

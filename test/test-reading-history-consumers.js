@@ -327,7 +327,11 @@ function installSearch(f) {
   Object.assign(f.c, {
     searchInput: input, searchPrevBtn: control("previous"), searchNextBtn: control("next"),
     searchCloseBtn: control("close"), searchCounter: {}, searchMatches: [], currentMatchIndex: -1,
-    currentMatchEl: null, searchPanel: { classList: { toggle: () => visible = !visible } },
+    currentMatchEl: null, tableCodeSearchParts: new WeakMap(),
+    searchPanel: {
+      classList: { toggle: () => visible = !visible },
+      contains: element => [input, f.c.searchPrevBtn, f.c.searchNextBtn, f.c.searchCloseBtn].includes(element),
+    },
     TIMING: { searchDebounceDelay: 160 }, i18n: key => key,
     clearSearchHighlights() { f.c.searchMatches = []; f.c.currentMatchEl = null; f.c.currentMatchIndex = -1; },
     highlightSearchTerm(term, request) {

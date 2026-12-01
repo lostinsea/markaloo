@@ -507,7 +507,7 @@ app.commandLine.appendSwitch("disable-background-networking");
 const results = [], errors = [], blocked = [];
 const check = (name, ok, detail) => {
   results.push({name,ok:!!ok,detail});
-  console.log((ok ? "PASS " : "FAIL ") + name + (ok ? "" : " " + JSON.stringify(detail)));
+  console.log((ok ? "PASS " : "FAIL ") + name + (ok ? "" : "  -> " + JSON.stringify(detail)));
 };
 let win;
 const watchdog = setTimeout(() => fatal(new Error("Saved-cell fixture exceeded 65 seconds")), 65000);
@@ -1221,7 +1221,7 @@ function finish() {
     results,pids,windows,proof:proof && {name:proofName,reverted,proved:!!proved,expect:proof.expect,mustPass:proof.mustPass},
   },null,2));
   console.log("OWNED_ELECTRON_PIDS="+JSON.stringify(pids));
-  console.log(results.filter(result => result.ok).length+" passed, "+results.filter(result => !result.ok).length+" failed");
   if (proof) console.log("BOUNDED_REVERT="+proofName+" "+(proved ? "PROVEN" : "FAILED"));
+  console.log(`=== ${results.length - failures.length} passed, ${failures.length} failed ===`);
   app.exit(proof ? proved ? 0 : 1 : failures.length ? 1 : 0);
 }

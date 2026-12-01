@@ -46,7 +46,7 @@ if (args.length) {
 const identity = id => ({ pageSession: "pair-page", rendererGeneration: 3,
   tabId: id, documentGeneration: 7, pathKey: "path-" + id, documentRef: "doc-" + id });
 function fixture(inactive = false) {
-  const targetTab = { id: 11, filePath: path.join(path.sep, "fixture", "deleted.md"),
+  const targetTab = { id: 11, filePath: path.join(path.sep, "Fixture", "deleted.md"),
     content: "TARGET_NO_LF", originalContent: "TARGET_NO_LF", hasUnsavedChanges: false };
   const companion = { id: 12, filePath: path.join(path.sep, "fixture", "companion.md"),
     content: "COMPANION_NO_LF", originalContent: "COMPANION_NO_LF", hasUnsavedChanges: false };
@@ -134,6 +134,7 @@ function fixture(inactive = false) {
     takeRecords() { return this.records.splice(0); }
     disconnect() {}
   }
+  window.canonicalReloadPath = spelling => spelling.toLowerCase();
   const context = vm.createContext({ window,
     document: { documentElement: {}, getElementById: id => nodes[id] || null },
     MutationObserver: Observer, setTimeout: fn => setTimeout(fn, 0) });
@@ -184,7 +185,7 @@ async function adoptionFixture() {
   const packet = { success: true, path: prior.filePath, content,
     modifiedTime: 120, diskVersion: clone(version),
     reloadRequest: { ...clone(prior.owner), session: prior.owner.pageSession,
-      path: prior.filePath, sequence: 3 } };
+      path: prior.filePath.toLowerCase(), sequence: 3 } };
   const records = [{
     channel: "commit-document-disk-adoption", replies: 1,
     data: { filePath: prior.filePath, ownerFilePath: prior.filePath,
@@ -229,11 +230,17 @@ test("accepted companion admission precedes every held result and keeps original
   assert.ok(source.includes('await captureBackgroundPairOwner(reloadForegroundTab, reloadForegroundFile, "F22_RELOAD_FOREGROUND_BASE");'));
   assert.ok(source.includes('const backgroundCompanionOwner = await captureBackgroundPairOwner(backgroundTab, backgroundFile, "F22_BACKGROUND_BASE");'));
 });
-test("legacy deleted driver remains byte-exact outside this two-owner slice", () => {
-  const legacy = between("    async function closeDeletedReloadOrigin(",
+test("reload-origin deletion uses exact themed retirement before either held failure is replayed", () => {
+  const driver = between("    async function closeDeletedReloadOrigin(",
     "    // A path is not a tab generation.");
-  assert.equal(crypto.createHash("sha256").update(legacy).digest("hex"),
-    "7d0aedd94d1cf0cc8d25dc63bd9f0168d4f93c3edbaf65a2f8b8bd6170e06284");
+  assert.ok(driver.includes("closeExactDeletedFixture({ tabId, filePath, content, owner, selectedId: tabId })"));
+  assert.ok(driver.includes("!__shutdown.documentAdmissionIsCurrent(owner.documentRef)"));
+  assert.ok(!driver.includes("window.confirm"));
+  const callers = between("    // A path is not a tab generation.",
+    "    // Phase-two freezing must retain correlated one-shot document operations.");
+  assert.match(callers, /const failureOriginOwner = await captureBackgroundPairOwner\([\s\S]+?fs\.unlinkSync\(generationFile\)/);
+  assert.match(callers, /await closeDeletedReloadOrigin\(\s*failureOriginOwner,[\s\S]+?realReloadSend\.call\(wc, "file-reload-result", oldFailure\)/);
+  assert.match(callers, /await closeDeletedReloadOrigin\(\s*deletedOrigin,[\s\S]+?realReloadSend\.call\(wc, "file-reload-result", reply\)/);
 });
 test("failure admission restores A before unlink without consuming held replies", () => {
   const actor = between('    const backgroundFailureAFile =',
@@ -299,6 +306,7 @@ test("pre-delivery capture rejects a new current owner instead of replacing its 
 });
 test("accepted A binds the actual proposed/completed Main owner and retained descriptor", async () => {
   const f = await adoptionFixture();
+  assert.notEqual(f.packet.reloadRequest.path, f.packet.path);
   const target = f.adopt(f.prior, f.packet, f.records);
   assert.deepEqual(clone(target.owner), f.next);
   assert.deepEqual(clone(target.descriptor), clone(f.prior.descriptor));
@@ -309,6 +317,8 @@ test("accepted A binds the actual proposed/completed Main owner and retained des
 });
 test("accepted A refuses missing stale foreign or failed original adoption witnesses", async () => {
   for (const change of [
+    f => { f.packet.reloadRequest.path = f.packet.path; },
+    f => { f.packet.path = f.packet.reloadRequest.path; },
     f => { f.packet.reloadRequest.documentGeneration++; },
     f => { f.records[0].data.oldOwner.documentRef = "FOREIGN"; },
     f => { f.records[0].reply.accepted = false; },

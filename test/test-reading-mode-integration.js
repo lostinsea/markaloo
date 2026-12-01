@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const renderer = fs.readFileSync(path.join(__dirname, "..", "src", "renderer.js"), "utf8");
+const tabSource = fs.readFileSync(path.join(__dirname, "..", "src", "custom-tabs.js"), "utf8");
 const editorFixture = fs.readFileSync(path.join(__dirname, "test-document-editor.js"), "utf8");
 const landmarks = fs.readFileSync(path.join(__dirname, "test-reading-landmarks.js"), "utf8");
 const helpers = { exports: {} };
@@ -16,6 +17,11 @@ function declaration(name, source = renderer) {
   const end = source.indexOf("\n}", start);
   assert.ok(start >= 0 && end > start, name);
   return (source.slice(start - 6, start) === "async " ? "async " : "") + source.slice(start, end + 2);
+}
+function tabSection(start, end) {
+  const from = tabSource.indexOf(start), to = tabSource.indexOf(end, from + start.length);
+  assert.ok(from >= 0 && to > from, start);
+  return tabSource.slice(from, to);
 }
 function integration(text = "A sufficiently long ordinary reading paragraph.",
   { modeTransform = source => source, beforeParse, afterParse, beforePublish, patchReal = false, splitScroll = false,
@@ -47,8 +53,17 @@ function integration(text = "A sufficiently long ordinary reading paragraph.",
     hasReadingSource(owner, source, key) {
       return owner === currentTab && normalize(owner.content) === source.source && key === "controlled-cache-" + admittedKey;
     },
+    reconcileEditorContentForExit(owner) {
+      if (owner !== currentTab || !s.isEditMode) return false;
+      if (normalize(owner.content) !== f.editor.value) owner.content = f.editor.value;
+      return true;
+    },
     snapshotExactEditorContent: () => tab.content,
-    updateTabContent(value) { tab.content = value; } };
+    restoreEditorBaseline(owner, baseline) {
+      if (owner !== currentTab || !s.isEditMode || !baseline) return false;
+      owner.content = baseline.exactDocument ?? baseline.document;
+      return true;
+    } };
   s.window.dispatchEvent = event => events.push(event.type);
   Object.assign(s, { editorScroll: splitScroll ? f.controller : { ...f.controller, enter: () => true, leave() {} },
     viewer: f.preview,
@@ -143,12 +158,15 @@ function installMode(a) {
     fileMenu: { classList: { remove() {} } }, editorModeRevision: 0, editorExitOperation: null,
     currentSaveDocumentIdentity: () => ({ documentGeneration: 1 }),
     currentFilePath: "a.md", originalMarkdown: tab.content, markdownEditor: f.editor,
+    fileTrackingPathKey: value => value, failedSaves: new Map(),
     hasUnsavedChanges: false, pendingSaveFor: () => null, hasPendingSaveFor: () => false,
     confirmUnsavedAction: async () => ({ approved: true, isCurrent: () => true }), i18n: value => value,
     hideDocumentContextMenus() {}, tableColumnSizing: { cancel() {} }, tableCellSession: null,
     contentWrapper: f.body, refreshBtn: button(), toggleEditBtn: button(), openEditorBtn: button(),
     updateEditorHistoryControls() {}, applyTableBreakout() {},
-    captureEditSessionBaseline() { s.editSessionBaseline = { document: s.originalMarkdown, history: [], dirty: false }; },
+    captureEditSessionBaseline(_force, exactDocument = s.originalMarkdown) {
+      s.editSessionBaseline = { document: s.originalMarkdown, exactDocument, history: [], dirty: s.hasUnsavedChanges };
+    },
     setDocumentDirtyState(value) { s.hasUnsavedChanges = value; },
     saveFailedFor: () => false, reloadConflictFor: () => false,
     retainCurrentDocumentEditor() {}, previewDebounceTimer: null,
@@ -157,7 +175,8 @@ function installMode(a) {
     async renderMarkdown(value, _force, options) {
       const permit = a.viewport.capturePermit();
       s.renderGeneration++;
-      tab.content = value; a.publish(value, { permit, modeReading: options?.modeReading || null });
+      if (tab.content.replace(/\r\n?/g, "\n") !== value.replace(/\r\n?/g, "\n")) tab.content = value;
+      a.publish(value, { permit, modeReading: options?.modeReading || null });
     },
   });
   f.editor.value = tab.content;
@@ -199,6 +218,227 @@ function installModeDispatcher(a, { light = false, hold = false } = {}) {
 }
 const cases = [];
 function test(name, run) { cases.push([name, run]); }
+test("Save settlement only transfers definitive refusal evidence and uncertain failures dominate", () => {
+  const checkpoint = {}, earlier = {}, identity = {}, pathKey = "a.md";
+  const make = ({ exposed = "pre-write", prior = checkpoint, authorized = true, conflict = false,
+    current = true, retained = checkpoint } = {}) => {
+    const state = {
+      entry: { requestId: 1, identity, identityKey: "owner", path: pathKey, sequence: 2,
+        failureCheckpoint: prior, resolve() {} },
+      saveResultDecisions: new WeakMap(), pendingSaves: new Map(),
+      saveRequestSession: "page", latestSaveSequenceByDocument: new Map([["owner", 2]]),
+      lastSettledSaveSequenceByDocument: new Map(), appliedRendererSaveDecisions: new WeakSet(),
+      editSessionBaseline: checkpoint, failedSaves: new Map(), failedSaveOwners: new Map(),
+      reloadConflicts: new Set(),
+      fileTrackingPathKey: value => value, saveRequestAuthorizesEntry: () => authorized,
+      currentSaveDocumentIdentity: () => current ? identity : null, saveDocumentIdentityKey: () => "owner",
+      mayMutateRendererDocument: () => true, publishPendingSaveStatusChange() {},
+      releaseSaveOrderingState() {}, updateUnsavedIndicator() {}, showMessageDialog() {},
+      i18n: value => value, getFileName: value => value, showNotification() {}, console: { error() {} },
+      window: { CustomTabs: {
+        ownsDocumentIdentity: value => value === identity,
+        getDocumentEditorState: () => ({ baseline: retained }),
+      } },
+    };
+    const context = vm.createContext(state);
+    vm.runInContext(["settleSaveResult", "applyRendererSaveResultDecision"].map(name => declaration(name)).join("\n"), context);
+    const apply = (failurePhase = exposed, before = prior) => {
+      state.pendingSaves.set(1, { ...state.entry, failureCheckpoint: before });
+      state.lastSettledSaveSequenceByDocument.clear();
+      const decision = state.settleSaveResult({ success: false, conflict, failurePhase, path: pathKey,
+        requestId: 1, saveRequestSession: "page", saveRequest: { pageSession: "page", requestId: 1 } });
+      state.applyRendererSaveResultDecision(decision);
+      return state.failedSaves.get(pathKey);
+    };
+    return apply;
+  };
+  assert.equal(make()(), checkpoint);
+  assert.equal(make({ prior: earlier })(), null);
+  assert.equal(make({ current: false })(), checkpoint);
+  assert.equal(make({ current: false, retained: earlier })(), null);
+  assert.equal(make({ prior: null })(), null, "overlapping saves have no exclusive checkpoint evidence");
+  assert.equal(make({ authorized: false })(), undefined);
+  assert.equal(make({ conflict: true })(), null);
+  for (const [first, second] of [["unknown", "pre-write"], ["pre-write", "unknown"]]) {
+    const apply = make();
+    assert.equal(apply(first), first === "pre-write" ? checkpoint : null);
+    assert.equal(apply(second), null);
+  }
+});
+test("closed-tab retirement releases only its failed Save checkpoint", () => {
+  const checkpoint = {}, other = {}, pathKey = "a.md";
+  const make = (stored, baseline, ownerKey = "owner:1", trackedOwner = "owner:1") => {
+    const state = {
+      failedSaves: new Map([[pathKey, stored]]),
+      failedSaveOwners: new Map([[pathKey, trackedOwner]]),
+      fileTrackingPathKey: value => value,
+      saveDocumentIdentityKey: owner => owner.key,
+      window: { CustomTabs: {
+        getDocumentEditorState: () => baseline === undefined ? null : { baseline },
+        getDocumentIdentityForTab: () => ownerKey === null ? null : { key: ownerKey },
+      }, getReloadRequestSession: () => "page" },
+    };
+    vm.runInContext(
+      ["clearFailedSave", "retireFailedSaveForClosedTab"].map(name => declaration(name)).join("\n"),
+      vm.createContext(state),
+    );
+    return state;
+  };
+  let state = make(checkpoint, checkpoint);
+  assert.equal(state.retireFailedSaveForClosedTab({ id: 1, filePath: pathKey }), true);
+  assert.equal(state.failedSaves.has(pathKey), false);
+  state = make(checkpoint, other, "owner:2", "owner:1");
+  assert.equal(state.retireFailedSaveForClosedTab({ id: 2, filePath: pathKey }), false);
+  assert.equal(state.failedSaves.get(pathKey), checkpoint);
+  state = make(checkpoint, undefined, "owner:1");
+  assert.equal(state.retireFailedSaveForClosedTab({ id: 3, filePath: pathKey }), true);
+  assert.equal(state.failedSaves.has(pathKey), false, "stable owner retires after editor exit");
+  state = make(null, checkpoint);
+  assert.equal(state.retireFailedSaveForClosedTab({ id: 1, filePath: pathKey }), true);
+  assert.equal(state.failedSaves.has(pathKey), false);
+  state = make(null, null, "owner:2", "owner:1");
+  assert.equal(state.retireFailedSaveForClosedTab({ id: 2, filePath: pathKey }), false);
+  assert.equal(state.failedSaves.get(pathKey), null, "two null values are not proof of a shared owner");
+  state = make(checkpoint, checkpoint, null, "owner:2");
+  assert.equal(state.retireFailedSaveForClosedTab(null), false);
+  assert.equal(state.failedSaves.get(pathKey), checkpoint);
+});
+function mixedSaveResultFixture() {
+  const saved = "# Exit mixed\n\nA\rB\n\nC\n\nD\r\n\r\nE";
+  const cached = "# Exit mixed\n\nA\r\nC\n\nD\r\n\r\nF Unsaved witness.";
+  const editor = { value: "# Exit mixed\n\nA\n\nC\n\nD\n\nF Unsaved witness." };
+  const tab = { id: 1, originalContent: saved, hasUnsavedChanges: true };
+  const state = { content: cached, originalContent: saved, dirty: true, saveFailure: false, reloadConflict: false };
+  Object.defineProperty(tab, "content", {
+    get: () => state.content,
+    set: value => { state.content = value; state.dirty = value !== saved; },
+  });
+  const identity = {};
+  const notifications = [], updates = [];
+  const ctx = vm.createContext({
+    window: { markdownEditor: editor }, activeTabId: tab.id, tabs: [tab],
+    documentState: new WeakMap([[tab, state]]), getActiveTab: () => tab, inEditMode: () => true,
+    tabForDocumentIdentity: value => value === identity ? tab : null, mayMutateDocument: () => true,
+    liveDocument: () => editor.value, newlineAlignmentDiagnosticsEnabled: false,
+    notify: text => notifications.push(text), renderTabs: () => updates.push("render"),
+    saveTabs: () => updates.push("persist"), bumpDocumentRevision: () => updates.push("revision"),
+  });
+  vm.runInContext([
+    tabSection("  function normaliseNewlines(", "  // THE DIRTY ANSWER"),
+    tabSection("  function isDirty(", "  // WHICH MODE"),
+    tabSection("  function splitNewlineSpellings(", "  function diskVersionFromStats("),
+    tabSection("  function snapshotActiveTab(", "  // Bumped on every switch"),
+    tabSection("  function restoreEditorBaseline(", "  function adoptExactEditorContent("),
+    tabSection("  function applySaveResultDecision(", "  // Intercept file-opened events"),
+  ].join("\n"), ctx);
+  assert.throws(() => ctx.snapshotExactEditorContent(), { name: "Error", message: /line identity is ambiguous/ });
+  notifications.length = 0;
+  return { ctx, tab, state, saved, cached, editor, notifications, updates,
+    failure: { mayMutate: true, identity, success: false } };
+}
+for (const definitive of [true, false]) test(
+  definitive ? "late mixed input keeps a definitive Save denial clearable by exact Discard"
+    : "late mixed input publishes uncertain Save protection through exact Discard", () => {
+    const { ctx, tab, state, saved, cached, editor, notifications, updates, failure } = mixedSaveResultFixture();
+    const live = editor.value;
+    assert.equal(ctx.applySaveResultDecision(failure), true);
+    assert.equal(state.saveFailure, true);
+    assert.equal(ctx.isDirty(tab), true);
+    assert.equal(tab.content, cached);
+    assert.equal(editor.value, live);
+    assert.deepEqual(notifications, []);
+    assert.deepEqual(updates, ["revision", "render", "persist"]);
+    const restored = ctx.restoreEditorBaseline(tab, { document: saved.replace(/\r\n?/g, "\n"),
+      exactDocument: saved, dirty: false }, definitive);
+    assert.equal(restored.clearedSaveFailure, definitive);
+    assert.equal(tab.content, saved);
+    assert.equal(state.saveFailure, !definitive);
+    assert.equal(tab.hasUnsavedChanges, !definitive);
+    assert.equal(ctx.isDirty(tab), !definitive);
+  });
+test("Save result does not recover an unowned, successful or deleted result as a failed Save", () => {
+  const { ctx, state, notifications, updates, failure } = mixedSaveResultFixture();
+  assert.equal(ctx.applySaveResultDecision({ ...failure, identity: {} }), false);
+  assert.equal(state.saveFailure, false);
+  for (const decision of [{ ...failure, success: true }, { ...failure, deleted: true }]) {
+    assert.throws(() => ctx.applySaveResultDecision(decision), /line identity is ambiguous/);
+    assert.equal(state.saveFailure, false);
+  }
+  assert.equal(notifications.length, 2);
+  assert.deepEqual(updates, []);
+});
+test("owned Save protection is recorded before an unexpected snapshot error propagates", () => {
+  const { ctx, state, notifications, updates, failure } = mixedSaveResultFixture();
+  const unexpected = new Error("Unrelated snapshot failure");
+  Object.defineProperty(ctx.window.markdownEditor, "value", { get() { throw unexpected; } });
+  assert.throws(() => ctx.applySaveResultDecision({ ...failure, conflict: true }), error => error === unexpected);
+  assert.equal(state.saveFailure, true);
+  assert.equal(state.reloadConflict, true);
+  assert.deepEqual(notifications, []);
+  assert.deepEqual(updates, []);
+});
+for (const [kind, original, cached] of [
+  ["LF", "A\nB\n\nC\n\nD\n\nE", "A\n\nC\n\nD\n\nE"],
+  ["CRLF", "A\r\nB\r\n\r\nC\r\n\r\nD\r\n\r\nE", "A\r\n\r\nC\r\n\r\nD\r\n\r\nE"],
+  ["mixed", "A\rB\n\nC\n\nD\r\n\r\nE", "A\r\nC\n\nD\r\n\r\nE"],
+]) for (const dirty of [false, true]) test(
+  dirty ? `Exit restores the retained dirty ${kind} cache before repaint`
+    : `Exit offers Discard and restores the exact ${kind} baseline after line deletion`, async () => {
+  const suffix = dirty ? " retained Note" : "";
+  const exact = original + suffix;
+  const reader = dirty && kind !== "LF" ? exact.replace(/\r\n/g, "\n") : exact;
+  const a = integration(exact), { f, s, tab } = a;
+  installMode(a);
+  tab.originalContent = original;
+  s.originalMarkdown = reader;
+  s.hasUnsavedChanges = dirty;
+  s.saveFailedFor = () => dirty;
+  await s.changeCurrentDocumentEditor(true);
+  assert.equal(s.isEditMode, true);
+  assert.equal(s.editSessionBaseline.exactDocument, exact);
+  const live = "A\n\nC\n\nD\n\nE" + suffix;
+  const editedCache = cached + suffix;
+  f.editor.value = live;
+  tab.content = editedCache;
+  s.hasUnsavedChanges = true;
+  const state = { get content() { return tab.content; }, saveFailure: dirty };
+  Object.assign(s, { documentState: new WeakMap([[tab, state]]),
+    inEditMode: () => s.isEditMode, getActiveTab: () => s.window.CustomTabs.getActiveTab(),
+    newlineAlignmentDiagnosticsEnabled: false, mayMutateDocument: () => true,
+    isDirty: () => state.saveFailure || tab.content !== tab.originalContent,
+    notify() {}, renderTabs() {}, saveTabs() {} });
+  s.window.markdownEditor = f.editor;
+  vm.runInContext([
+    tabSection("  function normaliseNewlines(", "  // THE DIRTY ANSWER"),
+    tabSection("  function splitNewlineSpellings(", "  function diskVersionFromStats("),
+    tabSection("  function restoreEditorBaseline(", "  function adoptExactEditorContent("),
+  ].join("\n"), s);
+  s.window.CustomTabs.reconcileEditorContentForExit = s.reconcileEditorContentForExit;
+  s.window.CustomTabs.restoreEditorBaseline = s.restoreEditorBaseline;
+  let questions = 0;
+  s.confirmUnsavedAction = async () => {
+    questions++;
+    assert.equal(f.editor.value, live, "the question does not rewrite the editor");
+    assert.equal(tab.content, editedCache, "the question does not respell the cached text");
+    assert.equal(tab.originalContent, original);
+    return { approved: true, isCurrent: () => true };
+  };
+  const repaint = s.renderMarkdown;
+  s.renderMarkdown = (...args) => {
+    assert.equal(tab.content, exact, "the exact tab bytes are restored before repaint");
+    assert.equal(state.foldedLive, reader, "the fold witness names the restored Reader spelling");
+    assert.equal(state.saveFailure, dirty, "Discard does not settle a failed Save");
+    return repaint(...args);
+  };
+  await s.changeCurrentDocumentEditor(false);
+  assert.equal(questions, 1, "the dirty editor offers Discard exactly once");
+  assert.equal(s.isEditMode, false);
+  assert.equal(s.hasUnsavedChanges, dirty);
+  assert.equal(tab.content, exact);
+  assert.equal(tab.originalContent, original);
+  assert.equal(s.originalMarkdown, reader);
+  assert.equal(f.editor.value.replace(/\r\n?/g, "\n"), exact.replace(/\r\n?/g, "\n"));
+});
 test("View rebinds the exact wrapped character after same-source rerender, not an offscreen fingerprint", async () => {
   const text = "Earlier prose.\n\nabcdefghijklmnopqrstuvwx";
   const a = integration(text), { f, s } = a;
@@ -453,6 +693,22 @@ test("real producer and Source capture displayed X while pending cache/editor Y 
   a.s.window.readingLocationAdapter.available();
   assert.equal(a.f.metrics.ranges, before, "availability performs no Range work");
 });
+function loadPrismProducer(f, s, code) {
+  const pre = code.parentElement;
+  assert.equal(pre?.tagName, "PRE");
+  pre.matches = selector => {
+    assert.equal(selector, "pre.table-fenced-code-block");
+    return pre.classList.contains("table-fenced-code-block");
+  };
+  const query = f.preview.querySelectorAll.bind(f.preview);
+  f.preview.querySelectorAll = selector => selector === "th code, td code"
+    ? query("code").filter(element => element.closest("th") || element.closest("td"))
+    : query(selector);
+  const start = renderer.indexOf("function bundledTableCodeLanguage(");
+  const end = renderer.indexOf("// Smart render dispatcher", start);
+  assert.ok(start >= 0 && end > start, "the Prism producer and its table helpers are present");
+  vm.runInContext(renderer.slice(start, end), s);
+}
 test("actual heading and Prism producers publish mixed formatted, code and table Source bodies", () => {
   const a = integration("# Heading\n\nA **formatted** paragraph.\n\n```\ncode\n```\n\n| H |\n| --- |\n| cell |\n");
   const { f, s } = a, heading = f.preview.querySelector("h1"), code = f.preview.querySelector("code");
@@ -469,7 +725,8 @@ test("actual heading and Prism producers publish mixed formatted, code and table
     element.childNodes = []; element.append(span);
     element.parentNode.setAttribute("tabindex", "0");
   } };
-  for (const name of ["slugifyHeading", "assignHeadingIds", "highlightNewElements"])
+  loadPrismProducer(f, s, code);
+  for (const name of ["slugifyHeading", "assignHeadingIds"])
     vm.runInContext(declaration(name), s);
   s.assignHeadingIds([heading]); s.highlightNewElements(); s.refreshReadingPresentation();
   assert.equal(heading.getAttribute("id"), "heading");
@@ -1054,6 +1311,23 @@ test("Mermaid layout: first Edit preserves the visible diagram point across zoom
   assert.equal(f.editor.scrollTop, rawY(a.tab.content.lastIndexOf(flow)), "Raw shows the second fence at high zoom");
 });
 
+const scaleProbe = vm.runInNewContext(`${declaration("snapScrollerScale")}
+${declaration("scrollerScale")}
+(height,offsetHeight) => scrollerScale({offsetHeight,getBoundingClientRect: () => ({height})})`);
+test("scroller scale snaps at the half-pixel rounding boundary", () => {
+  const samples = [[763, 382, 2], [765, 382, 2], [713, 357, 2], [112.75, 103, 1.1]];
+  assert.deepEqual(samples.map(([height, local]) => scaleProbe(height, local)),
+    samples.map(([, , scale]) => scale));
+});
+test("scroller scale preserves off-grid measurements and tiny-pane fallback", () => {
+  const samples = [[762.984375, 382], [765.015625, 382], [112.734375, 103], [20.25, 20]];
+  assert.deepEqual(samples.map(([height, local]) => scaleProbe(height, local)),
+    samples.map(([height, local]) => height / local));
+  assert.equal(scaleProbe(21.25, 21), 1);
+  assert.equal(scaleProbe(0, 382), 1);
+  assert.equal(scaleProbe(763, 0), 1);
+});
+
 for (const [caseName, gate] of [
   ["uses the actual scroll scale for the second diagram", null],
   ["refuses a clipped diagram point", "clip"],
@@ -1062,7 +1336,8 @@ for (const [caseName, gate] of [
 ]) {
   test(`Mermaid layout: cold 200% Edit ${caseName}`, async () => {
     const a = directMermaidEditFixture({ splitScale: 2, splitLayoutHeight: 357 }), { f, s, flow, rawY } = a;
-    const clipTop = 48, height = 713;
+    // Keep an off-grid measurement distinct from the artwork's verified 2×.
+    const clipTop = 48, height = 712.984375;
     f.doc.defaultView.innerHeight = clipTop + height;
     f.body.clientHeight = f.body.offsetHeight = height;
     f.body.getBoundingClientRect = f.preview.getBoundingClientRect = () => f.rect(0, clipTop, 100, height);
@@ -1096,7 +1371,7 @@ for (const [caseName, gate] of [
     assert.equal(offset, 0);
     assert.equal(f.editor.scrollTop, 0);
     await s.changeCurrentDocumentEditor(true);
-    assert.equal(s.scrollerScale(f.preview), 713 / 357, "the border-box estimate does not snap to the actual 2× motion");
+    assert.equal(s.scrollerScale(f.preview), height / 357, "the border-box estimate does not snap to the actual 2× motion");
     if (gate === "transform" || gate === "zoom") {
       assert.deepEqual(writes, [], "a CSS zoom factor alone cannot authenticate this scroll translation");
       assert.equal(f.editor.scrollTop, 0);
@@ -1625,11 +1900,11 @@ async function unavailableCaptureControl(modeTransform) {
 test("unavailable real text capture changes mode without inventing a top fallback or changing Source",
   () => unavailableCaptureControl());
 test("unavailable-capture control detects an invented direct top fallback in actual mode Source", async () => {
-  const capture = "const capturedPosition = captureReadingLocation();";
+  const afterCapture = "  const editBookmark = open &&";
   await assert.rejects(unavailableCaptureControl(source => {
-    assert.equal(source.split(capture).length, 2, "the mutation reaches the actual mode capture once");
-    return source.replace(capture, capture +
-      "\n  if (capturedPosition.status !== 'captured') getViewerScroller().scrollTop = 0;");
+    assert.equal(source.split(afterCapture).length, 2, "the mutation reaches the actual mode capture once");
+    return source.replace(afterCapture,
+      "  if (capturedPosition.status !== 'captured') getViewerScroller().scrollTop = 0;\n" + afterCapture);
   }), error => error.code === "ERR_ASSERTION" &&
     error.message.includes("unavailable capture must not write a top fallback"));
 });
@@ -1849,14 +2124,16 @@ test("actual focused native dispatch runs the existing group without the unrelat
       "nativeScenarios.every(entry=>entry.status==='BLOCKED'&&entry.reason.includes('controlled-shared-setup-refusal'))", s), true);
   }
 });
-test("actual native receipt refuses missing or blocked mode coverage and retains default198", () => {
+test("actual native receipt refuses missing or blocked mode and Save race coverage", () => {
   const start = editorFixture.indexOf("  const nativeComplete = nativeScenarios.every(");
   const end = editorFixture.indexOf('  fs.writeFileSync(path.join(evidence, "receipt.json")', start);
   assert.ok(start >= 0 && end > start);
   for (const [proof, count, status, expected] of [
     ["mode-gate", 12, "NOT RUN", false], ["mode-gate", 12, "BLOCKED", false],
-    ["mode-gate", 12, "PASS", true], [undefined, 198, "PASS", true],
-    [undefined, 197, "PASS", false], [undefined, 199, "PASS", false],
+    ["mode-gate", 12, "PASS", true], [undefined, 219, "PASS", true],
+    [undefined, 218, "PASS", false], [undefined, 220, "PASS", false],
+    ["discard-save-result-race", 12, "NOT RUN", false], ["discard-save-result-race", 13, "NOT RUN", true],
+    ["discard-save-result-race", 14, "NOT RUN", false],
   ]) {
     const s = nativeGateConfiguration(proof);
     Object.assign(s, { results: Array.from({ length: count }, () => ({ ok: true })), failures: [] });
@@ -1903,8 +2180,14 @@ function installDeferredRender(a, { pending = true, failHighlight = false } = {}
     element.parentNode.setAttribute("tabindex", "0");
     order.push("Prism");
   } };
-  f.doc.querySelector = () => pending ? code : null;
-  f.doc.querySelectorAll = () => [code];
+  f.doc.querySelector = selector => {
+    assert.equal(selector, "pre code:not(.prism-highlighted)");
+    return pending ? code : null;
+  };
+  f.doc.querySelectorAll = selector => {
+    assert.equal(selector, "pre code:not(.prism-highlighted)");
+    return pending ? [code] : [];
+  };
   f.doc.createElement = tag => {
     const node = new Box(tag.toUpperCase());
     node.appendChild = child => node.append(child);
@@ -1932,10 +2215,10 @@ function installDeferredRender(a, { pending = true, failHighlight = false } = {}
   const guardEnd = full.indexOf("  // Show loading screen", guardStart);
   assert.ok(start >= 0, "the real finalizer and its error handler are extracted together");
   assert.ok(guardStart >= 0 && guardEnd > guardStart, "the actual captured-admission guard is extracted");
+  loadPrismProducer(f, s, code);
   vm.runInContext("async function finalize(scrollSource, generation, initialReady, admission) {\n" +
     full.slice(guardStart, guardEnd) + "  try {\n" +
-    full.slice(start, full.lastIndexOf("\n}")) + "\n}\n" +
-    declaration("highlightNewElements") + "\n" + declaration("renderMarkdown"), s);
+    full.slice(start, full.lastIndexOf("\n}")) + "\n}\n" + declaration("renderMarkdown"), s);
   s.renderMarkdownFull = (_content, generation, _permit, _preserve, _mode, initialReady) => {
     const r = a.rendered;
     s.retireReadingPresentation();

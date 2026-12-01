@@ -326,8 +326,12 @@ async function main() {
         assert.equal(context.entries.length, 1);
         assert.equal(context.entries[0].action.settled, true);
         assert.equal(context.entries[0].action.pending, false);
-        assert.equal(context.records.length, 2);
+        assert.equal(context.records.length, 3);
         assert(context.records.every(record => record.passed));
+        assert(context.records.some(record =>
+          record.name.startsWith("drop has exact trusted browser")));
+        assert(context.records.some(record =>
+          record.name === "dropping a file clears the overlay"));
       });
       api.observedSend("file-opened", { path: filePath, content: fixture.body });
       check("actual drop observation still refuses deliveries after dirty setup closes", () =>

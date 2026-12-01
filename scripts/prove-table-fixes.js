@@ -13,6 +13,7 @@ const fs = require("fs");
 const path = require("path");
 const RETIRED_REVERTS = Object.freeze({
   R195: "the raw Insert textarea was removed; shared visual-grid resizing is a different contract",
+  R946: "601843b removed the custom existing-directory hook; stock directory selection has a separate packaging contract",
 });
 
 // THIS FILE SELF-EXECUTES AT REQUIRE TIME, and that is a loaded gun pointed at
@@ -203,7 +204,7 @@ const VIRTUAL_SUITES = Object.freeze({
     "transaction", "adoption", "stale", "keyboard", "many"].map(group => [
     "test:table-cells-" + group, Object.freeze({
       npmScript: ["selection", "rows", "splice", "inline"].includes(group)
-        ? "test:table-cells-source" : "test:table-cells-ui",
+        ? "test:table-cells-source" : "test:table-cells-proof",
       environment: Object.freeze({ MARKALOO_CELL_PROOF: group }),
     }),
   ])),
@@ -256,6 +257,18 @@ const VIRTUAL_SUITES = Object.freeze({
   "test:document-editor-baseline": Object.freeze({
     npmScript: "test:document-editor",
     environment: Object.freeze({ MARKALOO_EDITOR_PROOF: "baseline" }),
+  }),
+  "test:document-editor-discard-history": Object.freeze({
+    npmScript: "test:document-editor",
+    environment: Object.freeze({ MARKALOO_EDITOR_PROOF: "discard-history" }),
+  }),
+  "test:document-editor-discard-reload": Object.freeze({
+    npmScript: "test:document-editor",
+    environment: Object.freeze({ MARKALOO_EDITOR_PROOF: "discard-reload" }),
+  }),
+  "test:document-editor-discard-save-failure": Object.freeze({
+    npmScript: "test:document-editor",
+    environment: Object.freeze({ MARKALOO_EDITOR_PROOF: "discard-save-failure" }),
   }),
   "test:document-editor-deferred": Object.freeze({
     npmScript: "test:document-editor",
@@ -485,6 +498,10 @@ const VIRTUAL_SUITES = Object.freeze({
   "test:sec08-owned-read-evidence": Object.freeze({
     npmScript: "test:tabs",
     environment: Object.freeze({ SEC08_OWNED_READ_FOCUSED_HARNESS: "1" }),
+  }),
+  "test:retained-launcher-freeze-evidence": Object.freeze({
+    npmScript: "test:tabs",
+    environment: Object.freeze({ F22_RETAINED_LAUNCHER_FREEZE_HARNESS: "1" }),
   }),
   [F22_NEWLINE_EVIDENCE_SUITE]: Object.freeze({
     npmScript: "test:tabs",
@@ -1033,13 +1050,14 @@ const READING_LIFECYCLE_REVERTS = [
   },
   {
     id: "R1397", what: "let a delayed full render reset a newer viewport to the top",
-    from: "    if (!undoRedoRendering && readingViewport.isPermitCurrent(viewportPermit)) viewer.parentElement.scrollTop = 0;",
-    to: "    if (!undoRedoRendering) viewer.parentElement.scrollTop = 0;",
+    from: "    if (!undoRedoRendering && !preservePosition && readingViewport.isPermitCurrent(viewportPermit)) viewer.parentElement.scrollTop = 0;",
+    to: "    if (!undoRedoRendering && !preservePosition) viewer.parentElement.scrollTop = 0;",
     expect: [/^render start invalidates before editor mapping and full reset yields across its held await$/,
       /^view edit and Notes delegation keep source dirty history and autosave when scrolling is superseded$/,
-      /^Discard keeps baseline history dirty state and cleanup while its delayed restore yields$/,
       /^actual tab render continuation retains its pre-await permit instead of capturing fresh authority$/,
       /^renderer fallback passes the actual open context through render and suppresses only stale completion scrolling$/],
+    mustPass: [/^Discard keeps baseline history dirty state and cleanup while its delayed restore yields$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 4,
   },
   ...[
     ["R1398", "Undo", "editor", "prevContent", "    clearTimeout(previewDebounceTimer);"],
@@ -1061,8 +1079,13 @@ const READING_LIFECYCLE_REVERTS = [
   },
   {
     id: "R1403", what: "restore Discard scroll after newer genuine input without changing its cleanup",
-    from: "          mayMutateRendererDocument('editor-discard-scroll-restore') &&\n          readingViewport.isPermitCurrent(viewport.permit)) {",
+    from: "          mayMutateRendererDocument('editor-discard-scroll-restore') &&\n          readingViewport.isIntentCurrent(modeIntent)) {",
     to: "          mayMutateRendererDocument('editor-discard-scroll-restore')) {",
+    // The shared entry point independently refuses the superseded intent.
+    also: {
+      from: "    if (!modeCurrent() || capturedPosition.status !== 'captured' ||\n        !readingViewport.isIntentCurrent(modeIntent)) return;",
+      to: "    if (!modeCurrent() || capturedPosition.status !== 'captured' ||\n        (!exitConsent && !readingViewport.isIntentCurrent(modeIntent))) return;",
+    },
     expect: [/^Discard keeps baseline history dirty state and cleanup while its delayed restore yields$/],
   },
   {
@@ -1198,8 +1221,10 @@ const READING_LIFECYCLE_REVERTS = [
   },
   {
     id: "R1422", what: "let programmatic document navigation retain older delayed viewport writers",
-    from: "  const permit = readingViewport.beginRequest();",
-    to: "  const permit = readingViewport.capturePermit();",
+    from: "  if (intent !== null && !readingViewport.isIntentCurrent(intent)) return;\n" +
+      "  const permit = readingViewport.beginRequest();",
+    to: "  if (intent !== null && !readingViewport.isIntentCurrent(intent)) return;\n" +
+      "  const permit = readingViewport.capturePermit();",
     expect: [/^shared instant helper keeps its request options and programmatic calls cannot mint genuine intent$/,
       /^programmatic jump cannot borrow an intent admitted by its invalidation listener$/],
   },
@@ -1481,21 +1506,21 @@ const READING_LIFECYCLE_REVERTS = [
 const READING_CONSUMER_REVERTS = [
   {
     id: "R1461", what: "jump from TOC without recording its successful reading destination",
-    from: "        void readingHistory.jump(header, 'start', intent, { before: () => expandToHeader(header.id) })\n          .catch(reportReadingHistoryError);",
+    from: "        void readingHistory.jump(header, 'start', intent, { view: true, before: () => expandToHeader(header.id) })\n          .catch(reportReadingHistoryError);",
     to: "        expandToHeader(header.id);\n        scrollElementIntoView(header, 'start', intent);",
     expect: [/^actual TOC jump and toolbar Back\/Forward share live history, availability and instant requests$/,
       /^assembled history restores a source-backed nested origin on both axes with one permit$/],
   },
   {
     id: "R1462", what: "jump from an in-document fragment without recording its destination",
-    from: "        void readingHistory.jump(targetElement, 'start', readingViewport.beginIntent()).catch(reportReadingHistoryError);",
+    from: "        void readingHistory.jump(targetElement, 'start', readingViewport.beginIntent(), { view: true }).catch(reportReadingHistoryError);",
     to: "        scrollElementIntoView(targetElement, 'start', readingViewport.beginIntent());",
     expect: [/^actual fragment handler records its resolved document target then toolbar Back and Forward restore it$/],
   },
   {
     id: "R1463", what: "traverse from the cached location instead of the actual manually scrolled departure",
-    from: "    const from = checkpoint ? null : departure(state);\n    if (!checkpoint && !from) return false;",
-    to: "    const snapshot = state.model.snapshot();\n    const from = checkpoint ? null : snapshot.entries[snapshot.index]?.location || departure(state);\n    if (!checkpoint && !from) return false;",
+    from: "    const from = checkpoint || recovery ? null : departure(state, departureBookmark);\n    if (!checkpoint && !recovery && !from) return false;",
+    to: "    const from = checkpoint || recovery ? null : snapshot.entries[snapshot.index]?.location || departure(state, departureBookmark);\n    if (!checkpoint && !recovery && !from) return false;",
     expect: [/^Forward remains ordinary traversal from the actual manually scrolled departure$/,
       /^confirmed checkpoint returns from no-visible-text without a departure receipt or Forward mutation$/,
       /^assembled history restores a source-backed nested origin on both axes with one permit$/,
@@ -1538,8 +1563,8 @@ const READING_CONSUMER_REVERTS = [
   },
   {
     id: "R1468", what: "let repeated traversal supersede its own unsettled successful return",
-    from: "    if (!eligible(state) || ['traverse', 'checkpoint'].includes(state.operation?.kind)) {",
-    to: "    if (!eligible(state) || state.operation?.kind === 'checkpoint') {",
+    from: "    if (!state || ['traverse', 'checkpoint'].includes(state.operation?.kind)) {",
+    to: "    if (!state || state.operation?.kind === 'checkpoint') {",
     expect: [/^held traversal refuses overlapping Back or Forward without superseding its own pending receipt$/],
   },
   {
@@ -1617,8 +1642,8 @@ const READING_CONSUMER_REVERTS = [
   },
   {
     id: "R1504", what: "admit overlapping history actions during a checkpoint restoration",
-    from: "    if (!eligible(state) || ['traverse', 'checkpoint'].includes(state.operation?.kind)) {",
-    to: "    if (!eligible(state) || state.operation?.kind === 'traverse') {",
+    from: "    if (!state || ['traverse', 'checkpoint'].includes(state.operation?.kind)) {",
+    to: "    if (!state || state.operation?.kind === 'traverse') {",
     expect: [/^interrupted checkpoint return retains its target and an old completion cannot clear the successor$/],
     mustPass: [/^held traversal refuses overlapping Back or Forward without superseding its own pending receipt$/,
       /^repeated recovery Back cannot accidentally traverse older committed history$/,
@@ -1673,7 +1698,7 @@ const READING_CONSUMER_REVERTS = [
   },
   {
     id: "R1510", what: "unlock checkpoint confirmation and recursively mint another action for its no-travel fallback",
-    from: "        const physicalDeparture = departure(state);\n        if (!physicalDeparture || !checkpointCurrent()) return false;\n        state.manualReturn = null;\n        receipt = state.model.stageTraverse(direction, physicalDeparture);",
+    from: "        const physicalDeparture = departure(state, departureBookmark);\n        if (!physicalDeparture || !checkpointCurrent()) return false;\n        state.manualReturn = null;\n        receipt = state.model.stageTraverse(direction, physicalDeparture);",
     to: "        state.manualReturn = null;\n        state.operation = null;\n        return navigate(direction);",
     expect: [/^confirmed departure already back at its checkpoint continues ordinary traversal in the same Back$/,
       /^no-motion checkpoint with refused fresh departure cannot traverse or mutate history$/],
@@ -1683,8 +1708,8 @@ const READING_CONSUMER_REVERTS = [
   },
   {
     id: "R1511", what: "require visible departure text before returning to an already confirmed checkpoint",
-    from: "    const from = checkpoint ? null : departure(state);\n    if (!checkpoint && !from) return false;",
-    to: "    const from = departure(state);\n    if (!from) return false;",
+    from: "    const from = checkpoint || recovery ? null : departure(state, departureBookmark);\n    if (!checkpoint && !recovery && !from) return false;",
+    to: "    const from = recovery ? null : departure(state, departureBookmark);\n    if (!recovery && !from) return false;",
     expect: [/^confirmed checkpoint returns from no-visible-text without a departure receipt or Forward mutation$/,
       /^no-motion checkpoint with refused fresh departure cannot traverse or mutate history$/],
     mustPass: [/^manual departure after 1 2 4 3 and Back 4 restores checkpoint 4 before consuming older history$/,
@@ -1693,7 +1718,7 @@ const READING_CONSUMER_REVERTS = [
   },
   {
     id: "R1512", what: "borrow the saved checkpoint as departure when a no-motion return cannot capture the current viewport",
-    from: "        const physicalDeparture = departure(state);\n        if (!physicalDeparture || !checkpointCurrent()) return false;",
+    from: "        const physicalDeparture = departure(state, departureBookmark);\n        if (!physicalDeparture || !checkpointCurrent()) return false;",
     to: "        const physicalDeparture = checkpoint.location;\n        if (!checkpointCurrent()) return false;",
     expect: [/^no-motion checkpoint with refused fresh departure cannot traverse or mutate history$/],
     mustPass: [/^confirmed checkpoint returns from no-visible-text without a departure receipt or Forward mutation$/,
@@ -1934,11 +1959,9 @@ const READING_LOCATION_REVERTS = [
   {
     id: "R1486", what: "publish generated Source owners without their exact patcher target association",
     file: RENDERER,
-    from: "      // The exact canonical/body association is retained by the patcher, not\n" +
-      "      // rediscovered from a class, text, table number or current selection.\n" +
+    from: "      // The patcher retains the exact canonical/body association.\n" +
       "      const target = targets.get(node);",
-    to: "      // The exact canonical/body association is retained by the patcher, not\n" +
-      "      // rediscovered from a class, text, table number or current selection.\n" +
+    to: "      // The patcher retains the exact canonical/body association.\n" +
       "      const target = null;",
     expect: [/^final publication uses exact patcher associations, never an undefined target map$/],
     mustPass: [/^displayed Source lookup is independent of pending cache\/editor text$/,
@@ -2055,6 +2078,254 @@ const READING_LOCATION_REVERTS = [
       /^Edit entry leaves no publication proof observing while native completion is pending$/],
   },
   {
+    id: "R1541", what: "initialize Notes context-menu bindings after the saved drawer restore",
+    file: RENDERER, suite: "test:reading-panels",
+    from: "// Restoring the Notes drawer can dismiss its menu before event wiring runs.\n" +
+      "const notesPanelContextMenu = document.getElementById('notesPanelContextMenu');\n" +
+      "let notesPanelContextNoteId = null;\n",
+    to: "",
+    also: [{
+      file: RENDERER,
+      from: "const ctxNotesPanelEdit = document.getElementById('ctxNotesPanelEdit');\n" +
+        "const ctxNotesPanelDelete = document.getElementById('ctxNotesPanelDelete');\n",
+      to: "const notesPanelContextMenu = document.getElementById('notesPanelContextMenu');\n" +
+        "const ctxNotesPanelEdit = document.getElementById('ctxNotesPanelEdit');\n" +
+        "const ctxNotesPanelDelete = document.getElementById('ctxNotesPanelDelete');\n\n" +
+        "let notesPanelContextNoteId = null;\n",
+    }],
+    expect: [
+      /^notes restores actual drawer visibility across process exit$/,
+      /^notes restore preserves hidden drawer accessibility$/,
+      /^notes startup restores without a preference warning$/,
+    ],
+    mustPass: [
+      /^notes before-render setup captures the exact original preference$/,
+      /^notes restore never focuses a drawer$/,
+      /^notes restart restores the actual admitted document$/,
+      /^(toc|closed|unreadable) restores actual drawer visibility across process exit$/,
+      /^unreadable panel storage was refused and warned without stopping document startup$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 3,
+  },
+  {
+    id: "R1542", what: "underestimate half-pixel scroller rounding with the raw ratio",
+    file: RENDERER, suite: "test:reading-mode",
+    from: "  return Math.abs(height * 20 - tick * local) <= tick / 2 ? tick / 20 : raw;",
+    to: "  const snapped = tick / 20;\n" +
+      "  return Math.abs(snapped - raw) <= (0.5 / local) * raw ? snapped : raw;",
+    expect: [/^scroller scale snaps at the half-pixel rounding boundary$/],
+    mustPass: [/^scroller scale preserves off-grid measurements and tiny-pane fallback$/,
+      /^actual enter\/leave modes restore a text landmark across Reader\/Split rewrap$/,
+      /^Mermaid layout: cold 200% Edit uses the actual scroll scale for the second diagram$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1543", what: "paint curated editor toolbar separators with low-contrast border ink",
+    file: CSS, suite: "test:theme",
+    from: "body[data-theme] .editor-toolbar-separator { color: var(--text-secondary); }\n",
+    to: "",
+    expect: [
+      /^(clarity|parchment|abyss|ember): every element it paints at full opacity meets WCAG AA \(4\.5:1\)$/,
+      /^(parchment|abyss|ember): no element that was ALREADY below AA in the default is made worse$/,
+    ],
+    mustPass: [
+      /^(clarity|parchment|abyss|ember): scanned the very same document its mode's default baseline did$/,
+      /^clarity: no element that was ALREADY below AA in the default is made worse$/,
+      /^both defaults carry the pre-existing sub-AA cells the relative bars are measured against$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 7,
+  },
+  {
+    id: "R1544", what: "treat Electron's detached flag as renderer loss after Windows installer failure",
+    file: MAIN, suite: "test:owned-dialogs",
+    from: "    if (!frame || frame.isDestroyed()) return;\n  }\n  wc.send(QUIT_APPROVAL_THAW);",
+    to: "    if (!frame || frame.isDestroyed() || frame.detached) return;\n  }\n  wc.send(QUIT_APPROVAL_THAW);",
+    expect: [/^Main thaws the ready recovered document even when Electron reports its frame detached$/,
+      /^the real commit deadline thaws its ready detached document and asks again$/,
+      /^a failed deadline thaw send is logged and cannot suppress the fallback question$/],
+    mustPass: [/^Main clears its freeze without sending thaw to a crashed renderer$/,
+      /^a detached frame without a ready document receives no thaw$/,
+      /^a replaced page in the same window cannot receive the old installer's thaw$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 3,
+  },
+  {
+    id: "R1545", what: "let an old installed launcher failure thaw a replacement page",
+    file: MAIN, suite: "test:owned-dialogs",
+    from: "        approvalRendererGeneration !== frozenDocument.generation ||\n" +
+      "        approvalRendererPageSession !== frozenDocument.pageSession) return;",
+    to: "        approvalRendererGeneration !== frozenDocument.generation) return;",
+    expect: [/^a replaced page in the same window cannot receive the old installer's thaw$/,
+      /^the real commit deadline cannot thaw a replacement page in the same window$/],
+    mustPass: [/^Main thaws the ready recovered document even when Electron reports its frame detached$/,
+      /^Main clears its freeze without sending thaw to a crashed renderer$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "R1546", what: "drop the approving document when the installer fails before spawn",
+    file: MAIN, suite: "test:windows-update-launch",
+    from: "  releaseShutdownFreeze({ installedLaunchDocument: attempt.launchDocument });",
+    to: "  releaseShutdownFreeze();",
+    expect: [/^Windows pre-spawn failure forwards the approving document captured before launch$/],
+    mustPass: [/^Windows synchronous and pre-spawn errors remain visible and retry-safe without elevation$/,
+      /^Windows ambiguous pre-spawn close keeps the freeze and duplicate latch$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1547", what: "discard the exact ordinary commit document when its deadline expires",
+    file: MAIN, suite: "test:owned-dialogs",
+    from: '      fallbackCause: "unresponsive",\n      deadlineDocument,\n',
+    to: '      fallbackCause: "unresponsive",\n',
+    expect: [/^the real commit deadline thaws its ready detached document and asks again$/,
+      /^a failed deadline thaw send is logged and cannot suppress the fallback question$/],
+    mustPass: [/^the real commit deadline cannot thaw a replacement page in the same window$/,
+      /^Main thaws the ready recovered document even when Electron reports its frame detached$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "R1550", what: "ask for editor discard before reconciling the already-typed text",
+    file: RENDERER, suite: "test:dialogs",
+    from:
+      "    // Let consent name the text already in the editor, not the older cache\n" +
+      "    // that a pending preview would otherwise replace while the question is open.\n" +
+      "    try {\n" +
+      "      if (!window.CustomTabs.reconcileEditorContentForExit(tab)) {\n" +
+      "        console.error('Cannot reconcile editor content for exit confirmation');\n" +
+      "        showNotification('The document could not be checked. Please try again.', 5000);\n" +
+      "        return;\n" +
+      "      }\n" +
+      "    } catch (error) {\n" +
+      "      console.error('Cannot reconcile editor content for exit confirmation:', error);\n" +
+      "      return;\n" +
+      "    }\n",
+    to: "",
+    expect: [/^exit consent survives Preview admitting the text it already covered$/],
+    mustPass: [
+      /^fresh exit consent opens before the already-typed text reaches Preview$/,
+      /^editing during async exit consent preserves the newer text$/,
+      /^explicit exit-edit discard restores the saved baseline$/,
+      /^native mixed Discard restores the exact baseline without a disk write$/,
+      /^normal dialog journeys have no unexpected renderer errors$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1551", what: "make unsaveable mixed-newline text block the Discard question",
+    file: TABS, suite: "test:reading-mode",
+    from:
+      "      if (!(error instanceof NewlineAlignmentRefusal)) throw error;\n" +
+      "      // Discard restores the baseline; it does not need a saveable spelling\n" +
+      "      // of the current text. Ask against the unchanged live text and revisions.\n" +
+      "      return true;\n",
+    to: "      throw error;\n",
+    expect: [
+      /^Exit offers Discard and restores the exact mixed baseline after line deletion$/,
+      /^Exit restores the retained dirty mixed cache before repaint$/,
+    ],
+    mustPass: [
+      /^Exit offers Discard and restores the exact LF baseline after line deletion$/,
+      /^Exit offers Discard and restores the exact CRLF baseline after line deletion$/,
+      /^pending render cannot outlive exact exit approval: consent$/,
+      /^pending render cannot outlive exact exit approval: save$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "R1552", what: "reconstruct the retained dirty checkpoint from the edit being discarded",
+    file: TABS, suite: "test:reading-mode",
+    from: "    tab.content = exact;\n    state.foldedLive = baseline.document;",
+    to: "    tab.content = baseline.dirty ? cachedSpellingFor(tab, baseline.document) : exact;\n    state.foldedLive = baseline.document;",
+    expect: [/^Exit restores the retained dirty mixed cache before repaint$/],
+    mustPass: [
+      /^Exit restores the retained dirty LF cache before repaint$/,
+      /^Exit restores the retained dirty CRLF cache before repaint$/,
+      /^Exit offers Discard and restores the exact mixed baseline after line deletion$/,
+      /^pending render cannot outlive exact exit approval: consent$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1553", what: "leave a definitively denied Save protected after its exact clean checkpoint is restored",
+    file: RENDERER, suite: "test:document-editor-discard-save-failure",
+    from: "      tab, baseline, failedSaves.get(failureKey) === baseline);",
+    to: "      tab, baseline, false);",
+    expect: [
+      /^Discard clears only the denied Save while restoring exact cache and file$/,
+      /^after denied Save Discard the tab adopts newer disk bytes on reselection$/,
+      /^after denied Save Discard Close needs no second warning$/,
+    ],
+    mustPass: [
+      /^real denied open Save settles in the background without writing$/,
+      /^newer input invalidates denied Save Discard consent without clearing failure$/,
+      /^real partial write Save reaches its correlated failure before Discard$/,
+      /^Discard retains the possible partial write protection$/,
+      /^possible partial write still blocks implicit tab refresh$/,
+      /^possible partial write still requires a close warning$/,
+      /^document editor scenarios introduce no renderer or visible document errors$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 3,
+  },
+  {
+    id: "R1554", what: "treat an admitted background Save denial as uncertain despite its retained checkpoint",
+    file: RENDERER, suite: "test:reading-mode",
+    from: "          : tabs.getDocumentEditorState(decision.identity.tabId)?.baseline)",
+    to: "          : null)",
+    expect: [/^Save settlement only transfers definitive refusal evidence and uncertain failures dominate$/],
+    mustPass: [
+      /^Exit offers Discard and restores the exact mixed baseline after line deletion$/,
+      /^pending render cannot outlive exact exit approval: consent$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1555", what: "fold newer editor input before recording an owned Save failure",
+    file: TABS, suite: "test:reading-mode",
+    from:
+      "    const state = documentState.get(tab);\n" +
+      "    const recordFailure = !decision.success && !decision.deleted;\n" +
+      "    if (recordFailure) {\n" +
+      "      state.saveFailure = true;\n" +
+      "      if (decision.conflict) state.reloadConflict = true;\n" +
+      "    }\n" +
+      "    if (tab.id === activeTabId) {\n" +
+      "      snapshotActiveTab({ capturePosition: false, settledSaveFailure: recordFailure });\n" +
+      "    }\n",
+    to:
+      "    if (tab.id === activeTabId) {\n" +
+      "      snapshotActiveTab({ capturePosition: false });\n" +
+      "    }\n" +
+      "    const state = documentState.get(tab);\n" +
+      "    if (!decision.success && !decision.deleted) {\n" +
+      "      state.saveFailure = true;\n" +
+      "      if (decision.conflict) state.reloadConflict = true;\n" +
+      "    }\n",
+    expect: [
+      /^late mixed input keeps a definitive Save denial clearable by exact Discard$/,
+      /^late mixed input publishes uncertain Save protection through exact Discard$/,
+      /^owned Save protection is recorded before an unexpected snapshot error propagates$/,
+    ],
+    mustPass: [
+      /^Save result does not recover an unowned, successful or deleted result as a failed Save$/,
+      /^Save settlement only transfers definitive refusal evidence and uncertain failures dominate$/,
+      /^Exit offers Discard and restores the exact mixed baseline after line deletion$/,
+      /^pending render cannot outlive exact exit approval: consent$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 3,
+  },
+  {
+    id: "R1556", what: "retain a definitive failed-Save checkpoint after its tab retires",
+    file: TABS, suite: "test:packaging",
+    from: "      window.retireFailedSaveForClosedTab(tab);",
+    to: "      // Closed tab keeps its failed Save checkpoint.",
+    expect: [
+      /^failed Save checkpoint retirement is wired into final tab close$/,
+    ],
+    mustPass: [
+      /^dialog extras use the grant-only production bridge instead of renderer raw IPC$/,
+      /^SEC-08 production main window pins Node off context isolation and sandbox together$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
     id: "R1489", what: "hide new dirty input behind an initially clean mode exit's held render",
     file: RENDERER, suite: "test:reading-mode",
     from: "      (!open && hasUnsavedChanges && !exitConsent) ||\n",
@@ -2087,42 +2358,13 @@ const READING_LOCATION_REVERTS = [
     file: EDITOR_SCROLL, suite: "test:edit-position",
     requireExactFailures: true, requireMustPassAssertions: true,
     from: [
-      "  function captureVisibleText(scroller, onModeCharacter = null, modePseudoBefore = null) {",
-      "    lastReadingCaptureFailure = null;",
-      "    const entered = readingEpoch, enteredBinding = bindingEpoch;",
-      "    return scanVisibleText(scroller, currentReadingPublication(), onModeCharacter, modePseudoBefore, entered, enteredBinding);",
-      "  }",
-      "  function scanVisibleText(scroller, publication, onModeCharacter, modePseudoBefore, entered, enteredBinding) {",
-      "    let sourceRefusal = publication ? null : readingFailure('unavailable', 'presentation-unbound-or-stale');",
-      "    if (sourceRefusal && !onModeCharacter) return sourceRefusal;",
-      "    const groups = new Map(publication?.groups.map(group => [group.element, group])), contents = new Map(), layouts = new Map();",
-      "    for (const { node } of textNodes(preview).nodes) {",
-      "      // The unbound mode scan can recognize heading decoration without a Source publication.",
-      "      const layout = readingLayout(node.parentElement, scroller, publication, layouts,",
-      "        publication ? null : modePseudoBefore, !!onModeCharacter);",
-      "      if (!layout) {",
       "        // A partial publication may not own an earlier heading's decoration.",
       "        // Recheck from the top for mode alignment only; it cannot grant a reading receipt.",
       "        if (publication && onModeCharacter && entered === readingEpoch && enteredBinding === bindingEpoch) {",
       "          scanVisibleText(scroller, null, onModeCharacter, modePseudoBefore, entered, enteredBinding);",
-      "        }",
-      "        return sourceRefusal || readingFailure('unsupported', 'unverifiable-clipping-chain');",
-      "      }",
+      "        }\n",
     ].join("\n"),
-    to: [
-      "  function captureVisibleText(scroller, onModeCharacter = null, modePseudoBefore = null) {",
-      "    lastReadingCaptureFailure = null;",
-      "    const entered = readingEpoch, enteredBinding = bindingEpoch;",
-      "    const publication = currentReadingPublication();",
-      "    let sourceRefusal = publication ? null : readingFailure('unavailable', 'presentation-unbound-or-stale');",
-      "    if (sourceRefusal && !onModeCharacter) return sourceRefusal;",
-      "    const groups = new Map(publication?.groups.map(group => [group.element, group])), contents = new Map(), layouts = new Map();",
-      "    for (const { node } of textNodes(preview).nodes) {",
-      "      // The unbound mode scan can recognize heading decoration without a Source publication.",
-      "      const layout = readingLayout(node.parentElement, scroller, publication, layouts,",
-      "        publication ? null : modePseudoBefore, !!onModeCharacter);",
-      "      if (!layout) return sourceRefusal || readingFailure('unsupported', 'unverifiable-clipping-chain');",
-    ].join("\n"),
+    to: "",
     expect: [
       /^html-(?:only|offscreen) (?:manual position|restoration producer) passage (?:50|96): switch (?:1 openEditorBtn|[24] exitEditBtn) preserves visible passage$/,
       /^html-only (?:manual position|restoration producer) passage 0: switch 1 openEditorBtn (?:preserves visible passage|keeps intentional top)$/,
@@ -2883,8 +3125,8 @@ const RENDERED_TABLE_CODE_REVERTS = [
   {
     id: "0140-RENDER-HIGHLIGHT", what: "leave explicitly labelled table code without Prism tokens",
     file: RENDERER,
-    from: "      Prism.highlightElement(element);",
-    to: "      element.textContent = element.textContent;",
+    from: "      if (explicitTableCodeLanguage(element)) Prism.highlightElement(element);",
+    to: "      if (explicitTableCodeLanguage(element)) element.textContent = element.textContent;",
     expect: [
       /^table code supported language witnesses produce Prism tokens$/,
       /^table code explicit lang alias is supported$/,
@@ -2937,8 +3179,8 @@ const RENDERED_TABLE_CODE_REVERTS = [
   {
     id: "0140-RENDER-STALE-SEAL", what: "reseal table markup from a stale source or selection",
     file: path.join(SRC, "editor-scroll.js"),
-    from: "      if (source !== committed || source.selection !== identity() || source.source !== editor.value ||\n" +
-      "          !receipt || !table.isConnected || !preview.contains(table) || sealed?.presented !== before) return false;",
+    from: "      if (!receipt || source !== committed || source.selection !== identity() || source.source !== editor.value ||\n" +
+      "          !table.isConnected || !preview.contains(table) || sealed?.presented !== before) return false;",
     to: "      if (!receipt || !table.isConnected || !preview.contains(table)) return false;",
     expect: [
       /^table code cannot reseal from stale pre-highlight markup$/,
@@ -2979,77 +3221,93 @@ const RENDERED_TABLE_CODE_REVERTS = [
 
 const SAVED_TABLE_CODE_REVERTS = [
   {
-    id: "0140-SAVED-CELL-FENCE", what: "save a complete explicitly labelled cell fence as literal text",
-    file: RENDERER,
-    from: "      resolveTableFenceLanguage: bundledTableCodeLanguage,",
-    to: "      resolveTableFenceLanguage: undefined,",
+    // Raw fences now keep their exact bytes through Update. The Reader, not
+    // the popup serializer, decides whether the saved label gets a grammar.
+    id: "0140-SAVED-CELL-FENCE", what: "strip the explicit grammar from saved raw cell fences in Reader",
+    file: path.join(SRC, "table-marked.js"),
+    from: "'<code class=\"table-fenced-code' + (language ? ' language-' + language : '') +",
+    to: "'<code class=\"table-fenced-code' +",
     expect: [
       /^saved cell reader has explicit JSON tokens after disk readback$/,
-      /^saved cell reader preserves multiline code whitespace and source authority$/,
       /^saved cell neighbor edit does not reescape code or lose linebreaks$/,
       /^saved cell reopened code edit preserves literal payload and source authority$/,
       /^saved cell bundled language and alias JS survive CRLF input$/,
       /^saved cell bundled language and alias rust survive CRLF input$/,
       ...["leading-space", "trailing-break", "padded"].flatMap(label => [
-        new RegExp("^saved cell " + label + " fence converts without losing whitespace or table bytes$"),
+        new RegExp("^saved cell " + label + " raw fence preserves body and outside table bytes$"),
         new RegExp("^saved cell " + label + " reopened code edit preserves padding and table bytes$"),
       ]),
+      ...require(path.join(ROOT, "test", "fixtures", "table-code-literals.js")).cases.flatMap(({ id }) =>
+        ["lf", "crlf"].flatMap(eol => [
+          new RegExp("^saved cell " + id + "-" + eol + " keeps literal body safe and outside bytes exact$"),
+          new RegExp("^saved cell " + id + "-" + eol + " reopened code edit changes only its marker$"),
+        ])),
+    ],
+    mustPass: [
+      /^saved cell reader preserves multiline code whitespace and source authority$/,
+      /^ordinary padded raw paste (?:lf|crlf|blank-lf|mixed-blank) keeps exact Update and reopen$/,
     ],
   },
   {
     id: "0140-SAVED-CELL-LINES", what: "collapse saved fenced-code line breaks in Reader",
     file: CSS,
-    from: ".markdown-body :is(th, td) code.table-fenced-code:not(pre code) {\n  white-space: pre-wrap;\n}",
-    to: ".markdown-body :is(th, td) code.table-fenced-code:not(pre code) {\n  white-space: normal;\n}",
+    from: ".markdown-body :is(th, td) code.table-fenced-code {\n  white-space: pre-wrap;\n}",
+    to: ".markdown-body :is(th, td) code.table-fenced-code {\n  white-space: normal;\n}",
     expect: [/^saved cell reader preserves multiline code whitespace and source authority$/],
   },
   {
-    id: "0140-SAVED-CELL-LITERAL", what: "reinterpret an intentionally escaped fence after editing",
+    id: "0140-SAVED-CELL-LITERAL", what: "drop authored backtick escapes from retained semantic cell fragments during Update",
     file: path.join(SRC, "inline-formatting.js"),
-    from: "!['text', 'emoji'].includes(fragment?.kind)",
-    to: "!['text', 'escape', 'emoji'].includes(fragment?.kind)",
+    from: "pieces.push({ text: text.slice(item.from, item.to), raw: item.unit.raw,",
+    to: "pieces.push({ text: text.slice(item.from, item.to), raw: fragment.kind === 'escape' && item.unit.raw === '\\\\`' ? '`' : item.unit.raw,",
     expect: [/^saved cell escaped literal fence stays literal after an edit$/],
   },
   {
-    id: "0140-SAVED-CELL-PADDING", what: "discard cell text outside a complete fence",
-    file: path.join(SRC, "inline-formatting.js"),
-    from: "    const text = normalise(pieces.join(''));",
-    to: "    const text = normalise(pieces.join('')).trim();",
-    expect: ["leading-space", "trailing-break", "padded"].flatMap(label => [
-      new RegExp("^saved cell " + label + " fence converts without losing whitespace or table bytes$"),
-      new RegExp("^saved cell " + label + " reopened code edit preserves padding and table bytes$"),
-    ]),
+    id: "0140-SAVED-CELL-PADDING", what: "store only the fence content instead of the exact raw cell slot",
+    file: path.join(SRC, "table-cell-editor.js"),
+    from: "      return { raw: true, source: text.slice(receipt.value.slot.start, receipt.value.slot.end),",
+    to: "      return { raw: true, source: text.slice(receipt.value.content.start, receipt.value.content.end),",
+    expect: ["lf", "crlf", "blank-lf", "mixed-blank"].map(label =>
+      new RegExp("^ordinary padded raw paste " + label + " keeps exact Update and reopen$")),
   },
   {
-    id: "0141-SAVED-CELL-PADDED-FENCE", what: "reject a labelled cell fence with surrounding whitespace",
+    id: "0141-SAVED-CELL-PADDED-FENCE", what: "reject a raw cell paste with leading blank lines before the fence",
     file: path.join(SRC, "inline-formatting.js"),
-    from: "    const fenced = padded[2];",
-    to: "    const fenced = text;",
-    expect: ["leading-space", "trailing-break", "padded"].flatMap(label => [
-      new RegExp("^saved cell " + label + " fence converts without losing whitespace or table bytes$"),
-      new RegExp("^saved cell " + label + " reopened code edit preserves padding and table bytes$"),
-    ]),
+    from: "/^(?:[ \\t]|\\r?\\n)*`{3,}[ \\t]*(?:[^\\s`]+[ \\t]*)?(?:\\r?\\n|$)/.test(plain)",
+    to: "/^[ \\t]*`{3,}[ \\t]*(?:[^\\s`]+[ \\t]*)?(?:\\r?\\n|$)/.test(plain)",
+    expect: [
+      /^ordinary padded raw paste (?:lf|crlf|blank-lf|mixed-blank) preserves exact draft$/,
+      /^ordinary padded raw paste (?:lf|crlf|blank-lf|mixed-blank) keeps exact Update and reopen$/,
+      /^ordinary padded malformed paste (?:unclosed|incomplete-opener|second-block|closer-collision) keeps draft and unchanged Source$/,
+    ],
+    expectedFailureCount: 12,
+    mustPass: [
+      /^genuine incomplete raw opener stays a repairable rejected draft$/,
+      /^ordinary partial-cell padded paste stays semantic$/,
+      /^ordinary disallowed-padding control (?:nbsp|bom|bare-cr) stays semantic$/,
+    ],
   },
 ].map(revert => ({
-  ...revert, suite: "test:saved-table-code", requireExactFailures: true,
-  requireMustPassAssertions: true, expectedFailureCount: revert.expect.length,
+  suite: "test:saved-table-code", requireExactFailures: true,
+  requireMustPassAssertions: true, expectedFailureCount: revert.expect.length, ...revert,
   mustPass: [
     /^saved cell console sentinel is alive$/,
     /^saved cell raw paste reaches shipping popup as multiline literal$/,
     /^saved cell Update keeps outside bytes table shape and one undo$/,
     /^saved cell never executes code payload$/,
     /^saved cell reopened unchanged Update keeps exact saved bytes$/,
-    /^saved cell unknown fence stays literal$/,
-    /^saved cell unlabelled fence stays literal$/,
-    /^saved cell unclosed fence stays literal$/,
-    /^saved cell mixed fence stays literal$/,
-    /^saved cell multiple fence stays literal$/,
-    /^saved cell padded-unknown fence stays literal$/,
-    /^saved cell padded-mixed fence stays literal$/,
+    /^saved cell unknown body stays plain literal code$/,
+    /^saved cell unlabelled body stays plain literal code$/,
+    /^saved cell padded-unknown body stays plain literal code$/,
+    /^saved cell unclosed Update retains the raw draft and exact source$/,
+    /^saved cell multiple Update retains the raw draft and exact source$/,
+    /^saved cell closer collision Update retains the raw draft and exact source$/,
+    /^saved cell shipping full and light preprocessing protect raw specials but expand outside emoji$/,
     /^saved cell escaped saved representation reopens without source changes$/,
     /^saved cell already encoded literal input is not decoded as markup or a fence$/,
     /^saved cell guest has no external requests or unexpected errors$/,
     /^saved cell owned windows are closed$/,
+    ...(revert.mustPass ?? []),
   ],
 }));
 
@@ -3282,7 +3540,7 @@ const REVERTS = [
       /^Insert table warns before dimensions: inside an existing table$/,
     ],
     mustPass: [
-      /^A late refusal retains the actual draft for correction: paragraph continuation$/,
+      /^A late refusal retains the actual draft for correction: stale draft after a valid click$/,
       /^Insert table applies at the clicked boundary: retry below new prose$/,
     ],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
@@ -3308,12 +3566,12 @@ const REVERTS = [
     id: "WINDOWS-SETUP-HIDDEN-CLIENT",
     what: "leave setup hidden when an older updater suppresses its initial window",
     file: path.join(ROOT, "build", "installer.nsh"),
-    from: "    System::Call 'user32::PostMessageW(p $HWNDPARENT, i 0x0112, p 0xF120, p 0) i.r0'",
-    to: "    StrCpy $0 1",
+    from: "    SendMessage $HWNDPARENT 0x0112 0xF120 0\n",
+    to: "",
     suite: "test:windows-update-launch",
-    expect: [/^interactive setup queues one pointer-safe restore from its installer-only GUI callback$/],
+    expect: [/^interactive setup completes its restore before the stock page can hide for UAC$/],
     mustPass: [
-      /^setup restore queue failure reports an error and exits with its scratch register restored$/,
+      /^the installer-only GUI callback bypasses restore for silent setup$/,
       /^setup retains both busy-process refusals and the real cleanup failure warning$/,
       /^setup does not invent a Folia removal result or promise a settings copy$/,
     ],
@@ -4999,6 +5257,58 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
+    id: "R1548",
+    what: "start the generation reset chooser while the previous tab's startup restore is still pending",
+    file: path.join(ROOT, "test", "test-tab-refresh.js"),
+    from:
+      "      const restoreReady = await boundedDialogWork(waitUntil(() => exec(`(async () => {\n" +
+      "        try {\n" +
+      "          await window.CustomTabs.settleSessionLayout();\n" +
+      "          return true;\n" +
+      "        } catch (error) {\n" +
+      "          if (error.message !== 'The open tabs are still awaiting document restore') throw error;\n" +
+      "          return false;\n" +
+      "        }\n" +
+      "      })()`), 8000), \"generation reset initial layout\", 10000);\n" +
+      "      if (!restoreReady) throw new Error(\"Generation reset initial document restore did not settle\");\n",
+    to: "",
+    suite: "test:packaging",
+    expect: [/^default fixture source controls preserve SPLIT admission and original failure evidence$/],
+    expectedFixtureFailure: {
+      passed: 1194,
+      assertion: "generationFinalizerContracts  -> AssertionError [ERR_ASSERTION]: " +
+        "Actual finalizer waits for startup restore before prep reset and the genuine chooser; " +
+        "measured reset still erases only baseline before reload re-admission",
+    },
+    mustPass: [
+      /^default fixture source gate rejects zero partial duplicate and failed control results$/,
+      /^direct focused and companion tabs launches cannot omit the actual-code contract preflight$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1549",
+    what: "reuse the renderer from a completed stubbed close in the next renderer-loss case",
+    file: path.join(ROOT, "test", "test-tab-refresh.js"),
+    from:
+      "    const commitSetupGeneration = __shutdown.state().rendererGeneration;\n" +
+      "    await win.loadFile(indexFile);",
+    to:
+      "    const commitSetupGeneration = __shutdown.state().rendererGeneration;",
+    suite: "test:packaging",
+    expect: [/^default fixture source controls preserve SPLIT admission and original failure evidence$/],
+    expectedFixtureFailure: {
+      passed: 1207,
+      assertion: "rendererLossCommitSetupContracts  -> AssertionError [ERR_ASSERTION]: " +
+        "The renderer-loss commit fixture joins a fresh ready page and refuses the old generation or a frozen page",
+    },
+    mustPass: [
+      /^default fixture source gate rejects zero partial duplicate and failed control results$/,
+      /^direct focused and companion tabs launches cannot omit the actual-code contract preflight$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "R1256",
     what: "let generation finalizer failures overwrite the earlier body exception again",
     file: path.join(ROOT, "test", "test-tab-refresh.js"),
@@ -5683,8 +5993,9 @@ const REVERTS = [
     id: "R1293",
     what: "lose an obtained launcher renderer disposer before a later subscription fails",
     file: path.join(ROOT, "test", "test-tab-refresh.js"),
-    from: "        state.off.push(off);",
-    to: "",
+    from: "        state.off.push(off);\n" +
+      '        if (typeof off !== "function") throw new Error("Admission renderer disposer unavailable");',
+    to: '        if (typeof off !== "function") throw new Error("Admission renderer disposer unavailable");',
     suite: "test:packaging",
     expect: [/^default fixture source controls preserve SPLIT admission and original failure evidence$/],
     mustPass: [
@@ -5702,7 +6013,7 @@ const REVERTS = [
     from:
       '            if (!ingress && (channel === "quit-approval-thaw" ||\n' +
       '                (channel === "update-status" && args[0]?.status === "error" &&\n' +
-      '                  args[0]?.error === "The downloaded update is incomplete. Download it again."))) {\n' +
+      "                  preflightErrors.has(args[0]?.error)))) {\n" +
       "              stack = new Error().stack;\n" +
       "            }",
     to: "            stack = new Error().stack;",
@@ -6399,8 +6710,10 @@ const REVERTS = [
   {
     id: "R1191", what: "require an impossible fixed column width instead of its actual available budget",
     file: path.join(ROOT, "test", "test-table-cell-editor.js"),
-    from: "geometry.data.every(width => Math.abs(width - share) < 1)",
-    to: "geometry.data.every(width => width >= 275)",
+    from: "              geometry.data.every(width => Math.abs(width - share) < 1) &&\n" +
+      "              geometry.splitWords === 0, { ...geometry, share });",
+    to: "              geometry.data.every(width => width >= 275) &&\n" +
+      "              geometry.splitWords === 0, { ...geometry, share });",
     suite: "test:table-cells-source",
     expect: [
       /^shared opening Source actual budget assertion accepts fully allocated fractional data columns$/,
@@ -6590,13 +6903,17 @@ const REVERTS = [
     from: "    if (target.mode !== Mode.UPDATE_TABLE) fail('tableCells.columnsScope');",
     to: "    if (false && target.mode !== Mode.UPDATE_TABLE) fail('tableCells.columnsScope');",
     suite: "test:table-cells-source",
-    expect: [/^selected mode cannot gain column permission even when it contains every row$/],
+    expect: [
+      /^selected mode cannot gain column permission even when it contains every row$/,
+      /^selected-row deletion bookkeeping refuses even before a cell-only no-op$/,
+      /^selected-row explicit deletion cannot hide behind an unchanged column count$/,
+    ],
     mustPass: [
       /^whole and selected modes retain explicit scope even with the same table identity$/,
       /^mixed row deletion\/insertion\/cell\/column transaction changes only its repeated table$/,
-      /^structural column contract refuses original reorder without source mutation$/,
+      /^structural column contract refuses duplicate original without source mutation$/,
     ],
-    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 3,
   },
   {
     id: "R1175", what: "hide unsupported original-column projection behind a generic invalid error",
@@ -6867,8 +7184,10 @@ const REVERTS = [
   {
     id: "R1161", what: "drop a deletion-only Update through the old original-only fast path",
     file: RENDERER,
-    from: "        !edits.length && !session.deletedRows.size && order.every(row => row.original)) {",
-    to: "        !edits.length && order.every(row => row.original)) {",
+    from: "        !edits.length && !session.deletedRows.size && order.length === session.target.rows.length &&\n" +
+      "        order.every((row, i) => row.original === session.target.rows[i])) {",
+    to: "        !edits.length && (session.deletedRows.size ? order.every(row => row.original) :\n" +
+      "        order.length === session.target.rows.length && order.every((row, i) => row.original === session.target.rows[i]))) {",
     suite: "test:table-cells-source",
     expect: [/^the shipping Update fast path cannot discard deletion-only operations$/],
     mustPass: [/^shared row and column action buttons retain the thin current-theme border$/,
@@ -6909,9 +7228,6 @@ const REVERTS = [
     from: "    margin-left: max(var(--workspace-toc-inset), calc(var(--toc-panel-width) * var(--search-toc-exposure)));",
     to: "    margin-left: 0;",
     expect: [
-      // Fresh Welcome starts closed, but the unchanged real chooser admission
-      // applies the pending TOC default before this original visibility check.
-      /^the search panel is actually visible on screen$/,
       /^TOC toggle transitions keep the whole search panel beside the moving drawer$/,
       /^closing viewport enlargement keeps the whole search panel and exposed controls beside the live drawer$/,
       /^closing token increase keeps the whole search panel and exposed controls beside the live drawer$/,
@@ -6920,13 +7236,18 @@ const REVERTS = [
       /^visible TOC width changes reserve search space in the same layout$/,
       /^search spans the workspace at actual 15 50 and 85 percent split ratios$/,
       /^search layout shared allocation and control exposure$/,
+      /^short search layout has real overflow and a usable complete-control scrollport$/,
       /^short search layout exposes each complete control after local vertical scrolling$/,
+      /^short search layout makes every counter text fragment reachable$/,
+    ],
+    mustPass: [
+      ...SEARCH_LAYOUT_CONTROLS,
+      /^the search panel is actually visible on screen$/,
       /^native search searchInput preflight owns its inward-left point$/,
       /^harness ran to completion$/,
       /^the complete search scenario sequence reached its terminal path$/,
     ],
-    mustPass: SEARCH_LAYOUT_CONTROLS,
-    requireMustPassAssertions: true, requireExactFailures: true,
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 11,
   },
   {
     id: "R1147",
@@ -7249,8 +7570,8 @@ const REVERTS = [
     to: ".table-cell-footer-copy { flex: 0 0 100%; min-width: 0; font-size: 12px; line-height: 1.25; }",
     suite: "test:table-cells-menus",
     expect: [
-      /^cell help shares the compact button bar and leaves the grid directly below the header in light mode$/,
-      /^cell help shares the compact button bar and leaves the grid directly below the header in dark mode$/,
+      /^cell help shares the compact button bar and the grid follows its row controls in light mode$/,
+      /^cell help shares the compact button bar and the grid follows its row controls in dark mode$/,
       /^hosted-size cell footer keeps complete readable help beside usable actions in light mode$/,
       /^hosted-size cell footer keeps complete readable help beside usable actions in dark mode$/,
     ],
@@ -7335,7 +7656,7 @@ const REVERTS = [
   {
     id: "R1119", what: "authorize changed preview DOM from a stale source receipt",
     file: EDITOR_SCROLL,
-    from: "      return receipt && sealed?.presented === table.innerHTML\n        ? { start: receipt.start, end: receipt.end } : null;",
+    from: "      return receipt && sealed?.presented === tablePresentation(table)\n        ? { start: receipt.start, end: receipt.end } : null;",
     to: "      return receipt ? { start: receipt.start, end: receipt.end } : null;",
     suite: "test:table-cells-provenance",
     expect: [/^changed preview DOM cannot borrow an old receipt or authorize a cell grid$/],
@@ -7352,9 +7673,11 @@ const REVERTS = [
     id: "R1120", what: "commit an unchanged rich-cell grid as a document edit",
     file: RENDERER,
     from: "    if (session.mode !== TableCellMode.INSERT && !columnsChanged &&\n" +
-      "        !edits.length && !session.deletedRows.size && order.every(row => row.original)) {",
+      "        !edits.length && !session.deletedRows.size && order.length === session.target.rows.length &&\n" +
+      "        order.every((row, i) => row.original === session.target.rows[i])) {",
     to: "    if (false && session.mode !== TableCellMode.INSERT && !columnsChanged &&\n" +
-      "        !edits.length && !session.deletedRows.size && order.every(row => row.original)) {",
+      "        !edits.length && !session.deletedRows.size && order.length === session.target.rows.length &&\n" +
+      "        order.every((row, i) => row.original === session.target.rows[i])) {",
     // Both no-op exits protect the unchanged draft; removing only one is inert.
     also: [{
       from: "    if (candidate === session.exact) {\n      closeTableCellEditor();\n      return;\n    }",
@@ -7402,8 +7725,8 @@ const REVERTS = [
   {
     id: "R1122", what: "discard exact mixed newline spelling at the tab adoption boundary",
     file: TABS,
-    from: "    state.content = content;\n    state.foldedLive = normaliseNewlines(content);",
-    to: "    state.content = normaliseNewlines(content);\n    state.foldedLive = normaliseNewlines(content);",
+    from: "    installReadingCache(tab, state, content);\n    state.foldedLive = normaliseNewlines(content);",
+    to: "    installReadingCache(tab, state, normaliseNewlines(content));\n    state.foldedLive = normaliseNewlines(content);",
     suite: "test:table-cells-adoption",
     expect: [/^exact editor adoption retains BOM and mixed newline spelling instead of refitting repeated rows$/],
     mustPass: [
@@ -7471,51 +7794,8 @@ const REVERTS = [
   {
     id: "R1115", what: "rebuild every hidden mirror span after small source edits",
     file: EDITOR_SCROLL,
-    from: `      const previous = sourceMarkers;
-      const matches = (before, after) => {
-        const oldFrom = previous[before].from, newFrom = offsets[after];
-        return (oldFrom === mirrorText.length) === (newFrom === committed.source.length) &&
-          mirrorText.slice(oldFrom, previous[before + 1]?.from ?? mirrorText.length) ===
-            committed.source.slice(newFrom, offsets[after + 1] ?? committed.source.length);
-      };
-      let prefix = 0, suffix = 0;
-      while (prefix < previous.length && prefix < offsets.length && matches(prefix, prefix)) prefix++;
-      while (suffix < previous.length - prefix && suffix < offsets.length - prefix &&
-        matches(previous.length - suffix - 1, offsets.length - suffix - 1)) suffix++;
-      const retainsContent = (prefix > 0 && previous[0].from < mirrorText.length) ||
-        (suffix > 0 && previous[previous.length - suffix].from < mirrorText.length);
-      if (!retainsContent) prefix = suffix = 0;
-      const fragment = document.createDocumentFragment();
-      const markers = [];
-      for (let i = 0; i < offsets.length; i++) {
-        let span;
-        if (i < prefix) span = previous[i].span;
-        else if (i >= offsets.length - suffix) span = previous[i - offsets.length + previous.length].span;
-        else {
-          span = document.createElement('span');
-          span.textContent = committed.source.slice(offsets[i], offsets[i + 1] ?? committed.source.length) ||
-            (offsets[i] === committed.source.length ? '\\u200b' : '');
-          fragment.append(span);
-        }
-        markers.push({ from: offsets[i], span });
-      }
-      if (prefix || suffix) {
-        for (let i = prefix; i < previous.length - suffix; i++) previous[i].span.remove();
-        mirror.insertBefore(fragment, suffix ? previous[previous.length - suffix].span : null);
-      } else {
-        mirror.replaceChildren(fragment);
-      }
-      sourceMarkers = markers;`,
-    to: `      const fragment = document.createDocumentFragment();
-      sourceMarkers = [];
-      for (let i = 0; i < offsets.length; i++) {
-        const span = document.createElement('span');
-        span.textContent = committed.source.slice(offsets[i], offsets[i + 1] ?? committed.source.length) ||
-          (offsets[i] === committed.source.length ? '\\u200b' : '');
-        sourceMarkers.push({ from: offsets[i], span });
-        fragment.append(span);
-      }
-      mirror.replaceChildren(fragment);`,
+    from: "      if (!retainsContent) prefix = suffix = 0;",
+    to: "      prefix = suffix = 0;",
     suite: "test:editor-scroll-mirror",
     expect: [
       /^mirror insert retains attached unchanged source spans$/,
@@ -7826,8 +8106,8 @@ const REVERTS = [
     id: "R56",
     what: "do not recalculate when leaving split view (table stays sized for the narrow viewer)",
     file: RENDERER,
-    from: "    applyTableBreakout();\n    const previewPending = previewDebounceTimer !== null;",
-    to: "    const previewPending = previewDebounceTimer !== null;",
+    from: "    applyTableBreakout();\n    restoreModeCharacter();",
+    to: "    restoreModeCharacter();",
     // Vacuous against the settled assertion for the same reason as R55: the
     // ResizeObserver backstop restores the width ~140ms later and the settled
     // assertion waits 500ms. Pinned synchronously instead.
@@ -8341,8 +8621,9 @@ const REVERTS = [
     ],
     mustPass: [
       /^a view-mode undo really does leave the editor holding different content$/,
+      /^the view-mode Save really entered the pending-save ledger$/,
       /^a successful view-mode save does not overwrite the in-memory document$/,
-      /^the Scenario 7 synthetic saved document starts clean in the renderer and active tab$/,
+      /^the Scenario 7 saved document starts clean in the renderer and active tab$/,
       /^exiting edit mode discards the unsaved edit from every store$/,
       /^F22 producer path-race view-mode save starts with an owned document and stale textarea$/,
       /^F22 pending-close deferral view-mode save starts with an owned document and stale textarea$/,
@@ -8370,6 +8651,7 @@ const REVERTS = [
     ],
     mustPass: [
       /^a view-mode undo really does leave the editor holding different content$/,
+      /^the view-mode Save really entered the pending-save ledger$/,
       /^saving in view mode writes the content on screen, not a stale editor buffer$/,
       /^F22 pending-close deferral view-mode save starts with an owned document and stale textarea$/,
       /^F22 pending-close first view-mode save starts with an owned document and stale textarea$/,
@@ -8385,26 +8667,49 @@ const REVERTS = [
     // content `originalMarkdown` did not hold. Re-entering then destroyed the
     // typing and reported "clean".
     id: "R88",
-    suite: "test:tabs",
+    suite: "test:document-editor-discard-history",
     what: "leave the unsaved editor buffer in place when exiting edit mode instead of discarding it",
     file: RENDERER,
-    from: "    if (discardOnExit) {",
-    to: "    if (false && discardOnExit) {",
+    from: "    discardOnExit = true;\n    exitConsent = consent;",
+    to: "    discardOnExit = false;\n    exitConsent = consent;",
     expect: [
-      /exiting edit mode discards the unsaved edit from every store/,
-      /the preview is repainted from the saved content/,
+      /^approved Discard restores the exact saved editor and tab stores$/,
+      /^approved Discard repaints the saved preview without either edit$/,
+      /^approved Discard removes session history and Undo reaches the pre-session point$/,
     ],
+    mustPass: [
+      /^Discard history starts with the exact clean saved document$/,
+      /^Discard history fixture moves two input groups onto distinct Undo and Redo stacks$/,
+      /^approved Exit closes the owning editor$/,
+      /^Discard and Undo do not write the saved fixture$/,
+      /^document editor scenarios introduce no renderer or visible document errors$/,
+    ],
+    requireMustPassAssertions: true,
+    requireExactFailures: true,
+    expectedFailureCount: 3,
   },
   {
     // A discard that leaves its own undo entries behind is not a discard: one
     // Ctrl+Z puts the text back into the document, with no dirty indicator.
     id: "R89",
-    suite: "test:tabs",
+    suite: "test:document-editor-discard-history",
     what: "keep the discarded edit session's undo entries, so Ctrl+Z resurrects discarded content",
     file: RENDERER,
-    from: "        historyRestore(baseline.history);",
-    to: "        void baseline.history;",
-    expect: [/undo cannot resurrect discarded content/],
+    from: "    historyRestore(baseline.history);",
+    to: "    void baseline.history;",
+    expect: [/^approved Discard removes session history and Undo reaches the pre-session point$/],
+    mustPass: [
+      /^Discard history starts with the exact clean saved document$/,
+      /^Discard history fixture moves two input groups onto distinct Undo and Redo stacks$/,
+      /^approved Exit closes the owning editor$/,
+      /^approved Discard restores the exact saved editor and tab stores$/,
+      /^approved Discard repaints the saved preview without either edit$/,
+      /^Discard and Undo do not write the saved fixture$/,
+      /^document editor scenarios introduce no renderer or visible document errors$/,
+    ],
+    requireMustPassAssertions: true,
+    requireExactFailures: true,
+    expectedFailureCount: 1,
   },
   {
     // The bug BOTH reviewers found independently, kept as a permanent trap.
@@ -8412,69 +8717,103 @@ const REVERTS = [
     // a snapshot, and is - right up until the session uses undo or redo, which
     // move entries between the stacks without going through historyPush. Then
     // the count over-drops and eats an undo point made BEFORE the session.
-    // Scenario 7 only catches this because it undoes twice and redoes once
+    // The native probe only catches this because it undoes twice and redoes once
     // inside the session; with straight-line typing the two implementations
     // agree and this revert would pass.
     id: "R91",
-    suite: "test:tabs",
+    suite: "test:document-editor-discard-history",
     what: "roll the history back by counting the session's pushes instead of restoring the snapshot taken when the session started",
     file: RENDERER,
-    from: "        historyRestore(baseline.history);",
-    to: "        const sessionPushes = 2;\n        undoHistory.length = Math.max(0, undoHistory.length - sessionPushes);\n        redoHistory = [];",
-    expect: [/undo cannot resurrect discarded content, and older undo points survive/],
-  },
-  {
-    // The document baseline is what makes the discard survive a tab round
-    // trip. Restoring "from originalMarkdown" looks equivalent and is not:
-    // switchToTab seeds that global from tab.content, which by then carries
-    // the session's own unsaved text.
-    id: "R92",
-    suite: "test:tabs",
-    what: "restore the discard from originalMarkdown instead of the baseline captured when the session started",
-    file: RENDERER,
-    from: "        historyRestore(baseline.history);\n        originalMarkdown = baseline.document;\n        setDocumentDirtyState(baseline.dirty);",
-    to: "        historyRestore(baseline.history);\n        setDocumentDirtyState(baseline.dirty);",
-    expect: [
-      /^discarding after a tab round trip does not restore the discarded text$/,
-      /^a later tab switch cannot replay the discarded text from the tab record$/,
-    ],
+    from: "    historyRestore(baseline.history);",
+    to: "    const sessionPushes = 2;\n    undoHistory.length = Math.max(0, undoHistory.length - sessionPushes);\n    redoHistory = [];",
+    expect: [/^approved Discard removes session history and Undo reaches the pre-session point$/],
     mustPass: [
-      /^a tab round trip in edit mode really does put the session's text into the document store$/,
-    ],
-    requireMustPassAssertions: true,
-    requireExactFailures: true,
-  },
-  {
-    // Fixing only the renderer's globals is not enough: the tab record keeps
-    // its own copy and the next switch seeds the globals back from it.
-    id: "R93",
-    suite: "test:tabs",
-    what: "leave the discarded text in the tab record, so the next tab switch replays it",
-    file: RENDERER,
-    from: "      if (activeTab && window.CustomTabs.updateTabContent) {",
-    to: "      if (false && activeTab && window.CustomTabs.updateTabContent) {",
-    expect: [/a later tab switch cannot replay the discarded text from the tab record/],
-  },
-  {
-    // Without the hook only the tab the session STARTED on has a baseline, so
-    // discarding on any other tab degrades to "keep the text, mark it clean".
-    id: "R94",
-    suite: "test:document-editor-baseline",
-    what: "forget the arriving document's retained discard checkpoint on a tab round trip",
-    file: RENDERER,
-    from: "  editSessionBaseline = incomingEditor?.open ? incomingEditor.baseline : null;",
-    to: "  editSessionBaseline = null;",
-    expect: [
-      /^undo cannot resurrect edits discarded after returning to their owning document$/,
-      /^discard restores the owning document's clean flag rather than the other tab's dirty flag$/,
-    ],
-    mustPass: [
-      /^returning to Alpha restores its own open editor draft selection and undo$/,
-      /^both edited documents remain protected instead of forcing one editor closed$/,
+      /^Discard history starts with the exact clean saved document$/,
+      /^Discard history fixture moves two input groups onto distinct Undo and Redo stacks$/,
+      /^approved Exit closes the owning editor$/,
+      /^approved Discard restores the exact saved editor and tab stores$/,
+      /^approved Discard repaints the saved preview without either edit$/,
+      /^Discard and Undo do not write the saved fixture$/,
       /^document editor scenarios introduce no renderer or visible document errors$/,
     ],
     requireMustPassAssertions: true,
     requireExactFailures: true,
+    expectedFailureCount: 1,
+  },
+  {
+    // The Reader checkpoint and exact cached spelling are independent. Using
+    // the tab's restored bytes for both loses the Reader's checkpoint.
+    id: "R92",
+    suite: "test:reading-mode",
+    what: "restore exact tab spelling into the Reader instead of its retained source",
+    file: RENDERER,
+    from: "    historyRestore(baseline.history);\n    originalMarkdown = baseline.document;\n    setDocumentDirtyState(baseline.dirty);",
+    to: "    historyRestore(baseline.history);\n    originalMarkdown = tab.content;\n    setDocumentDirtyState(baseline.dirty);",
+    expect: [
+      /^Exit restores the retained dirty CRLF cache before repaint$/,
+      /^Exit restores the retained dirty mixed cache before repaint$/,
+    ],
+    mustPass: [
+      /^Exit restores the retained dirty LF cache before repaint$/,
+      /^Exit offers Discard and restores the exact mixed baseline after line deletion$/,
+      /^pending render cannot outlive exact exit approval: consent$/,
+    ],
+    requireMustPassAssertions: true,
+    requireExactFailures: true,
+  },
+  {
+    // Repaint can fold the Reader source back into the tab, masking a missing
+    // restoration. Require the exact tab checkpoint before that fold can run.
+    id: "R93",
+    suite: "test:reading-mode",
+    what: "leave the discarded text in the tab until the restored Reader repaints",
+    file: RENDERER,
+    from:
+      "    const restored = baseline && window.CustomTabs.restoreEditorBaseline(\n" +
+      "      tab, baseline, failedSaves.get(failureKey) === baseline);",
+    to: "    const restored = baseline;",
+    expect: [
+      /^Exit offers Discard and restores the exact LF baseline after line deletion$/,
+      /^Exit offers Discard and restores the exact CRLF baseline after line deletion$/,
+      /^Exit offers Discard and restores the exact mixed baseline after line deletion$/,
+      /^Exit restores the retained dirty LF cache before repaint$/,
+      /^Exit restores the retained dirty CRLF cache before repaint$/,
+      /^Exit restores the retained dirty mixed cache before repaint$/,
+    ],
+    mustPass: [
+      /^pending render cannot outlive exact exit approval: consent$/,
+      /^pending render cannot outlive exact exit approval: save$/,
+    ],
+    requireMustPassAssertions: true,
+    requireExactFailures: true,
+  },
+  {
+    // Substituting the resumed session's live history keeps its edits reachable
+    // after Discard even though document bytes and the clean flag are restored.
+    id: "R94",
+    suite: "test:document-editor-baseline",
+    what: "use the arriving document's live undo history instead of its retained discard history",
+    file: RENDERER,
+    from: "  editSessionBaseline = incomingEditor?.open ? incomingEditor.baseline : null;",
+    to:
+      "  editSessionBaseline = incomingEditor?.open && incomingEditor.baseline\n" +
+      "    ? { ...incomingEditor.baseline, history: historyForEditorState(incomingEditor) } : null;",
+    expect: [
+      /^undo cannot resurrect edits discarded after returning to their owning document$/,
+    ],
+    mustPass: [
+      /^returning to Alpha restores its own open editor draft selection and undo$/,
+      /^both edited documents remain protected instead of forcing one editor closed$/,
+      /^Alpha returns with both its pre-session and in-session Undo points$/,
+      /^approved Exit closes the owning editor$/,
+      /^discard restores the owning document's clean flag rather than the other tab's dirty flag$/,
+      /^Alpha discard restores its original source and preview before Undo$/,
+      /^Alpha discard and Undo leave Beta's draft and both files intact$/,
+      /^document editor scenarios introduce no renderer or visible document errors$/,
+    ],
+    requireMustPassAssertions: true,
+    requireExactFailures: true,
+    expectedFailureCount: 1,
   },
   {
     // Raised by GPT-5.4 while reviewing the discard, then measured: Save
@@ -8619,6 +8958,7 @@ const REVERTS = [
     ],
     mustPass: [
       /^both edited documents remain protected instead of forcing one editor closed$/,
+      /^approved Exit closes the owning editor$/,
       /^undo cannot resurrect edits discarded after returning to their owning document$/,
     ],
     requireMustPassAssertions: true,
@@ -8629,19 +8969,34 @@ const REVERTS = [
     // underneath an open session, so a discard afterwards rolls the reload back
     // as well - the user's original complaint reappearing by another route.
     id: "R101",
-    suite: "test:tabs",
+    suite: "test:document-editor-discard-reload",
     what: "leave the edit-session baseline on the pre-reload document when a file is reloaded mid-session",
     file: RENDERER,
     from: "        // the session's baseline must move with it.\n        captureEditSessionBaseline(true);",
-    to: "        // the session's baseline must move with it.\n        /* reverted for proof: reload baseline not moved */",
+    to: "        // the session's baseline must move with it.\n        captureEditSessionBaseline(false);",
+    also: {
+      from:
+        "    tableCellSession?.sizing?.refresh();\n" +
+        "    editSessionBaseline = null;\n" +
+        "    withFileTrackingResumeHeld(() => {",
+      to:
+        "    tableCellSession?.sizing?.refresh();\n" +
+        "    if (!isEditMode) editSessionBaseline = null;\n" +
+        "    withFileTrackingResumeHeld(() => {",
+    },
     expect: [
-      /^discarding after a reload restores the reloaded document, not the pre-reload text$/,
+      /^discard after explicit Reload restores the exact reloaded checkpoint$/,
     ],
     mustPass: [
-      /^the reload case really was set up: the reload brought in content the session had not seen$/,
+      /^explicit Reload starts with the selected clean pre-reload editor$/,
+      /^explicit Reload admits new clean bytes in the open editor and leaves Beta alone$/,
+      /^approved Exit closes the owning editor$/,
+      /^explicit Reload and Discard leave both files and the other tab intact$/,
+      /^document editor scenarios introduce no renderer or visible document errors$/,
     ],
     requireMustPassAssertions: true,
     requireExactFailures: true,
+    expectedFailureCount: 1,
   },
   {
     id: "R102",
@@ -8650,6 +9005,13 @@ const REVERTS = [
     file: MAIN,
     from: "  const next = prior.then(execute, execute);",
     to: "  const next = Promise.resolve().then(execute);",
+    // The full Tabs route also binds Main's entire source. Keep all teardown
+    // scope pins intact and allow only this exact Main variant for the proof.
+    also: [{
+      file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
+      from: '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",',
+      to: '  "main": "2915ebe704eea974d5d4d122d8bdf47ec64c9900e11c469d151ebe0aebcee3c7",',
+    }],
     expect: [/^focused queue serialises two same-path Save operations$/],
     mustPass: [
       /^focused queue alert capture was proven live before two Saves$/,
@@ -9739,8 +10101,8 @@ const REVERTS = [
     // Keep both listeners present; only their activation policy changes.
     what: "make the shared-cell click and auxiliary-click guards no-ops",
     file: RENDERER,
-    from: "tableCellDialog.addEventListener('click', event => { if (event.target.closest('a')) event.preventDefault(); });",
-    to: "tableCellDialog.addEventListener('click', event => { void event; });",
+    from: "tableCellDialog.addEventListener('click', event => {\n  if (event.target.closest('a')) event.preventDefault();",
+    to: "tableCellDialog.addEventListener('click', event => {\n  void event;",
     also: [{
       from: "tableCellDialog.addEventListener('auxclick', event => event.preventDefault());",
       to: "tableCellDialog.addEventListener('auxclick', event => { void event; });",
@@ -10492,6 +10854,7 @@ const REVERTS = [
     to: "  if (false) {",
     suite: "test:profile",
     expect: [
+      /^a renamed packaged build preserves an explicitly relocated profile$/,
       /^an already-relocated profile is left exactly where it was$/,
       // Same guard, different input: a path differing only in case is still a
       // relocation, so it fails here too. Named rather than left unlisted.
@@ -10499,8 +10862,11 @@ const REVERTS = [
     ],
     mustPass: [
       /^a development run is redirected to a profile of its own$/,
-      /^a packaged build is never redirected$/,
+      /^a packaged Markaloo build keeps its own default profile$/,
     ],
+    requireMustPassAssertions: true,
+    requireExactFailures: true,
+    expectedFailureCount: 3,
   },
   {
     id: "R470",
@@ -10676,33 +11042,17 @@ const REVERTS = [
     ],
   },
   {
-    id: "R946",
-    suite: "test:packaging",
-    what: "append Markaloo inside a recognized previous install folder",
-    file: path.join(ROOT, "build", "installer.nsh"),
-    from: '${AndIf} $INSTDIR == $0',
-    to: '${AndIf} $INSTDIR != $0',
-    expect: [
-      /^a recognized prior installer location stays unchanged on upgrade$/,
-    ],
-    mustPass: [
-      /^a fresh Windows install defaults to the Markaloo folder, with a directory chooser$/,
-    ],
-    requireMustPassAssertions: true,
-    requireExactFailures: true,
-  },
-  {
     id: "R953",
     suite: "test:packaging",
     what: "restore the Folia folder as the fresh-install default",
     file: path.join(ROOT, "build", "installer.nsh"),
-    from: "!macro customPageAfterChangeDir",
-    to: '!undef APP_FILENAME\n!define APP_FILENAME "Folia"\n!macro customPageAfterChangeDir',
+    from: "!macro customCheckAppRunning",
+    to: '!undef APP_FILENAME\n!define APP_FILENAME "Folia"\n!macro customCheckAppRunning',
     expect: [
-      /^a fresh Windows install defaults to the Markaloo folder, with a directory chooser$/,
+      /^Windows keeps the ordinary Markaloo installer directory chooser$/,
     ],
     mustPass: [
-      /^a recognized prior installer location stays unchanged on upgrade$/,
+      /^Windows leaves existing-directory selection to electron-builder$/,
     ],
     requireMustPassAssertions: true,
     requireExactFailures: true,
@@ -10710,16 +11060,16 @@ const REVERTS = [
   {
     id: "R952",
     suite: "test:packaging",
-    what: "look for Markaloo.exe instead of the running legacy Folia.exe on the no-PowerShell installer fallback",
+    what: "check the current executable twice instead of detecting the running legacy Folia.exe",
     file: path.join(ROOT, "build", "installer.nsh"),
-    from: '${AndIf} ${FileExists} "$INSTDIR\\Folia.exe"',
-    to: '${AndIf} ${FileExists} "$INSTDIR\\Markaloo.exe"',
+    from: '${nsProcess::FindProcess} "Folia.exe" $R0',
+    to: '${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0',
     expect: [
-      /^the NSIS fallback closes a legacy Folia\.exe from the old install folder with the normal prompt and retry path$/,
+      /^the NSIS custom check observes the current and legacy executable names$/,
     ],
     mustPass: [
-      /^the NSIS custom running-app check delegates the current Markaloo executable to electron-builder$/,
-      /^a recognized prior installer location stays unchanged on upgrade$/,
+      /^the NSIS check refuses busy or unknown states without any process killing$/,
+      /^Windows leaves existing-directory selection to electron-builder$/,
     ],
     requireMustPassAssertions: true,
     requireExactFailures: true,
@@ -10732,14 +11082,17 @@ const REVERTS = [
     from: "  fs.mkdirSync(decision.target, { recursive: true });",
     to: "  // Missing fresh-install profile creation.",
     expect: [
-      /^the packaged rebrand actually selects the existing profile before startup$/,
-      /^a first-time install creates the legacy profile before Electron sets its path$/,
+      /^the packaged rebrand selects Markaloo before startup$/,
+      /^a redirected first-time install creates Markaloo before Electron sets its path$/,
       /^an upgrade keeps existing profile data$/,
     ],
     mustPass: [
-      /^the first-time install fixture has no legacy profile$/,
-      /^a renamed packaged build keeps the installed profile and single-instance lock$/,
+      /^the first-time install fixture has no Markaloo profile$/,
+      /^a packaged Markaloo build keeps its own default profile$/,
     ],
+    requireMustPassAssertions: true,
+    requireExactFailures: true,
+    expectedFailureCount: 3,
   },
   {
     id: "R476",
@@ -12837,7 +13190,6 @@ const REVERTS = [
   },
   {
     id: "R181",
-    skip: "superseded: page drop handling now owns only cancellation and overlay, while private Main owns the allowlist; R911 protects that structural boundary",
     suite: "test:security",
     // The one thing this fork ADDS to upstream's drag-and-drop. openFile()
     // (main.js) applies no extension check and no size check - it reads the
@@ -13087,7 +13439,7 @@ const REVERTS = [
     file: RENDERER,
     from: "      str = str.replace('${' + k + '}', () => String(v));",
     to: "      str = str.replace('${' + k + '}', v);",
-    expect: [/a rejected file name is reported literally, not as a replacement pattern/],
+    expect: [/a renderer interpolation consumer preserves dollar patterns in a literal filename/],
   },
   {
     id: "R194",
@@ -13100,7 +13452,8 @@ const REVERTS = [
     file: RENDERER,
     from: "  window.addEventListener('dragover', (e) => {",
     to: "  window.addEventListener('dragover-disabled', (e) => {",
-    expect: [/a drag over the window is cancelled, so a real drop is delivered to us/],
+    expect: [/a DOM dragover is cancelable and cancelled by the current overlay handler/],
+    mustPass: [/dragging a file over the window shows the drop overlay/],
   },
   {
     // 8c1 — document translation removed. The property being defended is not
@@ -13130,14 +13483,14 @@ const REVERTS = [
       "});\n" +
       "// SEC-09 — RESOLVED BY REMOVAL.",
     expect: [
-      /the translate-text IPC route and its endpoint are removed from main\.js/,
+      /SEC-09 the removed translate-text handler and endpoint remain absent from main\.js/,
     ],
     // The renderer-side CSP assertion is a SEPARATE property and must survive:
     // it is about what the renderer may reach, and re-adding a main-process
     // handler does not change that. If it fails too, this revert is measuring
     // the CSP rather than the route.
     mustPass: [
-      /the former translation endpoint is refused \(connect-src 'none'\)/,
+      /SEC-09 an outbound fetch to an unlisted host is refused by connect-src/,
     ],
   },
   {
@@ -13616,7 +13969,10 @@ const REVERTS = [
     suite: "test:patch",
     what: "stop recording a failed view-mode write, so nothing downstream knows the note is only in memory",
     file: RENDERER,
-    from: "      failedSaves.add(stateKey);",
+    from:
+      "      failedSaves.set(stateKey,\n" +
+      "        checkpoint && (!failedSaves.has(stateKey) || failedSaves.get(stateKey) === checkpoint)\n" +
+      "          ? checkpoint : null);",
     to: "      failedSaves.delete(stateKey);",
     expect: [
       /a failed view-mode auto-save records the failure and keeps the document dirty/,
@@ -13641,10 +13997,11 @@ const REVERTS = [
     what: "make the failed-save record a single global flag again instead of a per-path set",
     file: RENDERER,
     from:
-      "    failedSaves.delete(stateKey);\n" +
+      "    clearFailedSave(stateKey);\n" +
       "    reloadConflicts.delete(stateKey);",
     to:
       "    failedSaves.clear();\n" +
+      "    failedSaveOwners.clear();\n" +
       "    reloadConflicts.clear();",
     expect: [
       /a successful save of one document does not clear another document's recorded failure/,
@@ -13667,8 +14024,8 @@ const REVERTS = [
     // them to do while the note's own write is still unanswered.
     what: "ignore a save failure that arrives once the user has entered edit mode",
     file: RENDERER,
-    from: "      failedSaves.add(stateKey);",
-    to: "      if (!isEditMode) failedSaves.add(stateKey);",
+    from: "      failedSaves.set(stateKey,",
+    to: "      if (!isEditMode) failedSaves.set(stateKey,",
     expect: [/a save failure arriving after the user entered edit mode is still recorded/],
     mustPass: [
       /a failed view-mode auto-save records the failure and keeps the document dirty/,
@@ -13955,6 +14312,9 @@ const REVERTS = [
       /the dispatch probe can observe a handled key, so an unhandled result means something/,
       /the four shortcuts the README used to claim really are unimplemented/,
     ],
+    requireMustPassAssertions: true,
+    requireExactFailures: true,
+    expectedFailureCount: 2,
   },
   {
     id: "R221",
@@ -17874,8 +18234,8 @@ const REVERTS = [
     // the first one that does would be silently unexercised without the fix.
     what: "flip the state class onto the whole selector instead of the compound that carries it",
     file: THEME_TEST,
-    from: "                  const flip = (head + (m ? tail.slice(0, m.index) : tail)).trim();",
-    to: "                  const flip = (head + tail).trim();",
+    from: "                  const flip = (head + host + suffix).trim();",
+    to: "                  const flip = (head + host + tail).trim();",
     suite: "test:theme",
     expect: [/every state rule really matched once its element was put into the state/],
     // The section's value comparisons and coverage floors must keep passing:
@@ -19356,8 +19716,8 @@ const REVERTS = [
     // `mustPass` keeps the end-to-end cells honest about not moving.
     what: "trust the raw ratio instead of snapping it inside its own noise bound",
     file: RENDERER,
-    from: "  const snapped = Math.round(raw * 20) / 20;",
-    to: "  const snapped = raw;",
+    from: "  return Math.abs(height * 20 - tick * local) <= tick / 2 ? tick / 20 : raw;",
+    to: "  return raw;",
     suite: "test:tables",
     expect: [
       /^the scroller scale estimator snaps inside its noise bound and passes through outside it$/,
@@ -20574,8 +20934,8 @@ const REVERTS = [
           what: "drop parseEmojis() from the light render path, so emoji resolve on one path only",
           file: RENDERER,
           from:
-            "  content = scrollSource.prepare(parseEmojis);\n\n  // Extract and placeholder special blocks (same as full render)",
-          to: "  content = scrollSource.prepare(text => text);\n\n  // Extract and placeholder special blocks (same as full render)",
+            "  content = scrollSource.prepare(parseEmojis, marked, RAW_HTML_FENCE);\n\n  // Extract and placeholder special blocks (same as full render)",
+          to: "  content = scrollSource.prepare(text => text, marked, RAW_HTML_FENCE);\n\n  // Extract and placeholder special blocks (same as full render)",
           suite: "test:patch",
           expect: [
             // The light path stops resolving shortcodes at all.
@@ -21674,15 +22034,19 @@ const REVERTS = [
     from:
       '  requestShutdown("update-install", () => {\n' +
       "    try {\n" +
-      "      return performUpdateInstall(updater);\n" +
+      "      return performUpdateInstall(updater, admissionPause);\n" +
       "    } finally {\n" +
-      "      releaseApproval();\n" +
+      "      releaseApproval(!markalooUpdaterAttemptRetainsFreeze());\n" +
       "    }\n" +
       "  }, {\n" +
       "    forceFresh: true,\n" +
-      "    onDeclined: releaseApproval,\n" +
+      "    onDeclined: () => releaseApproval(),\n" +
       "  });",
-    to: "  performUpdateInstall(updater);",
+    to: "  try {\n" +
+      "    performUpdateInstall(updater, admissionPause);\n" +
+      "  } finally {\n" +
+      "    releaseApproval(!markalooUpdaterAttemptRetainsFreeze());\n" +
+      "  }",
     expect: [
       /^an update install is deferred behind the same approval, installing nothing first$/,
       /^cancelling an update install installs nothing and leaves the app usable$/,
@@ -21719,7 +22083,7 @@ const REVERTS = [
   },
   {
     id: "R549",
-    suite: "test:tabs",
+    suite: "test:shutdown-response",
     what:
       "accept a stale lower request id after the same-id response cache has had its first right of refusal",
     file: TABS,
@@ -21734,16 +22098,20 @@ const REVERTS = [
       "      (id === highestShutdownRequestId && !retryingPendingSave)\n" +
       "    ) {",
     expect: [
-      /^the renderer answers a fresh shutdown request and ignores a stale one$/,
-      /^fifty cancelled shutdowns retain one replayable answer, and only the newest id replays$/,
+      /^SHUTDOWN contract malformed foreign-generation and stale requests change no response scan or cache$/,
+      /^SHUTDOWN contract the older duplicate stays silent without a scan or cache change$/,
+      /^SHUTDOWN contract the no-rescan sentinel is live on a fresh request and fails closed synchronously$/,
+      /^SHUTDOWN contract finishes every immediate witness with no late response or scan after microtask drain$/,
     ],
     mustPass: [
-      /^the same-id response cache starts from the selected clean physical owner$/,
-      /^the renderer replays its cached response for a duplicate same-id request$/,
-      /^a native close with nothing unsaved is held, checked with the renderer and then completed$/,
+      /^SHUTDOWN contract loads whole scripts with one listener and the actual generation handshake$/,
+      /^SHUTDOWN contract answers a fresh request exactly once before the listener returns$/,
+      /^SHUTDOWN contract fifty cancelled shutdowns retain one replayable answer with the newest highest id$/,
+      /^SHUTDOWN contract the newest id replays its exact recorded answer without another scan$/,
     ],
     requireMustPassAssertions: true,
     requireExactFailures: true,
+    expectedFailureCount: 4,
   },
   {
     id: "R550",
@@ -21819,7 +22187,7 @@ const REVERTS = [
     expect: [
       /^a page that loads without the tab overlay falls through to the main-process question$/,
       /^a synchronous overlay probe throw clears its token and routes the held close to fallback$/,
-      /^a renderer-confirmed commit lost before its deferred continuation re-requests fail-closed and thaws$/,
+      /^a renderer-confirmed commit lost before its deferred continuation releases Main and re-requests fail-closed$/,
     ],
     mustPass: [
       // The ordinary and loading routes must bypass this fallback; the probe
@@ -22167,7 +22535,7 @@ const REVERTS = [
       /^the isolated portable updater companion completed every live hand-off check$/,
     ],
     mustPass: [
-      /^the portable companion loaded the production portable updater branch$/,
+      /^the portable batch refuses a missing download and acknowledges only after starting it$/,
     ],
   },
   {
@@ -22219,14 +22587,14 @@ const REVERTS = [
     from:
       "      set(value) {\n" +
       '        if (!mayMutateDocument("tab:content-setter")) return;\n' +
-      "        state.content = value;\n" +
+      "        installReadingCache(tab, state, value);\n" +
       "        state.dirty = !sameDocument(value, state.originalContent);\n" +
       "        bumpDocumentRevision(tab);\n" +
       "      },",
     to:
       "      set(value) {\n" +
       '        if (!mayMutateDocument("tab:content-setter")) return;\n' +
-      "        state.content = value;\n" +
+      "        installReadingCache(tab, state, value);\n" +
       "        bumpDocumentRevision(tab);\n" +
       "      },",
     expect: [
@@ -22329,18 +22697,17 @@ const REVERTS = [
   },
   {
     id: "R573",
-    suite: "test:tabs",
+    suite: "test:packaging",
     what:
       "accept a same-webContents subframe as an approval sender instead of requiring the owner main frame",
     file: MAIN,
     from: "  return frame.parent === null;",
     to: "  return true; /* reverted for proof: subframes can answer */",
     expect: [
-      /^the approval generation is available only to the document main frame$/,
+      /^SEC-08 approval sender source requires the owner document main frame$/,
     ],
     mustPass: [
-      /^the renderer's answers arrive on the document window's own main frame$/,
-      /^an answer from a window that owns no documents is refused$/,
+      /^SEC-08 production main window pins Node off context isolation and sandbox together$/,
     ],
   },
   {
@@ -22482,7 +22849,7 @@ const REVERTS = [
     ],
     mustPass: [
       /^a parked portable child admits only one temp batch and spawn hand-off$/,
-      /^the portable companion loaded the production portable updater branch$/,
+      /^the portable batch refuses a missing download and acknowledges only after starting it$/,
     ],
   },
   {
@@ -22558,16 +22925,20 @@ const REVERTS = [
     from:
       '  requestShutdown("update-install", () => {\n' +
       "    try {\n" +
-      "      return performUpdateInstall(updater);\n" +
+      "      return performUpdateInstall(updater, admissionPause);\n" +
       "    } finally {\n" +
-      "      releaseApproval();\n" +
+      "      releaseApproval(!markalooUpdaterAttemptRetainsFreeze());\n" +
       "    }\n" +
       "  }, {\n" +
       "    forceFresh: true,\n" +
-      "    onDeclined: releaseApproval,\n" +
+      "    onDeclined: () => releaseApproval(),\n" +
       "  });",
     to:
-      "  performUpdateInstall(updater); /* reverted for proof: portable approval bypassed */",
+      "  try {\n" +
+      "    performUpdateInstall(updater, admissionPause);\n" +
+      "  } finally {\n" +
+      "    releaseApproval(!markalooUpdaterAttemptRetainsFreeze());\n" +
+      "  }",
     expect: [
       /^a portable install held for approval creates no release gate and Cancel starts no child$/,
     ],
@@ -22645,7 +23016,7 @@ const REVERTS = [
       // before it starts: what the revert removes is the evidence it worked.
       /^a portable pre-spawn duplicate is latched before one temp batch hand-off$/,
       /^a portable install held for approval creates no release gate and Cancel starts no child$/,
-      /^the portable companion loaded the production portable updater branch$/,
+      /^the portable batch refuses a missing download and acknowledges only after starting it$/,
     ],
   },
   {
@@ -22737,7 +23108,7 @@ const REVERTS = [
     mustPass: [
       // Approval still works end to end; only a "no" loses its listener.
       /^a successful portable spawn commits once, unreferences once, and then quits$/,
-      /^the portable companion loaded the production portable updater branch$/,
+      /^the portable batch refuses a missing download and acknowledges only after starting it$/,
     ],
   },
   {
@@ -22768,7 +23139,7 @@ const REVERTS = [
   },
   {
     id: "R596",
-    suite: "test:tabs",
+    suite: "test:shutdown-response",
     what:
       "retain every cancelled shutdown's answer for the life of the document instead of only the " +
       "one that can still be asked for again",
@@ -22776,13 +23147,21 @@ const REVERTS = [
     from: "    shutdownResponses.clear();",
     to: "    /* reverted for proof: answers accumulate for the life of the document */",
     expect: [
-      /^fifty cancelled shutdowns retain one replayable answer, and only the newest id replays$/,
+      /^SHUTDOWN contract malformed foreign-generation and stale requests change no response scan or cache$/,
+      /^SHUTDOWN contract fifty cancelled shutdowns retain one replayable answer with the newest highest id$/,
+      /^SHUTDOWN contract the older duplicate stays silent without a scan or cache change$/,
+      /^SHUTDOWN contract an actual transport send failure escapes the original listener synchronously$/,
     ],
     mustPass: [
       // Replaying a duplicate is the reason the cache exists and is untouched.
-      /^the renderer replays its cached response for a duplicate same-id request$/,
-      /^the renderer answers a fresh shutdown request and ignores a stale one$/,
+      /^SHUTDOWN contract loads whole scripts with one listener and the actual generation handshake$/,
+      /^SHUTDOWN contract answers a fresh request exactly once before the listener returns$/,
+      /^SHUTDOWN contract the newest id replays its exact recorded answer without another scan$/,
+      /^SHUTDOWN contract a retry after send failure replays the cached clean response without rescanning$/,
     ],
+    requireMustPassAssertions: true,
+    requireExactFailures: true,
+    expectedFailureCount: 4,
   },
   {
     id: "R597",
@@ -23042,10 +23421,9 @@ const REVERTS = [
   },
   {
     id: "R607",
-    suite: "test:tabs",
+    suite: "test:retained-launcher-freeze-evidence",
     what:
-      "leave the document frozen after a shutdown that did not happen, so the editor stays " +
-      "read-only for the rest of the session",
+      "thaw a committed document when Main explicitly retains it after an ambiguous installer launch",
     file: TABS,
     from:
       '    if (!data.retainFreeze) thawDocument("newer-request");',
@@ -23055,9 +23433,13 @@ const REVERTS = [
       /^a retained launch request leaves the committed document frozen$/,
     ],
     mustPass: [
-      /^an unmoved document commits once and freezes while the close goes through$/,
-      /^a refused commit leaves the document editable rather than frozen$/,
+      /^an ambiguous NSIS close retains the exact committed Main and renderer freeze$/,
+      /^Main sends one real Close with retention and the same page answers it$/,
+      /^retained launcher fixture retires its attempt and restores the same page$/,
+      /^the suite's registered temp-directory cleanup completed before its definitive footer$/,
     ],
+    requireMustPassAssertions: true,
+    requireExactFailures: true,
   },
   {
     id: "R608",
@@ -23098,7 +23480,7 @@ const REVERTS = [
       // A document with nothing unsaved is unaffected either way, and the
       // unreadable-editor guard still fails closed.
       /^a native close with nothing unsaved is held, checked with the renderer and then completed$/,
-      /^an unreadable active editor preserves dirtyFiles:null rather than approving$/,
+      /^SHUTDOWN contract logs the actual unreadable-editor error and synchronously returns dirtyFiles:null$/,
     ],
   },
   {
@@ -23394,7 +23776,7 @@ const REVERTS = [
       "    }",
     to: "    /* reverted for proof: a wedged renderer leaves its commit outstanding */",
     expect: [
-      /^an unresponsive renderer settles the commit it can no longer answer and asks in the main process$/,
+      /^an unresponsive notification cancels the real held commit and asks once in the main process$/,
       /^a commit settled by an unresponsive renderer does not leave the document frozen$/,
     ],
     mustPass: [
@@ -23813,9 +24195,9 @@ const REVERTS = [
       "  attempt.positiveLaunchObserved = false; /* reverted for proof: launch is not positively witnessed */",
     expect: [
       /^a direct NSIS spawn proves one exact launcher hand-off under final phase-two approval and blocks duplicate auto-install$/,
-      /^EACCES retries through bundled elevate\.exe and only exit zero proves the elevated installer hand-off$/,
     ],
     mustPass: [
+      /^EACCES restores the same document without spawning an elevation helper$/,
       /^direct NSIS sync and pre-spawn failures fail closed and permit retry only because no launch was proven$/,
       /^post-spawn NSIS ambiguity remains latched and cannot launch a duplicate installer$/,
     ],
@@ -23838,7 +24220,7 @@ const REVERTS = [
       /^a direct NSIS spawn proves one exact launcher hand-off under final phase-two approval and blocks duplicate auto-install$/,
     ],
     mustPass: [
-      /^EACCES retries through bundled elevate\.exe and only exit zero proves the elevated installer hand-off$/,
+      /^EACCES restores the same document without spawning an elevation helper$/,
       /^a pending download tail owns update errors and invalidates its advertised installer path on failure$/,
     ],
   },
@@ -23851,10 +24233,11 @@ const REVERTS = [
     to: "      false, /* reverted for proof: pre-spawn failure is treated as ambiguous */\n",
     expect: [
       /^direct NSIS sync and pre-spawn failures fail closed and permit retry only because no launch was proven$/,
+      /^a retry-safe NSIS child error thaws the same committed document before retry$/,
+      /^EACCES restores the same document without spawning an elevation helper$/,
     ],
     mustPass: [
       /^post-spawn NSIS ambiguity remains latched and cannot launch a duplicate installer$/,
-      /^EACCES retries through bundled elevate\.exe and only exit zero proves the elevated installer hand-off$/,
     ],
   },
 
@@ -24035,7 +24418,7 @@ const REVERTS = [
     from: '        if (!mayMutateDocument("tab:content-setter")) return;',
     to: "        /* reverted for proof: frozen content accessor writes through */",
     expect: [
-      /^the retained freeze refuses public setters, tab operations, keyboard commands, and IPC completion paths without advancing the document$/,
+      /^the retained freeze refuses public mutations and hostile installed page-receiver packets without advancing the document$/,
     ],
     mustPass: [
       /^a retained launch request leaves the committed document frozen$/,
@@ -24100,7 +24483,9 @@ const REVERTS = [
     ],
     mustPass: [
       /^F22 LF, CRLF, bare-CR, and mixed spelling survive real edit, undo, fold, and Save$/,
+      /^F22 active-editor fold proves dirty once without a duplicate full-document comparison$/,
     ],
+    requireMustPassAssertions: true, requireExactFailures: true,
   },
   {
     id: "R653",
@@ -24110,7 +24495,7 @@ const REVERTS = [
       "performing a second full comparison against the same baseline",
     file: TABS,
     from:
-      "    state.content = cached;\n" +
+      "    installReadingCache(tab, state, cached);\n" +
       "    state.dirty = true;\n" +
       "    bumpDocumentRevision(tab);",
     to:
@@ -24122,6 +24507,7 @@ const REVERTS = [
       /^F22 uniform line-ending folds take the uniform shortcut instead of per-character restoration$/,
       /^F22 LF, CRLF, bare-CR, and mixed spelling survive real edit, undo, fold, and Save$/,
     ],
+    requireMustPassAssertions: true, requireExactFailures: true,
   },
   {
     id: "R654",
@@ -24203,6 +24589,11 @@ const REVERTS = [
     file: MAIN,
     from: "  if (!record || record.consumed || record.inFlight || record.retryTimeout) return false;",
     to: "  if (!record || record.consumed || record.inFlight) return false;",
+    also: [{
+      file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
+      from: '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",',
+      to: '  "main": "126cdec2090e55a423571c3e9854464a18988228410d64540d4589399435a506",',
+    }],
     expect: [
       /^F22 missing-file poll cannot send while the production retry callback owns attempt two$/,
     ],
@@ -24249,10 +24640,10 @@ const REVERTS = [
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
       from:
         '{\n' +
-        '  "suite": "1fc520ea1f57542a34f63a81d4937db0e977e68bfa9b206326c90669ae7a67f6",\n' +
-        '  "main": "04e78c403777c0837f622b868ae86dded40e159df9f24795251d263ec55f8814",\n' +
+        '  "suite": "d60b9d6d5ca17c9c9c546564183ef2babc5d391b644f76e69049600ff0b49df0",\n' +
+        '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
-        '  "caller": "dd45d0d76c93f23605bf24fe9dfd821467ec6ff2a738aefbb9ad5b3dbfdc1664",\n' +
+        '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
         '  "closedRegistration": "0b1bc610dc956875a2bd47067a3ade856f8d43c8c23a029064d425350b04d606",\n' +
         '  "consumerGetter": "29853d16f400d3deb3bf0fbc5ee6d42ebe49d73f8d6ce0f76b54ae5982704f3d",\n' +
         '  "chooseCapability": "c16d201645f6902bc33a4a4aa4937a56c71fd2f818e8131872e699723ff0db15",\n' +
@@ -24260,10 +24651,10 @@ const REVERTS = [
         '}\n',
       to:
         '{\n' +
-        '  "suite": "8899c92fcd97609e1de20fdf751249b86b3e69e4819320eeca64945da85cd038",\n' +
-        '  "main": "04e78c403777c0837f622b868ae86dded40e159df9f24795251d263ec55f8814",\n' +
+        '  "suite": "4f1dc3acca3d31b8c8c7d66bfdb0fbc41d79ff1fd9fa3514b5e4c311f590651e",\n' +
+        '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
-        '  "caller": "dd45d0d76c93f23605bf24fe9dfd821467ec6ff2a738aefbb9ad5b3dbfdc1664",\n' +
+        '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
         '  "closedRegistration": "0b1bc610dc956875a2bd47067a3ade856f8d43c8c23a029064d425350b04d606",\n' +
         '  "consumerGetter": "29853d16f400d3deb3bf0fbc5ee6d42ebe49d73f8d6ce0f76b54ae5982704f3d",\n' +
         '  "chooseCapability": "c16d201645f6902bc33a4a4aa4937a56c71fd2f818e8131872e699723ff0db15",\n' +
@@ -24288,13 +24679,12 @@ const REVERTS = [
     id: "R660",
     suite: F22_CTIME_R660_EVIDENCE_SUITE,
     what:
-      "treat a ctime-only disk-version drift as a main-process selection conflict",
+      "treat ctime-only disk-version drift as a document change in Main",
     why:
-      "The controlled metadata-only transition reaches a real stale-version " +
-      "selection. The proof-only checkpoint stops before later intentional " +
-      "Save errors can write after the terminal footer, and keeps independent " +
-      "CustomTabs and renderer version controls alive. The rejected selection " +
-      "also prevents the same owner's Save.",
+      "The initial mutation causes a real refresh and re-adoption on reselection, " +
+      "replacing the cached version. A second metadata-only transition prevents " +
+      "the selected owner's Save. The proof checkpoint requires the observed " +
+      "re-adoption and keeps the independent renderer version controls alive.",
     file: MAIN,
     from:
       "    !Number.isFinite(left.ctimeMs) ||\n" +
@@ -24305,17 +24695,23 @@ const REVERTS = [
       "    !Number.isFinite(right.ctimeMs) ||\n" +
       "    left.ctimeMs !== right.ctimeMs ||\n" +
       "    left.dev !== right.dev ||\n",
+    also: [{
+      file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
+      from: '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",',
+      to: '  "main": "514dcfdb0df117e95cd84abe09444735f3ac96ec946f0e4381ff9d392c65a465",',
+    }],
     expect: [
       /^F22 ctime-only metadata drift preserves a real tab reselection with accepted main and renderer owners$/,
+      /^F22 ctime-only metadata drift leaves CustomTabs cached disk version unchanged$/,
       /^F22 ctime-only metadata drift permits a real selected-owner Save with exact raw bytes$/,
     ],
     mustPass: [
-      /^F22 ctime-only metadata drift leaves CustomTabs cached disk version unchanged$/,
+      /^F22 renderer diskVersionsEqual accepts an observed ctime-only version$/,
       /^F22 renderer diskVersionsEqual rejects a changed mtime version$/,
       /^F22 renderer diskVersionsEqual rejects an invalid ctime version$/,
       /^F22 R660 proof-only checkpoint reaches the ctime mutation and all collateral controls$/,
     ],
-    requireMustPassAssertions: true,
+    requireMustPassAssertions: true, requireExactFailures: true,
     proofOnly: {
       marker: "PROOF-ONLY  F22 R660 ctime checkpoint completed after cleanup",
       checkpoint:
@@ -24709,6 +25105,8 @@ const REVERTS = [
             '    <script src="utils.js"></script>\n' +
             '    <script src="mermaid-config.js"></script>\n' +
             '    <script src="context-menu-utils.js"></script>\n' +
+            '    <script src="table-source.js"></script>\n' +
+            '    <script src="table-marked.js"></script>\n' +
             '    <script src="file-helpers-core.js"></script>\n' +
             '    <script src="document-events.js"></script>\n' +
             '    <script src="app-dialogs.js"></script>\n' +
@@ -24719,6 +25117,8 @@ const REVERTS = [
           to:
             '    <script src="emoji-map.js"></script>\n' +
             '    <script src="emoji-parser.js"></script>\n' +
+            '    <script src="table-source.js"></script>\n' +
+            '    <script src="table-marked.js"></script>\n' +
             '    <script src="document-events.js"></script>\n' +
             '    <script src="app-dialogs.js"></script>\n' +
             '    <script src="inline-formatting.js"></script>\n' +
@@ -24798,6 +25198,8 @@ const REVERTS = [
             '    <script src="utils.js"></script>\n' +
             '    <script src="mermaid-config.js"></script>\n' +
             '    <script src="context-menu-utils.js"></script>\n' +
+            '    <script src="table-source.js"></script>\n' +
+            '    <script src="table-marked.js"></script>\n' +
             '    <script src="file-helpers-core.js"></script>\n' +
             '    <script src="document-events.js"></script>\n' +
             '    <script src="app-dialogs.js"></script>\n' +
@@ -24809,6 +25211,8 @@ const REVERTS = [
             '    <script src="emoji-map.js"></script>\n' +
             '    <script src="emoji-parser.js"></script>\n' +
             '    <script src="utils.js"></script>\n' +
+            '    <script src="table-source.js"></script>\n' +
+            '    <script src="table-marked.js"></script>\n' +
             '    <script src="document-events.js"></script>\n' +
             '    <script src="app-dialogs.js"></script>\n' +
             '    <script src="inline-formatting.js"></script>\n' +
@@ -24901,6 +25305,8 @@ const REVERTS = [
             '    <script src="utils.js"></script>\n' +
             '    <script src="mermaid-config.js"></script>\n' +
             '    <script src="context-menu-utils.js"></script>\n' +
+            '    <script src="table-source.js"></script>\n' +
+            '    <script src="table-marked.js"></script>\n' +
             '    <script src="file-helpers-core.js"></script>\n' +
             '    <script src="document-events.js"></script>\n' +
             '    <script src="app-dialogs.js"></script>\n' +
@@ -24913,6 +25319,8 @@ const REVERTS = [
             '    <script src="emoji-parser.js"></script>\n' +
             '    <script src="utils.js"></script>\n' +
             '    <script src="mermaid-config.js"></script>\n' +
+            '    <script src="table-source.js"></script>\n' +
+            '    <script src="table-marked.js"></script>\n' +
             '    <script src="document-events.js"></script>\n' +
             '    <script src="app-dialogs.js"></script>\n' +
             '    <script src="inline-formatting.js"></script>\n' +
@@ -25236,6 +25644,8 @@ const REVERTS = [
           file: HTML,
           from:
             '    <script src="context-menu-utils.js"></script>\n' +
+            '    <script src="table-source.js"></script>\n' +
+            '    <script src="table-marked.js"></script>\n' +
             '    <script src="file-helpers-core.js"></script>\n' +
             '    <script src="document-events.js"></script>\n' +
             '    <script src="app-dialogs.js"></script>\n' +
@@ -25246,6 +25656,8 @@ const REVERTS = [
             '    <script src="custom-tabs.js"></script>',
           to:
             '    <script src="context-menu-utils.js"></script>\n' +
+            '    <script src="table-source.js"></script>\n' +
+            '    <script src="table-marked.js"></script>\n' +
             '    <script src="document-events.js"></script>\n' +
             '    <script src="app-dialogs.js"></script>\n' +
             '    <script src="inline-formatting.js"></script>\n' +
@@ -25399,7 +25811,7 @@ const REVERTS = [
           ],
           mustPass: [
             /^the dialog batch really issued one current read grant for each extra file$/,
-            /^a multi-select reads its extra files in main, not in the renderer$/,
+            /^native dialog grant reads preserve exact Main authority and adopted content$/,
             /^a forged or foreign dialog read grant is refused$/,
             /^an unstarted superseded dialog grant is refused before main reads it$/,
           ],
@@ -25428,15 +25840,15 @@ const REVERTS = [
             "              pageSession: window.getReloadRequestSession(),\n" +
             "              rendererGeneration: approvalRendererGeneration,\n" +
             "            });",
-          suite: "test:sec08-dialog-extra-evidence",
+          suite: "test:packaging",
           expect: [
-            /^a multi-select reads its extra files in main, not in the renderer$/,
+            /^SEC-08 dialog extras keep direct disk snapshot reads out of the renderer$/,
           ],
           mustPass: [
-            /^a multi-select opens every file but renders only the chosen one$/,
-            /^the dialog batch really issued one current read grant for each extra file$/,
-            /^a multi-select opens its extras in the order they were selected$/,
-            /^main confirms each large file before sending its authenticated open$/,
+            /^dialog extras use the grant-only production bridge instead of renderer raw IPC$/,
+            /^SEC-08 dialog bridge rejects malformed envelopes before main IPC$/,
+            /^SEC-08 dialog bridge forwards only its grant envelope and preserves the valid snapshot$/,
+            /^SEC-08 dialog bridge rejects malformed snapshots without hiding authorized read failures$/,
           ],
           requireMustPassAssertions: true,
           requireExactFailures: true,
@@ -25458,7 +25870,7 @@ const REVERTS = [
           mustPass: [
             /^an unstarted superseded dialog grant is refused before main reads it$/,
             /^a dialog read grant cannot be replayed$/,
-            /^a multi-select reads its extra files in main, not in the renderer$/,
+            /^native dialog grant reads preserve exact Main authority and adopted content$/,
           ],
           requireMustPassAssertions: true,
           requireExactFailures: true,
@@ -25857,7 +26269,7 @@ const REVERTS = [
           ],
           mustPass: [
             /^the unreadable-extra fixture's filename follows more than the bounded label length$/,
-            /^a failed later open really arrived while the dialog extra was held$/,
+            /^a failed later open arrives while primary preparation holds both extras unsent$/,
             /^one unreadable extra is reported without losing the rest of the batch$/,
             /^SEC-08 owned-read case probe changes only its registered logical spelling's case$/,
           ],
@@ -26024,14 +26436,14 @@ const REVERTS = [
           file: path.join(SRC, "main-preload.js"),
           from: '    if (typeof payload.grant !== "string" || !payload.grant ||',
           to: '    if (typeof payload.grant !== "string" ||',
-          suite: "test:sec08-dialog-extra-evidence",
+          suite: "test:packaging",
           expect: [
             /^SEC-08 dialog bridge rejects malformed envelopes before main IPC$/,
           ],
           mustPass: [
             /^SEC-08 dialog bridge forwards only its grant envelope and preserves the valid snapshot$/,
             /^SEC-08 dialog bridge rejects malformed snapshots without hiding authorized read failures$/,
-            /^a dialog read grant cannot be replayed$/,
+            /^dialog extras use the grant-only production bridge instead of renderer raw IPC$/,
           ],
           requireMustPassAssertions: true,
           requireExactFailures: true,
@@ -26043,14 +26455,14 @@ const REVERTS = [
           file: path.join(SRC, "main-preload.js"),
           from: '        !snapshot.path || snapshot.path.includes("\\0")) {',
           to: "        !snapshot.path) {",
-          suite: "test:sec08-dialog-extra-evidence",
+          suite: "test:packaging",
           expect: [
             /^SEC-08 dialog bridge rejects malformed snapshots without hiding authorized read failures$/,
           ],
           mustPass: [
             /^SEC-08 dialog bridge rejects malformed envelopes before main IPC$/,
             /^SEC-08 dialog bridge forwards only its grant envelope and preserves the valid snapshot$/,
-            /^a multi-select opens its extras in the order they were selected$/,
+            /^dialog extras use the grant-only production bridge instead of renderer raw IPC$/,
           ],
           requireMustPassAssertions: true,
           requireExactFailures: true,
@@ -26723,6 +27135,8 @@ const REVERTS = [
             /^SEC-08 native case spelling opens its exact scoped tab without rebinding existing edits$/,
           ],
           mustPass: [
+            /^SEC-08 public chooser consumers each read once under the same admitted owner and ticket$/,
+            /^SEC-08 shared admission controls restore native observation and retain the isolated bridge$/,
             /^SEC-08 native junction spelling setup names the same real physical file$/,
             /^SEC-08 native dialog extras retain both exact logical entries for the same physical target$/,
             /^SEC-08 repeated logical spelling setup has a real exact admitted tab$/,
@@ -26742,6 +27156,8 @@ const REVERTS = [
             /^SEC-08 private restore keeps distinct logical aliases and selects the stored active entry$/,
           ],
           mustPass: [
+            /^SEC-08 public chooser consumers each read once under the same admitted owner and ticket$/,
+            /^SEC-08 shared admission controls restore native observation and retain the isolated bridge$/,
             /^SEC-08 native junction spelling opens its exact scoped tab without rebinding existing edits$/,
             /^SEC-08 native case spelling opens its exact scoped tab without rebinding existing edits$/,
           ],
@@ -26806,7 +27222,8 @@ const REVERTS = [
           suite: "test:sec08-dialog-extra-evidence",
           expect: [/^SEC-08 the actual refused native-ticket consumer notifies without raw fallback or any document read$/],
           mustPass: [
-            /^SEC-08 native tickets refuse foreign, forged, missing and replay use while real cancellation consumes without a document read$/,
+            /^SEC-08 isolated registered Main handlers refuse invalid admissions without reads or state changes$/,
+            /^SEC-08 public cancellation retires the held genuine intent without a read or selection change$/,
             /^SEC-08 an actual trusted local click opens through a main-issued ticket without renderer path IPC$/,
           ],
           requireMustPassAssertions: true, requireExactFailures: true,
@@ -26820,7 +27237,7 @@ const REVERTS = [
           suite: "test:sec08-dialog-extra-evidence",
           expect: [/^SEC-08 provisional tabs do not suppress the admitted companion's durable layout$/],
           mustPass: [
-            /^SEC-08 a retained provisional tab keeps selection Save and close authority after native retirement pruning$/,
+            /^SEC-08 mandatory references preserve the admitted document's durable layout$/,
             /^SEC-08 quit during held restore persists final close while retaining unseen approved entries$/,
           ],
           requireMustPassAssertions: true, requireExactFailures: true,
@@ -26876,17 +27293,17 @@ const REVERTS = [
         },
         {
           id: "R779",
-          what: "miss a relative native tab when its absolute logical spelling is reopened",
+          what: "miss an absolute native tab with a lexical dot segment when its normalized logical spelling is reopened",
           file: TABS,
           from: "      tab => normaliseTabPath(tab.filePath)?.resolved === admission.logicalPath,",
           to: "      tab => tab.filePath === admission.logicalPath,",
           suite: "test:sec08-dialog-extra-evidence",
           expect: [
-            /^SEC-08 absolute reopening of the same relative logical path reuses one tab and durably settles one entry$/,
+            /^SEC-08 normalized reopening of the same logical path reuses one tab and durably settles one entry$/,
             /^nothing rendered a visible error at any point during the suite$/,
           ],
           mustPass: [
-            /^SEC-08 relative native admission setup retains a relative tab spelling and an absolute Main logical path$/,
+            /^SEC-08 lexical native admission retains the absolute chooser spelling with a normalized Main logical path$/,
             /^SEC-08 native junction spelling opens its exact scoped tab without rebinding existing edits$/,
           ],
           expectedFailureEvidence: {
@@ -26946,7 +27363,7 @@ const REVERTS = [
           ],
           mustPass: [
             /^SEC-08 Save and reload transport reject malformed requests before any IPC$/,
-            /^SEC-08 ordinary reload remains usable after a refused transport dispatch$/,
+            /^RELOAD desktop genuine post-restoration retry adopts a newer sequence$/,
           ],
           requireMustPassAssertions: true, requireExactFailures: true,
         },
@@ -27478,7 +27895,7 @@ const REVERTS = [
           ],
           mustPass: [
             /^SEC-08 isolated control subscriptions deliver exact payload-only channels and native open tickets$/,
-            /^SEC-08 ordinary reload remains usable after a refused transport dispatch$/,
+            /^RELOAD desktop genuine post-restoration retry adopts a newer sequence$/,
           ],
           requireMustPassAssertions: true, requireExactFailures: true,
         },
@@ -28237,14 +28654,14 @@ const REVERTS = [
           file: path.join(SRC, "main-preload.js"),
           from: '  checkCommittedDiskAdoption(request) {\n    const payload = copyAdoptionCapability(request);',
           to: '  checkCommittedDiskAdoption(request) {\n    const payload = { ...request, ...copyAdoptionCapability(request) };',
-          suite: "test:sec08-owned-read-core-evidence",
-          expect: [/^SEC-08 committed check copies fixed fields and freshly validates a grant twice without consuming it$/],
+          suite: "test:owned-transport",
+          expect: [/^COMMITTED contract copies only capability fields and preserves the valid metadata receipt$/],
           mustPass: [
-            /^SEC-08 committed bridge rejects malformed capability envelopes before IPC$/,
-            /^SEC-08 committed authority rejects unknown foreign and still-pending grants before filesystem probes$/,
-            /^SEC-08 committed check refuses real disk changes after approval$/,
+            /^COMMITTED contract rejects all five malformed capability envelopes before transport$/,
+            /^COMMITTED contract rejects all eight malformed receipts and metadata body leakage$/,
+            /^COMMITTED contract restores the exact sync transport descriptor and remains usable$/,
           ],
-          requireMustPassAssertions: true, requireExactFailures: true,
+          requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
         },
         {
           id: "R857",
@@ -28254,14 +28671,14 @@ const REVERTS = [
             '      key => !["valid", "pathKey", "version"].includes(key),\n' +
             '    )) throw new TypeError("Invalid committed disk adoption response");',
           to: '    if (!isPath(result.pathKey)) throw new TypeError("Invalid committed disk adoption response");',
-          suite: "test:sec08-owned-read-core-evidence",
-          expect: [/^SEC-08 committed bridge rejects malformed receipts and metadata body leakage$/],
+          suite: "test:owned-transport",
+          expect: [/^COMMITTED contract rejects all eight malformed receipts and metadata body leakage$/],
           mustPass: [
-            /^SEC-08 committed bridge rejects malformed capability envelopes before IPC$/,
-            /^SEC-08 committed check copies fixed fields and freshly validates a grant twice without consuming it$/,
-            /^SEC-08 committed check refuses real disk changes after approval$/,
+            /^COMMITTED contract rejects all five malformed capability envelopes before transport$/,
+            /^COMMITTED contract copies only capability fields and preserves the valid metadata receipt$/,
+            /^COMMITTED contract restores the exact sync transport descriptor and remains usable$/,
           ],
-          requireMustPassAssertions: true, requireExactFailures: true,
+          requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
         },
         {
           id: "R858",
@@ -28285,6 +28702,8 @@ const REVERTS = [
             /^SEC-08 missing-open-ticket settled reopen fails closed without legacy reads or ticket calls and forwards the exact refusal$/,
           ],
           mustPass: [
+            /^SEC-08 public chooser consumers each read once under the same admitted owner and ticket$/,
+            /^SEC-08 shared admission controls restore native observation and retain the isolated bridge$/,
             /^SEC-08 pending reopen really receives pre-Save disk bytes while the authenticated Save is held$/,
             /^SEC-08 admitted pending-Save reopen waits for settlement then rereads via its specific main ticket$/,
             /^SEC-08 pending-Save ticket response itself contains the fresh native bytes descriptor and consistent metadata$/,
@@ -29068,6 +29487,11 @@ const REVERTS = [
           file: MAIN,
           from: "        ...record.descriptor, diskVersion: snapshot.diskVersion,\n",
           to: "        ...record.descriptor, diskVersion: record.descriptor.diskVersion,\n",
+          also: [{
+            file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
+            from: '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",',
+            to: '  "main": "56f423ef2f4719c1b92611c1ede255dd97348429c00971ed10dc8b5df6e73e4c",',
+          }],
           suite: "test:sec08-tab-authority-create-evidence",
           expect: [
             /^SEC-08 tab authority create ticket-reread actual ticket copies its body version into the strict native descriptor$/,
@@ -29078,7 +29502,7 @@ const REVERTS = [
             /^SEC-08 tab authority create complete derives optional metadata from the native attested snapshot and activates the same admitted tab$/,
             /^SEC-08 tab authority create omit-version derives optional metadata from the native attested snapshot and activates the same admitted tab$/,
             /^SEC-08 tab authority create finite-time-mismatch refuses unusable metadata without a tab owner activation or body fallback$/,
-            /^SEC-08 tab authority create ticket-reread recovery uses a fresh actual native open to retire the unused admission$/,
+            /^SEC-08 tab authority create finite-time-mismatch recovery uses a fresh actual native open to retire the unused admission$/,
             /^SEC-08 tab authority create ticket-reread cleanup removes only its exact local tab and native reference$/,
             /^SEC-08 tab authority optional-create sentinel setup proves both native error channels before the producer controls$/,
             /^nothing rendered a visible error at any point during the suite$/,
@@ -29515,7 +29939,7 @@ const REVERTS = [
           id: "R924", what: "defer empty syntax highlighting while the loading overlay blocks input",
           file: path.join(ROOT, "src", "renderer.js"),
           from: "    const textPending = typeof Prism !== 'undefined' &&\n" +
-            "      !!document.querySelector('pre code:not(.prism-highlighted)');",
+            "      (!!document.querySelector('pre code:not(.prism-highlighted)') || pendingTableCodeElements().length > 0);",
           to: "    const textPending = typeof Prism !== 'undefined';",
           suite: "test:sec08-browser-isolation-evidence",
           expect: [
@@ -30133,8 +30557,8 @@ const REVERTS = [
             },
             {
               file: MAIN,
-              from: "  if (!ownerRendererAvailable(wc)) return;\n  wc.send(QUIT_APPROVAL_THAW);",
-              to: "  wc.send(QUIT_APPROVAL_THAW);",
+              from: "    if (!ownerRendererAvailable(wc)) return;\n  } else {\n    if (!wc || wc !== frozenDocument.contents",
+              to: "  } else {\n    if (!wc || wc !== frozenDocument.contents",
             },
           ],
           suite: "test:owned-dialogs",
@@ -30653,8 +31077,8 @@ const REVERTS = [
         {
           id: "R1015", what: "spread an inline image's height across unrelated prose in its paragraph",
           file: EDITOR_SCROLL,
-          from: "'table', 'html', 'hr', 'image', 'strong', 'em', 'del', 'link']",
-          to: "'table', 'html', 'hr', 'strong', 'em', 'del', 'link']",
+          from: "'table', 'tablecell', 'html', 'hr', 'image', 'strong', 'em', 'del', 'link']",
+          to: "'table', 'tablecell', 'html', 'hr', 'strong', 'em', 'del', 'link']",
           suite: "test:editor-scroll-blocks",
           expect: [/^editor aligns a short inline image before its adjacent prose$/],
           mustPass: [/^(editor|preview) aligns an interior table row$/,
@@ -30732,8 +31156,9 @@ const REVERTS = [
         {
           id: "R1021", what: "let an older Exit completion clear a reopened editor's discard checkpoint",
           file: RENDERER,
-          from: "      if (window.CustomTabs.getActiveTab() === tab && fileOpenSequence === sequence &&\n          editorModeRevision === completionRevision &&\n          mayMutateRendererDocument('editor-exit-cleanup')) {",
-          to: "      if (window.CustomTabs.getActiveTab() === tab && fileOpenSequence === sequence) {",
+          from: "      if (modeCurrent() &&\n          mayMutateRendererDocument('editor-exit-cleanup')) {",
+          to: "      if (window.CustomTabs.getActiveTab() === tab && fileOpenSequence === sequence &&\n" +
+            "          mayMutateRendererDocument('editor-exit-cleanup')) {",
           suite: "test:document-editor-reopen-exit",
           expect: [/^an older Exit completion cannot clear the reopened editor's baseline$/,
             /^discard after an older Exit completes restores the new session's undo checkpoint$/],
@@ -30745,7 +31170,12 @@ const REVERTS = [
         {
           id: "R1022", what: "cancel a clean editor's final preview instead of flushing it on Exit",
           file: RENDERER,
-          from: "    if (previewPending) await renderMarkdown(markdownEditor.value);",
+          from: "    if (previewPending) {\n" +
+            "      modeReading = createModeReadingHandoff(capturedPosition, modeIntent, modeCurrent);\n" +
+            "      const viewport = { preservePosition: true, modeReading };\n" +
+            "      const initial = renderMarkdown(markdownEditor.value, null, viewport);\n" +
+            "      await Promise.all([initial, viewport.completion]);\n" +
+            "    }",
           to: "    /* proof: final clean preview remains pending */",
           suite: "test:document-editor-clean-exit",
           expect: [/^clean editor exit flushes the final source instead of leaving the intermediate preview$/],
@@ -31208,8 +31638,8 @@ const REVERTS = [
         {
           id: "R1054", what: "compare the unchanged verified metadata tree a second time",
           file: path.join(SRC, "editor-scroll.js"),
-          from: "      this.textSpecs = new WeakMap();\n      if (!verified) {",
-          to: "      this.textSpecs = new WeakMap();\n      if (!metadata.valid || !equal(root, metadata.copy)) {",
+          from: "      this.textSpecs = new WeakMap();\n      this.readingTextSpecs = new WeakMap();\n      if (!verified) {",
+          to: "      this.textSpecs = new WeakMap();\n      this.readingTextSpecs = new WeakMap();\n      if (!metadata.valid || !equal(root, metadata.copy)) {",
           suite: "test:editor-scroll-empty",
           expect: [/^verified metadata compares each unchanged canonical tree only once$/],
           mustPass: [
@@ -31568,7 +31998,7 @@ const APPROVED_FULL_HARNESS_DEFERRALS = Object.freeze({
   R568: Object.freeze({
     reason:
       "The maintained-dirty-state mutant still bites, but its semantic run has a post-footer shutdown teardown line (UNUSABLE); deferred for independent Wave 2 reproving.",
-    recordFingerprint: "52d51b2f5bb6afb4c306d0d0f625b634e27683bf4219d1a7b28b4fc7a9ededb3",
+    recordFingerprint: "436f0d83462fad0d1b4a7de1bce2b026e105e7153b17433191a07a9f6c4d4c2e",
   }),
 });
 
@@ -31700,6 +32130,10 @@ const unusableTabsTranscripts = Object.freeze([
 function runSuite(suite) {
   const virtual = VIRTUAL_SUITES[suite];
   const npmScript = virtual ? virtual.npmScript : suite || "test:tables";
+  if (virtual?.environment.SEC08_OWNED_METADATA_FOCUSED_HARNESS === "1") {
+    // The focused fixture writes its CLI input and captures before other tests start.
+    fs.mkdirSync(path.join(ROOT, ".context-viewport-evidence", "browser-isolation-controls-r1"), { recursive: true });
+  }
   if (suite === "test:tabs") {
     for (const [, file] of unusableTabsTranscripts) {
       try { fs.rmSync(path.join(ROOT, "ci-test-results", file), { force: true }); }
@@ -31834,10 +32268,12 @@ function assertionTranscriptLines(out) {
     .map(({ line }) => untagCompanionRelayLine(line));
 }
 
-function completedSuiteFooter(line) {
-  const fraction = /^===\s*(\d+)\/(\d+)\s+passed(?:;\s*(\d+)\s+unavailable)?\s*===$/.exec(
-    line,
-  );
+function completedSuiteFooter(line, suite) {
+  // The same heading probe precedes the Electron parent in test:patch.
+  const headingSelection = suite === "test:heading-selection";
+  const fraction = (headingSelection
+    ? /^=== Heading selection: (\d+)\/(\d+) passed ===$/
+    : /^===\s*(\d+)\/(\d+)\s+passed(?:;\s*(\d+)\s+unavailable)?\s*===$/).exec(line);
   if (fraction) {
     const passed = Number(fraction[1]);
     const total = Number(fraction[2]);
@@ -31849,6 +32285,7 @@ function completedSuiteFooter(line) {
       failures: total - passed,
     };
   }
+  if (headingSelection) return null;
   const summary =
     /^===\s*(\d+)\s+passed,\s*(\d+)\s+failed(?:,\s*(\d+)\s+SKIPPED(?::.*)?)?\s*===$/.exec(
       line,
@@ -31866,7 +32303,7 @@ function completedSuiteFooter(line) {
 function isFatalSuiteTranscriptLine(line) {
   return (
     line === COMPANION_TRANSCRIPT_UNUSABLE_MARKER ||
-    /^\s*FAIL\s+(?:harness threw|harness timed out|(?:additional )?uncaught main-process exception|no BrowserWindow was created)\b/i.test(
+    /^\s*FAIL\s+(?:harness threw|harness timed out|harness completed without throwing|(?:additional )?uncaught main-process exception|no BrowserWindow was created)\b/i.test(
       line,
     ) || /^=== TIMED OUT\b.* ===$/.test(line)
   );
@@ -31879,6 +32316,7 @@ function isFatalSuiteTranscriptLine(line) {
 function suiteTranscriptHealth(
   out,
   {
+    suite,
     requirePassingFooter,
     requireTaggedCompanionTranscript = false,
     diagnosticOut = out,
@@ -31894,7 +32332,7 @@ function suiteTranscriptHealth(
   const parentLines = topLevelTranscriptLines(out);
   const footers = parentLines
     .map((line, index) => {
-      const footer = completedSuiteFooter(line);
+      const footer = completedSuiteFooter(line, suite);
       return footer ? { ...footer, index, text: line } : null;
     })
     .filter(Boolean);
@@ -31989,6 +32427,7 @@ function boundedParentFailureDiagnostics(transcript, limit = 3, width = 240) {
 
 function suiteRunHealth(run, suite, { mutationRun, exactShutdownTail }) {
   const transcript = suiteTranscriptHealth(run.stdout, {
+    suite,
     requirePassingFooter: !mutationRun,
     requireTaggedCompanionTranscript: suite === "test:tabs",
     diagnosticOut: [run.stdout, run.stderr],
@@ -32056,12 +32495,18 @@ function proveUnusableSuiteFailureDiagnostics() {
     },
   );
   const selected = boundedParentFailureDiagnostics(transcript);
+  const heading = "=== Heading selection: 1/2 passed ===";
+  const headingOut = ["PASS  heading control", "FAIL  heading selection", heading].join("\n");
+  const headingOptions = { suite: "test:heading-selection", requirePassingFooter: false };
   if (
     !transcript.healthy ||
     transcript.parentFailures.length !== 1 ||
     selected.length !== 1 ||
     selected[0] !== parentFailure ||
-    selected.some((line) => /companion|stderr/i.test(line))
+    selected.some((line) => /companion|stderr/i.test(line)) ||
+    !suiteTranscriptHealth(headingOut, headingOptions).healthy ||
+    suiteTranscriptHealth(headingOut + "\n" + heading, headingOptions).healthy ||
+    suiteTranscriptHealth(headingOut, { ...headingOptions, suite: "test:patch" }).healthy
   ) {
     console.error(
       "SELF-CHECK FAILED: unusable-suite diagnostics must report only parent stdout failures.",
@@ -32117,6 +32562,29 @@ function printFailures(r, fails) {
 
 function unlistedFailures(r, fails) {
   return fails.filter((f) => !(r.expect || []).some((re) => re.test(assertionNameOf(f))));
+}
+
+function expectedFixtureFailureProblems(r, fails) {
+  const expected = r.expectedFixtureFailure;
+  if (!expected) return [];
+  const separator = "  -> ";
+  const matching = fails.filter(line => r.expect.some(re => re.test(assertionNameOf(line))));
+  const evidence = matching.length === 1 && matching[0].includes(separator)
+    ? matching[0].slice(matching[0].indexOf(separator) + separator.length)
+    : null;
+  let detail;
+  try { detail = evidence && JSON.parse(evidence); }
+  catch { return ["fixture source failure evidence is not JSON"]; }
+  const summary = `${expected.passed} source/VM controls passed; 1 groups failed; native execution NOT RUN`;
+  const failures = typeof detail?.stderr === "string"
+    ? detail.stderr.split(/\r?\n/).filter(line => line.startsWith("FAIL "))
+    : [];
+  // The Packaging assertion also fails for a crashed, timed-out, or incomplete child.
+  return detail?.status === 1 && detail.signal === null &&
+    typeof detail.stdout === "string" && detail.stdout.trim() === summary &&
+    failures.length === 1 && failures[0] === `FAIL ${expected.assertion}`
+    ? []
+    : ["fixture source run did not finish with its exact VM assertion failure and passing controls"];
 }
 
 function hasExactFailureViolation(r, unlisted) {
@@ -32531,6 +32999,11 @@ function proveCompanionTranscriptRoles() {
   const timedOutFooterHealth = suiteTranscriptHealth(timedOutFooter, {
     requirePassingFooter: false,
   });
+  const caughtHarnessFailure = "FAIL  harness completed without throwing  -> Error: fixture admission refused";
+  const caughtHarnessHealth = suiteTranscriptHealth(
+    `FAIL  mutation target\n${caughtHarnessFailure}\n=== 0 passed, 2 failed ===\n`,
+    { suite: "test:patch", requirePassingFooter: false },
+  );
   const legitimateShutdownTeardownHealth = suiteTranscriptHealth(
     legitimateShutdownTeardown,
     { requirePassingFooter: true },
@@ -32685,15 +33158,20 @@ function proveCompanionTranscriptRoles() {
     REVERTS.filter((r) => Number.isSafeInteger(r.expectedFailureCount) && !SYNTAX_REVERT_IDS.includes(r.id))
       .map((r) => r.id)
       .join(",") ===
+        "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
+        "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +
+        "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
-        "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1489,R1498,R1499,R1500,R1501,R1490,R1491,R1492,R1493,R1494,R1495,R1477,R1478,R1479,R1480," +
+        "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +
+        "R1525,R1526,R1527,R1528,R1529,R1530,R1531,R1532,R1533,R1534,R1535,R1536," +
+        "R1499,R1500,R1501,R1490,R1491,R1492,R1493,R1494,R1495,R1477,R1478,R1479,R1480,R1397," +
         "R1329," +
-        "R1223,R1224,R1225,R1226,R1227,R1228,R1229,R1230,R1231,R1232,R1233,R1234,R1235,R1236,R1237,R1238,R1239,R1240,R1241,R1242,R1243,R1244,R1245,R1246,R1247,R1248,R1249,R1250,R1251,R1252,R1253,R1254,R1255,R1256,R1257,R1258,R1259,R1260,R1261,R1262,R1263,R1264,R1265,R1266,R1267,R1268,R1269,R1270,R1271,R1272,R1273,R1274,R1275,R1276,R1277,R1278,R1279,R1280,R1281,R1282,R1283,R1284,R1285,R1286,R1287,R1288,R1289,R1290,R1291,R1292,R1293,R1294,R1295,R1296,R1297,R1298,R1222,R1216,R1217,R1218,R1219,R1220,R1221,R1215,R1212,R1213,R1214,R1199,R1198,R1197,R1196,R1195,R1524,R1194,R1193,R1190,R1191,R1192,R1189,R1185,R1186,R1187,R1188,R1169,R1170,R1171,R1172,R1173,R1174,R1175,R1176,R1177,R1178,R1179,R1181,R1182,R1183,R1184,R1164,R1165,R1166,R1167,R1168,R1160,R1161,R1162,R1163," +
-        "R1136,R1137,R1138,R1139,R1140,R1141,R1116,R1117,R1118,R1119,R1120,R1121,R1122,R1123,R1124,R1125,R1115,R1111,R1112,R1113," +
-        "R68,R72,R449,R451,R452,R454,R455,R456,R457,R458,R459,R460,R467,R504,R1521,R450,R185," +
-        "R319,R320,R434,R445,R530,R659,R685,R709,R710,R711,R712,R714,R715,R716,R717,R718,R719,R720,R721,R722,R723,R724,R725,R726,R727,R728,R729,R730,R731,R732,R735,R736,R737,R738,R739,R740,R741,R742,R743,R744,R745,R746,R747,R748,R749,R750,R751,R752,R753,R754,R755,R756,R759,R760,R820,R821,R831,R840,R841,R845,R849,R853,R858,R860,R871,R876,R877,R878,R879,R880,R881,R882,R883,R884,R885,R886,R887,R888,R889,R890,R891,R892,R893,R894,R895,R896,R897,R898,R899,R900,R901,R902,R903,R904,R905,R906,R907,R908,R909,R910,R911,R912,R913,R914,R915,R916,R917,R918,R919,R920,R921,R922,R923,R924,R925,R926,R927,R928,R929,R930,R931,R932,R933,R934,R935,R936,R937,R938,R939,R940,R941,R942,R943,R948,R949,R950,R951,R954,R955,R956,R957,R958,R959,R960,R961,R962,R963,R964,R965,R966,R967,R968,R969,R970,R971,R972,R973,R974,R975,R976,R977,R978,R979,R980,R981,R982,R983,R984,R1000,R1001,R1002,R1003,R1004,R1005,R1006,R1007,R1008,R1009,R1010,R1011,R1012,R1013,R1014,R1015,R1016,R1017,R1018,R1019,R1020,R1021,R1022,R1023,R1024,R1025,R1026,R1027,R1028,R1029,R1030,R1031,R1032,R1033,R1034,R1035,R1036,R1037,R1038,R1039,R1040,R1041,R1042,R1043,R1044,R1045,R1046,R1047,R1048,R1049,R1050,R1051,R1052,R1053";
+        "R1223,R1224,R1225,R1226,R1227,R1228,R1229,R1230,R1231,R1232,R1233,R1234,R1235,R1236,R1237,R1238,R1239,R1240,R1241,R1242,R1243,R1244,R1245,R1246,R1247,R1248,R1249,R1250,R1251,R1252,R1253,R1254,R1255,R1548,R1549,R1256,R1257,R1258,R1259,R1260,R1261,R1262,R1263,R1264,R1265,R1266,R1267,R1268,R1269,R1270,R1271,R1272,R1273,R1274,R1275,R1276,R1277,R1278,R1279,R1280,R1281,R1282,R1283,R1284,R1285,R1286,R1287,R1288,R1289,R1290,R1291,R1292,R1293,R1294,R1295,R1296,R1297,R1298,R1222,R1216,R1217,R1218,R1219,R1220,R1221,R1215,R1212,R1213,R1214,R1199,R1198,R1197,R1196,R1195,R1524,R1194,R1193,R1190,R1191,R1192,R1189,R1185,R1186,R1187,R1188,R1169,R1170,R1171,R1172,R1173,R1174,R1175,R1176,R1177,R1178,R1179,R1181,R1182,R1183,R1184,R1164,R1165,R1166,R1167,R1168,R1160,R1161,R1162,R1163," +
+        "R1146,R1136,R1137,R1138,R1139,R1140,R1141,R1116,R1117,R1118,R1119,R1120,R1121,R1122,R1123,R1124,R1125,R1115,R1111,R1112,R1113," +
+        "R68,R72,R88,R89,R91,R94,R101,R449,R451,R452,R454,R455,R456,R457,R458,R459,R460,R467,R469,R947,R504,R1521,R450,R185,R220," +
+        "R319,R320,R434,R445,R530,R549,R596,R659,R685,R709,R710,R711,R712,R714,R715,R716,R717,R718,R719,R720,R721,R722,R723,R724,R725,R726,R727,R728,R729,R730,R731,R732,R735,R736,R737,R738,R739,R740,R741,R742,R743,R744,R745,R746,R747,R748,R749,R750,R751,R752,R753,R754,R755,R756,R759,R760,R820,R821,R831,R840,R841,R845,R849,R853,R856,R857,R858,R860,R871,R876,R877,R878,R879,R880,R881,R882,R883,R884,R885,R886,R887,R888,R889,R890,R891,R892,R893,R894,R895,R896,R897,R898,R899,R900,R901,R902,R903,R904,R905,R906,R907,R908,R909,R910,R911,R912,R913,R914,R915,R916,R917,R918,R919,R920,R921,R922,R923,R924,R925,R926,R927,R928,R929,R930,R931,R932,R933,R934,R935,R936,R937,R938,R939,R940,R941,R942,R943,R948,R949,R950,R951,R954,R955,R956,R957,R958,R959,R960,R961,R962,R963,R964,R965,R966,R967,R968,R969,R970,R971,R972,R973,R974,R975,R976,R977,R978,R979,R980,R981,R982,R983,R984,R1000,R1001,R1002,R1003,R1004,R1005,R1006,R1007,R1008,R1009,R1010,R1011,R1012,R1013,R1014,R1015,R1016,R1017,R1018,R1019,R1020,R1021,R1022,R1023,R1024,R1025,R1026,R1027,R1028,R1029,R1030,R1031,R1032,R1033,R1034,R1035,R1036,R1037,R1038,R1039,R1040,R1041,R1042,R1043,R1044,R1045,R1046,R1047,R1048,R1049,R1050,R1051,R1052,R1053";
   const toolbarAllowanceIsRecordScoped =
     REVERTS.filter((r) =>
       exactShutdownTailForMutation(r) === TOOLBAR_PROOF_ONLY_SHUTDOWN_TAIL,
@@ -33033,7 +33511,9 @@ function proveCompanionTranscriptRoles() {
       reason === `fatal suite marker: ${COMPANION_TRANSCRIPT_UNUSABLE_MARKER}`) ||
     timedOutFooterHealth.healthy ||
     !timedOutFooterHealth.reasons.some((reason) =>
-      reason === "fatal suite marker: === TIMED OUT after 1/2 checks ===")
+      reason === "fatal suite marker: === TIMED OUT after 1/2 checks ===") ||
+    caughtHarnessHealth.healthy ||
+    !caughtHarnessHealth.reasons.includes(`fatal suite marker: ${caughtHarnessFailure}`)
   ) {
     console.error(
       "SELF-CHECK FAILED: companion assertion evidence or parent transcript health lost its role separation.",
@@ -33918,11 +34398,10 @@ for (const r of chosen) {
   // proof to mean what it claims.
   const collateral = (r.mustPass || []).filter((re) => failNames.some((f) => re.test(f)));
   const unlisted = unlistedFailures(r, fails);
-  const evidenceProblems = expectedFailureEvidenceProblems(
-    r,
-    fails,
-    checkedRun.transcript.parentLines,
-  );
+  const evidenceProblems = [
+    ...expectedFailureEvidenceProblems(r, fails, checkedRun.transcript.parentLines),
+    ...expectedFixtureFailureProblems(r, fails),
+  ];
   const verdictKind = mutationVerdictKind(r, {
     fails,
     unlisted,
@@ -33932,7 +34411,7 @@ for (const r of chosen) {
   });
   if (verdictKind === "EVIDENCE") {
     console.log(
-      `${r.id}  COLLATERAL    the sentinel evidence policy was not satisfied: ${evidenceProblems.join("; ")}, so this exact record proves nothing.`,
+      `${r.id}  COLLATERAL    the failure evidence policy was not satisfied: ${evidenceProblems.join("; ")}, so this exact record proves nothing.`,
     );
     printFailures(r, fails);
     bad += 1;

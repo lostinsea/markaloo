@@ -180,6 +180,10 @@ async function activeCloseLayoutContracts() {
       },
       console: { log() {}, error: (...args) => errors.push(args) },
       window: {
+        retireFailedSaveForClosedTab: () => true,
+        readingViewport: { retireTab(tab) {
+          assert(tabs.includes(tab), "The viewport retires the exact attached closing tab");
+        } },
         getReloadRequestSession: () => "source-page",
         retireDeletionTombstone: (_path, owner) => {
           retired.add(owner.documentRef);

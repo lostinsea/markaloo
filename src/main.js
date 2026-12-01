@@ -6406,6 +6406,8 @@ function documentHasSaveBaseline(filePath, owner = null) {
   );
 }
 
+class ExistingSaveOpenDeniedError extends Error {}
+
 async function openDocumentForSave(filePath, { allowCreate = true } = {}) {
   try {
     return {
@@ -6413,6 +6415,9 @@ async function openDocumentForSave(filePath, { allowCreate = true } = {}) {
       created: false,
     };
   } catch (error) {
+    if (!allowCreate && (error.code === "EACCES" || error.code === "EPERM")) {
+      throw new ExistingSaveOpenDeniedError(error.message, { cause: error });
+    }
     if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
   }
 
@@ -7107,6 +7112,7 @@ ipcMain.on("save-markdown-file", (event, data) => {
         sendSaveResult({
           success: false,
           ...(conflict ? { conflict: true } : {}),
+          ...(error instanceof ExistingSaveOpenDeniedError ? { failurePhase: "pre-write" } : {}),
           // Distinguish the durable tombstone from an ordinary content race.
           ...(deleted ? { deleted: true } : {}),
           error: error.message,
@@ -11658,10 +11664,10 @@ function recordUpdaterInstallAttemptState(attempt) {
   });
 }
 
-function finishFailedUpdaterInstallAttempt(attempt) {
+function finishFailedUpdaterInstallAttempt(attempt, { testReset = false } = {}) {
   if (!attempt || attempt.retired) return false;
   // A generic updater error cannot prove that our launcher never started.
-  if (attempt.launchOwner === "markaloo" && !attempt.retrySafe) return false;
+  if (!testReset && attempt.launchOwner === "markaloo" && !attempt.retrySafe) return false;
   if (attempt.poisonExpiry !== null && attempt.poisonExpiry !== undefined) {
     clearImmediate(attempt.poisonExpiry);
     attempt.poisonExpiry = null;
@@ -12832,6 +12838,9 @@ function commitThenRun(record, continuations, approvedSession) {
     finishShutdownCommit(attempt, false, "renderer-unavailable-at-commit");
     return;
   }
+  const deadlineDocument = isUpdaterShutdownReason(record.reason) ? null : {
+    contents: wc, generation: attempt.generation, pageSession: approvalRendererPageSession,
+  };
   attempt.deadlineTimer = setTimeout(() => {
     // Timer callbacks already queued by the event loop can still run after
     // clearTimeout(). Identity, generation and both monotonic sequences must
@@ -12850,6 +12859,7 @@ function commitThenRun(record, continuations, approvedSession) {
     log(`Shutdown commit #${attempt.id} timed out; asking in the main process`);
     finishShutdownCommit(attempt, false, "commit-timeout", {
       fallbackCause: "unresponsive",
+      deadlineDocument,
     });
   }, SHUTDOWN_COMMIT_TIMEOUT_MS);
   if (typeof attempt.deadlineTimer.unref === "function") {
@@ -12932,7 +12942,17 @@ function finishShutdownCommit(attempt, committed, why, options = {}) {
   lastShutdownCommitRefusedWhy = why;
   log(`Shutdown commit #${attempt.id} refused (${why}); asking again`);
   revokeShutdownAuthorization();
-  releaseShutdownFreeze();
+  if (options.deadlineDocument) {
+    try {
+      releaseShutdownFreeze({ deadlineDocument: options.deadlineDocument });
+    } catch (error) {
+      // The exact page may disappear during delivery. It is not consent, and
+      // a missed thaw must not suppress the fresh fallback question.
+      log(`Shutdown commit #${attempt.id} could not deliver its deadline thaw:`, error.message);
+    }
+  } else {
+    releaseShutdownFreeze();
+  }
   const reraise = options.reraise !== false;
   for (const intent of attempt.continuations) {
     if (!reraise || !intent || typeof intent.continuation !== "function") {
@@ -12971,8 +12991,20 @@ function releaseShutdownFreeze(options = {}) {
   const wc = win ? win.webContents : null;
   // WebContents survives a renderer crash; send() then reports disposal from
   // inside Electron rather than throwing at this call site. Main is thawed
-  // above regardless, but a dead/detached document has nothing to notify.
-  if (!ownerRendererAvailable(wc)) return;
+  // above regardless, but a dead document has nothing to notify.
+  const frozenDocument = options.installedLaunchDocument || options.deadlineDocument;
+  if (!frozenDocument) {
+    if (!ownerRendererAvailable(wc)) return;
+  } else {
+    if (!wc || wc !== frozenDocument.contents || wc.isDestroyed() || wc.isCrashed() ||
+        approvalRendererState !== "ready" || !approvalRendererPageSession ||
+        approvalRendererGeneration !== frozenDocument.generation ||
+        approvalRendererPageSession !== frozenDocument.pageSession) return;
+    const frame = wc.mainFrame;
+    // Electron 43 can report detached after a crash even on the recovered
+    // frame. Its ready handshake identifies the precise page we committed.
+    if (!frame || frame.isDestroyed()) return;
+  }
   wc.send(QUIT_APPROVAL_THAW);
 }
 
@@ -14559,7 +14591,7 @@ function reportInstalledUpdateLaunchFailure(attempt, why, retrySafe) {
     return;
   }
   cancelUpdateOriginShutdownState(why);
-  releaseShutdownFreeze();
+  releaseShutdownFreeze({ installedLaunchDocument: attempt.launchDocument });
 }
 
 function commitWindowsInstalledUpdateLaunch(attempt, child, method) {
@@ -14637,6 +14669,11 @@ function performWindowsInstalledUpdate(updater, admissionPause) {
 
   const attempt = watchUpdaterInstallCommit(updater);
   attempt.launchOwner = "markaloo";
+  attempt.launchDocument = {
+    contents: shutdownOwnerWindow()?.webContents,
+    generation: approvalRendererGeneration,
+    pageSession: approvalRendererPageSession,
+  };
   attempt.admissionPause = admissionPause;
   attempt.retrySafe = true;
   attempt.launchPhase = "starting-installer";
@@ -15487,6 +15524,7 @@ module.exports = {
               renderer: approvalRendererState,
               rendererGeneration: approvalRendererGeneration,
               rendererPageSession: approvalRendererPageSession,
+              commitIngressBlocked: shutdownCommitIngressBlocked,
               rendererUnusableReason: lastRendererUnusableReason,
               probeOwnerGeneration: overlayProbeOwner
                 ? overlayProbeOwner.generation
@@ -15695,7 +15733,9 @@ module.exports = {
             pendingShutdownCommit = null;
             revokeShutdownAuthorization();
             for (const attempt of Array.from(updaterInstallAttempts.values())) {
-              finishFailedUpdaterInstallAttempt(attempt);
+              // The launcher fixture substitutes both spawn and app.quit.
+              // Retire its terminal attempts here as process exit would.
+              finishFailedUpdaterInstallAttempt(attempt, { testReset: true });
             }
             if (updaterQuitBoundary) {
               if (updaterQuitBoundary.expiry !== null) {

@@ -1724,6 +1724,10 @@ async function runFileHelpersLoaderProbe({
     vm.runInNewContext(coreSource, {
       module,
       process: { platform },
+      require(name) {
+        if (name !== "./table-source") throw new Error("Unexpected file-helper dependency: " + name);
+        return require("../src/table-source");
+      },
     }, { filename: `file-helpers-core-${platform}.js` });
     const pathApi = platform === "win32" ? path.win32 : path.posix;
     return extensionCases.every((filePath) => {
@@ -1881,8 +1885,8 @@ async function runFileHelpersLoaderProbe({
   const missingGlobalWin = new BrowserWindow({
     show: false,
     webPreferences: {
-      nodeIntegration: true,
-      contextIsolation: false,
+      nodeIntegration: false,
+      contextIsolation: true,
     },
   });
   const missingGlobalSentinel = startErrorSentinel(missingGlobalWin, {
@@ -1920,6 +1924,7 @@ async function runFileHelpersLoaderProbe({
             script.remove();
             resolve({
               event,
+              coreWasPresent: typeof savedCore?.isMarkdownFile === "function",
               coreWasAbsent,
               coreRestored: window.MarkalooFileHelpers === savedCore,
               precedingCorePresent,
@@ -1947,6 +1952,7 @@ async function runFileHelpersLoaderProbe({
       "SEC-08 file-helpers missing-global probe removes and restores the browser core around a fresh custom-tabs load",
       missingGlobalSetup &&
         missingGlobalSetup.event === "load" &&
+        missingGlobalSetup.coreWasPresent === true &&
         missingGlobalSetup.coreWasAbsent === true &&
         missingGlobalSetup.coreRestored === true &&
         missingGlobalSetup.precedingCorePresent === true &&
@@ -2558,6 +2564,60 @@ async function run(win) {
       dataUriLight.alt === "tiny light" &&
       dataUriLight.renderError === null,
     JSON.stringify(dataUriLight),
+  );
+
+  const legacySliderDocument = mode =>
+    `# Legacy slider ${mode}\n\n<!-- slider-start -->\n\n` +
+    `![legacy first ${mode}](${tinyPng})\n\n` +
+    `![legacy second ${mode}](${tinyPng})\n\n<!-- slider-end -->\n`;
+  await render(legacySliderDocument("full"), "full", 1000);
+  const legacyFull = await exec(`(() => ({
+    images: [...document.querySelectorAll('#viewer img')].map(image => ({
+      alt: image.getAttribute('alt'), src: image.getAttribute('src'),
+    })),
+    text: document.getElementById('viewer').textContent,
+    renderError: window.__lastRenderError,
+  }))()`);
+  check(
+    "a legacy slider document degrades to plain images",
+    legacyFull.images.length === 2 &&
+      legacyFull.images.every(image =>
+        image.src.startsWith("data:image/png;base64,") && image.alt.includes("legacy")) &&
+      legacyFull.renderError === null,
+    JSON.stringify(legacyFull),
+  );
+
+  await render("# Warm legacy light\n\nplain text\n", "full");
+  await render(legacySliderDocument("light"), "light-format", 1000);
+  const legacyLight = await exec(`(() => ({
+    images: [...document.querySelectorAll('#viewer img')].map(image => ({
+      alt: image.getAttribute('alt'), src: image.getAttribute('src'),
+    })),
+    pwned: window.__pwned ?? null,
+    renderError: window.__lastRenderError,
+  }))()`);
+  check(
+    "a legacy slider document degrades on the light-format path too",
+    legacyLight.images.length === 2 &&
+      legacyLight.images.every(image =>
+        image.src.startsWith("data:image/png;base64,") && image.alt.includes("legacy")) &&
+      legacyLight.renderError === null,
+    JSON.stringify(legacyLight),
+  );
+  const legacyPayloadDocument =
+    "# Legacy payload\n\n<!-- slider-start -->\n\n" +
+    altBreakoutPayload +
+    "\n\n<!-- slider-end -->\n";
+  await render("# Warm legacy payload\n\nplain text\n", "full");
+  await render(legacyPayloadDocument, "light-format", 1000);
+  const legacyPayloadBlocked = await exec(`({
+    pwned: window.__pwned ?? null,
+    renderError: window.__lastRenderError,
+  })`);
+  check(
+    "SEC-26 legacy slider payload is blocked on the light-format path too",
+    legacyPayloadBlocked.pwned === null && legacyPayloadBlocked.renderError === null,
+    JSON.stringify(legacyPayloadBlocked),
   );
 
   // The deleted dance had one real side effect nobody had noticed: it swapped
@@ -8550,6 +8610,23 @@ async function run(win) {
     (await waitForCsp("probe.invalid", "connect-src")) === true,
     JSON.stringify(await exec(`window.__csp`)),
   );
+  const mainSource = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
+  check(
+    "SEC-09 the removed translate-text handler and endpoint remain absent from main.js",
+    !mainSource.includes('ipcMain.handle("translate-text"') &&
+      !mainSource.includes("translate.googleapis.com/translate_a/single") &&
+      !ipcMain._invokeHandlers.has("translate-text"),
+  );
+  const literalInterpolationName = "a$'$&x.exe";
+  const literalInterpolation = await exec(`i18n('confirm.unsavedOpenFile', {
+    name: ${JSON.stringify(literalInterpolationName)},
+  })`);
+  check(
+    "a renderer interpolation consumer preserves dollar patterns in a literal filename",
+    literalInterpolation.includes(`"${literalInterpolationName}"`) &&
+      literalInterpolation.endsWith("?"),
+    JSON.stringify(literalInterpolation),
+  );
 
   // <base> rewrites the resolution of every relative URL already in the
   // document, retroactively. base-uri 'none' is the only thing that stops it.
@@ -8716,6 +8793,7 @@ async function run(win) {
     }));
     const fixturePaths = new Set([...fixtures.values()].map(item => item.filePath));
     const entries = [], sends = [], reads = [], faults = [];
+    const admittedDropNames = [];
     let active = null, ownsDebugger = false, dragPending = false, failure = null;
     let pageAttempted = false;
     const originalSend = contents.send, originalOpen = fs.promises.open;
@@ -8915,6 +8993,11 @@ async function run(win) {
         path.basename(action.fixture.filePath), ingress && attributed && !page.overlay &&
           !page.dialog && faults.length === 0, JSON.stringify({
           events, result: action.result, error: action.error, attributed, faults }));
+      check(
+        "dropping a file clears the overlay",
+        page.overlay === false && !page.dialog,
+        JSON.stringify({ overlay: page.overlay, dialog: page.dialog }),
+      );
       if (!ingress || !attributed || page.overlay || page.dialog || faults.length) {
         throw new Error("Drop ingress/effect ownership was not established");
       }
@@ -9082,12 +9165,47 @@ async function run(win) {
             unchanged;
           check("unsupported drop is refused before read/admission and reports its literal filename: " +
             rejectedName, refused, JSON.stringify({ refused, unchanged, message: refusal.page.notification }));
+          const refusalKind = rejectedName === "payload.exe" ? "executable" :
+            rejectedName === "holiday.mp4" ? "video" :
+            rejectedName === "Makefile" ? "file with no extension at all" : "markdown-ish";
+          check(
+            `dropping ${refusalKind === "file with no extension at all" ? "a file with no extension at all" :
+              refusalKind === "markdown-ish" ? "something merely markdown-ish" :
+              refusalKind === "executable" ? "an executable" : `a ${refusalKind}`} is refused rather than opened`,
+            refused,
+            JSON.stringify({ rejectedName, refusal: refusal.errors }),
+          );
+          check(
+            `dropping ${refusalKind === "file with no extension at all" ? "a file with no extension at all" :
+              refusalKind === "markdown-ish" ? "something merely markdown-ish" : `a${refusalKind === "executable" ? "n" : ""} ${refusalKind}`} tells the reader why`,
+            refused && refusal.errors.length === 1 &&
+              refusal.errors[0].value === expected,
+            JSON.stringify({ rejectedName, expected, refusal: refusal.errors }),
+          );
+          if (rejectedName === "a$'$&x.exe") {
+            check(
+              "a rejected file name is reported literally, not as a replacement pattern",
+              refused && refusal.errors[0]?.value.endsWith(rejectedName),
+              JSON.stringify({ rejectedName, refusal: refusal.errors }),
+            );
+          }
           if (!refused) throw new Error("Unsupported drop changed ownership or escaped refusal accounting");
         }
       }
+      admittedDropNames.push(name);
       await closeSecurityImageFixture(owner, fixture.filePath, fixture.body, fixture.heading);
       requireDroppedAdmissionRetired(owner);
     }
+    check(
+      "dropping a markdown file asks the main process to open exactly that path",
+      admittedDropNames.includes("notes.md"),
+      JSON.stringify(admittedDropNames),
+    );
+    check(
+      "every extension the Open File dialog accepts can also be dropped",
+      JSON.stringify(admittedDropNames) === JSON.stringify(fixtureNames.slice(0, 8)),
+      JSON.stringify({ admittedDropNames, expected: fixtureNames.slice(0, 8) }),
+    );
 
     const dirty = fixtures.get("dirty.md"), other = fixtures.get("other.md");
     const dirtyOwner = await admitDroppedFixture(dirty);

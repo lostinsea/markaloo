@@ -1246,6 +1246,7 @@ body.splitter-dragging * {
 .editor-history-controls { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .editor-toolbar-group { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .editor-toolbar-separator { color: var(--border-color); white-space: nowrap; user-select: none; }
+body[data-theme] .editor-toolbar-separator { color: var(--text-secondary); }
 .editor-toolbar-group button { white-space: nowrap; flex-shrink: 0; }
 .editor-history-btn { min-width: 28px; height: 28px; padding: 4px; flex-shrink: 0; }
 .editor-history-btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }

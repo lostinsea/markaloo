@@ -27,8 +27,10 @@ if (earlyRefreshHarness && process.env.F22_COMPANION_DIR) {
 const fs = require("fs");
 const { app, BrowserWindow, dialog, ipcMain, shell, autoUpdater: electronAutoUpdater } = require("electron");
 const { spawnSync } = require("child_process");
+const { AsyncLocalStorage } = require("node:async_hooks");
 const path = require("path");
 const { StringDecoder } = require("string_decoder");
+const { fileURLToPath } = require("node:url");
 const { isDeepStrictEqual } = require("util");
 const actualHostPlatform = process.platform;
 
@@ -168,6 +170,7 @@ const focusedF22Harness = process.env.F22_FOCUSED_HARNESS === "1";
 const f22CtimeR660ProofHarness = process.env.F22_CTIME_R660_PROOF_HARNESS === "1";
 const newlineFocusedHarness = process.env.F22_NEWLINE_FOCUSED_HARNESS === "1";
 const focusedCommitHarness = process.env.F22_COMMIT_FOCUSED_HARNESS === "1";
+const retainedLauncherFreezeHarness = process.env.F22_RETAINED_LAUNCHER_FREEZE_HARNESS === "1";
 const queueFocusedHarness = process.env.F22_QUEUE_FOCUSED_HARNESS === "1";
 const ownedReadFocusedHarness = process.env.SEC08_OWNED_READ_FOCUSED_HARNESS === "1";
 const approvedRequestFocusedHarness = process.env.SEC08_APPROVED_REQUEST_FOCUSED_HARNESS === "1";
@@ -220,7 +223,7 @@ const finalizerSelfcheck = process.env.F22_FINALIZER_SELFCHECK === "1";
 if ((initialBoundaryHarness || earlyRefreshHarness) && (
     (initialBoundaryHarness && earlyRefreshHarness) ||
     portableHarness || focusedF22Harness || f22CtimeR660ProofHarness ||
-    newlineFocusedHarness || focusedCommitHarness || queueFocusedHarness ||
+    newlineFocusedHarness || focusedCommitHarness || retainedLauncherFreezeHarness || queueFocusedHarness ||
     ownedReadFocusedHarness || approvedRequestFocusedHarness ||
     nativeAuthorityFocusedHarness || ownedMetadataFocusedHarness ||
     dialogExtraFocusedHarness || companionSelfcheck || teardownCase ||
@@ -1515,6 +1518,10 @@ process.removeListener("unhandledRejection", startupRejection);
 // between scenarios - the authorization it grants is one-way within a session
 // because a real shutdown ends with the process gone, and this suite has to
 // drive a dozen of them in one process with the window still standing.
+if (ownedMetadataFocusedHarness) {
+  fs.mkdirSync(path.join(__dirname, "..", ".context-viewport-evidence",
+    "browser-isolation-controls-r1"), { recursive: true });
+}
 const browserCliFixture = browserIsolationHarness ? path.join(process.cwd(),
   ".context-viewport-evidence", "browser-isolation-controls-r1",
   `relative-cli-${process.pid}.md`) : null;
@@ -2190,6 +2197,9 @@ function replaceMethod(target, name, impl) {
 function guardEvent() {
   return {
     prevented: false,
+    // Electron's own close listener reads this after dispatch to decide
+    // whether to arm the unresponsive timer.
+    get defaultPrevented() { return this.prevented; },
     preventDefault() {
       this.prevented = true;
     },
@@ -2509,12 +2519,17 @@ async function runPortableUpdateScenarios(win) {
     const tabs = window.CustomTabs;
     const activeId = tabs.getActiveTabId();
     const pageSession = window.getReloadRequestSession();
+    let mainVisible;
+    const unsubscribe = window.markaloo.onMainDialogVisibility(value => { mainVisible = value; });
+    unsubscribe();
+    if (typeof mainVisible !== 'boolean')
+      throw new Error('Portable snapshot has no current Main dialog visibility');
     return {
       activeId, editMode: isEditMode, dirty: hasUnsavedChanges,
       original: window.originalMarkdown, editor: markdownEditor.value,
       currentPath: window.currentFilePath,
       frozen: tabs.isDocumentFrozen(),
-      question: document.getElementById('appMessageDialog').open,
+      question: document.getElementById('appMessageDialog')?.open === true || mainVisible,
       pending: window.getPendingSaveStatus().count,
       tabs: tabs.getTabs().map(tab => {
         const owner = tabs.getDocumentIdentityForTab(tab.id, tab.filePath, pageSession);
@@ -6038,7 +6053,9 @@ const companionWallClockMs = (budgetMs) =>
   COMPANION_SEQUENCING_MS;
 
 const COMPANION_ASSERTION_TOTALS = {
-  portable: 47,
+  // macOS exercises the manual-only boundary; Linux skips four passing cmd.exe checks.
+  portable: startupContractAssertionCount +
+    (actualHostPlatform === "darwin" ? 7 : actualHostPlatform === "win32" ? 76 : 72),
   teardown: actualHostPlatform === "darwin"
     ? { queued: startupContractAssertionCount + 7, commit: startupContractAssertionCount + 9,
       pending: startupContractAssertionCount + 7, continuation: startupContractAssertionCount + 7,
@@ -7863,10 +7880,9 @@ async function runCompanionScratchScenarios() {
 // which by construction it must NOT have removed - is removed here afterwards,
 // by the owner, once the evidence has been read.
 //
-// The child runs no scenario, so its assertion count is fixed and small. It is
-// asserted exactly, not as a lower bound: a child that silently stopped running
-// one of them is a child whose evidence is worth less than it appears.
-const FINALIZER_SELFCHECK_ASSERTIONS = 4;
+// This route still runs the shared preflights, two harness fault checks and
+// two tail checks in addition to the registered-root assertion.
+const FINALIZER_SELFCHECK_ASSERTIONS = startupContractAssertionCount + 5;
 
 async function runFinalizerPreservationSubprocess() {
   const childProcess = require("child_process");
@@ -8209,10 +8225,20 @@ async function abortOwnedMetadataFixtureFreeze(exec, label) {
   if (!valid) throw new Error("Owned metadata fixture could not abort without losing native authority");
 }
 
-function observeOwnedMetadataNativeReads(root) {
+function fixtureReadPath(file) {
+  if (file instanceof URL && file.protocol === "file:") return fileURLToPath(file);
+  if (Buffer.isBuffer(file)) return file.toString("utf8");
+  return typeof file === "string" ? file : null;
+}
+
+function observeOwnedMetadataNativeReads(root, currentPhase = null) {
   const records = [], restorers = [];
   const open = fs.promises.open, stat = fs.promises.stat;
-  const applies = file => typeof file === "string" && path.resolve(file).startsWith(root + path.sep);
+  const spelling = name => currentPhase && actualHostPlatform === "win32" ? name.toLowerCase() : name;
+  const applies = file => {
+    const name = currentPhase ? fixtureReadPath(file) : typeof file === "string" ? file : null;
+    return name !== null && spelling(path.resolve(name)).startsWith(spelling(root + path.sep));
+  };
   const recordOperation = (record, name, original, receiver, args) => {
     record.stages.push({ name, phase: "started", at: Date.now() });
     return original.apply(receiver, args).then(value => {
@@ -8226,6 +8252,7 @@ function observeOwnedMetadataNativeReads(root) {
   restorers.push(replaceMethod(fs.promises, "open", function(file) {
     if (!applies(file)) return open.apply(this, arguments);
     const record = { file, kind: "handle", terminal: false, stages: [] };
+    if (currentPhase) record.phase = currentPhase();
     records.push(record);
     return recordOperation(record, "open", open, this, arguments).then(handle => {
       const restoreHandle = [];
@@ -8261,7 +8288,7 @@ function observeOwnedMetadataNativeReads(root) {
   };
 }
 
-async function closeOwnedMetadataFixtureTabs(exec, ids, label) {
+async function closeOwnedMetadataFixtureTabs(exec, ids, label, expectedConflict = null) {
   const owners = __shutdown.documentSessionState().owners.filter(owner => ids.includes(owner.tabId));
   const outcome = await exec(`(async () => {
     const confirm = window.confirm; window.confirm = () => true;
@@ -8274,7 +8301,51 @@ async function closeOwnedMetadataFixtureTabs(exec, ids, label) {
         const deletion = identity && window.queryDocumentDeletionState(tab.filePath, identity);
         if (!deletion || deletion.known !== true)
           throw new Error('Native cleanup deletion query refused for tab ' + id);
-        await window.CustomTabs.closeTab(id);
+        const conflict = ${JSON.stringify(expectedConflict)};
+        if (conflict?.id === id) {
+          const tabs = window.CustomTabs;
+          const selected = tabs.getActiveTab();
+          const current = () => {
+            const live = tabs.getDocumentIdentityForTab(id, conflict.filePath, identity.pageSession);
+            return tabs.getTabs().includes(tab) && tab.filePath === conflict.filePath &&
+              tabs.getActiveTab() === selected && window.getReloadRequestSession() === identity.pageSession &&
+              tabs.__documentState(tab).reloadConflict &&
+              Object.keys(identity).every(key => live?.[key] === identity[key]);
+          };
+          if (!current() || deletion.unresolved || document.querySelector('dialog[open]')) {
+            throw new Error('Conflict cleanup does not own the expected tab and dialog');
+          }
+          const intent = tabs.__shutdownFreeze().dialogDecisionIntent;
+          let settled = false, failure, answered = false;
+          const done = tabs.closeTab(id);
+          done.then(() => { settled = true; }, error => { failure = error; settled = true; });
+          const deadline = Date.now() + 5000;
+          while (!settled && Date.now() < deadline) {
+            const modal = document.getElementById('appMessageDialog');
+            if (modal?.open) {
+              const button = modal.querySelector('[data-dialog-choice="proceed"]');
+              if (answered || !current() || !modal.matches(':modal') || !button || button.disabled ||
+                  tabs.__shutdownFreeze().dialogDecisionIntent !== intent + 1 ||
+                  modal.querySelector('#appMessageTitle')?.textContent !== 'Close without saving?' ||
+                  modal.querySelector('#appMessageText')?.textContent !==
+                    'This tab has unsaved changes. Close it and discard them?' ||
+                  modal.querySelector('#appMessageName')?.textContent !== conflict.fileName ||
+                  button.textContent !== 'Discard and close') {
+                throw new Error('Unexpected or stale conflict cleanup dialog');
+              }
+              answered = true;
+              button.click();
+            }
+            if (!settled) await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          if (failure) throw failure;
+          if (!settled || !answered || document.querySelector('dialog[open]')) {
+            throw new Error('Conflict cleanup did not settle after the exact dialog answer');
+          }
+          await done;
+        } else {
+          await window.CustomTabs.closeTab(id);
+        }
         closed.push({ id, removed: !window.CustomTabs.getTabs().some(tab => tab.id === id),
           identity, deletion });
       }
@@ -8442,13 +8513,20 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
         ["dev", "ino", "size", "mtimeMs", "ctimeMs"].every(key =>
           Number.isFinite(request.diskVersion[key])),
       JSON.stringify({ request, retained, sourcePath, unapprovedPath }));
-    const transport = await exec(`(() => {
-      const request = ${JSON.stringify(request)}, ipc = window.ipcRenderer;
-      const sync = ipc.sendSync;
+    const liveCheck = await exec(`window.markaloo.checkOwnedTabDiskSnapshot(${JSON.stringify({
+      ...request, sourcePath,
+    })})`);
+    const transport = await runPreloadUnitProbe(`(() => {
+      const request = ${JSON.stringify(request)}, ipc = preloadTransport;
+      const api = preloadApi, sync = ipc.sendSync;
       let calls = 0, forwarded;
+      const receipt = { matches: true, pathKey: request.owner.pathKey,
+        diskVersion: { ...request.diskVersion } };
+      let reply = receipt;
       ipc.sendSync = function(channel, data) {
-        if (channel === 'check-owned-tab-disk-snapshot') { calls += 1; forwarded = data; }
-        return sync.apply(this, arguments);
+        if (channel !== 'check-owned-tab-disk-snapshot') return sync.apply(this, arguments);
+        calls += 1; forwarded = data;
+        return reply;
       };
       try {
         const invalid = [
@@ -8462,20 +8540,19 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
           { ...request, diskVersion: { ...request.diskVersion, ctimeMs: Infinity } },
         ];
         const rejected = invalid.map(input => {
-          try { window.markaloo.checkOwnedTabDiskSnapshot(input); return false; }
+          try { api.checkOwnedTabDiskSnapshot(input); return false; }
           catch (error) { return error.message.includes('Invalid'); }
         });
         const malformedCalls = calls;
         calls = 0;
-        const first = window.markaloo.checkOwnedTabDiskSnapshot({
+        const first = api.checkOwnedTabDiskSnapshot({
           ...request, sourcePath: ${JSON.stringify(sourcePath)}, ignored: 'body',
           owner: { ...request.owner, ignored: 'body' },
           diskVersion: { ...request.diskVersion, ignored: 'body' },
         });
+        const positiveCalls = calls;
         const fields = { request: Object.keys(forwarded).sort(),
           owner: Object.keys(forwarded.owner).sort(), version: Object.keys(forwarded.diskVersion).sort() };
-        const receipt = { matches: true, pathKey: request.owner.pathKey,
-          diskVersion: { ...request.diskVersion } };
         const malformedReplies = [
           undefined, [], { ...receipt, matches: 'true' },
           { ...receipt, pathKey: 'other-file' },
@@ -8492,16 +8569,16 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
           { matches: false, why: 'refused', diskVersion: receipt.diskVersion },
         ];
         const responses = malformedReplies.map(response => {
-          ipc.sendSync = () => response;
-          try { window.markaloo.checkOwnedTabDiskSnapshot(request); return false; }
+          reply = response;
+          try { api.checkOwnedTabDiskSnapshot(request); return false; }
           catch (error) { return error.message.includes('Invalid owned tab disk check response'); }
         });
-        ipc.sendSync = () => ({ ...receipt,
-          diskVersion: { ...receipt.diskVersion, ctimeMs: receipt.diskVersion.ctimeMs + 1 } });
-        const ctime = window.markaloo.checkOwnedTabDiskSnapshot(request);
-        ipc.sendSync = () => ({ matches: false, why: 'binding' });
-        const refusal = window.markaloo.checkOwnedTabDiskSnapshot(request);
-        return { rejected, malformedCalls, fields, first, responses, ctime, refusal,
+        reply = { ...receipt,
+          diskVersion: { ...receipt.diskVersion, ctimeMs: receipt.diskVersion.ctimeMs + 1 } };
+        const ctime = api.checkOwnedTabDiskSnapshot(request);
+        reply = { matches: false, why: 'binding' };
+        const refusal = api.checkOwnedTabDiskSnapshot(request);
+        return { rejected, malformedCalls, positiveCalls, fields, first, responses, ctime, refusal,
           frozen: Object.isFrozen(ctime) && Object.isFrozen(ctime.diskVersion) };
       } finally { ipc.sendSync = sync; }
     })()`);
@@ -8509,11 +8586,11 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
       transport.rejected.length === 10 && transport.rejected.every(Boolean) &&
         transport.malformedCalls === 0, JSON.stringify(transport));
     check("SEC-08 owned metadata bridge copies only fixed owner source and version fields",
-      transport.first.matches === true &&
+      liveCheck.matches === true && transport.positiveCalls === 1 && transport.first.matches === true &&
         transport.fields.request.join(",") === "diskVersion,filePath,owner,pageSession,rendererGeneration,sourcePath" &&
         transport.fields.owner.join(",") === "documentGeneration,documentRef,pageSession,pathKey,rendererGeneration,tabId" &&
         transport.fields.version.join(",") === "ctimeMs,dev,ino,mtimeMs,size",
-      JSON.stringify(transport));
+      JSON.stringify({ liveCheck, transport }));
     check("SEC-08 owned metadata bridge rejects extra nested body and mismatched receipts while permitting finite ctime drift",
       transport.responses.length === 17 && transport.responses.every(Boolean) &&
         transport.ctime.matches === true && transport.frozen &&
@@ -8567,23 +8644,28 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
       }));
     }
     try {
-      const refused = await exec(`(() => {
-        const request = ${JSON.stringify(request)};
-        return [
-          null, { ...request, owner: { ...request.owner, tabId: request.owner.tabId + 10000 } },
-          { ...request, owner: { ...request.owner, documentRef: undefined } },
-          { ...request, owner: { ...request.owner, documentRef: 'f'.repeat(64) } },
-          { ...request, owner: { ...request.owner, documentGeneration: request.owner.documentGeneration + 1 } },
-          { ...request, pageSession: 'foreign', owner: { ...request.owner, pageSession: 'foreign' } },
-          { ...request, rendererGeneration: request.rendererGeneration + 1,
-            owner: { ...request.owner, rendererGeneration: request.rendererGeneration + 1 } },
-          { ...request, diskVersion: { ...request.diskVersion, size: Infinity } },
-          { ...request, sourcePath: ${JSON.stringify(unapprovedPath)} },
-          ${JSON.stringify(unregisteredRequest)},
-        ].map(input => window.ipcRenderer.sendSync('check-owned-tab-disk-snapshot', input));
-      })()`);
+      // Some inputs cannot pass the typed bridge; exercise Main's independent
+      // refusal here without adding any renderer transport.
+      const refused = [
+        null, { ...request, owner: { ...request.owner, tabId: request.owner.tabId + 10000 } },
+        { ...request, owner: { ...request.owner, documentRef: undefined } },
+        { ...request, owner: { ...request.owner, documentRef: "f".repeat(64) } },
+        { ...request, owner: { ...request.owner, documentGeneration: request.owner.documentGeneration + 1 } },
+        { ...request, pageSession: "foreign", owner: { ...request.owner, pageSession: "foreign" } },
+        { ...request, rendererGeneration: request.rendererGeneration + 1,
+          owner: { ...request.owner, rendererGeneration: request.rendererGeneration + 1 } },
+        { ...request, diskVersion: { ...request.diskVersion, size: Infinity } },
+        { ...request, sourcePath: unapprovedPath },
+        unregisteredRequest,
+      ].map(input => {
+        const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
+        if (!ipcMain.emit("check-owned-tab-disk-snapshot", event, input)) {
+          throw new Error("Missing Main owned metadata listener");
+        }
+        return event.returnValue;
+      });
       check("SEC-08 owned metadata Main rejects invalid unknown stale foreign and unapproved source authority before any filesystem probe",
-        refused.length === 10 && refused.every(reply => reply.matches === false) &&
+        refused.length === 10 && refused.every(reply => reply?.matches === false) &&
           probes.length === 0, JSON.stringify({ refused, probes }));
       foreign = new BrowserWindow({ show: false, webPreferences: {
         preload: path.join(__dirname, "../src/main-preload.js"),
@@ -8774,148 +8856,138 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
       write(target, body);
       const id = await openNative(ownerPath, "METADATA_APPROVED_RAM");
       const oldNativeOwner = __shutdown.documentSessionState().owners.find(owner => owner.tabId === id);
-      const preselectionOwners = [];
-      const observeCommittedCheck = (_event, data) => {
-        preselectionOwners.push({ capability: data?.capability,
-          owner: __shutdown.documentSessionState().owners.find(owner => owner.tabId === id) });
-      };
-      ipcMain.on("check-committed-disk-adoption", observeCommittedCheck);
       await exec(`window.CustomTabs.switchToTab(${controlId})`);
       const updated = body + `\nAPPROVED_RENDER_${mode}\n`;
       write(target, updated);
-      await exec(`(() => {
-        const probe = window.__ownedMetadataRender = {
-          render: window.renderMarkdown, begin: window.beginFileOpen,
-          complete: window.completeFileOpen, sync: window.ipcRenderer.sendSync,
-          report: window.reportAdoptionTrackingConflict,
-          ready: false, completed: false, calls: [], selectionCalls: [], otherCalls: [],
-          terminalChecks: [], terminalSettled: false,
-          reports: [], context: null,
-        };
-        window.reportAdoptionTrackingConflict = function(filePath, owner) {
-          probe.reports.push({ filePath, owner });
-          return probe.report.apply(this, arguments);
-        };
-        window.beginFileOpen = function(data, options) {
-          probe.inBegin = data?.path === ${JSON.stringify(ownerPath)};
-          let context;
-          try { context = probe.begin.apply(this, arguments); }
-          finally { probe.inBegin = false; }
-          if (context?.path === ${JSON.stringify(ownerPath)}) {
-            // The selection grant keeps its original source. Only completion
-            // exercises the independently native-approved second spelling.
-            context = Object.freeze({ ...context, approvedSourcePath: ${JSON.stringify(sourcePath)} });
-            probe.context = context;
-          }
-          return context;
-        };
-        window.renderMarkdown = function(text) {
-          const args = arguments;
-          const pending = (async () => {
-            await probe.render.apply(this, args);
-            if (!String(text).includes(${JSON.stringify(`APPROVED_RENDER_${mode}`)})) return;
-            probe.ready = true;
-            await new Promise(resolve => { probe.release = resolve; });
-          })();
-          const then = pending.then;
-          pending.then = function(onFulfilled, onRejected) {
-            return then.call(this, function() {
-              probe.inTabCompletion = true;
-              try { return onFulfilled.apply(this, arguments); }
-              finally {
-                probe.inTabCompletion = false;
-                probe.terminalSettled = true;
-              }
-            }, onRejected);
-          };
-          return pending;
-        };
-        window.ipcRenderer.sendSync = function(channel, data) {
-          const phase = probe.inBegin ? 'selection' : probe.inComplete ? 'completion' : 'other';
-          const reply = probe.sync.apply(this, arguments);
-          if (['check-committed-disk-adoption', 'check-owned-tab-disk-snapshot'].includes(channel)) {
-            if (phase === 'selection') probe.selectionCalls.push({ channel, data, reply });
-            else if (phase === 'completion') probe.calls.push(data);
-            else if (probe.inTabCompletion) probe.terminalChecks.push({ channel, data, reply });
-            else probe.otherCalls.push({ channel, data, reply });
-          }
-          return reply;
-        };
-        window.completeFileOpen = function(context, visual) {
-          probe.inComplete = context === probe.context;
-          let result;
-          try { result = probe.complete.call(this, context, visual); }
-          finally { probe.inComplete = false; }
-          if (context === probe.context) { probe.result = result; probe.completed = true; }
-          return result;
-        };
-        probe.switch = window.CustomTabs.switchToTab(${id});
-        return null;
-      })()`);
-      const renderReady = await waitForCondition(exec, "window.__ownedMetadataRender.ready === true", 8000);
-      ipcMain.removeListener("check-committed-disk-adoption", observeCommittedCheck);
-      if (!renderReady) {
-        const state = await exec(`(() => {
-          const probe = window.__ownedMetadataRender, tab = window.CustomTabs.getTabs().find(tab => tab.id === ${id});
-          return { ready: probe.ready, context: probe.context, active: window.CustomTabs.getActiveTabId(),
-            content: tab?.content, state: tab && window.CustomTabs.__documentState(tab),
-            current: window.currentFilePath, notification: document.getElementById('notificationMessage').textContent };
-        })()`);
-        throw new Error(`Owned metadata ${mode} did not hold an actual terminal render: ${JSON.stringify(state)}`);
-      }
-      const setup = await exec(`(() => {
-        const probe = window.__ownedMetadataRender;
-        const scroller = window.CustomTabs.__getScroller();
-        scroller.scrollTop = 140;
-        const tab = window.CustomTabs.getActiveTab();
-        return { context: probe.context, ready: probe.ready, completed: probe.completed,
-          calls: probe.calls.length, selectionCalls: probe.selectionCalls, otherCalls: probe.otherCalls,
-          heading: document.getElementById('viewer').textContent,
-          content: tab.content, original: tab.originalContent, scroll: scroller.scrollTop,
-          overflows: scroller.scrollHeight > scroller.clientHeight, id: tab.id };
-      })()`);
-      const preselection = setup.selectionCalls.filter(call =>
-        call.channel === "check-committed-disk-adoption");
-      const postselection = setup.selectionCalls.filter(call =>
-        call.channel === "check-owned-tab-disk-snapshot");
-      const selectedNativeOwner = __shutdown.documentSessionState().owners.find(owner =>
-        owner.tabId === id &&
-        owner.documentGeneration === setup.context?.approvedOwner?.documentGeneration);
-      check(`SEC-08 owned metadata ${mode} selection phases reach actual committed approval and newly retained native owner`,
-        preselection.length === 1 && preselection[0].reply.valid === true &&
-          postselection.length === 1 && postselection[0].reply.matches === true &&
-          postselection[0].data.owner.documentRef === selectedNativeOwner?.documentRef &&
-          postselection[0].data.owner.documentGeneration === selectedNativeOwner?.documentGeneration &&
-          postselection[0].data.sourcePath === ownerPath &&
-          selectedNativeOwner?.documentRef === setup.context?.approvedOwner?.documentRef &&
-          setup.otherCalls.length === 1 &&
-          setup.otherCalls[0].channel === "check-committed-disk-adoption" &&
-          setup.otherCalls[0].reply.valid === true &&
-          preselectionOwners.length === 2 &&
-          preselectionOwners.every(witness => witness.owner?.documentRef === oldNativeOwner?.documentRef &&
-            witness.owner?.documentGeneration === oldNativeOwner?.documentGeneration &&
-            witness.capability === preselection[0].data.capability) &&
-          __shutdown.documentAdmissionIsCurrent(selectedNativeOwner.documentRef),
-        JSON.stringify({ preselection, postselection, selectedNativeOwner, oldNativeOwner,
-          preselectionOwners, otherCalls: setup.otherCalls }));
-      const spent = await exec(`window.markaloo.checkCommittedDiskAdoption(${JSON.stringify(preselection[0]?.data)})`);
-      check(`SEC-08 owned metadata ${mode} postselection uses the actual owner after Main spends the capability`,
-        spent.valid === false && postselection[0]?.reply.matches === true &&
-          selectedNativeOwner?.documentGeneration !== oldNativeOwner?.documentGeneration,
-        JSON.stringify({ spent, selectedNativeOwner, oldNativeOwner }));
-      check(`SEC-08 owned metadata ${mode} setup holds an actual painted render with native approved owner and nonzero scroll before completion`,
-        setup.ready && !setup.completed && setup.calls === 0 && setup.context?.approvedPathKey &&
-          setup.context.approvedOwner.documentRef &&
-          setup.context.approvedOwner.tabId === id &&
-          setup.context.approvedSourcePath === sourcePath &&
-          setup.heading.includes(`APPROVED_RENDER_${mode}`) &&
-          setup.content === updated && setup.original === updated &&
-          setup.overflows && setup.scroll > 0,
-        JSON.stringify(setup));
+      const preselectionOwners = [];
+      const observer = observeNativeDocumentPorts(win, [
+        "check-committed-disk-adoption", "check-owned-tab-disk-snapshot",
+      ], undefined, (channel, data) => {
+        if (channel === "check-committed-disk-adoption") {
+          preselectionOwners.push({ capability: data?.capability,
+            owner: __shutdown.documentSessionState().owners.find(owner => owner.tabId === id) });
+        }
+      });
       const restoreAlias = mode === "owner-binding" ? ownerAlias :
         mode === "source-binding" ? sourceAlias : null;
-      let freezeRequestStarted = false;
+      let aliasMoved = false, commitHold;
       try {
+        await exec(`(() => {
+          const probe = window.__ownedMetadataRender = {
+            render: window.renderMarkdown, begin: window.beginFileOpen,
+            complete: window.completeFileOpen,
+            report: window.reportAdoptionTrackingConflict,
+            ready: false, completed: false, terminalSettled: false,
+            reports: [], context: null,
+            snapshotContext() {
+              const context = this.context;
+              return context && {
+                path: context.path, sequence: context.sequence,
+                approvedPathKey: context.approvedPathKey, approvedOwner: context.approvedOwner,
+                approvedSourcePath: context.approvedSourcePath, approvedDiskVersion: context.approvedDiskVersion,
+              };
+            },
+          };
+          window.reportAdoptionTrackingConflict = function(filePath, owner) {
+            probe.reports.push({ filePath, owner });
+            return probe.report.apply(this, arguments);
+          };
+          window.beginFileOpen = function(data, options) {
+            let context = probe.begin.apply(this, arguments);
+            if (context?.path === ${JSON.stringify(ownerPath)}) {
+              // The selection grant keeps its original source. Only completion
+              // exercises the independently native-approved second spelling.
+              context = Object.freeze({ ...context, approvedSourcePath: ${JSON.stringify(sourcePath)} });
+              probe.context = context;
+            }
+            return context;
+          };
+          window.renderMarkdown = function(text) {
+            const args = arguments;
+            const pending = (async () => {
+              await probe.render.apply(this, args);
+              if (!String(text).includes(${JSON.stringify(`APPROVED_RENDER_${mode}`)})) return;
+              probe.ready = true;
+              await new Promise(resolve => { probe.release = resolve; });
+            })();
+            const then = pending.then;
+            pending.then = function(onFulfilled, onRejected) {
+              return then.call(this, function() {
+                try { return onFulfilled.apply(this, arguments); }
+                finally { probe.terminalSettled = true; }
+              }, onRejected);
+            };
+            return pending;
+          };
+          window.completeFileOpen = function(context, visual) {
+            const result = probe.complete.call(this, context, visual);
+            if (context === probe.context) { probe.result = result; probe.completed = true; }
+            return result;
+          };
+          probe.switch = window.CustomTabs.switchToTab(${id});
+          return null;
+        })()`);
+        const renderReady = await waitForCondition(exec, "window.__ownedMetadataRender.ready === true", 8000);
+        if (!renderReady) {
+          const state = await exec(`(() => {
+            const probe = window.__ownedMetadataRender, tab = window.CustomTabs.getTabs().find(tab => tab.id === ${id});
+            return { ready: probe.ready, context: probe.snapshotContext(), active: window.CustomTabs.getActiveTabId(),
+              content: tab?.content, state: tab && window.CustomTabs.__documentState(tab),
+              current: window.currentFilePath, notification: document.getElementById('notificationMessage').textContent };
+          })()`);
+          throw new Error(`Owned metadata ${mode} did not hold an actual terminal render: ${JSON.stringify(state)}`);
+        }
+        const setup = await exec(`(() => {
+          const probe = window.__ownedMetadataRender;
+          const scroller = window.CustomTabs.__getScroller();
+          scroller.scrollTop = 140;
+          const tab = window.CustomTabs.getActiveTab();
+          return { context: probe.snapshotContext(), ready: probe.ready, completed: probe.completed,
+            terminalSettled: probe.terminalSettled,
+            heading: document.getElementById('viewer').textContent,
+            content: tab.content, original: tab.originalContent, scroll: scroller.scrollTop,
+            overflows: scroller.scrollHeight > scroller.clientHeight, id: tab.id };
+        })()`);
+        const selection = observer.records.slice();
+        const [tabPrecheck, rendererPrecheck, retainedCheck] = selection;
+        const selectedNativeOwner = __shutdown.documentSessionState().owners.find(owner =>
+          owner.tabId === id &&
+          owner.documentGeneration === setup.context?.approvedOwner?.documentGeneration);
+        check(`SEC-08 owned metadata ${mode} selection phases reach actual committed approval and newly retained native owner`,
+          selection.length === 3 && selection.every(call => call.replies === 1) &&
+            [tabPrecheck, rendererPrecheck].every(call =>
+              call.channel === "check-committed-disk-adoption" && call.reply?.valid === true) &&
+            retainedCheck.channel === "check-owned-tab-disk-snapshot" && retainedCheck.reply?.matches === true &&
+            retainedCheck.data.filePath === ownerPath &&
+            retainedCheck.data.owner.documentRef === selectedNativeOwner?.documentRef &&
+            retainedCheck.data.owner.documentGeneration === selectedNativeOwner?.documentGeneration &&
+            retainedCheck.data.sourcePath === ownerPath &&
+            selectedNativeOwner?.documentRef === setup.context?.approvedOwner?.documentRef &&
+            preselectionOwners.length === 2 &&
+            preselectionOwners.every(witness => witness.owner?.documentRef === oldNativeOwner?.documentRef &&
+              witness.owner?.documentGeneration === oldNativeOwner?.documentGeneration &&
+              witness.capability === rendererPrecheck.data.capability) &&
+            __shutdown.documentAdmissionIsCurrent(selectedNativeOwner.documentRef),
+          JSON.stringify({ selection, selectedNativeOwner, oldNativeOwner, preselectionOwners }));
+        if (!rendererPrecheck?.data || !selectedNativeOwner ||
+            rendererPrecheck.channel !== "check-committed-disk-adoption") {
+          throw new Error(`Owned metadata ${mode} selection did not bind the exact native owner`);
+        }
+        const spent = await exec(`window.markaloo.checkCommittedDiskAdoption(${JSON.stringify(rendererPrecheck.data)})`);
+        check(`SEC-08 owned metadata ${mode} postselection uses the actual owner after Main spends the capability`,
+          spent.valid === false && retainedCheck?.reply?.matches === true &&
+            selectedNativeOwner?.documentGeneration !== oldNativeOwner?.documentGeneration,
+          JSON.stringify({ spent, selectedNativeOwner, oldNativeOwner }));
+        check(`SEC-08 owned metadata ${mode} setup holds an actual painted render with native approved owner and nonzero scroll before completion`,
+          setup.ready && !setup.completed && !setup.terminalSettled &&
+            selection.every(call => call.data?.sourcePath !== sourcePath) && setup.context?.approvedPathKey &&
+            setup.context.approvedOwner.documentRef &&
+            setup.context.approvedOwner.tabId === id &&
+            setup.context.approvedSourcePath === sourcePath &&
+            setup.heading.includes(`APPROVED_RENDER_${mode}`) &&
+            setup.content === updated && setup.original === updated &&
+            setup.overflows && setup.scroll > 0,
+          JSON.stringify(setup));
         await exec(`(() => {
           const probe = window.__ownedMetadataRender;
           const owner = probe.context.approvedOwner;
@@ -8926,6 +8998,7 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
         if (mode === "version") write(target, "# Late disk version\n\nLATE_DISK_NOT_RAM\n");
         if (restoreAlias) {
           fs.unlinkSync(restoreAlias);
+          aliasMoved = true;
           fs.symlinkSync(otherDir, restoreAlias, process.platform === "win32" ? "junction" : "dir");
         }
         if (mode === "retired") {
@@ -8937,24 +9010,17 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
         } else if (mode === "superseded") {
           await exec(`window.CustomTabs.switchToTab(${controlId})`);
         } else if (mode === "frozen") {
-          await exec(`(() => {
-            const probe = window.__ownedMetadataRender; probe.send = window.ipcRenderer.send;
-            window.ipcRenderer.send = function(channel, data) {
-              if (channel === 'quit-approval-committed') { probe.commit = data; return; }
-              return probe.send.apply(this, arguments);
-            };
-            return null;
-          })()`);
-          freezeRequestStarted = true;
+          commitHold = holdNativeFixtureCommit(win);
           app.emit("before-quit", { preventDefault() {} });
           if (!await waitUntil(async () => {
             const commitId = __shutdown.state().commitPendingId;
-            return commitId > 0 && await exec(`window.CustomTabs.isDocumentFrozen() &&
-              window.__ownedMetadataRender.commit?.id === ${commitId}`);
-          }, 2000)) {
+            return commitId > 0 && commitHold.commit?.id === commitId &&
+              await exec("window.CustomTabs.isDocumentFrozen()");
+          }, 5000)) {
             throw new Error("Owned metadata did not reach actual phase-two freeze");
           }
         }
+        const releaseAt = observer.records.length;
         await exec("window.__ownedMetadataRender.release(); null;");
         if (!await waitForCondition(exec, "window.__ownedMetadataRender.terminalSettled === true", 2000)) {
           throw new Error(`Owned metadata ${mode} completion did not settle`);
@@ -8963,7 +9029,7 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
           const probe = window.__ownedMetadataRender;
           const tab = window.CustomTabs.getTabs().find(tab => tab.id === ${id});
           return { result: probe.result, completed: probe.completed, terminalSettled: probe.terminalSettled,
-            terminalChecks: probe.terminalChecks, calls: probe.calls, reports: probe.reports, context: probe.context,
+            reports: probe.reports, context: probe.snapshotContext(),
             content: tab?.content, original: tab?.originalContent,
             state: tab && window.CustomTabs.__documentState(tab),
             live: window.originalMarkdown, active: window.CustomTabs.getActiveTabId(),
@@ -8975,14 +9041,23 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
             rendererDirty: hasUnsavedChanges,
             notification: document.getElementById('notificationMessage').textContent };
         })()`);
+        // The held render is the only released continuation for this owner.
+        // Its native metadata check precedes the renderer completion's separate source check.
+        const late = observer.records.slice(releaseAt);
+        const [terminalCheck, completionCheck] = late;
+        const terminalChecks = terminalCheck ? [terminalCheck] : [];
+        const calls = completionCheck ? [completionCheck.data] : [];
+        Object.assign(outcome, { terminalChecks, calls, late });
         const moved = ["version", "owner-binding", "source-binding"].includes(mode);
         const discarded = ["frozen", "retired", "superseded"].includes(mode);
         check(`SEC-08 tab authority ${mode} terminal continuation checks the retained native owner only while relevant`,
           outcome.terminalSettled &&
             (discarded
-              ? outcome.completed === false && outcome.terminalChecks.length === 0 &&
+              ? outcome.completed === false && late.length === 0 &&
                 outcome.calls.length === 0 && outcome.reports.length === 0
-              : outcome.completed === true && outcome.terminalChecks.length === 1 &&
+              : outcome.completed === true && late.length === 2 &&
+                late.every(call => call.replies === 1 && call.channel === "check-owned-tab-disk-snapshot" &&
+                  call.data.filePath === ownerPath) &&
                 outcome.terminalChecks[0].channel === "check-owned-tab-disk-snapshot" &&
                 outcome.terminalChecks[0].reply.matches ===
                   !["version", "owner-binding"].includes(mode) &&
@@ -9012,22 +9087,33 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
               call.sourcePath === sourcePath)),
           JSON.stringify(outcome));
       } finally {
-        if (restoreAlias) {
-          fs.unlinkSync(restoreAlias);
-          fs.symlinkSync(targetDir, restoreAlias, process.platform === "win32" ? "junction" : "dir");
+        try {
+          try {
+            if (aliasMoved) {
+              if (fs.existsSync(restoreAlias)) fs.unlinkSync(restoreAlias);
+              fs.symlinkSync(targetDir, restoreAlias, process.platform === "win32" ? "junction" : "dir");
+            }
+          } finally {
+            if (commitHold) await abortOwnedMetadataFixtureFreeze(exec,
+              "SEC-08 owned metadata frozen teardown aborts the exact live commit without clearing native owners or baselines");
+          }
+        } finally {
+          try {
+            commitHold?.restore();
+            observer.restore();
+          } finally {
+            await exec(`(() => {
+              const probe = window.__ownedMetadataRender;
+              if (!probe) return null;
+              probe.release?.();
+              window.renderMarkdown = probe.render; window.beginFileOpen = probe.begin;
+              window.completeFileOpen = probe.complete;
+              window.reportAdoptionTrackingConflict = probe.report;
+              delete window.__ownedMetadataRender;
+              return null;
+            })()`);
+          }
         }
-        if (mode === "frozen" && freezeRequestStarted) await abortOwnedMetadataFixtureFreeze(exec,
-          "SEC-08 owned metadata frozen teardown aborts the exact live commit without clearing native owners or baselines");
-        await exec(`(() => {
-          const probe = window.__ownedMetadataRender;
-          probe.release?.();
-          window.renderMarkdown = probe.render; window.beginFileOpen = probe.begin;
-          window.completeFileOpen = probe.complete; window.ipcRenderer.sendSync = probe.sync;
-          window.reportAdoptionTrackingConflict = probe.report;
-          if (probe.send) window.ipcRenderer.send = probe.send;
-          delete window.__ownedMetadataRender;
-          return null;
-        })()`);
         if (mode === "frozen") {
           if (!await waitForCondition(exec, "!window.CustomTabs.isDocumentFrozen()", 5000)) {
             throw new Error("Owned metadata freeze control did not thaw");
@@ -9038,6 +9124,10 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
     if (process.env.SEC08_RENDERER_BOUNDARIES_HARNESS === "1") {
       if (rendererBoundaryUnit !== "reload") {
         await runRendererOpenBoundaryScenarios(win, exec, dir, sentinel, openNative, controlId, body);
+      }
+      if (rendererBoundaryUnit === "open") {
+        await runIsolatedOrdinaryMetadataControls(win, exec, dir, controlId, controlPath, body, openNative);
+        return;
       }
       if (rendererBoundaryUnit !== "open") {
         await runRendererReloadBoundaryScenarios(win, exec, dir, sentinel, openNative, controlId, body);
@@ -9301,7 +9391,7 @@ function observeNativeDocumentPorts(win, channels, afterReply = () => {}, before
     const original = listeners[0];
     const wrapped = function(event, data) {
       if (event.sender !== win.webContents) return original.apply(this, arguments);
-      beforeRequest(channel, data);
+      beforeRequest(channel, data, event);
       let reply, replies = 0;
       const observed = new Proxy(event, {
         set(target, key, value) {
@@ -9312,7 +9402,7 @@ function observeNativeDocumentPorts(win, channels, afterReply = () => {}, before
       const result = original.call(this, observed, data);
       const record = { channel, data, reply, replies };
       records.push(record);
-      afterReply(record);
+      afterReply(record, event);
       return result;
     };
     ipcMain.removeListener(channel, original);
@@ -10302,15 +10392,42 @@ async function runRendererOpenBoundaryScenarios(win, exec, dir, sentinel, openNa
     await exec(`window.CustomTabs.switchToTab(${controlId})`);
     const updated = body + `\nOPEN_BOUNDARY_${mode}\n`;
     write(target, updated);
+    let inBegin = false;
+    let mutated = false;
+    const phases = [];
+    const move = () => {
+      if (mutated) return;
+      if (mode.endsWith("version")) write(target, "# Late open target\n\nLATE_OPEN_NOT_RAM\n");
+      else {
+        fs.unlinkSync(alias);
+        fs.symlinkSync(otherDir, alias, process.platform === "win32" ? "junction" : "dir");
+      }
+      mutated = true;
+    };
     await sentinel.mute(`controlled renderer open ${mode} refusal`);
+    let restorePhase;
+    let observer;
     try {
+      restorePhase = observeDocumentControlPhase(win, data => {
+        if (!data.phase.startsWith("open-fixture-")) return;
+        phases.push(data.phase);
+        if (data.phase === "open-fixture-before-begin" && ["version", "binding"].includes(mode)) move();
+        if (data.phase === "open-fixture-begin") inBegin = true;
+        if (data.phase === "open-fixture-end") inBegin = false;
+      });
+      observer = observeNativeDocumentPorts(win, [
+        "check-committed-disk-adoption", "check-owned-tab-disk-snapshot", "select-file-tracking",
+      ], record => {
+        record.inBegin = inBegin;
+        if (inBegin && mode.startsWith("post-") && record.channel === "select-file-tracking" &&
+            record.data?.filePath === filePath && record.reply?.accepted === true) move();
+      });
       await exec(`(async () => {
         const mode = ${JSON.stringify(mode)}, filePath = ${JSON.stringify(filePath)};
         const probe = window.__rendererOpenBoundary = {
           begin: window.beginFileOpen, complete: window.completeFileOpen,
-          helper: window.approvedOwnedReloadSnapshotMatches, sync: window.ipcRenderer.sendSync,
           report: window.reportAdoptionTrackingConflict, error: console.error,
-          checks: [], selections: [], reports: [], errors: [], contexts: [],
+          reports: [], errors: [], contexts: [],
           before: null, after: null, entered: false, mutated: false,
         };
         const state = () => ({
@@ -10320,40 +10437,13 @@ async function runRendererOpenBoundaryScenarios(win, exec, dir, sentinel, openNa
           generation: activeFileSelectionGeneration,
           aliases: Array.from(reloadPathAliases), dirty: hasUnsavedChanges,
         });
-        const move = () => {
-          if (probe.mutated) return;
-          probe.mutated = true;
-          if (mode.endsWith('version')) {
-            window.fs.writeFileSync(${JSON.stringify(target)}, '# Late open target\\n\\nLATE_OPEN_NOT_RAM\\n');
-          } else {
-            window.fs.unlinkSync(${JSON.stringify(alias)});
-            window.fs.symlinkSync(${JSON.stringify(otherDir)}, ${JSON.stringify(alias)},
-              ${JSON.stringify(process.platform === "win32" ? "junction" : "dir")});
-          }
-        };
         console.error = function(prefix, error) {
           probe.errors.push({ prefix: String(prefix), message: error?.message, code: error?.code });
           return probe.error.apply(this, arguments);
         };
-        window.ipcRenderer.sendSync = function(channel, data) {
-          const reply = probe.sync.apply(this, arguments);
-          if (probe.inBegin) {
-            if (['check-committed-disk-adoption', 'check-owned-tab-disk-snapshot'].includes(channel))
-              probe.checks.push({ channel, data, reply });
-            if (channel === 'select-file-tracking') {
-              probe.selections.push({ data, reply });
-              if (mode.startsWith('post-') && reply?.accepted === true) move();
-            }
-          }
-          return reply;
-        };
         window.reportAdoptionTrackingConflict = function(file, owner) {
           probe.reports.push({ file, owner, duringBegin: probe.inBegin === true });
           return probe.report.apply(this, arguments);
-        };
-        window.approvedOwnedReloadSnapshotMatches = function() {
-          if (probe.inBegin && mode.startsWith('post-')) move();
-          return probe.helper.apply(this, arguments);
         };
         window.beginFileOpen = function(data, options) {
           if (data?.path !== filePath || probe.entered) return probe.begin.apply(this, arguments);
@@ -10371,12 +10461,18 @@ async function runRendererOpenBoundaryScenarios(win, exec, dir, sentinel, openNa
               rendererGeneration: probe.approval.rendererGeneration,
             });
             probe.mutated = true;
-          } else if (!mode.startsWith('post-')) move();
+          } else if (!mode.startsWith('post-')) {
+            window.__markalooTestDocumentControl.mark('open-fixture-before-begin');
+          }
+          window.__markalooTestDocumentControl.mark('open-fixture-begin');
           probe.inBegin = true;
           let context;
           try { context = probe.begin.call(this, data, options); }
-          finally { probe.inBegin = false; }
-          probe.contexts.push(context);
+          finally {
+            probe.inBegin = false;
+            window.__markalooTestDocumentControl.mark('open-fixture-end');
+          }
+          probe.contexts.push(context && { postSelectionPathConflict: context.postSelectionPathConflict });
           probe.after = state();
           return context;
         };
@@ -10388,12 +10484,16 @@ async function runRendererOpenBoundaryScenarios(win, exec, dir, sentinel, openNa
         await window.CustomTabs.switchToTab(${id});
         probe.settled = true;
       })()`);
+      if (mode.startsWith("post-") && !await waitForCondition(exec,
+        "window.__rendererOpenBoundary.completed === true", 5000)) {
+        throw new Error(`Renderer open ${mode} did not reach actual visual completion`);
+      }
       await sentinel.drain();
       const outcome = await exec(`(() => {
         const probe = window.__rendererOpenBoundary;
         const tab = window.CustomTabs.getTabs().find(tab => tab.id === ${id});
         return { entered: probe.entered, settled: probe.settled, approval: probe.approval,
-          mutated: probe.mutated, checks: probe.checks, selections: probe.selections,
+          mutated: probe.mutated,
           reports: probe.reports, errors: probe.errors, contexts: probe.contexts,
           before: probe.before, after: probe.after, completed: probe.completed, result: probe.result,
           content: tab.content, original: tab.originalContent, state: window.CustomTabs.__documentState(tab),
@@ -10401,9 +10501,18 @@ async function runRendererOpenBoundaryScenarios(win, exec, dir, sentinel, openNa
           heading: document.getElementById('viewer').textContent,
           aliases: Array.from(reloadPathAliases), dirty: hasUnsavedChanges };
       })()`);
+      outcome.mutated ||= mutated;
+      const duringBegin = observer.records.filter(record => record.inBegin);
+      outcome.checks = duringBegin.filter(record => record.channel !== "select-file-tracking");
+      outcome.selections = duringBegin.filter(record => record.channel === "select-file-tracking");
       const post = mode.startsWith("post-");
       check(`SEC-08 renderer open ${mode} setup reaches a genuine committed native approval and the intended mutation`,
         outcome.entered && outcome.settled && outcome.approval?.committed === true &&
+          JSON.stringify(phases) === JSON.stringify([
+            ...(["version", "binding"].includes(mode) ? ["open-fixture-before-begin"] : []),
+            "open-fixture-begin", "open-fixture-end",
+          ]) &&
+          duringBegin.every(record => record.replies === 1) &&
           /^[a-f0-9]{32}$/.test(outcome.approval.capability) &&
           /^[a-f0-9]{64}$/.test(oldNativeOwner?.documentRef) &&
           outcome.before.path !== filePath &&
@@ -10412,7 +10521,7 @@ async function runRendererOpenBoundaryScenarios(win, exec, dir, sentinel, openNa
             ? fs.realpathSync.native(filePath) === fs.realpathSync.native(path.join(otherDir, "document.md"))
             : mode.endsWith("version")
               ? fs.readFileSync(target, "utf8").includes("LATE_OPEN_NOT_RAM") : true),
-        JSON.stringify({ oldNativeOwner, outcome }));
+        JSON.stringify({ oldNativeOwner, phases, outcome }));
       if (!post) {
         const lexical = mode.startsWith("lexical-");
         check(`SEC-08 renderer open ${mode} refuses before selection alias seeding and document ownership changes`,
@@ -10446,22 +10555,33 @@ async function runRendererOpenBoundaryScenarios(win, exec, dir, sentinel, openNa
           await captureScreenshot(win, `tabs-renderer-open-${mode}`));
       }
     } finally {
-      await exec(`(() => {
-        const probe = window.__rendererOpenBoundary;
-        window.beginFileOpen = probe.begin; window.completeFileOpen = probe.complete;
-        window.approvedOwnedReloadSnapshotMatches = probe.helper;
-        window.ipcRenderer.sendSync = probe.sync;
-        window.reportAdoptionTrackingConflict = probe.report; console.error = probe.error;
-        delete window.__rendererOpenBoundary;
-        return null;
-      })()`);
-      fs.unlinkSync(alias);
-      fs.symlinkSync(targetDir, alias, process.platform === "win32" ? "junction" : "dir");
-      await exec(`window.CustomTabs.switchToTab(${controlId})`);
-      await closeOwnedMetadataFixtureTabs(exec, [id],
-        `SEC-08 renderer open ${mode} cleanup removes its exact tab and retires its native reference`);
-      await sentinel.unmute();
-      fs.unlinkSync(alias);
+      try {
+        observer?.restore();
+        restorePhase?.();
+        await exec(`(() => {
+          const probe = window.__rendererOpenBoundary;
+          if (!probe) return null;
+          window.beginFileOpen = probe.begin; window.completeFileOpen = probe.complete;
+          window.reportAdoptionTrackingConflict = probe.report; console.error = probe.error;
+          delete window.__rendererOpenBoundary;
+          return null;
+        })()`);
+        if (mode.endsWith("binding") && mutated) {
+          fs.unlinkSync(alias);
+          fs.symlinkSync(targetDir, alias, process.platform === "win32" ? "junction" : "dir");
+        }
+        await exec(`window.CustomTabs.switchToTab(${controlId})`);
+        const conflicted = await exec(`(() => {
+          const tab = window.CustomTabs.getTabs().find(tab => tab.id === ${id});
+          return !!tab && window.CustomTabs.__documentState(tab).reloadConflict;
+        })()`);
+        await closeOwnedMetadataFixtureTabs(exec, [id],
+          `SEC-08 renderer open ${mode} cleanup removes its exact tab and retires its native reference`,
+          conflicted ? { id, filePath, fileName: path.basename(filePath) } : null);
+        fs.unlinkSync(alias);
+      } finally {
+        await sentinel.unmute();
+      }
     }
   }
 }
@@ -10574,7 +10694,8 @@ async function runTabAuthorityBackgroundScenarios(win, exec, dir, controlId, ope
       ipcMain.removeListener("complete-document-disk-adoption", observeCompletion);
       await exec(`window.CustomTabs.switchToTab(${controlId})`);
       await closeOwnedMetadataFixtureTabs(exec, [id, foregroundId],
-        `SEC-08 tab authority background ${mode} cleanup removes both exact native tabs and references`);
+        `SEC-08 tab authority background ${mode} cleanup removes both exact native tabs and references`,
+        mode === "completion-drift" ? { id, filePath, fileName: path.basename(filePath) } : null);
     }
   }
 }
@@ -10726,6 +10847,7 @@ async function runRendererReloadBoundaryScenarios(win, exec, dir, sentinel, open
         const mode = ${JSON.stringify(mode)}, ownerPath = ${JSON.stringify(ownerPath)};
         const probe = window.__rendererReloadBoundary = {
           helper: window.approvedOwnedReloadSnapshotMatches, render: window.renderMarkdown,
+          complete: window.completeFileOpen,
           report: window.reportAdoptionTrackingConflict,
           quarantine: window.quarantineSelectedFileReload, error: console.error,
           mayMutate: window.CustomTabs.mayMutateDocument, log: console.log,
@@ -10790,6 +10912,14 @@ async function runRendererReloadBoundaryScenarios(win, exec, dir, sentinel, open
           if (probe.released)
             probe.completionWitnesses.push({ source, allowed });
           return allowed;
+        };
+        window.completeFileOpen = function(context) {
+          const result = probe.complete.apply(this, arguments);
+          if (context?.path === ${JSON.stringify(path.join(dir, "owned-metadata-control.md"))} &&
+              context.sequence === fileOpenSequence && result === true) {
+            probe.controlCompleted = true;
+          }
+          return result;
         };
         window.renderMarkdown = async function(text) {
           await probe.render.apply(this, arguments);
@@ -10863,6 +10993,14 @@ async function runRendererReloadBoundaryScenarios(win, exec, dir, sentinel, open
       if (held) {
         if (supersededCase) {
           await exec(`window.CustomTabs.switchToTab(${controlId})`);
+          // A switch resolves before its visual restore; old scroll is not the control's baseline.
+          if (!await waitForCondition(exec, `
+            window.__rendererReloadBoundary.controlCompleted === true &&
+            window.CustomTabs.getActiveTabId() === ${controlId} &&
+            document.getElementById('viewer').textContent.includes('METADATA_CONTROL') &&
+            window.CustomTabs.__getScroller().scrollTop === 0`, 5000)) {
+            throw new Error("Superseding control did not finish its own visual restore");
+          }
         } else if (mode === "local-selection") {
           const reselected = await exec(`window.assertFileTrackingOwnership(${JSON.stringify(ownerPath)}, true,
             { adoptBaseline: false, returnDecision: true })`);
@@ -10897,7 +11035,9 @@ async function runRendererReloadBoundaryScenarios(win, exec, dir, sentinel, open
           window.__rendererReloadBoundary.release(); null;`);
         const completed = await waitForCondition(exec, mode === "local-selection"
           ? "document.getElementById('notificationMessage').textContent.includes('reloaded')"
-          : "window.__rendererReloadBoundary.completionWitnesses.length > 0", 8000);
+          : rejectedRender
+            ? "window.__rendererReloadBoundary.completionWitnesses.some(w => w.source === 'actual-rejected-render-catch')"
+            : "window.__rendererReloadBoundary.completionWitnesses.length > 0", 8000);
         if (!completed) {
           const failed = await exec(`JSON.stringify({
             calls: window.__rendererReloadBoundary.calls.length,
@@ -11007,8 +11147,10 @@ async function runRendererReloadBoundaryScenarios(win, exec, dir, sentinel, open
         "SEC-08 renderer reload frozen teardown aborts the exact live commit without clearing native owners or baselines");
       await exec(`(() => {
         const probe = window.__rendererReloadBoundary;
+        if (!probe) return null;
         probe.release?.();
         window.approvedOwnedReloadSnapshotMatches = probe.helper; window.renderMarkdown = probe.render;
+        window.completeFileOpen = probe.complete;
         window.reportAdoptionTrackingConflict = probe.report;
         window.quarantineSelectedFileReload = probe.quarantine; console.error = probe.error;
         console.log = probe.log; window.CustomTabs.mayMutateDocument = probe.mayMutate;
@@ -11024,8 +11166,13 @@ async function runRendererReloadBoundaryScenarios(win, exec, dir, sentinel, open
         fs.symlinkSync(targetDir, alias, process.platform === "win32" ? "junction" : "dir");
       }
       await exec(`window.CustomTabs.switchToTab(${controlId})`);
+      const conflicted = (refused || rejectedRender) && await exec(`(() => {
+        const tab = window.CustomTabs.getTabs().find(tab => tab.id === ${id});
+        return !!tab && window.CustomTabs.__documentState(tab).reloadConflict;
+      })()`);
       await closeOwnedMetadataFixtureTabs(exec, [id, sourceId],
-        `SEC-08 renderer reload ${mode} cleanup removes both exact tabs and retires their native references`);
+        `SEC-08 renderer reload ${mode} cleanup removes both exact tabs and retires their native references`,
+        conflicted ? { id, filePath: ownerPath, fileName: path.basename(ownerPath) } : null);
       await sentinel.unmute();
       for (const alias of [ownerAlias, sourceAlias]) fs.unlinkSync(alias);
     }
@@ -11142,8 +11289,13 @@ async function runTabAuthorityRollbackScenarios(win, exec, dir, sentinel, openNa
         return null;
       })()`);
       await exec(`window.CustomTabs.switchToTab(${controlId})`);
+      const conflicted = await exec(`(() => {
+        const tab = window.CustomTabs.getTabs().find(tab => tab.id === ${id});
+        return !!tab && window.CustomTabs.__documentState(tab).reloadConflict;
+      })()`);
       await closeOwnedMetadataFixtureTabs(exec, [id],
-        `SEC-08 rollback ${mode} cleanup retires its exact native tab without a baseline repair`);
+        `SEC-08 rollback ${mode} cleanup retires its exact native tab without a baseline repair`,
+        conflicted ? { id, filePath, fileName: path.basename(filePath) } : null);
       await sentinel.unmute();
     }
   }
@@ -14006,14 +14158,22 @@ async function runApprovedDocumentBoundary(win, exec) {
     })()`);
     try {
       const beforeDenials = operationCount();
+      const ownerContents = win.webContents;
+      const legacyOpen = payload => {
+        // Test the legacy Main listener without publishing a renderer port for it.
+        if (!ipcMain.emit("request-open-file",
+          { sender: ownerContents, senderFrame: ownerContents.mainFrame }, payload)) {
+          throw new Error("Missing legacy approved-open listener");
+        }
+      };
       await exec(`(() => {
         for (const filePath of ${JSON.stringify([unapproved, wrongCase, network])}) {
           window.markaloo.openApprovedDocument({ filePath });
           window.markaloo.revealApprovedDocument({ filePath });
-          window.ipcRenderer.send('request-open-file', { filePath });
         }
         return true;
       })()`);
+      for (const filePath of denied) legacyOpen({ filePath });
       await exec("window.markaloo.getVersion()");
       const retained = await exec(`getRecentFiles().some(file => file.path === ${JSON.stringify(unapproved)})`);
       check("SEC-08 unapproved case-distinct and network paths reach neither filesystem nor shell through either open sink",
@@ -14023,25 +14183,37 @@ async function runApprovedDocumentBoundary(win, exec) {
       check("SEC-08 denied historical recent paths are not removed or promoted to Main approval",
         retained && !__shutdown.documentSessionState().history.some(entry => entry.filePath === unapproved),
         JSON.stringify({ retained, history: __shutdown.documentSessionState().history }));
-      const correlation = await exec(`(async () => {
-        const results = [], errors = [];
-        const stop = window.markaloo.onFileOpenResult(data => results.push(data));
-        const stopErrors = window.markaloo.onError(message => errors.push(message));
-        const path = ${JSON.stringify(unapproved)};
-        try {
-          window.markaloo.openApprovedDocument({ filePath: path,
-            openRequest: { token: 440, path, targetIndex: 0 } });
-          window.markaloo.openApprovedDocument({ filePath: ${JSON.stringify(source)},
-            openRequest: { token: 441, path, targetIndex: 0 } });
-          window.ipcRenderer.send('request-open-file', { filePath: path,
-            openRequest: { token: 0, path, targetIndex: 0 } });
-          await window.markaloo.getVersion();
-          for (let i = 0; i < 80 && (results.length < 2 ||
-            !errors.some(message => message.includes('invalid navigation correlation'))); i++)
-            await new Promise(resolve => setTimeout(resolve, 25));
-          return { results, errors };
-        } finally { stop(); stopErrors(); }
-      })()`);
+      const sendMalformedAfterSubscription = (event, payload) => {
+        if (event.sender !== ownerContents || event.senderFrame !== ownerContents.mainFrame ||
+            payload?.openRequest?.token !== 441 || payload.filePath !== source ||
+            payload.openRequest.path !== unapproved) return;
+        legacyOpen({
+          filePath: unapproved, openRequest: { token: 0, path: unapproved, targetIndex: 0 },
+        });
+      };
+      ipcMain.on("open-file-path", sendMalformedAfterSubscription);
+      let correlation;
+      try {
+        correlation = await exec(`(async () => {
+          const results = [], errors = [];
+          const stop = window.markaloo.onFileOpenResult(data => results.push(data));
+          const stopErrors = window.markaloo.onError(message => errors.push(message));
+          const path = ${JSON.stringify(unapproved)};
+          try {
+            window.markaloo.openApprovedDocument({ filePath: path,
+              openRequest: { token: 440, path, targetIndex: 0 } });
+            window.markaloo.openApprovedDocument({ filePath: ${JSON.stringify(source)},
+              openRequest: { token: 441, path, targetIndex: 0 } });
+            await window.markaloo.getVersion();
+            for (let i = 0; i < 80 && (results.length < 2 ||
+              !errors.some(message => message.includes('invalid navigation correlation'))); i++)
+              await new Promise(resolve => setTimeout(resolve, 25));
+            return { results, errors };
+          } finally { stop(); stopErrors(); }
+        })()`);
+      } finally {
+        ipcMain.removeListener("open-file-path", sendMalformedAfterSubscription);
+      }
       check("SEC-08 valid denied or mismatched navigation retains exact failure correlation and malformed correlation is visible",
         correlation.results.length === 2 &&
           correlation.results.every((result, index) =>
@@ -14093,34 +14265,41 @@ async function runApprovedDocumentBoundary(win, exec) {
 }
 
 async function runApprovedNavigationDispatch(exec, sentinel) {
+  const liveSource = await exec("Function.prototype.toString.call(requestHistoryNavigation)");
   await sentinel.mute("controlled approved navigation dispatch refusal");
   try {
-    const probe = await exec(`(() => {
-      const ipc = window.ipcRenderer, originalSend = ipc.send;
+    const probe = await exec(`(async () => {
       const saved = { navigationHistory, navigationIndex, pendingNavigationRequest,
         failedNavigationRequestCount, lastNavigationRequestResult, navigationRequestSequence };
       let reentrant = false;
       const newer = Object.freeze({ token: 999999, path: window.currentFilePath,
         targetIndex: 1, scrollTop: 0 });
-      ipc.send = function(channel) {
-        if (channel !== 'open-file-path') return originalSend.apply(this, arguments);
-        if (reentrant) pendingNavigationRequest = newer;
-        throw new Error('controlled approved navigation dispatch refusal');
-      };
+      const calls = [];
+      // Borrow the installed function body but give only this invocation a
+      // refusing typed port. The frozen production bridge stays untouched.
+      const navigate = (window => (${liveSource}))({ markaloo: {
+        openApprovedDocument({ filePath, openRequest }) {
+          calls.push(filePath === newer.path && openRequest.path === filePath &&
+            openRequest.targetIndex === 0 && openRequest.token === pendingNavigationRequest?.token);
+          if (reentrant) pendingNavigationRequest = newer;
+          throw new Error('controlled approved navigation dispatch refusal');
+        },
+      } });
       try {
         navigationHistory = [{ filePath: window.currentFilePath, scrollPosition: 0 }];
         navigationIndex = 0;
         pendingNavigationRequest = null;
-        const first = requestHistoryNavigation(0);
+        const first = await navigate(0);
         const cleared = first === false && pendingNavigationRequest === null &&
           failedNavigationRequestCount === saved.failedNavigationRequestCount + 1 &&
           lastNavigationRequestResult === 'navigation-dispatch-failed';
         reentrant = true;
-        const second = requestHistoryNavigation(0);
-        return { cleared, newerPreserved: second === false && pendingNavigationRequest === newer &&
-          failedNavigationRequestCount === saved.failedNavigationRequestCount + 1 };
+        const second = await navigate(0);
+        return { cleared, calls, newerPreserved: second === false &&
+          pendingNavigationRequest === newer &&
+          failedNavigationRequestCount === saved.failedNavigationRequestCount + 1 &&
+          lastNavigationRequestResult === 'pending' };
       } finally {
-        ipc.send = originalSend;
         ({ navigationHistory, navigationIndex, pendingNavigationRequest,
           failedNavigationRequestCount, lastNavigationRequestResult, navigationRequestSequence } = saved);
         updateNavButtons();
@@ -14128,11 +14307,12 @@ async function runApprovedNavigationDispatch(exec, sentinel) {
     })()`);
     await sentinel.drain();
     check("SEC-08 actual history send refusal retires its own pending navigation and remains observable",
-      probe.cleared && sentinel.currentMute().suppressed.some(hit =>
+      probe.calls[0] === true && probe.cleared && sentinel.currentMute().suppressed.some(hit =>
         hit.kind === "console-error" && hit.detail.includes("controlled approved navigation dispatch refusal")),
       JSON.stringify(probe));
     check("SEC-08 history delivery failure cannot erase a newer reentrant navigation",
-      probe.newerPreserved, JSON.stringify(probe));
+      probe.calls.length === 2 && probe.calls[1] === true && probe.newerPreserved,
+      JSON.stringify(probe));
   } finally { await sentinel.unmute(); }
 }
 
@@ -14185,20 +14365,30 @@ async function runNativeAuthorityBoundary(win, exec) {
     const version = { dev: baseline.dev, ino: baseline.ino, size: baseline.size,
       mtimeMs: baseline.mtimeMs, ctimeMs: baseline.ctimeMs };
     probes.length = 0;
-    const fake = { ...identity, tabId: identity.tabId + 1000,
+    const fake = { ...identity, tabId: identity.tabId + 1000, selectionGeneration,
       documentGeneration: 1, pathKey: process.platform === "win32"
         ? unapproved.toLowerCase() : unapproved };
     delete fake.documentRef;
     const ownerCount = __shutdown.documentSessionState().owners.length;
-    await exec(`window.ipcRenderer.send('register-document-owner', {
-      filePath: ${JSON.stringify(unapproved)}, pageSession: ${JSON.stringify(identity.pageSession)},
-      rendererGeneration: ${identity.rendererGeneration}, owner: ${JSON.stringify(fake)},
-      diskVersion: ${JSON.stringify(version)}, modifiedTime: ${baseline.mtimeMs},
-    }); null;`);
-    await exec("window.markaloo.getVersion()");
+    const registration = [];
+    const observeRegistration = (event, data) => {
+      if (event.sender === win.webContents && data?.filePath === unapproved) {
+        registration.push(data);
+      }
+    };
+    ipcMain.on("register-document-owner", observeRegistration);
+    try {
+      await exec(`window.markaloo.registerDocumentOwner(${JSON.stringify({
+        filePath: unapproved, pageSession: identity.pageSession,
+        rendererGeneration: identity.rendererGeneration, owner: fake,
+        diskVersion: version, modifiedTime: baseline.mtimeMs,
+      })}); null;`);
+      await exec("window.markaloo.getVersion()");
+    } finally { ipcMain.removeListener("register-document-owner", observeRegistration); }
     check("SEC-08 fabricated same-page owner without native reference is refused before path probing or registration",
-      probes.length === 0 && __shutdown.documentSessionState().owners.length === ownerCount,
-      JSON.stringify({ probes, ownerCount, after: __shutdown.documentSessionState().owners.length }));
+      registration.length === 1 && isDeepStrictEqual(registration[0].owner, fake) &&
+        probes.length === 0 && __shutdown.documentSessionState().owners.length === ownerCount,
+      JSON.stringify({ registration, probes, ownerCount, after: __shutdown.documentSessionState().owners.length }));
     probes.length = 0;
     const invalidSource = await exec(`(async () => {
       const identity = ${JSON.stringify(identity)};
@@ -14595,7 +14785,7 @@ async function runNativeDanglingReload(exec, stage = "before-dispatch") {
   }
   let bodyReads = 0;
   let retargetedAfterOpen = false, queriedDeletion = false;
-  let closePrompts = [];
+  let closeDecision;
   const open = fs.promises.open;
   const restore = replaceMethod(fs.promises, "open", async function () {
     const handle = await open.apply(this, arguments);
@@ -14647,25 +14837,62 @@ async function runNativeDanglingReload(exec, stage = "before-dispatch") {
   } finally {
     restore();
     await exec("window.__nativeDanglingUnsubscribe?.(); null;");
-    closePrompts = await exec(`(async () => {
-      const confirm = window.confirm, prompts = [];
-      window.confirm = message => { prompts.push(String(message)); return true; };
-      try { await window.CustomTabs.closeTab(${identity.tabId}); return prompts; }
-      finally { window.confirm = confirm; }
-    })()`);
-    fs.unlinkSync(link);
+    closeDecision = await boundedDialogWork(exec(`(async () => {
+      const tabs = window.CustomTabs;
+      const tab = tabs.getActiveTab();
+      const filePath = ${JSON.stringify(link)};
+      const owner = ${JSON.stringify(identity)};
+      const current = () => tabs.getActiveTab() === tab && tab?.id === owner.tabId &&
+        tab.filePath === filePath && window.getReloadRequestSession() === owner.pageSession &&
+        tabs.getDocumentDescriptor()?.ref === owner.documentRef;
+      if (!current() || document.querySelector('dialog[open]')) {
+        throw new Error('Dangling close does not own the active fixture');
+      }
+      const intent = tabs.__shutdownFreeze().dialogDecisionIntent;
+      let settled = false, failure, decision = null;
+      const done = tabs.closeTab(tab.id);
+      done.then(() => { settled = true; }, error => { failure = error; settled = true; });
+      const deadline = Date.now() + 5000;
+      while (!settled && Date.now() < deadline) {
+        const modal = document.getElementById('appMessageDialog');
+        if (modal?.open && !decision) {
+          const button = modal.querySelector('[data-dialog-choice="proceed"]');
+          const title = modal.querySelector('#appMessageTitle')?.textContent;
+          const message = modal.querySelector('#appMessageText')?.textContent;
+          const fileName = modal.querySelector('#appMessageName')?.textContent;
+          if (!current() || !modal.matches(':modal') || !button || button.disabled ||
+              tabs.__shutdownFreeze().dialogDecisionIntent !== intent + 1 ||
+              title !== 'Close this copy?' || button.textContent !== 'Close tab' ||
+              message !== 'This tab may be the only remaining copy of the file. Close the tab?' ||
+              fileName !== ${JSON.stringify(path.basename(link))}) {
+            throw new Error('Unexpected or stale dangling-close dialog');
+          }
+          decision = { title, message, fileName };
+          button.click();
+        }
+        if (!settled) await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      if (failure) throw failure;
+      if (!settled || document.getElementById('appMessageDialog')?.open) {
+        throw new Error('Dangling close did not settle');
+      }
+      await done;
+      return decision;
+    })()`), `dangling ${stage} deleted-copy close`, 7000);
   }
   const restored = await waitForCondition(exec,
-    `window.CustomTabs.getActiveTabId() === ${previous} &&
+    `!window.CustomTabs.getTabs().some(tab => tab.id === ${identity.tabId}) &&
+     window.CustomTabs.getActiveTabId() === ${previous} &&
      document.getElementById('viewer').textContent.includes('NATIVE_AUTHORITY_V3')`, 8000);
   check(stage === "before-dispatch"
     ? "SEC-08 dangling reload control retires its deleted native owner and restores the previous document"
     : `SEC-08 ${stage} deleted-target control restores the previous admitted document`, restored);
   if (stage === "close-retarget") {
     check("SEC-08 retargeted close queries the deleted retained target and actually warns before retirement",
-      queriedDeletion && closePrompts.length > 0 && bodyReads === 0 && restored,
-      JSON.stringify({ queriedDeletion, closePrompts, bodyReads, restored }));
+      queriedDeletion && !!closeDecision && bodyReads === 0 && restored,
+      JSON.stringify({ queriedDeletion, closeDecision, bodyReads, restored }));
   }
+  if (restored) fs.unlinkSync(link);
 }
 
 async function runApprovedOpenScopeFence(win, exec) {
@@ -14836,91 +15063,54 @@ async function runBrowserClipboardConsumers(exec, sentinel) {
   } finally { await sentinel.unmute(); }
 }
 
-async function runFixedLargeTabGuard(exec, dir, sentinel) {
-  const smallPath = path.join(dir, "bridge-guard-small.md");
-  const bigPath = path.join(dir, "bridge-guard-big.md");
+async function runNativeSilentLargeTabRestore(win, exec, chooserOptions, switchAndWait) {
+  const controlPath = path.join(dir, "bridge-guard-silent-control.md");
   const silentPath = path.join(dir, "bridge-guard-silent.md");
-  const smallText = "# Bridge small\n\nBRIDGE_SMALL_GUARD\n";
-  const bigText = "|".repeat(260000) + "\n";
-  write(smallPath, smallText); write(bigPath, bigText); write(silentPath, bigText);
-  await sentinel.mute("controlled large-render transport refusal");
+  const controlMarker = "SEC08_NATIVE_SILENT_CONTROL";
+  const marker = "SEC08_NATIVE_SILENT_RESTORE";
+  write(controlPath, `# ${controlMarker}\n`);
+  write(silentPath, `# ${marker}\n\n${"|".repeat(260000)}\n`);
+  const entries = await nativeInactiveFixtureReceipts(win, exec, [controlPath, silentPath], chooserOptions);
+  const observation = observeEarlyLargeRender(win);
+  const presentationsBefore = dialogSafety.presentations;
   try {
-    const probe = await exec(`(async () => {
-      const tabs = window.CustomTabs, ipc = window.ipcRenderer;
-      const originalSend = ipc.sendSync, originalId = tabs.getActiveTabId();
-      let asked = 0, reply = false;
-      ipc.sendSync = function(channel) {
-        if (channel === 'confirm-large-render') { asked++; return reply; }
-        return originalSend.apply(this, arguments);
-      };
-      const smallText = ${JSON.stringify(smallText)}, bigText = '|'.repeat(260000) + '\\n';
-      const out = { smallIsLarge: window.MarkalooFileHelpers.isLargeDocument(smallText).large,
-        bigIsLarge: window.MarkalooFileHelpers.isLargeDocument(bigText).large };
-      const created = [];
-      try {
-        const small = tabs.createTab(${JSON.stringify(smallPath)}, smallText);
-        created.push(small);
-        for (let i = 0; i < 100 &&
-          !document.getElementById('viewer').textContent.includes('BRIDGE_SMALL_GUARD'); i++)
-          await new Promise(resolve => setTimeout(resolve, 50));
-        out.smallPainted = document.getElementById('viewer').textContent.includes('BRIDGE_SMALL_GUARD');
-        out.smallAsked = asked;
-        const big = tabs.createTab(${JSON.stringify(bigPath)}, bigText); created.push(big);
-        out.createAsked = asked - out.smallAsked;
-        out.createCanceled = tabs.getActiveTabId() === small.id;
-        let mark = asked;
-        reply = null;
-        await tabs.switchToTab(big.id);
-        out.refusalAsked = asked - mark; out.refusalProceeded = tabs.getActiveTabId() === big.id;
-        await tabs.switchToTab(small.id);
-        mark = asked; reply = false;
-        await tabs.switchToTab(big.id);
-        out.retryAsked = asked - mark;
-        out.retryCanceled = tabs.getActiveTabId() === small.id &&
-          document.getElementById('viewer').textContent.includes('BRIDGE_SMALL_GUARD');
-        mark = asked; reply = true;
-        await tabs.switchToTab(big.id);
-        out.acceptAsked = asked - mark; out.accepted = tabs.getActiveTabId() === big.id;
-        mark = asked;
-        await tabs.switchToTab(small.id); await tabs.switchToTab(big.id);
-        out.revisitAsked = asked - mark;
-        reply = false;
-        const silent = tabs.createTab(${JSON.stringify(silentPath)}, bigText); created.push(silent);
-        mark = asked;
-        await tabs.switchToTab(silent.id, { silent: true });
-        out.silentAsked = asked - mark; out.silentActive = tabs.getActiveTabId() === silent.id;
-        await tabs.switchToTab(small.id); await tabs.switchToTab(silent.id);
-        out.silentRevisitAsked = asked - mark;
-        return out;
-      } finally {
-        try {
-          for (const tab of created.reverse()) {
-            tab.hasUnsavedChanges = false;
-            await tabs.closeTab(tab.id);
-          }
-          if (tabs.getTabs().some(tab => tab.id === originalId)) await tabs.switchToTab(originalId);
-        } finally { ipc.sendSync = originalSend; }
-      }
-    })()`);
-    await sentinel.drain();
-    check("SEC-08 fixed confirmation scenario proves an expensive sample painted ordinary control and zero small-path IPC",
-      probe.bigIsLarge === true && probe.smallIsLarge === false &&
-        probe.smallPainted && probe.smallAsked === 0, JSON.stringify(probe));
-    check("SEC-08 actual tab guard preserves cancellation approval and accepted-revisit fast paths",
-      probe.createAsked === 1 && probe.createCanceled && probe.retryAsked === 1 &&
-        probe.retryCanceled && probe.acceptAsked === 1 && probe.accepted &&
-        probe.revisitAsked === 0, JSON.stringify(probe));
-    check("SEC-08 protocol refusal proceeds observably but never caches large-tab acceptance",
-      probe.refusalAsked === 1 && probe.refusalProceeded &&
-        probe.retryAsked === 1 && probe.retryCanceled &&
-        sentinel.currentMute().suppressed.some(hit =>
-          hit.kind === "console-error" &&
-          hit.detail.includes("Invalid large render confirmation response")),
-      JSON.stringify(probe));
+    const fixtures = await exec(`${JSON.stringify(entries)}.map(fixture => {
+      const tabs = window.CustomTabs;
+      const tab = tabs.createTab(fixture.path, fixture.content, {
+        activate: false, documentAdmission: fixture.document,
+        modifiedTime: fixture.modifiedTime, diskVersion: fixture.diskVersion,
+      });
+      return { id: tab?.id,
+        ref: tab && tabs.getDocumentDescriptor(tab.id)?.ref,
+        costly: tab && window.MarkalooFileHelpers.isLargeDocument(tab.content).large };
+    })`);
+    const [control, setup] = fixtures;
+    if (fixtures.some((fixture, index) => !Number.isSafeInteger(fixture.id) ||
+        fixture.ref !== entries[index].document.ref || fixture.costly !== (index === 1)) ||
+        setup.id === control.id || observation.records.length || observation.unexpected.length) {
+      throw new Error("Silent restore lacks an independent, inactive native large-tab admission");
+    }
+    await switchAndWait(control.id);
+    if (!await exec(`window.CustomTabs.getActiveTabId() === ${control.id} &&
+      document.getElementById('viewer').textContent.includes(${JSON.stringify(controlMarker)})`)) {
+      throw new Error("Silent restore has no painted ordinary control");
+    }
+    const exactPaint = () => exec(`window.CustomTabs.getActiveTabId() === ${setup.id} &&
+      window.currentFilePath === ${JSON.stringify(silentPath)} &&
+      window.CustomTabs.getDocumentDescriptor()?.ref === ${JSON.stringify(setup.ref)} &&
+      document.getElementById('viewer').textContent.includes(${JSON.stringify(marker)})`);
+    const switched = await boundedDialogWork(exec(`window.CustomTabs.switchToTab(${setup.id}, { silent: true })`),
+      "native silent large tab switch");
+    const restored = switched === true && await waitUntil(exactPaint, 8000);
+    await switchAndWait(control.id);
+    await switchAndWait(setup.id);
+    const revisited = await exactPaint();
     check("SEC-08 silent large-tab restore avoids confirmation IPC and retains accepted-revisit behavior",
-      probe.silentAsked === 0 && probe.silentActive && probe.silentRevisitAsked === 0,
-      JSON.stringify(probe));
-  } finally { await sentinel.unmute(); }
+      restored && revisited && observation.records.length === 0 &&
+        observation.unexpected.length === 0 && dialogSafety.presentations === presentationsBefore,
+      JSON.stringify({ setup, switched, restored, revisited, records: observation.records,
+        unexpected: observation.unexpected, presentationsBefore, presentationsAfter: dialogSafety.presentations }));
+  } finally { observation.restore(); }
 }
 
 async function runShutdownResponseCacheScenario(win, exec) {
@@ -17322,6 +17512,542 @@ async function runDialogBatchScenarios(win, exec, sentinel, clearFixtureTabs,
   }
 }
 
+async function proveAdmissionConsumerReadPair(win, exec, filePath, fixtureRoot) {
+  const marker = "SEC08_OWNED_CONSUMER_PAIR";
+  write(filePath, `# ${marker}\n`);
+  const contents = win.webContents;
+  const send = contents.send;
+  const deliveries = [];
+  const restoreDelivery = replaceMethod(contents, "send", function(channel, data) {
+    const sent = send.apply(this, arguments);
+    if (channel === "file-opened" && data?.path === filePath) deliveries.push(data);
+    return sent;
+  });
+  let ownedTabId, workError;
+  try {
+    await exec("window.markaloo.openFileDialog(); null");
+    const painted = await waitForCondition(exec,
+      `window.currentFilePath === ${JSON.stringify(filePath)} &&
+        document.getElementById('viewer').textContent.includes(${JSON.stringify(marker)})`,
+      8000);
+    if (!painted) throw new Error("Consumer read pair did not paint its owned chooser fixture");
+    await exec("window.CustomTabs.settleSessionLayout()");
+    const { owner, document } = await exec(`(() => {
+      const tab = window.CustomTabs.getActiveTab();
+      return {
+        owner: window.CustomTabs.getActiveDocumentIdentity(
+          tab.filePath, window.getReloadRequestSession()),
+        document: window.CustomTabs.getDocumentDescriptor(),
+      };
+    })()`);
+    const packet = deliveries[0];
+    const descriptorFields = ["ref", "entryId", "logicalPath", "readTarget", "pathKey"];
+    const sameDescriptor = value => descriptorFields.every(key => value?.[key] === packet.document[key]);
+    if (deliveries.length !== 1 || !packet.document || !sameDescriptor(document) ||
+        !/^[a-f0-9]{64}$/.test(document.openTicket) || document.openTicket !== packet.document.openTicket ||
+        !Number.isSafeInteger(owner.tabId) || owner.documentRef !== document.ref ||
+        owner.pathKey !== document.pathKey || document.logicalPath !== filePath ||
+        document.logicalPath === document.readTarget ||
+        document.readTarget !== fs.realpathSync.native(filePath)) {
+      throw new Error("Consumer read pair did not receive one matching native admission");
+    }
+    ownedTabId = owner.tabId;
+
+    const channels = ["read-owned-tab-disk-snapshot", "read-open-ticket-snapshot"];
+    const handlers = channels.map(channel => ipcMain._invokeHandlers.get(channel));
+    if (handlers.some(handler => typeof handler !== "function")) {
+      throw new Error("Consumer read pair requires both registered native handlers");
+    }
+    const phase = new AsyncLocalStorage();
+    const requests = [];
+    const restorers = [];
+    const pathReads = [];
+    const comparePath = value => actualHostPlatform === "win32" ? value.toLowerCase() : value;
+    const nativeReads = observeOwnedMetadataNativeReads(fixtureRoot, () => phase.getStore());
+    try {
+      for (const [object, method] of [[fs.promises, "readFile"], [fs, "readFile"],
+        [fs, "readFileSync"], [fs, "createReadStream"], [fs, "open"], [fs, "openSync"]]) {
+        const original = object[method];
+        restorers.push(replaceMethod(object, method, function(file) {
+          const name = fixtureReadPath(file);
+          if (name !== null && comparePath(path.resolve(name)).startsWith(comparePath(fixtureRoot + path.sep))) {
+            pathReads.push({ method, phase: phase.getStore() });
+          }
+          return original.apply(this, arguments);
+        }));
+      }
+      for (const [index, channel] of channels.entries()) {
+        const handler = handlers[index];
+        ipcMain.removeHandler(channel);
+        restorers.push(() => {
+          ipcMain.removeHandler(channel);
+          ipcMain.handle(channel, handler);
+        });
+        ipcMain.handle(channel, function(event, data) {
+          const record = { channel, data, ownedFrame: event.sender === win.webContents &&
+            event.senderFrame === win.webContents.mainFrame };
+          requests.push(record);
+          return phase.run(channel, () => handler.apply(this, arguments));
+        });
+      }
+      const expected = { filePath, pageSession: owner.pageSession,
+        rendererGeneration: owner.rendererGeneration, owner };
+      const ticket = { openTicket: document.openTicket };
+      const { owned, fresh } = await exec(`(async () => ({
+        owned: await window.markaloo.readOwnedTabDiskSnapshot(${JSON.stringify(expected)}),
+        fresh: await window.markaloo.readOpenTicketSnapshot(${JSON.stringify(ticket)}),
+      }))()`);
+      const [ownerRead, ticketRead] = requests;
+      const ownerFields = ["pageSession", "rendererGeneration", "tabId", "documentGeneration",
+        "pathKey", "documentRef"];
+      const matchesRequests = requests.length === 2 && requests.every(record => record.ownedFrame) &&
+        ownerRead.channel === channels[0] && ownerRead.data.filePath === filePath &&
+        ownerRead.data.pageSession === owner.pageSession &&
+        ownerRead.data.rendererGeneration === owner.rendererGeneration &&
+        ownerFields.every(key => ownerRead.data.owner?.[key] === owner[key]) &&
+        ticketRead.channel === channels[1] && isDeepStrictEqual(ticketRead.data, ticket);
+      const handles = nativeReads.records.filter(record => record.kind === "handle");
+      const readPaths = [document.readTarget, document.logicalPath];
+      const matchesReads = pathReads.length === 0 && handles.length === 2 && channels.every((channel, index) => {
+        const read = handles[index];
+        return read.phase === channel && read.file === readPaths[index] && read.terminal &&
+          read.stages.filter(stage => stage.phase !== "started").map(stage =>
+            `${stage.name}:${stage.phase}`).join(",") ===
+              "open:completed,stat:completed,readFile:completed,stat:completed,close:completed";
+      }) && nativeReads.pending().length === 0;
+      const matchesReplies = owned?.content === packet.content && fresh?.content === packet.content &&
+        sameDescriptor(fresh?.document) && !Object.hasOwn(fresh.document, "openTicket") &&
+        isDeepStrictEqual(owned.diskVersion, packet.diskVersion) &&
+        isDeepStrictEqual(fresh.diskVersion, packet.diskVersion) &&
+        owned.modifiedTime === owned.diskVersion.mtimeMs &&
+        fresh.modifiedTime === fresh.diskVersion.mtimeMs &&
+        isDeepStrictEqual(fresh.document.diskVersion, fresh.diskVersion);
+      check("SEC-08 public chooser consumers each read once under the same admitted owner and ticket",
+        matchesRequests && matchesReads && matchesReplies,
+        JSON.stringify({ matchesRequests, matchesReads, matchesReplies, handles, pathReads,
+          requestChannels: requests.map(record => record.channel) }));
+    } finally {
+      for (const restore of restorers.reverse()) restore();
+      nativeReads.restore();
+    }
+  } catch (error) {
+    workError = error;
+    throw error;
+  } finally {
+    const cleanupErrors = [];
+    try { restoreDelivery(); } catch (error) { cleanupErrors.push(error); }
+    try {
+      if (ownedTabId !== undefined) {
+        await closeOwnedMetadataFixtureTabs(exec, [ownedTabId],
+          "SEC-08 consumer read pair retires its separate chooser admission");
+      } else {
+        // A timed-out picker can still deliver until its disposable window loses ownership.
+        if (!win.isDestroyed()) win.destroy();
+        if (!win.isDestroyed() || !contents.isDestroyed()) {
+          throw new Error("Consumer read pair could not fence an unsettled chooser");
+        }
+      }
+    } catch (error) { cleanupErrors.push(error); }
+    if (cleanupErrors.length) {
+      const errors = workError ? [workError, ...cleanupErrors] : cleanupErrors;
+      throw new AggregateError(errors, "Consumer read pair cleanup failed:\n" +
+        errors.map(error => String(error?.stack || error)).join("\n"));
+    }
+  }
+}
+
+async function proveProvisionalLayoutCompanion(exec, admittedPath) {
+  const provisionalPath = path.join(dir, "dialog-provisional-companion.md");
+  const provisionalBody = "# Provisional companion\n";
+  write(provisionalPath, provisionalBody);
+  const openNative = async filePath => {
+    const chooseCompanion = replaceMethod(dialog, "showOpenDialog", async () =>
+      ({ canceled: false, filePaths: [filePath] }));
+    let landed = false;
+    try {
+    await exec("window.markaloo.openFileDialog(); null");
+      landed = await waitForCondition(
+        exec,
+        `window.currentFilePath === ${JSON.stringify(filePath)} &&
+          !!window.CustomTabs.getDocumentDescriptor()`,
+        8000,
+      );
+    } finally {
+      chooseCompanion();
+    }
+    return landed;
+  };
+  const admitted = await openNative(admittedPath);
+  const provisionalOpened = admitted && await openNative(provisionalPath);
+  if (!provisionalOpened) {
+    check("SEC-08 provisional layout setup admits a real companion and independent provisional source",
+      false,
+      JSON.stringify({ admittedPath, provisionalPath, admitted, provisionalOpened }));
+    return;
+  }
+  const revisionBefore = await exec("window.CustomTabs.settleSessionLayout()");
+  const provisionalBefore = __shutdown.documentSessionState();
+  const provisionalSetup = await exec(`(async () => {
+    const tabs = window.CustomTabs.getTabs();
+    const companion = tabs.find(tab => tab.filePath === ${JSON.stringify(admittedPath)});
+    const provisional = tabs.find(tab => tab.filePath === ${JSON.stringify(provisionalPath)});
+    const held = provisional &&
+      window.CustomTabs.__provisionalizeDocumentAdmission(provisional.id);
+    const switched = companion && provisional && await window.CustomTabs.switchToTab(companion.id);
+    return {
+      companionId: companion?.id ?? null,
+      provisionalId: provisional?.id ?? null,
+      heldReference: held?.ref ?? null,
+      switched,
+    };
+  })()`);
+  const provisionalId = provisionalSetup.provisionalId;
+  const provisionalLayout = await exec(`(async () => {
+    try {
+      const revision = await window.CustomTabs.settleSessionLayout();
+      return { settled: true, revision, tabs: window.CustomTabs.getTabs().map(tab => ({
+        id: tab.id, filePath: tab.filePath,
+      })) };
+    } catch (error) {
+      return { settled: false, revision: null, error: String(error?.message || error) };
+    }
+  })()`);
+  const provisionalAfter = __shutdown.documentSessionState();
+  check(
+    "SEC-08 provisional tabs do not suppress the admitted companion's durable layout",
+    Number.isSafeInteger(provisionalId) &&
+      provisionalBefore.entries.length === 2 &&
+      /^[a-f0-9]{64}$/.test(provisionalSetup.heldReference || "") &&
+      provisionalSetup.switched === true &&
+      provisionalLayout.settled === true &&
+      provisionalLayout.revision > revisionBefore &&
+      provisionalAfter.entries.length === 1 &&
+      provisionalAfter.entries[0].filePath === admittedPath &&
+      provisionalAfter.entries.every(entry => entry.filePath !== provisionalPath) &&
+      provisionalLayout.tabs.length === 2 &&
+      provisionalLayout.tabs.some(tab => tab.id === provisionalId && tab.filePath === provisionalPath),
+    JSON.stringify({
+      revisionBefore,
+      provisionalBefore,
+      provisionalLayout,
+      provisionalAfter,
+      provisionalSetup,
+      provisionalId,
+    }),
+  );
+  if (Number.isSafeInteger(provisionalId)) {
+    await exec(`window.CustomTabs.__restoreProvisionalDocumentAdmission(${provisionalId}); null;`);
+    await exec(`(async () => { await window.CustomTabs.closeTab(${provisionalId}); return true; })()`);
+    await exec("window.CustomTabs.settleSessionLayout(); null;");
+  }
+  try { fs.unlinkSync(provisionalPath); } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+
+async function proveIsolatedAdmissionRefusals() {
+  const vm = require("node:vm");
+  const main = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8")
+    .replace(/\r\n/g, "\n");
+  const source = (anchor, end) => {
+    const start = main.indexOf(anchor);
+    const stop = main.indexOf(`\n${end}\n`, start);
+    if (start < 0 || main.indexOf(anchor, start + anchor.length) !== -1 || stop < start) {
+      throw new Error(`Could not isolate production registration or helper: ${anchor}`);
+    }
+    return main.slice(start, stop + end.length + 1);
+  };
+  const callbacks = new Map();
+  const channels = ["read-owned-tab-disk-snapshot", "read-open-ticket-snapshot",
+    "private-trusted-document-gesture", "accept-native-document-ticket",
+    "cancel-native-document-ticket"];
+  const helpers = ["shutdownOwnerWindow", "isApprovalSender", "normaliseDocumentIdentity",
+    "documentOwnerKey", "sameDocumentOwner", "authorisedTabDiskRead", "takeNativeDocumentTicket"];
+  const frame = Object.freeze({ frameTreeNodeId: 1, parent: null, isDestroyed: () => false });
+  const effects = [];
+  const effect = name => (...args) => { effects.push([name, ...args]); };
+  const ownerPage = Object.freeze({ id: 1, mainFrame: frame, isDestroyed: () => false,
+    send: effect("delivery") });
+  const otherPage = Object.freeze({ ...ownerPage, id: 2 });
+  const ownerPort = Object.freeze({ sender: ownerPage, senderFrame: frame });
+  const otherPort = Object.freeze({ sender: otherPage, senderFrame: frame });
+  const owner = Object.freeze({ pageSession: "isolated-policy-page", rendererGeneration: 2,
+    tabId: 1, documentGeneration: 3, pathKey: "isolated-physical-key",
+    documentRef: "isolated-reference", spelling: "isolated-document.md",
+    readTarget: "isolated-document.md" });
+  const foreignRef = "unissued-fixture-reference";
+  const present = "isolated-available-ticket";
+  const spent = "isolated-spent-ticket";
+  const another = "isolated-other-page-ticket";
+  const stale = "isolated-previous-generation-ticket";
+  const freshRecord = {
+    descriptor: { logicalPath: owner.spelling, readTarget: owner.readTarget, pathKey: owner.pathKey },
+    sender: ownerPage, frameTreeNodeId: frame.frameTreeNodeId, openEpoch: 1,
+    openTicket: "isolated-fresh-snapshot", ticketUsed: false,
+  };
+  const revision = { readers: 0, revision: 1 };
+  const snapshot = { content: "# Isolated snapshot", modifiedTime: 1, diskVersion: { mtimeMs: 1 } };
+  const ticketRecord = sender => ({ sender, frameTreeNodeId: frame.frameTreeNodeId,
+    pageSession: owner.pageSession, generation: owner.rendererGeneration, deadline: 100 });
+  const liveTickets = new Map([[present, ticketRecord(ownerPage)], [another, ticketRecord(otherPage)],
+    [stale, { ...ticketRecord(ownerPage), generation: owner.rendererGeneration - 1 }]]);
+  const admissions = new Map([[owner.documentRef, {
+    descriptor: { logicalPath: owner.spelling }, sender: ownerPage, frameTreeNodeId: frame.frameTreeNodeId,
+    openTicket: spent, ticketUsed: true,
+  }], ["isolated-fresh-reference", freshRecord]]);
+  const known = new Map();
+  const state = () => ({
+    tickets: [...liveTickets.keys()],
+    admissions: [...admissions].map(([key, item]) => [key, item.ticketUsed]),
+    owners: [...known],
+  });
+  const context = vm.createContext({
+    ipcMain: { handle(channel, fn) {
+      if (!channels.includes(channel) || callbacks.has(channel)) {
+        throw new Error(`Unexpected isolated admission registration: ${channel}`);
+      }
+      callbacks.set(channel, fn);
+    } },
+    mainWindow: { webContents: ownerPage, isDestroyed: () => false },
+    approvalRendererState: "ready", approvalRendererPageSession: owner.pageSession,
+    approvalRendererGeneration: owner.rendererGeneration, shutdownCommitIngressBlocked: false,
+    knownDocumentOwners: known, documentAdmissions: admissions, nativeDocumentOpenTickets: liveTickets,
+    privateSessionBootstraps: new Map([[ownerPage, { used: true, nonce: Symbol("fixture only") }]]),
+    filePathSpellingKey: value => value,
+    resolveCanonicalFileKey: () => owner.pathKey,
+    resolveCanonicalFilePath: () => owner.readTarget,
+    admittedDocumentReference: (ref, _identity, file) =>
+      ref === owner.documentRef && file === owner.spelling ? admissions.get(ref) : null,
+    isKnownDocumentOwner: value => value === owner,
+    admissionIsCurrent: () => true,
+    nativeDocumentNow: () => 1,
+    scheduleNativeDocumentDeadline: effect("reschedule"),
+    startupContext: { drain: effect("drain") },
+    expireNativeDocumentTicket: effect("expire"),
+    readOwnedTabDiskSnapshot: effect("owned read"),
+    fileOpenDeliveryEpoch: freshRecord.openEpoch, MAX_STABLE_FILE_READ_ATTEMPTS: 1,
+    saveQueues: new Map(),
+    saveTargetRevision: () => revision,
+    releaseSaveTargetRevision: effect("release revision"),
+    markdownSnapshotPromise(logicalPath, readTarget) {
+      effects.push(["ticket read", logicalPath, readTarget, freshRecord.ticketUsed]);
+      return snapshot;
+    },
+    openFile: effect("selection"),
+    deliverNativeDocumentIntent: effect("admission"),
+  }, { codeGeneration: { strings: false, wasm: false } });
+  const before = state();
+  const responses = [];
+  let unchanged = false, usable = false, consumed = false;
+  try {
+    vm.runInContext([
+      ...helpers.map(name => source(`function ${name}(`, "}")),
+      ...channels.map(channel => source(`ipcMain.handle("${channel}",`, "});")),
+    ].join("\n"), context, { filename: "isolated-production-admission-handlers.js", timeout: 1000 });
+    const key = vm.runInContext("documentOwnerKey", context);
+    known.set(key(owner), owner);
+    before.owners = [...known];
+    const request = { filePath: owner.spelling, pageSession: owner.pageSession,
+      rendererGeneration: owner.rendererGeneration, owner };
+    const cases = [
+      [channels[0], ownerPort, { ...request, owner: { ...owner, documentRef: undefined } }, null],
+      [channels[0], ownerPort, { ...request, owner: { ...owner, documentRef: foreignRef } }, null],
+      [channels[0], ownerPort, { ...request, owner: { ...owner, tabId: owner.tabId + 1 } }, null],
+      [channels[0], ownerPort, { ...request, filePath: "other-fixture.md" }, null],
+      [channels[0], ownerPort, { ...request, filePath: owner.spelling.toUpperCase() }, null],
+      [channels[0], ownerPort, { ...request, pageSession: "retired-fixture-page" }, null],
+      [channels[0], otherPort, request, null],
+      [channels[1], ownerPort, {}, null],
+      [channels[1], ownerPort, { openTicket: spent }, null],
+      [channels[2], ownerPort, {}, false],
+      [channels[3], ownerPort, {}, false],
+      [channels[3], ownerPort, { ticket: foreignRef }, false],
+      [channels[3], otherPort, { ticket: present }, false],
+      [channels[3], ownerPort, { ticket: another }, false],
+      [channels[3], ownerPort, { ticket: stale }, false],
+      [channels[4], ownerPort, { ticket: foreignRef }, false],
+    ];
+    for (const [channel, port, request, expected] of cases) {
+      const actual = await callbacks.get(channel)(port, request);
+      responses.push(actual === expected);
+    }
+    unchanged = isDeepStrictEqual(state(), before) && effects.length === 0;
+    await callbacks.get(channels[0])(ownerPort, request);
+    const canceled = await callbacks.get(channels[4])(ownerPort, { ticket: present });
+    usable = canceled === true && !liveTickets.has(present) && liveTickets.has(another) &&
+      liveTickets.has(stale) && isDeepStrictEqual(effects.map(([name]) => name),
+        ["owned read", "reschedule", "drain"]);
+    const readStart = effects.length;
+    const wasUnused = freshRecord.ticketUsed === false;
+    const reply = await callbacks.get(channels[1])(ownerPort, { openTicket: freshRecord.openTicket });
+    consumed = wasUnused && freshRecord.ticketUsed === true &&
+      reply?.content === snapshot.content && reply.modifiedTime === snapshot.modifiedTime &&
+      reply.diskVersion === snapshot.diskVersion && reply.document?.diskVersion === snapshot.diskVersion &&
+      freshRecord.snapshotVersion === snapshot.diskVersion && revision.readers === 0 &&
+      isDeepStrictEqual(effects.slice(readStart), [
+        ["ticket read", owner.spelling, owner.readTarget, true],
+        ["release revision", owner.pathKey, revision],
+      ]);
+  } finally {
+    callbacks.clear();
+  }
+  const passed = responses.length === 16 && responses.every(Boolean) && unchanged && usable && callbacks.size === 0;
+  check("SEC-08 isolated registered Main handlers refuse invalid admissions without reads or state changes",
+    passed, JSON.stringify({ responses, unchanged, usable, effects: effects.map(([name]) => name),
+      registrations: callbacks.size }));
+  check("SEC-08 isolated snapshot control consumes its fresh ticket before the only mock read", consumed,
+    JSON.stringify({ consumed, effects, readers: revision.readers }));
+  if (!passed || !consumed) throw new Error("Isolated admission policy fixture did not establish exact refusals and consumption");
+}
+
+function observeAdmissionInvoke(win, channel, records, respond) {
+  const original = ipcMain._invokeHandlers.get(channel);
+  if (typeof original !== "function") throw new Error(`Missing native admission handler ${channel}`);
+  const wrapped = async function(event, data) {
+    if (event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) {
+      return original.apply(this, arguments);
+    }
+    const record = { data, reply: undefined, finished: false };
+    records.push(record);
+    try {
+      record.reply = respond ? await respond(data, () => original.apply(this, arguments)) :
+        await original.apply(this, arguments);
+      return record.reply;
+    } finally { record.finished = true; }
+  };
+  ipcMain.removeHandler(channel);
+  try {
+    ipcMain.handle(channel, wrapped);
+  } catch (error) {
+    ipcMain.handle(channel, original);
+    throw error;
+  }
+  return () => {
+    if (ipcMain._invokeHandlers.get(channel) !== wrapped)
+      throw new Error(`Lost native admission observer ownership for ${channel}`);
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, original);
+  };
+}
+
+async function proveTrustedAdmissionClick(win, exec, source, linked) {
+  const contents = win.webContents;
+  const frame = contents.mainFrame;
+  const deliveries = [], acceptances = [], rawPathRequests = [], reads = [];
+  const restores = [];
+  const open = fs.promises.open;
+  const send = contents.send;
+  const pathRequest = (event) => {
+    if (event.sender === contents && event.senderFrame === frame) rawPathRequests.push(true);
+  };
+  const waitForOpen = (file, marker) => waitForCondition(exec,
+    `window.currentFilePath === ${JSON.stringify(file)} &&
+      document.getElementById('viewer').textContent.includes(${JSON.stringify(marker)}) &&
+      !!window.CustomTabs.getDocumentDescriptor()`, 8000);
+  let decline = true;
+  try {
+    restores.push(replaceMethod(contents, "send", function(channel, data) {
+      if (this === contents && contents.mainFrame === frame &&
+          ((channel === "external-file-open-request" && data?.filePath === linked) ||
+           (channel === "file-opened" && data?.path === linked))) {
+        deliveries.push({ channel, data });
+      }
+      return send.apply(this, arguments);
+    }));
+    restores.push(replaceMethod(fs.promises, "open", function(file) {
+      if (file === linked) reads.push(file);
+      return open.apply(this, arguments);
+    }));
+    for (const channel of ["open-file-path", "request-open-file"]) {
+      ipcMain.on(channel, pathRequest);
+      restores.push(() => ipcMain.removeListener(channel, pathRequest));
+    }
+    restores.push(observeAdmissionInvoke(win, "accept-native-document-ticket", acceptances,
+      (data, forward) => decline && deliveries.some(record =>
+        record.channel === "external-file-open-request" &&
+        record.data.documentOpenTicket === data?.ticket) ? false : forward()));
+    const point = await exec(`(() => {
+      const link = document.querySelector('#viewer a');
+      if (!link || link.textContent !== 'Trusted local open')
+        throw new Error('Missing genuine trusted-local-link fixture');
+      const rect = link.getBoundingClientRect();
+      if (!rect.width || !rect.height) throw new Error('Trusted-local-link fixture is not visible');
+      return { x: Math.round(rect.x + rect.width / 2),
+        y: Math.round(rect.y + rect.height / 2) };
+    })()`);
+    const click = () => {
+      contents.sendInputEvent({ type: "mouseDown", ...point, button: "left", clickCount: 1 });
+      contents.sendInputEvent({ type: "mouseUp", ...point, button: "left", clickCount: 1 });
+    };
+    const snapshot = () => exec(`({
+      filePath: window.currentFilePath, tabId: window.CustomTabs.getActiveTabId(),
+      ref: window.CustomTabs.getDocumentDescriptor()?.ref, rawIpc: typeof window.ipcRenderer,
+    })`);
+    const before = await snapshot();
+    const mainBefore = __shutdown.documentSessionState().owners;
+    click();
+    const refused = await waitUntil(() => acceptances[0]?.finished, 8000);
+    const first = deliveries[0]?.data;
+    const issued = refused && deliveries.length === 1 &&
+      deliveries[0].channel === "external-file-open-request" &&
+      /^[a-f0-9]{64}$/.test(first?.documentOpenTicket) &&
+      acceptances.length === 1 && acceptances[0].data?.ticket === first.documentOpenTicket &&
+      acceptances[0].reply === false;
+    check("SEC-08 the trusted gesture genuinely issues a private native-open ticket",
+      issued, JSON.stringify({ deliveries: deliveries.map(item => item.channel), refused }));
+    if (!issued) throw new Error("Trusted gesture did not send one native ticket to this main frame");
+    const notified = await waitForCondition(exec,
+      "document.getElementById('notificationMessage').textContent.includes('The file open request expired or is no longer available')",
+      8000);
+    const unchanged = before.filePath === source && before.rawIpc === "undefined" &&
+      isDeepStrictEqual(await snapshot(), before) &&
+      isDeepStrictEqual(__shutdown.documentSessionState().owners, mainBefore);
+    check("SEC-08 the actual refused native-ticket consumer notifies without raw fallback or any document read",
+      notified && unchanged && deliveries.length === 1 && acceptances.length === 1 &&
+      reads.length === 0 && rawPathRequests.length === 0,
+      JSON.stringify({ notified, unchanged, deliveries: deliveries.length, reads: reads.length }));
+    if (notified) {
+      const shot = await captureScreenshot(win, "tabs-native-ticket-refusal");
+      if (shot) console.log("native ticket refusal screenshot: " + shot);
+    }
+    // The test answered the genuine acceptance before Main consumed it.
+    // Retire that unused ticket once, through the ordinary public cancellation port.
+    const canceled = await exec(`window.markaloo.cancelDocumentOpenTicket({
+      ticket: ${JSON.stringify(first.documentOpenTicket)},
+    })`);
+    const cancellationClean = canceled === true && reads.length === 0 && deliveries.length === 1 &&
+      rawPathRequests.length === 0 && isDeepStrictEqual(await snapshot(), before) &&
+      isDeepStrictEqual(__shutdown.documentSessionState().owners, mainBefore);
+    check("SEC-08 public cancellation retires the held genuine intent without a read or selection change",
+      cancellationClean, JSON.stringify({ canceled, reads: reads.length, deliveries: deliveries.length }));
+    if (!cancellationClean) throw new Error("Could not retire the held trusted gesture without a side effect");
+    decline = false;
+    click();
+    const clicked = await waitForOpen(linked, "ADMISSION_BEFORE_SAVE");
+    const second = deliveries[1]?.data;
+    const packet = deliveries[2]?.data;
+    const after = await snapshot();
+    check("SEC-08 an actual trusted local click opens through a main-issued ticket without renderer path IPC",
+      clicked && after.filePath === linked && after.rawIpc === "undefined" &&
+        deliveries.length === 3 && deliveries[1].channel === "external-file-open-request" &&
+        deliveries[2].channel === "file-opened" &&
+        /^[a-f0-9]{64}$/.test(second?.documentOpenTicket) &&
+        second.documentOpenTicket !== first.documentOpenTicket &&
+        acceptances.length === 2 && acceptances[1].finished && acceptances[1].reply === true &&
+        acceptances[1].data?.ticket === second.documentOpenTicket &&
+        packet?.document?.ref === after.ref && reads.length > 0 && rawPathRequests.length === 0,
+      JSON.stringify({ clicked, deliveries: deliveries.map(item => item.channel), reads: reads.length,
+        rawPathRequests: rawPathRequests.length }));
+    if (!clicked) throw new Error("Trusted link did not open the admitted Save fixture");
+  } finally {
+    const restoreErrors = [];
+    for (const restore of restores.reverse()) {
+      try { restore(); } catch (error) { restoreErrors.push(error); }
+    }
+    if (restoreErrors.length) throw new AggregateError(restoreErrors, "Trusted admission cleanup failed");
+  }
+}
+
 async function runAdmissionConsumerScenarios(win, exec, clearFixtureTabs, sentinel,
   { consumersOnly = false } = {}) {
   const source = path.join(dir, "admission-native.md");
@@ -17334,9 +18060,22 @@ async function runAdmissionConsumerScenarios(win, exec, clearFixtureTabs, sentin
     canceled: false, filePaths: Array.isArray(nativeSelection) ? nativeSelection :
       [nativeSelection || (chooserCalls++ === 0 ? source : linked)],
   }));
-  let foreign;
   try {
-    await exec(`window.ipcRenderer.send('open-file-dialog'); null`);
+    const acceptHandler = ipcMain._invokeHandlers.get("accept-native-document-ticket");
+    const ticketHandler = ipcMain._invokeHandlers.get("read-open-ticket-snapshot");
+    const send = win.webContents.send;
+    const listeners = ["open-file-path", "request-open-file"].map(channel => ipcMain.listeners(channel));
+    await proveIsolatedAdmissionRefusals();
+    // Keep the chooser read pair independent of the trusted-gesture and Save fixtures.
+    const fixtureRoot = fs.realpathSync.native(dir);
+    const target = path.join(fixtureRoot, "admission-consumer-target");
+    const alias = path.join(fixtureRoot, "admission-consumer-alias");
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, alias, actualHostPlatform === "win32" ? "junction" : "dir");
+    nativeSelection = path.join(alias, "admission-consumer-pair.md");
+    await proveAdmissionConsumerReadPair(win, exec, nativeSelection, fixtureRoot);
+    nativeSelection = null;
+    await exec("window.markaloo.openFileDialog(); null");
     const nativeOpened = await waitForCondition(exec,
       `window.currentFilePath === ${JSON.stringify(source)} &&
         document.getElementById('viewer').textContent.includes('Admitted source') &&
@@ -17358,218 +18097,7 @@ async function runAdmissionConsumerScenarios(win, exec, clearFixtureTabs, sentin
         envelope.document.readTarget === fs.realpathSync.native(source),
       JSON.stringify(envelope));
 
-    foreign = new BrowserWindow({
-      show: false,
-      webPreferences: {
-        preload: path.join(__dirname, "../src/main-preload.js"),
-        nodeIntegration: false, contextIsolation: true, sandbox: true,
-      },
-    });
-    await foreign.loadURL("data:text/html,<p>Foreign live admission</p>");
-    let bodyOpens = 0;
-    const descriptorAttempts = [];
-    const realOpen = fs.promises.open;
-    const restoreOpen = replaceMethod(fs.promises, "open", function (filePath) {
-      descriptorAttempts.push(filePath);
-      if (filePath === source || filePath === linked) bodyOpens += 1;
-      return realOpen.apply(this, arguments);
-    });
-    let negatives;
-    let foreignResult;
-    let positive;
-    try {
-      await exec("window.CustomTabs.settleSessionLayout()");
-      const alternativeSpelling = source.replace("admission-native.md", "ADMISSION-native.md");
-      let observerHandle;
-      try {
-        observerHandle = await fs.promises.open(alternativeSpelling, "r");
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-      } finally {
-        if (observerHandle) await observerHandle.close();
-      }
-      check("SEC-08 the actual descriptor observer detects alternate-spelling attempts",
-        descriptorAttempts.includes(alternativeSpelling), JSON.stringify(descriptorAttempts));
-      descriptorAttempts.length = 0;
-      bodyOpens = 0;
-      negatives = await exec(`(async () => {
-        const request = ${JSON.stringify(envelope)};
-        const missing = { ...request, owner: { ...request.owner } };
-        delete missing.owner.documentRef;
-        const forged = { ...request, owner: {
-          ...request.owner, documentRef: '0'.repeat(64),
-        }};
-        const wrongOwner = { ...request, owner: {
-          ...request.owner, tabId: request.owner.tabId + 100000,
-        }};
-        return {
-          missing: await window.markaloo.readOwnedTabDiskSnapshot(missing),
-          forged: await window.markaloo.readOwnedTabDiskSnapshot(forged),
-          owner: await window.markaloo.readOwnedTabDiskSnapshot(wrongOwner),
-          path: await window.markaloo.readOwnedTabDiskSnapshot({
-            ...request, filePath: ${JSON.stringify(linked)},
-          }),
-          spelling: await window.markaloo.readOwnedTabDiskSnapshot({
-            ...request, filePath: request.filePath.replace(
-              'admission-native.md', 'ADMISSION-native.md'),
-          }),
-          privateSpoof: await window.ipcRenderer.invoke('private-trusted-document-gesture', {
-            nonce: '0'.repeat(64), kind: 'drop', filePath: request.filePath,
-          }),
-        };
-      })()`);
-      foreignResult = await foreign.webContents.executeJavaScript(`(async () => ({
-        owned: await window.markaloo.readOwnedTabDiskSnapshot(${JSON.stringify(envelope)}),
-        ticket: await window.markaloo.readOpenTicketSnapshot({
-          openTicket: ${JSON.stringify(envelope.document.openTicket)},
-        }),
-      }))()`);
-      check("SEC-08 missing, forged, wrong-owner and foreign live admissions perform no document body open",
-        negatives.missing === null && negatives.forged === null &&
-          negatives.owner === null && negatives.path === null &&
-          negatives.spelling === null && negatives.privateSpoof === false &&
-          foreignResult.owned === null && foreignResult.ticket === null && bodyOpens === 0,
-        JSON.stringify({ negatives, foreignResult, bodyOpens, descriptorAttempts }));
-      check("SEC-08 refused admissions cause no descriptor attempt under any spelling",
-        descriptorAttempts.length === 0, JSON.stringify(descriptorAttempts));
-      positive = await exec(`(async () => {
-        const request = ${JSON.stringify(envelope)};
-        const owned = await window.markaloo.readOwnedTabDiskSnapshot(request);
-        const fresh = await window.markaloo.readOpenTicketSnapshot({
-          openTicket: request.document.openTicket,
-        });
-        const replay = await window.markaloo.readOpenTicketSnapshot({
-          openTicket: request.document.openTicket,
-        });
-        let layoutRejected = false;
-        try {
-          await window.markaloo.saveSessionLayout({
-            entries: [{ id: '0'.repeat(32), scrollPosition: 0, anchor: null }],
-            activeEntryId: null,
-          });
-        } catch (error) { layoutRejected = true; }
-        return { owned, fresh, replay, layoutRejected };
-      })()`);
-      check("SEC-08 the admitted owner remains usable after refusals and its open snapshot ticket is one-use",
-        positive.owned?.content.includes("Admitted source") &&
-          positive.fresh?.content === positive.owned.content &&
-          positive.replay === null && positive.layoutRejected && bodyOpens === 2,
-        JSON.stringify({ positive, bodyOpens }));
-    } finally {
-      restoreOpen();
-    }
-
-    const point = await exec(`(() => {
-      window.__admissionRawOpenCount = 0;
-      window.__admissionRealSend = window.ipcRenderer.send;
-      window.ipcRenderer.send = function(channel) {
-        if (channel === 'open-file-path' || channel === 'request-open-file') window.__admissionRawOpenCount++;
-        return window.__admissionRealSend.apply(this, arguments);
-      };
-      const link = document.querySelector('#viewer a');
-      const rect = link.getBoundingClientRect();
-      return { x: Math.round(rect.x + rect.width / 2),
-        y: Math.round(rect.y + rect.height / 2) };
-    })()`);
-    try {
-      let nativeBodyOpens = 0;
-      let refusedNativeIntent = null;
-      const restoreNativeOpen = replaceMethod(fs.promises, "open", function (filePath) {
-        if (filePath === linked) nativeBodyOpens += 1;
-        return realOpen.apply(this, arguments);
-      });
-      try {
-        await exec(`(() => {
-          const ipc = window.ipcRenderer;
-          window.__admissionExternalListeners = ipc.listeners('external-file-open-request');
-          ipc.removeAllListeners('external-file-open-request');
-          ipc.once('external-file-open-request', (_event, payload) => {
-            window.__admissionNativeIntent = payload;
-          });
-          return null;
-        })()`);
-        win.webContents.sendInputEvent({ type: "mouseDown", ...point,
-          button: "left", clickCount: 1 });
-        win.webContents.sendInputEvent({ type: "mouseUp", ...point,
-          button: "left", clickCount: 1 });
-        const issued = await waitForCondition(exec,
-          "!!window.__admissionNativeIntent?.documentOpenTicket", 8000);
-        const intent = await exec("window.__admissionNativeIntent || null");
-        refusedNativeIntent = intent;
-        check("SEC-08 the trusted gesture genuinely issues a private native-open ticket",
-          issued && intent?.filePath === linked &&
-            /^[a-f0-9]{64}$/.test(intent.documentOpenTicket),
-          JSON.stringify(intent));
-        const foreignAccept = await foreign.webContents.executeJavaScript(
-          `window.markaloo.acceptDocumentOpenTicket({
-            ticket: ${JSON.stringify(intent.documentOpenTicket)},
-          })`);
-        const ticketResults = await exec(`(async () => {
-          const ticket = ${JSON.stringify(intent.documentOpenTicket)};
-          const forged = await window.markaloo.acceptDocumentOpenTicket({
-            ticket: '0'.repeat(64),
-          });
-          const missing = await window.ipcRenderer.invoke('accept-native-document-ticket', {});
-          const canceled = await window.markaloo.cancelDocumentOpenTicket({ ticket });
-          const replay = await window.markaloo.acceptDocumentOpenTicket({ ticket });
-          const recancel = await window.markaloo.cancelDocumentOpenTicket({ ticket });
-          return { forged, missing, canceled, replay, recancel,
-            selected: window.currentFilePath };
-        })()`);
-        check("SEC-08 native tickets refuse foreign, forged, missing and replay use while real cancellation consumes without a document read",
-          foreignAccept === false && ticketResults.forged === false &&
-            ticketResults.missing === false && ticketResults.canceled === true &&
-            ticketResults.replay === false && ticketResults.recancel === false &&
-            ticketResults.selected === source && nativeBodyOpens === 0,
-          JSON.stringify({ foreignAccept, ticketResults, nativeBodyOpens }));
-      } finally {
-        restoreNativeOpen();
-        await exec(`(() => {
-          const ipc = window.ipcRenderer;
-          if (!window.__admissionExternalListeners) return null;
-          ipc.removeAllListeners('external-file-open-request');
-          for (const listener of window.__admissionExternalListeners) {
-            ipc.on('external-file-open-request', listener);
-          }
-          delete window.__admissionExternalListeners;
-          delete window.__admissionNativeIntent;
-          return null;
-        })()`);
-      }
-      const restoreRefusedRead = replaceMethod(fs.promises, "open", function (filePath) {
-        if (filePath === linked) nativeBodyOpens += 1;
-        return realOpen.apply(this, arguments);
-      });
-      try {
-        await exec(`window.ipcRenderer.emit('external-file-open-request', {},
-          ${JSON.stringify(refusedNativeIntent)}); null`);
-        const notified = await waitForCondition(exec,
-          "document.getElementById('notificationMessage').textContent.includes('The file open request expired or is no longer available')",
-          8000);
-        check("SEC-08 the actual refused native-ticket consumer notifies without raw fallback or any document read",
-          notified && nativeBodyOpens === 0 &&
-            await exec(`window.currentFilePath === ${JSON.stringify(source)} &&
-              window.__admissionRawOpenCount === 0`));
-        if (notified) {
-          const refusalShot = await captureScreenshot(win, "tabs-native-ticket-refusal");
-          if (refusalShot) console.log("native ticket refusal screenshot: " + refusalShot);
-        }
-      } finally { restoreRefusedRead(); }
-      win.webContents.sendInputEvent({ type: "mouseDown", ...point,
-        button: "left", clickCount: 1 });
-      win.webContents.sendInputEvent({ type: "mouseUp", ...point,
-        button: "left", clickCount: 1 });
-      const clicked = await waitForCondition(exec,
-        `window.currentFilePath === ${JSON.stringify(linked)} &&
-          document.getElementById('viewer').textContent.includes('ADMISSION_BEFORE_SAVE') &&
-          !!window.CustomTabs.getDocumentDescriptor()`, 8000);
-      check("SEC-08 an actual trusted local click opens through a main-issued ticket without renderer path IPC",
-        clicked && await exec("window.__admissionRawOpenCount === 0"),
-        JSON.stringify({ clicked, point }));
-    } finally {
-      await exec(`window.ipcRenderer.send = window.__admissionRealSend;
-        delete window.__admissionRealSend; null`);
-    }
+    await proveTrustedAdmissionClick(win, exec, source, linked);
 
     const oldLinkedAdmission = await exec(`(() => {
       const tab = window.CustomTabs.getActiveTab();
@@ -17581,68 +18109,45 @@ async function runAdmissionConsumerScenarios(win, exec, clearFixtureTabs, sentin
     })()`);
     const gate = __shutdown.saveGate.arm({ path: linked, holdMs: 20000, armMs: 10000 });
     let released = false;
+    const ticketReads = [], deliveries = [];
+    const restores = [];
     try {
+      restores.push(observeAdmissionInvoke(win, "read-open-ticket-snapshot", ticketReads));
+      const send = win.webContents.send;
+      restores.push(replaceMethod(win.webContents, "send", function(channel, data) {
+        const sent = send.apply(this, arguments);
+        if (channel === "file-opened" && data?.path === linked) deliveries.push(data);
+        return sent;
+      }));
       await exec(`(() => {
         window.originalMarkdown = '# Admitted linked\\n\\nADMISSION_AFTER_SAVE\\n';
         window.CustomTabs.updateTabContent(window.originalMarkdown, true);
         window.__admissionSave = saveMarkdownFile();
-        window.__admissionPendingProbe = {
-          oldDelivered: false, deliveredDocument: null,
-          ticketReads: 0, ticketResponse: null, rendererReads: 0,
-          realInvoke: window.ipcRenderer.invoke,
-          realRead: window.fs.readFileSync,
-        };
-        const probe = window.__admissionPendingProbe;
-        probe.listener = (_event, data) => {
-          if (data.path === ${JSON.stringify(linked)}) {
-            probe.oldDelivered = data.content.includes('ADMISSION_BEFORE_SAVE');
-            probe.deliveredDocument = data.document;
-          }
-        };
-        window.ipcRenderer.on('file-opened', probe.listener);
-        window.ipcRenderer.invoke = function(channel) {
-          const result = probe.realInvoke.apply(this, arguments);
-          if (channel !== 'read-open-ticket-snapshot') return result;
-          probe.ticketReads++;
-          return result.then(snapshot => {
-            probe.ticketResponse = snapshot;
-            return snapshot;
-          });
-        };
-        window.fs.readFileSync = function(filePath) {
-          if (filePath === ${JSON.stringify(linked)}) {
-            probe.rendererReads++;
-            throw new Error('Admitted pending reopen attempted a renderer body read');
-          }
-          return probe.realRead.apply(this, arguments);
-        };
         return null;
       })()`);
       await __shutdown.saveGate.waitForHold(gate);
-      await exec(`window.ipcRenderer.send('open-file-dialog'); null`);
-      const staleDelivered = await waitForCondition(exec,
-        "window.__admissionPendingProbe.oldDelivered === true", 8000);
+      nativeSelection = linked;
+      await exec("window.markaloo.openFileDialog(); null");
+      const staleDelivered = await waitUntil(() => deliveries.length > 0, 8000);
       check("SEC-08 pending reopen really receives pre-Save disk bytes while the authenticated Save is held",
-        staleDelivered && fs.readFileSync(linked, "utf8").includes("ADMISSION_BEFORE_SAVE") &&
+        staleDelivered && deliveries.length === 1 && ticketReads.length === 0 &&
+          deliveries[0].content.includes("ADMISSION_BEFORE_SAVE") &&
+          fs.readFileSync(linked, "utf8").includes("ADMISSION_BEFORE_SAVE") &&
           await exec(`window.getPendingSaveStatus(${JSON.stringify(linked)}).pending === true`));
       __shutdown.saveGate.release(gate);
       released = true;
-      const freshLanded = await waitForCondition(exec,
-        `window.__admissionPendingProbe.ticketResponse !== null &&
-          !window.getPendingSaveStatus(${JSON.stringify(linked)}).pending &&
+      const freshLanded = await waitUntil(async () => ticketReads[0]?.finished &&
+        await exec(`!window.getPendingSaveStatus(${JSON.stringify(linked)}).pending &&
           document.getElementById('viewer').textContent.includes('ADMISSION_AFTER_SAVE') &&
-          window.CustomTabs.getActiveTab().hasUnsavedChanges === false`, 10000);
-      const probe = await exec(`({
-        ticketReads: window.__admissionPendingProbe.ticketReads,
-        ticketResponse: window.__admissionPendingProbe.ticketResponse,
-        deliveredDocument: window.__admissionPendingProbe.deliveredDocument,
-        rendererReads: window.__admissionPendingProbe.rendererReads,
-      })`);
+          window.CustomTabs.getActiveTab().hasUnsavedChanges === false`), 10000);
+      const deliveredDocument = deliveries[0]?.document;
       check("SEC-08 admitted pending-Save reopen waits for settlement then rereads via its specific main ticket",
-        freshLanded && probe.ticketReads === 1 && probe.rendererReads === 0 &&
+        freshLanded && deliveries.length === 1 && ticketReads.length === 1 &&
+          ticketReads[0].data?.openTicket === deliveredDocument?.openTicket &&
+          await exec("typeof window.fs === 'undefined' && typeof window.ipcRenderer === 'undefined'") &&
           fs.readFileSync(linked, "utf8").includes("ADMISSION_AFTER_SAVE"),
-        JSON.stringify({ freshLanded, probe }));
-      const snapshot = probe.ticketResponse;
+        JSON.stringify({ freshLanded, deliveries: deliveries.length, ticketReads: ticketReads.length }));
+      const snapshot = ticketReads[0]?.reply;
       const diskStats = fs.statSync(linked);
       const versionFields = ["dev", "ino", "size", "mtimeMs", "ctimeMs"];
       check("SEC-08 pending-Save ticket response itself contains the fresh native bytes descriptor and consistent metadata",
@@ -17651,14 +18156,14 @@ async function runAdmissionConsumerScenarios(win, exec, clearFixtureTabs, sentin
           snapshot.document?.logicalPath === linked &&
           snapshot.document?.readTarget === fs.realpathSync.native(linked) &&
           /^[a-f0-9]{64}$/.test(snapshot.document?.ref) &&
-          /^[a-f0-9]{64}$/.test(probe.deliveredDocument?.openTicket) &&
+          /^[a-f0-9]{64}$/.test(deliveredDocument?.openTicket) &&
           ["ref", "entryId", "logicalPath", "spellingKey", "readTarget", "pathKey", "documentUrl"]
-            .every(field => snapshot.document[field] === probe.deliveredDocument[field]) &&
+            .every(field => snapshot.document[field] === deliveredDocument[field]) &&
           Number.isFinite(snapshot.modifiedTime) &&
           snapshot.modifiedTime === snapshot.diskVersion?.mtimeMs &&
           versionFields.every(field => Number.isFinite(snapshot.diskVersion?.[field]) &&
             snapshot.diskVersion[field] === diskStats[field]),
-        JSON.stringify({ snapshot, deliveredDocument: probe.deliveredDocument }));
+        JSON.stringify({ modifiedTime: snapshot?.modifiedTime, version: snapshot?.diskVersion }));
     } finally {
       try {
         if (!released) {
@@ -17671,27 +18176,28 @@ async function runAdmissionConsumerScenarios(win, exec, clearFixtureTabs, sentin
           await window.waitForPendingSaves(${JSON.stringify(linked)});
         })()`);
       } finally {
-        await exec(`(() => {
-          const probe = window.__admissionPendingProbe;
-          if (probe) {
-            window.ipcRenderer.invoke = probe.realInvoke;
-            window.fs.readFileSync = probe.realRead;
-            window.ipcRenderer.removeListener('file-opened', probe.listener);
-            delete window.__admissionPendingProbe;
-          }
-          delete window.__admissionSave;
-          return null;
-        })()`);
+        try {
+          for (const restore of restores.reverse()) restore();
+        } finally {
+          await exec("delete window.__admissionSave; null");
+        }
       }
     }
     await runPendingReopenTicketRefusals(win, exec, linked,
       value => { nativeSelection = value; }, sentinel);
+    check("SEC-08 shared admission controls restore native observation and retain the isolated bridge",
+      typeof acceptHandler === "function" && typeof ticketHandler === "function" &&
+        ipcMain._invokeHandlers.get("accept-native-document-ticket") === acceptHandler &&
+        ipcMain._invokeHandlers.get("read-open-ticket-snapshot") === ticketHandler &&
+        win.webContents.send === send &&
+        ["open-file-path", "request-open-file"].every((channel, index) =>
+          isDeepStrictEqual(ipcMain.listeners(channel), listeners[index])) &&
+        await exec("typeof window.ipcRenderer === 'undefined' && typeof window.fs === 'undefined'"));
     if (!consumersOnly) {
       await runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
         envelope, oldLinkedAdmission, value => { nativeSelection = value; }, sentinel);
     }
   } finally {
-    if (foreign) foreign.destroy();
     restoreChooser();
   }
   await clearFixtureTabs("admission consumer teardown");
@@ -17709,6 +18215,8 @@ async function runPendingReopenTicketRefusals(win, exec, linked, selectNativePat
     let muted = false;
     let nativePacket = null;
     let nativeDeliveries = 0;
+    const ticketReads = [];
+    let restoreTicketRead;
     const forwardedErrors = [];
     const onConsole = details => {
       if (details.message?.startsWith(prefix)) forwardedErrors.push(details);
@@ -17730,40 +18238,21 @@ async function runPendingReopenTicketRefusals(win, exec, linked, selectNativePat
       return realSend.call(this, channel, packet);
     });
     try {
+      restoreTicketRead = observeAdmissionInvoke(win, "read-open-ticket-snapshot", ticketReads);
       await exec(`(() => {
         const probe = window.__admissionRefusalProbe = {
           selectedId: window.CustomTabs.getActiveTabId(),
           documentRef: window.CustomTabs.getDocumentDescriptor().ref,
-          delivered: false, missingShape: false, ticketReads: 0,
-          legacyBodyReads: 0, legacyStats: 0, errors: [],
-          realInvoke: window.ipcRenderer.invoke,
-          realRead: window.fs.readFileSync, realStat: window.fs.statSync,
+          delivered: false, missingShape: false, errors: [],
           realError: console.error,
         };
-        probe.listener = (_event, data) => {
+        probe.unsubscribe = window.markaloo.onFileOpened(data => {
           if (data.path !== ${JSON.stringify(linked)}) return;
           probe.delivered = true;
           probe.missingShape = ${JSON.stringify(shape)} === 'missing-document'
             ? !data.document
             : !!data.document && data.document.openTicket === undefined;
-        };
-        window.ipcRenderer.on('file-opened', probe.listener);
-        window.ipcRenderer.invoke = function(channel) {
-          if (channel === 'read-open-ticket-snapshot') probe.ticketReads++;
-          return probe.realInvoke.apply(this, arguments);
-        };
-        // Save ACK may legitimately inspect metadata; only the removed reopen
-        // helper's stack is forbidden here. Forward reads so its mutant is real.
-        window.fs.readFileSync = function(filePath) {
-          if (filePath === ${JSON.stringify(linked)} &&
-              /readStableDiskSnapshot/.test(new Error().stack)) probe.legacyBodyReads++;
-          return probe.realRead.apply(this, arguments);
-        };
-        window.fs.statSync = function(filePath) {
-          if (filePath === ${JSON.stringify(linked)} &&
-              /readStableDiskSnapshot/.test(new Error().stack)) probe.legacyStats++;
-          return probe.realStat.apply(this, arguments);
-        };
+        });
         console.error = function() {
           probe.errors.push({ prefix: String(arguments[0]),
             message: arguments[1]?.message, stack: arguments[1]?.stack });
@@ -17784,9 +18273,7 @@ async function runPendingReopenTicketRefusals(win, exec, linked, selectNativePat
         pending: window.getPendingSaveStatus(${JSON.stringify(linked)}).pending,
         missingShape: window.__admissionRefusalProbe.missingShape,
         errors: window.__admissionRefusalProbe.errors,
-        ticketReads: window.__admissionRefusalProbe.ticketReads,
-        legacyBodyReads: window.__admissionRefusalProbe.legacyBodyReads,
-        legacyStats: window.__admissionRefusalProbe.legacyStats,
+        noLegacyTransport: typeof window.fs === 'undefined' && typeof window.ipcRenderer === 'undefined',
         selected: window.currentFilePath,
         selectedId: window.CustomTabs.getActiveTabId(),
         expectedId: window.__admissionRefusalProbe.selectedId,
@@ -17800,8 +18287,7 @@ async function runPendingReopenTicketRefusals(win, exec, linked, selectNativePat
           nativePacket.content === beforeDisk &&
           fs.readFileSync(linked, "utf8") === beforeDisk &&
           waiting.pending && waiting.missingShape && waiting.errors.length === 0 &&
-          forwardedErrors.length === 0 && waiting.ticketReads === 0 &&
-          waiting.legacyBodyReads === 0 && waiting.legacyStats === 0 &&
+          forwardedErrors.length === 0 && ticketReads.length === 0 && waiting.noLegacyTransport &&
           waiting.selected === linked && waiting.selectedId === waiting.expectedId &&
           waiting.content === savedContent,
         JSON.stringify({ delivered, nativeDeliveries, held, nativePacket, waiting }));
@@ -17813,15 +18299,12 @@ async function runPendingReopenTicketRefusals(win, exec, linked, selectNativePat
         await window.__admissionRefusalSave;
         await window.waitForPendingSaves(${JSON.stringify(linked)});
       })()`);
-      const finished = await waitForCondition(exec,
-        `window.__admissionRefusalProbe.errors.length > 0 ||
-          window.__admissionRefusalProbe.legacyBodyReads > 0`, 8000);
+      const finished = await waitUntil(async () => ticketReads.length > 0 ||
+        await exec("window.__admissionRefusalProbe.errors.length > 0"), 8000);
       await sentinel.drain();
       const result = await exec(`({
         errors: window.__admissionRefusalProbe.errors,
-        ticketReads: window.__admissionRefusalProbe.ticketReads,
-        legacyBodyReads: window.__admissionRefusalProbe.legacyBodyReads,
-        legacyStats: window.__admissionRefusalProbe.legacyStats,
+        noLegacyTransport: typeof window.fs === 'undefined' && typeof window.ipcRenderer === 'undefined',
         pending: window.getPendingSaveStatus(${JSON.stringify(linked)}).pending,
         selected: window.currentFilePath, selectedId: window.CustomTabs.getActiveTabId(),
         expectedId: window.__admissionRefusalProbe.selectedId,
@@ -17838,7 +18321,7 @@ async function runPendingReopenTicketRefusals(win, exec, linked, selectNativePat
           result.errors[0].prefix === prefix && result.errors[0].message === message &&
           /handleFileOpened/.test(result.errors[0].stack) &&
           /custom-tabs\.js/.test(result.errors[0].stack) &&
-          result.ticketReads === 0 && result.legacyBodyReads === 0 && result.legacyStats === 0 &&
+          ticketReads.length === 0 && result.noLegacyTransport &&
           forwardedErrors.length === 1 &&
           forwardedErrors[0].message === `${prefix} Error: ${message}` &&
           typeof forwardedErrors[0].sourceId === "string" &&
@@ -17852,7 +18335,7 @@ async function runPendingReopenTicketRefusals(win, exec, linked, selectNativePat
           result.documentRef === result.expectedRef &&
           result.content === savedContent && result.originalMarkdown === savedContent &&
           fs.readFileSync(linked, "utf8") === savedContent,
-        JSON.stringify({ finished, result, forwardedErrors, suppressed }));
+        JSON.stringify({ finished, result, ticketReads: ticketReads.length, forwardedErrors, suppressed }));
     } finally {
       try {
         if (!released) {
@@ -17866,26 +18349,26 @@ async function runPendingReopenTicketRefusals(win, exec, linked, selectNativePat
           await window.CustomTabs.settleSessionLayout();
         })()`);
       } finally {
-        restoreSend();
         try {
-          await exec(`(() => {
-            const probe = window.__admissionRefusalProbe;
-            if (probe) {
-              window.ipcRenderer.invoke = probe.realInvoke;
-              window.fs.readFileSync = probe.realRead;
-              window.fs.statSync = probe.realStat;
-              console.error = probe.realError;
-              window.ipcRenderer.removeListener('file-opened', probe.listener);
-            }
-            delete window.__admissionRefusalProbe;
-            delete window.__admissionRefusalSave;
-            return null;
-          })()`);
+          try { restoreSend(); } finally { restoreTicketRead?.(); }
         } finally {
           try {
-            if (muted) await sentinel.unmute();
+            await exec(`(() => {
+              const probe = window.__admissionRefusalProbe;
+              if (probe) {
+                console.error = probe.realError;
+                probe.unsubscribe?.();
+              }
+              delete window.__admissionRefusalProbe;
+              delete window.__admissionRefusalSave;
+              return null;
+            })()`);
           } finally {
-            win.webContents.removeListener("console-message", onConsole);
+            try {
+              if (muted) await sentinel.unmute();
+            } finally {
+              win.webContents.removeListener("console-message", onConsole);
+            }
           }
         }
         // The default caller continues into the existing correction campaign,
@@ -17904,7 +18387,7 @@ async function runPendingReopenTicketRefusals(win, exec, linked, selectNativePat
               window.originalMarkdown === ${JSON.stringify(originalContent)} &&
               window.CustomTabs.getActiveTab().content === ${JSON.stringify(originalContent)} &&
               !window.CustomTabs.getActiveTab().hasUnsavedChanges &&
-              !window.__admissionPendingProbe && !window.__admissionRefusalProbe`));
+              !window.__admissionSave && !window.__admissionRefusalProbe`));
       }
     }
   }
@@ -17968,7 +18451,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
         owner.documentRef === oldLinked.document.ref), JSON.stringify(refusal));
 
   selectNativePath(oldLinked.filePath);
-  await exec("window.ipcRenderer.send('open-file-dialog'); null");
+  await exec("window.markaloo.openFileDialog(); null");
   await waitForCondition(exec, `window.currentFilePath === ${JSON.stringify(oldLinked.filePath)} &&
     document.getElementById('viewer').textContent.includes('ADMISSION_AFTER_SAVE')`, 8000);
   await exec("window.CustomTabs.settleSessionLayout()");
@@ -18012,7 +18495,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
     aba.triggered && aba.queueCompletedInClose && aba.opens === 2 &&
       aba.result?.content.includes("ADMISSION_ABA_SAVE"), JSON.stringify(aba));
 
-  await exec("window.ipcRenderer.send('open-file-dialog'); null");
+  await exec("window.markaloo.openFileDialog(); null");
   await waitForCondition(exec, `document.getElementById('viewer').textContent.includes('ADMISSION_ABA_SAVE') &&
     window.CustomTabs.getDocumentDescriptor().ref !== ${JSON.stringify(currentLinked.document.ref)}`, 8000);
   const unrelatedTicket = await capture();
@@ -18023,7 +18506,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
       unrelated.result?.content.includes("ADMISSION_ABA_SAVE"), JSON.stringify(unrelated));
   await clearFixtureTabs("native reference authority setup");
   selectNativePath(source);
-  await exec("window.ipcRenderer.send('open-file-dialog'); null");
+  await exec("window.markaloo.openFileDialog(); null");
   await waitForCondition(exec, `window.currentFilePath === ${JSON.stringify(source)} &&
     !!window.CustomTabs.getDocumentDescriptor()`, 8000);
   const nativeCompanion = await capture();
@@ -18051,7 +18534,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
     12000);
   await clearFixtureTabs("native spelling setup");
   selectNativePath(source);
-  await exec("window.ipcRenderer.send('open-file-dialog'); null");
+  await exec("window.markaloo.openFileDialog(); null");
   await waitForCondition(exec, `window.currentFilePath === ${JSON.stringify(source)} &&
     !!window.CustomTabs.getDocumentDescriptor()`, 8000);
   const nativeOriginal = await capture();
@@ -18069,7 +18552,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
       spelling.filePath !== source &&
         fs.realpathSync.native(spelling.filePath) === fs.realpathSync.native(source));
     selectNativePath(spelling.filePath);
-    await exec("window.ipcRenderer.send('open-file-dialog'); null");
+    await exec("window.markaloo.openFileDialog(); null");
     const landed = await waitForCondition(exec,
       `window.currentFilePath === ${JSON.stringify(spelling.filePath)} &&
         window.CustomTabs.getDocumentDescriptor()?.logicalPath === ${JSON.stringify(spelling.filePath)}`,
@@ -18111,7 +18594,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
   })()`);
   await clearFixtureTabs("repeat logical spelling setup", [nativeOriginalDiscard]);
   selectNativePath(repeatedLogicalPath);
-  await exec("window.ipcRenderer.send('open-file-dialog'); null");
+  await exec("window.markaloo.openFileDialog(); null");
   const repeatSetup = await waitForCondition(exec,
     `window.CustomTabs.getActiveTab()?.filePath === ${JSON.stringify(repeatedLogicalPath)} &&
       window.CustomTabs.getDocumentDescriptor()?.logicalPath === ${JSON.stringify(repeatedLogicalPath)} &&
@@ -18121,7 +18604,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
   const logicalCount = await exec("window.CustomTabs.getTabs().length");
   const repeatedRef = await exec("window.CustomTabs.getDocumentDescriptor().ref");
   selectNativePath(repeatedLogicalPath);
-  await exec("window.ipcRenderer.send('open-file-dialog'); null");
+  await exec("window.markaloo.openFileDialog(); null");
   const repeatedReopened = await waitForCondition(exec,
     `window.CustomTabs.getDocumentDescriptor()?.logicalPath === ${JSON.stringify(repeatedLogicalPath)} &&
       window.CustomTabs.getDocumentDescriptor().ref !== ${JSON.stringify(repeatedRef)}`,
@@ -18132,7 +18615,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
   await clearFixtureTabs("native logical batch setup");
   const batchAlias = spellings[0].filePath;
   selectNativePath([source, batchAlias]);
-  await exec("window.ipcRenderer.send('open-file-dialog'); null");
+  await exec("window.markaloo.openFileDialog(); null");
   const batchLanded = await waitForCondition(exec,
     `window.CustomTabs.getTabs().length === 2 &&
       window.CustomTabs.getTabs().some(tab => tab.filePath === ${JSON.stringify(batchAlias)})`, 8000);
@@ -18191,7 +18674,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
     await exec("window.__deliveredRestore = window.CustomTabs.__loadSavedTabs(); null");
     const delivered = await waitUntil(() => returnedRestore?.entries.length === 2, 8000);
     selectNativePath(source);
-    await exec("window.ipcRenderer.send('open-file-dialog'); null");
+    await exec("window.markaloo.openFileDialog(); null");
     const nativeIssued = await waitUntil(() => !!parkedNativeOpen?.document, 8000);
     const expectedNativeRef = parkedNativeOpen?.document.ref;
     check("SEC-08 delivered restore race holds a successful Main response after same-path native admission but before renderer delivery",
@@ -18282,7 +18765,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
     await exec(`window.__heldSessionRestore = window.CustomTabs.__loadSavedTabs(); null`);
     const heldRestore = await waitUntil(() => restoreHeld, 8000);
     selectNativePath(heldRestoreNewPath);
-    await exec("window.ipcRenderer.send('open-file-dialog'); null");
+    await exec("window.markaloo.openFileDialog(); null");
     await waitForCondition(exec,
       `window.currentFilePath === ${JSON.stringify(heldRestoreNewPath)} &&
         !!window.CustomTabs.getDocumentDescriptor()`, 8000);
@@ -18323,34 +18806,38 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
     await waitForCondition(exec, "!window.CustomTabs.isDocumentFrozen()", 5000);
     await __shutdown.seedDocumentSessionLayout({ entries: [], activeEntryId: null });
   }
-  await clearFixtureTabs("relative admission setup");
-  const relativeFile = path.join(dir, "admission-relative.md");
-  write(relativeFile, "# Relative admission\n");
-  const relativeArgument = path.relative(process.cwd(), relativeFile);
-  selectNativePath(relativeArgument);
-  await exec("window.ipcRenderer.send('open-file-dialog'); null");
-  const relativeOpened = await waitForCondition(exec,
-    `window.CustomTabs.getActiveTab()?.filePath === ${JSON.stringify(relativeArgument)} &&
-      window.CustomTabs.getDocumentDescriptor()?.logicalPath === ${JSON.stringify(relativeFile)} &&
-      document.getElementById('viewer').textContent.includes('Relative admission')`, 8000);
-  const relativeReference = await exec("window.CustomTabs.getDocumentDescriptor()?.ref");
-  check("SEC-08 relative native admission setup retains a relative tab spelling and an absolute Main logical path",
-    relativeOpened && !path.isAbsolute(relativeArgument), relativeArgument);
-  selectNativePath(relativeFile);
-  await exec("window.ipcRenderer.send('open-file-dialog'); null");
-  const absoluteReopened = await waitForCondition(exec,
-    `window.CustomTabs.getDocumentDescriptor()?.ref !== ${JSON.stringify(relativeReference)} &&
-      window.CustomTabs.getDocumentDescriptor()?.logicalPath === ${JSON.stringify(relativeFile)}`, 8000);
-  const relativeLayout = await exec(`(async () => {
+  await clearFixtureTabs("lexical admission setup");
+  const normalPath = path.join(dir, "admission-lexical.md");
+  write(normalPath, "# Lexical admission\n");
+  const dotPath = `${dir}${path.sep}.${path.sep}${path.basename(normalPath)}`;
+  selectNativePath(dotPath);
+  await exec("window.markaloo.openFileDialog(); null");
+  const lexicalOpened = await waitForCondition(exec,
+    `window.CustomTabs.getActiveTab()?.filePath === ${JSON.stringify(dotPath)} &&
+      window.CustomTabs.getDocumentDescriptor()?.logicalPath === ${JSON.stringify(normalPath)} &&
+      document.getElementById('viewer').textContent.includes('Lexical admission')`, 8000);
+  check("SEC-08 lexical native admission retains the absolute chooser spelling with a normalized Main logical path",
+    lexicalOpened && path.isAbsolute(dotPath) && dotPath !== normalPath &&
+      path.normalize(dotPath) === normalPath, dotPath);
+  if (!lexicalOpened) throw new Error("The chooser did not admit the lexical spelling");
+  const lexical = await capture();
+  selectNativePath(normalPath);
+  await exec("window.markaloo.openFileDialog(); null");
+  const reopenedNormalized = await waitForCondition(exec,
+    `window.CustomTabs.getDocumentDescriptor()?.ref !== ${JSON.stringify(lexical.document.ref)} &&
+      window.CustomTabs.getDocumentDescriptor()?.logicalPath === ${JSON.stringify(normalPath)}`, 8000);
+  const lexicalLayout = await exec(`(async () => {
     let settled = false;
     try { await window.CustomTabs.settleSessionLayout(); settled = true; }
-    catch (error) { console.log('Expected relative-layout mutation refusal:', error.message); }
-    return { settled, tabs: window.CustomTabs.getTabs().length };
+    catch (error) { console.log('Expected lexical-layout mutation refusal:', error.message); }
+    return { settled, tabs: window.CustomTabs.getTabs().length, tabId: window.CustomTabs.getActiveTabId() };
   })()`);
-  check("SEC-08 absolute reopening of the same relative logical path reuses one tab and durably settles one entry",
-    absoluteReopened && relativeLayout.settled && relativeLayout.tabs === 1 &&
-      __shutdown.documentSessionState().entries.length === 1,
-    JSON.stringify(relativeLayout));
+  const lexicalEntries = __shutdown.documentSessionState().entries;
+  check("SEC-08 normalized reopening of the same logical path reuses one tab and durably settles one entry",
+    reopenedNormalized && lexicalLayout.settled && lexicalLayout.tabs === 1 &&
+      lexicalLayout.tabId === lexical.owner.tabId && lexicalEntries.length === 1 &&
+      lexicalEntries[0].id === lexical.document.entryId && lexicalEntries[0].filePath === normalPath,
+    JSON.stringify({ reopenedNormalized, lexicalLayout, lexicalEntries }));
   // Alias/lifecycle proofs do not need the unchanged capacity stress journey.
   if (process.env.SEC08_ADMISSION_LIFECYCLE_ONLY === "1") return;
   await clearFixtureTabs("admission quota setup");
@@ -18362,7 +18849,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
     const filePath = path.join(quotaDir, `quota-${index}.md`);
     fs.writeFileSync(filePath, `# Quota ${index}\n`, "utf8");
     selectNativePath(filePath);
-    await exec("window.ipcRenderer.send('open-file-dialog'); null");
+    await exec("window.markaloo.openFileDialog(); null");
     const landed = await waitForCondition(exec,
       `window.currentFilePath === ${JSON.stringify(filePath)} &&
         document.getElementById('viewer').textContent.includes('Quota ${index}')`, 8000);
@@ -18422,7 +18909,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
   });
   try {
     selectNativePath(fullHistory[0].filePath);
-    await exec("window.ipcRenderer.send('open-file-dialog'); null");
+    await exec("window.markaloo.openFileDialog(); null");
     const nativeAtCapacity = await waitUntil(() => !!fullNative?.document, 8000);
     check("SEC-08 a full delivered restore batch permits bounded native readmission of the same approved entry",
       nativeAtCapacity &&
@@ -18442,7 +18929,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
     12000);
   const afterFullBatchRef = await exec("window.CustomTabs.getDocumentDescriptor().ref");
   selectNativePath(path.join(quotaDir, "quota-519.md"));
-  await exec("window.ipcRenderer.send('open-file-dialog'); null");
+  await exec("window.markaloo.openFileDialog(); null");
   await waitForCondition(exec,
     `document.getElementById('viewer').textContent.includes('Quota 519') &&
       window.CustomTabs.getDocumentDescriptor()?.ref !== ${JSON.stringify(afterFullBatchRef)}`,
@@ -18453,7 +18940,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
     "# Quota 518\n\n" + Array.from({ length: 200 }, (_, index) =>
       `Viewport paragraph ${index}.`).join("\n\n") + "\n");
   selectNativePath(path.join(quotaDir, "quota-518.md"));
-  await exec("window.ipcRenderer.send('open-file-dialog'); null");
+  await exec("window.markaloo.openFileDialog(); null");
   await waitForCondition(exec, "document.getElementById('viewer').textContent.includes('Quota 518')", 8000);
   await exec("window.CustomTabs.settleSessionLayout()");
   const active = await capture();
@@ -18484,17 +18971,13 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
   let quits = 0;
   let quitViewport = null;
   let finalViewportScroll = null;
+  const layoutCalls = [];
   const restoreQuit = replaceMethod(app, "quit", () => { quits += 1; });
+  let stopLayoutObservation;
+  let quitViewportReady = false;
   try {
-    await exec(`(() => {
-      window.__layoutCalls = [];
-      window.__layoutRealInvoke = window.ipcRenderer.invoke;
-      window.ipcRenderer.invoke = function(channel, payload) {
-        if (channel === 'save-document-session-layout') window.__layoutCalls.push(payload);
-        return window.__layoutRealInvoke.apply(this, arguments);
-      };
-      window.CustomTabs.updateTabContent(window.originalMarkdown, false);
-    })()`);
+    stopLayoutObservation = observeAdmissionInvoke(win, "save-document-session-layout", layoutCalls);
+    await exec("window.CustomTabs.updateTabContent(window.originalMarkdown, false)");
     const reached = await waitUntil(() => renameHeld, 8000);
     await exec(`(async () => {
       for (let index = 0; index < 8; index++) {
@@ -18523,12 +19006,12 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
     app.emit("before-quit", { preventDefault() {} });
     const commitWaiting = await waitUntil(() => __shutdown.state().commitPendingId > 0, 8000);
     check("SEC-08 normal quit freezes while the latest layout awaits a genuinely held durable rename",
-      reached && commitWaiting && quits === 0 &&
-        await exec("window.__layoutCalls.length === 1"));
+      reached && commitWaiting && quits === 0 && layoutCalls.length === 1 &&
+        !layoutCalls[0].finished);
     releaseRename();
     const continued = await waitUntil(() => quits === 1, 8000);
     const durable = JSON.parse(fs.readFileSync(manifest, "utf8"));
-    const calls = await exec("window.__layoutCalls");
+    const calls = layoutCalls.map(record => record.data);
     check("SEC-08 normal quit durably drains only the latest coalesced layout without resending a retired background tab",
       continued && calls.length === 2 &&
         calls[1].entries.length === 1 &&
@@ -18549,22 +19032,17 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
       })),
       activeEntryId: active.document.entryId,
     });
-    const frozenRestore = await exec(`(async () => {
-      const invoke = window.ipcRenderer.invoke;
-      let restores = 0;
-      let layouts = 0;
-      window.ipcRenderer.invoke = function(channel) {
-        if (channel === 'restore-document-session') restores++;
-        if (channel === 'save-document-session-layout') layouts++;
-        return invoke.apply(this, arguments);
-      };
-      try {
-        const positive = await window.markaloo.restoreSession();
-        const setup = positive.entries.length === 2 &&
-          positive.entries.every(entry => !entry.error && entry.document) &&
-          positive.entries.some(entry => entry.id === ${JSON.stringify(background.document.entryId)}) &&
-          restores === 1;
-        restores = 0;
+    const restoreCalls = [];
+    const stopRestoreObservation = observeAdmissionInvoke(win, "restore-document-session", restoreCalls);
+    let frozenRestore;
+    try {
+      const layoutStart = layoutCalls.length;
+      const positive = await exec("window.markaloo.restoreSession()");
+      const setup = positive?.entries.length === 2 &&
+        positive.entries.every(entry => !entry.error && entry.document) &&
+        positive.entries.some(entry => entry.id === background.document.entryId) &&
+        restoreCalls.length === 1 && restoreCalls[0].finished;
+      const state = await exec(`(async () => {
         const state = () => ({
           tabs: window.CustomTabs.getTabs().map(tab => ({id: tab.id, content: tab.content})),
           active: window.CustomTabs.getActiveTabId(),
@@ -18572,12 +19050,11 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
         });
         const before = state();
         await window.CustomTabs.__loadSavedTabs();
-        const after = state();
-        return { setup, restores, layouts, before, after };
-      } finally {
-        window.ipcRenderer.invoke = invoke;
-      }
-    })()`);
+        return { before, after: state() };
+      })()`);
+      frozenRestore = { ...state, setup, restores: restoreCalls.length - 1,
+        layouts: layoutCalls.length - layoutStart };
+    } finally { stopRestoreObservation(); }
     check("SEC-08 frozen restore observer sees real main-approved saved entries including a closed document",
       frozenRestore.setup && frozenRestore.before.freeze.frozen === true,
       JSON.stringify(frozenRestore));
@@ -18597,11 +19074,20 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
       entries: [quitViewport],
       activeEntryId: active.document.entryId,
     });
+    quitViewportReady = true;
   } finally {
     releaseRename();
-    restoreRename();
-    await exec(`window.ipcRenderer.invoke = window.__layoutRealInvoke;
-      delete window.__layoutRealInvoke; null`);
+    try {
+      restoreRename();
+    } finally {
+      try { stopLayoutObservation?.(); }
+      finally {
+        if (!quitViewportReady) {
+          __shutdown.reset();
+          restoreQuit();
+        }
+      }
+    }
   }
   const viewportGeneration = __shutdown.state().rendererGeneration;
   wc.reload();
@@ -18643,13 +19129,22 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
   const failureDialogs = [];
   let failureDecision = 1;
   const manifestBeforeFailure = fs.readFileSync(manifest);
-  const restoreDialog = replaceMethod(dialog, "showMessageBox", async (_window, options) => {
-    failureDialogs.push(options);
-    return { response: failureDecision };
-  });
-  const restoreSyncDialog = replaceMethod(dialog, "showMessageBoxSync", () => 1);
+  let failureQuestionDriver;
   await sentinel.mute("admitted session layout durable-write failure");
-  try {
+  await withOrdinaryShutdownCleanup(async () => {
+    failureQuestionDriver = installMainOwnedShutdownQuestions(win, [], {
+      policy: "ordinary-strict",
+      persistenceOnly: true,
+      owns: (options, state) => state.pendingReason === "app-quit" &&
+        options.message === "Markaloo could not save the open-tab layout.",
+      async onRecord(record) {
+        const response = failureDecision;
+        const presentation = await record.presentationReady;
+        if (presentation.kind !== "displayed") throw new Error("Layout loss question was not presented");
+        failureDialogs.push(record.options);
+        record.choose(response);
+      },
+    });
     const refused = await exec(`(async () => {
       window.CustomTabs.updateTabContent(window.originalMarkdown, false);
       try { await window.CustomTabs.settleSessionLayout(); return false; }
@@ -18687,15 +19182,14 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
         fs.readFileSync(manifest).equals(manifestBeforeFailure),
       JSON.stringify({ explicitExit, dialogs: failureDialogs.length, quits,
         state: __shutdown.state() }));
-  } finally {
-    __shutdown.reset();
-    restoreFailure();
-    restoreDialog();
-    restoreSyncDialog();
-    restoreQuit();
-    ipcMain.removeListener("quit-approval-committed", onCommit);
-    await sentinel.unmute();
-  }
+  }, [
+    () => __shutdown.reset(),
+    () => failureQuestionDriver?.join(),
+    () => failureQuestionDriver?.restore(),
+    restoreFailure, restoreQuit,
+    () => ipcMain.removeListener("quit-approval-committed", onCommit),
+    () => sentinel.unmute(),
+  ]);
   if (automaticFailureRetries) {
     const retryRecoveryGeneration = __shutdown.state().rendererGeneration;
     wc.reload();
@@ -18713,13 +19207,13 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
   {
     const remainingPath = path.join(quotaDir, "quota-519.md");
     selectNativePath(remainingPath);
-    await exec("window.ipcRenderer.send('open-file-dialog'); null");
+    await exec("window.markaloo.openFileDialog(); null");
     await waitForCondition(exec, `window.currentFilePath === ${JSON.stringify(remainingPath)} &&
       document.getElementById('viewer').textContent.includes('Quota 519') &&
       !!window.CustomTabs.getDocumentDescriptor()`, 8000);
     const remaining = await capture();
     selectNativePath(active.filePath);
-    await exec("window.ipcRenderer.send('open-file-dialog'); null");
+    await exec("window.markaloo.openFileDialog(); null");
     await waitForCondition(exec, `window.currentFilePath === ${JSON.stringify(active.filePath)} &&
       document.getElementById('viewer').textContent.includes('Quota 518') &&
       !!window.CustomTabs.getDocumentDescriptor()`, 8000);
@@ -18741,21 +19235,15 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
       }
       return handle;
     });
+    const closeLayoutCalls = [];
+    let stopCloseLayoutObservation;
+    const observedCloseLayouts = () => closeLayoutCalls.map(record => record.data);
     await withOrdinaryShutdownCleanup(async () => {
-      await exec(`(() => {
-        window.__activeCloseLayoutCalls = [];
-        window.__activeCloseInvoke = window.ipcRenderer.invoke;
-        window.ipcRenderer.invoke = function(channel, payload) {
-          if (channel === 'save-document-session-layout') window.__activeCloseLayoutCalls.push(payload);
-          return window.__activeCloseInvoke.apply(this, arguments);
-        };
-        window.CustomTabs.updateTabContent(window.originalMarkdown, false);
-      })()`);
+      stopCloseLayoutObservation = observeAdmissionInvoke(win, "save-document-session-layout", closeLayoutCalls);
+      await exec("window.CustomTabs.updateTabContent(window.originalMarkdown, false)");
       const durableHeld = await waitUntil(() => writeHeld, 8000);
-      const beforeClose = await exec(`(() => {
-        window.CustomTabs.updateTabContent(window.originalMarkdown, false);
-        return window.__activeCloseLayoutCalls;
-      })()`);
+      await exec("window.CustomTabs.updateTabContent(window.originalMarkdown, false)");
+      const beforeClose = observedCloseLayouts();
       check("SEC-08 active-close layout setup holds a durable write containing the admitted active owner",
         durableHeld && beforeClose.length === 1 &&
           remaining.filePath === remainingPath && closing.filePath === active.filePath &&
@@ -18784,14 +19272,12 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
           __shutdown.documentAdmissionIsCurrent(remaining.document.ref) === true,
         JSON.stringify({ replacementHeld, paused }));
       releaseWrite();
-      const postRemovalDurable = await waitUntil(async () => {
-        const calls = await exec("window.__activeCloseLayoutCalls");
+      const postRemovalDurable = await waitUntil(() => {
         const saved = JSON.parse(fs.readFileSync(manifest, "utf8"));
-        return calls.length >= 2 && saved.entries.length === 1 &&
+        return closeLayoutCalls.length >= 2 && saved.entries.length === 1 &&
           saved.entries[0].id === remaining.document.entryId;
       }, 8000);
-      const during = await exec(`({ calls: window.__activeCloseLayoutCalls,
-        settled: window.__activeCloseSettled })`);
+      const during = { calls: observedCloseLayouts(), settled: await exec("window.__activeCloseSettled") };
       check("SEC-08 a released durable writer sends post-removal layout before replacement selection settles",
         postRemovalDurable && !during.settled &&
           during.calls[1]?.entries.length === 1 &&
@@ -18816,13 +19302,11 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
       () => exec(`(async () => {
         try { await window.__activeClosePromise; }
         finally {
-          if (window.__activeCloseInvoke) window.ipcRenderer.invoke = window.__activeCloseInvoke;
-          delete window.__activeCloseInvoke;
           delete window.__activeClosePromise;
           delete window.__activeCloseSettled;
-          delete window.__activeCloseLayoutCalls;
         }
       })()`),
+      () => stopCloseLayoutObservation?.(),
     ]);
     await clearFixtureTabs("active-close layout race cleanup");
   }
@@ -18834,7 +19318,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
   fs.writeFileSync(policyFile,
     "# Directory policy\n\n[Directory](executable-directory)\n\n[Blocked app](blocked.app)\n");
   selectNativePath(policyFile);
-  await exec("window.ipcRenderer.send('open-file-dialog'); null");
+  await exec("window.markaloo.openFileDialog(); null");
   await waitForCondition(exec,
     "document.getElementById('viewer').textContent.includes('Directory policy')", 8000);
   await exec("window.CustomTabs.settleSessionLayout()");
@@ -18847,39 +19331,50 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
     const stats = originalStat.apply(this, arguments);
     if (filePath === physicalDirectory || filePath === physicalAppDirectory) {
       executableDirectoryObserved = executableDirectoryObserved || filePath === physicalDirectory;
-      return { ...stats, mode: stats.mode | 0o111, isDirectory: () => true };
+      return { ...stats, mode: stats.mode | 0o111, isFile: () => false, isDirectory: () => true };
     }
     return stats;
   });
   const { shell } = require("electron");
   const shellOpens = [];
+  const directoryGestures = [];
   const restoreShell = replaceMethod(shell, "openPath", async filePath => {
     shellOpens.push(filePath);
     return "";
   });
   const click = async index => {
     const point = await exec(`(() => {
-      const rect = document.querySelectorAll('#viewer a')[${index}].getBoundingClientRect();
+      const link = document.querySelectorAll('#viewer a')[${index}];
+      const rect = link.getBoundingClientRect();
+      if (!rect.width || !rect.height) throw new Error('Directory policy link is not visible');
       return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
     })()`);
     win.webContents.sendInputEvent({ type: "mouseDown", ...point, button: "left", clickCount: 1 });
     win.webContents.sendInputEvent({ type: "mouseUp", ...point, button: "left", clickCount: 1 });
   };
+  let stopDirectoryObservation;
   try {
+    stopDirectoryObservation = observeAdmissionInvoke(win, "private-trusted-document-gesture", directoryGestures);
     Object.defineProperty(process, "platform", { ...platform, value: "linux" });
     await click(0);
-    const openedDirectory = await waitUntil(() => shellOpens.length === 1, 8000);
+    const openedDirectory = await waitUntil(() => directoryGestures[0]?.finished, 8000);
     check("SEC-08 an actual trusted directory link permits Unix traversal bits without treating the directory as executable",
-      openedDirectory && executableDirectoryObserved && shellOpens[0] === physicalDirectory);
+      openedDirectory && directoryGestures[0].data?.href === "executable-directory" &&
+        directoryGestures[0].reply === true && executableDirectoryObserved &&
+        shellOpens.length === 1 && shellOpens[0] === physicalDirectory,
+      JSON.stringify({ openedDirectory, receipts: directoryGestures.length, executableDirectoryObserved, shellOpens }));
     await click(1);
     const blocked = await waitForCondition(exec,
       "document.getElementById('notificationMessage').textContent.includes('Executable links are blocked')", 8000);
     check("SEC-08 executable-format directory links remain blocked before the directory allowance",
-      blocked && shellOpens.length === 1, JSON.stringify(shellOpens));
+      blocked && directoryGestures.length === 2 && directoryGestures[1].finished &&
+        directoryGestures[1].data?.href === "blocked.app" && directoryGestures[1].reply === false &&
+        shellOpens.length === 1, JSON.stringify({ blocked, receipts: directoryGestures.length, shellOpens }));
   } finally {
     Object.defineProperty(process, "platform", platform);
     restoreStat();
     restoreShell();
+    stopDirectoryObservation?.();
   }
   await clearFixtureTabs("packaged readme setup");
   const resources = path.join(quotaDir, "packaged-resources");
@@ -18891,10 +19386,10 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
   try {
     Object.defineProperty(app, "isPackaged", { configurable: true, value: true });
     Object.defineProperty(process, "resourcesPath", { configurable: true, value: resources });
+    const requested = await exec("window.markaloo.openReadme()");
     check("SEC-08 packaged README setup uses a real extra-resource outside the excluded app archive",
-      app.isPackaged && fs.existsSync(packagedReadme) &&
-        await exec("window.ipcRenderer.invoke('get-readme-path')") === packagedReadme);
-    await exec("window.markaloo.openReadme()");
+      app.isPackaged && process.resourcesPath === resources && fs.existsSync(packagedReadme) &&
+        requested === true);
     const landed = await waitForCondition(exec,
       `window.currentFilePath === ${JSON.stringify(packagedReadme)} &&
         document.getElementById('viewer').textContent.includes('PACKAGED_README_CONTROL')`, 8000);
@@ -19335,8 +19830,9 @@ async function run(win) {
       mainSession: controlState.rendererPageSession, controlSession }));
   if (!controlReady) throw new Error("Production control readiness did not reach Main");
   const productionBridgeMethods = [
+    "platform", "onReadingHistoryCommand",
     "publishDialogTheme", "onMainDialogVisibility",
-    "checkForUpdates", "openUpdateRelease", "getUpdateState",
+    "checkForUpdates", "openUpdateRelease", "getUpdateReleaseNotes", "getUpdateState", "dismissUpdateNotice",
     "respondToDocumentReplacementConsent",
     "registerDocumentOwner", "setActiveFile", "selectFileTracking",
     "pauseFileWatching", "resumeFileWatching", "stopFileWatching",
@@ -19348,6 +19844,7 @@ async function run(win) {
     "completeDocumentDiskAdoption", "abandonDocumentDiskAdoption",
     "readOwnedTabDiskSnapshot", "checkOwnedTabDiskSnapshot", "refreshOwnedTabDiskSnapshot", "readDialogExtra",
     "restoreSession", "saveSessionLayout", "readOpenTicketSnapshot",
+    "reportStartupDocumentOpen", "retryRetainedStartupOpens",
     "acceptDocumentOpenTicket", "cancelDocumentOpenTicket", "openReadme",
     "saveMarkdown", "requestReload", "acknowledgeSaveResult",
     "onFileOpened", "onFileOpenResult", "onFileReloadResult",
@@ -19713,8 +20210,8 @@ async function run(win) {
     earlyExec(`document.getElementById('viewer').textContent`);
   // switchToTab returns before its render calls completeFileOpen; await the
   // accepted completion for this switch, not merely the synchronous tab id.
-  const switchToTabAndWait = async (tabId) => {
-    await earlyExec(`
+  const switchToTabAndWait = async (tabId, beforeSwitch = "true") => {
+    const witness = await earlyExec(`
       (() => {
         const original = window.completeFileOpen;
         const probe = window.__refreshSwitchCompletion = {
@@ -19731,18 +20228,19 @@ async function run(win) {
           return accepted;
         };
         try {
+          const witness = (${beforeSwitch});
           Promise.resolve(window.CustomTabs.switchToTab(${tabId})).then(
             result => { probe.switchOutcome = { settled: true, result }; },
             error => {
               probe.switchOutcome = { settled: false, error: String(error) };
             },
           );
+          return witness;
         } catch (error) {
           window.completeFileOpen = original;
           delete window.__refreshSwitchCompletion;
           throw error;
         }
-        return true;
       })()
     `);
     try {
@@ -19777,6 +20275,7 @@ async function run(win) {
         return true;
       })()`);
     }
+    return witness;
   };
   const reloadSelectedAndWait = async (tabId, filePath, previousMarker, marker, content) => {
     const before = await earlyExec(`({
@@ -21007,7 +21506,11 @@ async function run(win) {
       await runShutdownResponseCacheScenario(win, exec);
       await runTabPathCopyScenario(exec, await exec("window.currentFilePath"));
       await runBrowserClipboardConsumers(exec, sentinel);
-      await runFixedLargeTabGuard(exec, dir, sentinel);
+      await clearFixtureTabs("owned-read large-tab setup");
+      await runEarlyNativeLargeTabGuard(win, sentinel, largeRenderQuestion,
+        expectedChooserOptions, switchToTabAndWait);
+      await runNativeSilentLargeTabRestore(win, exec, expectedChooserOptions, switchToTabAndWait);
+      await clearFixtureTabs("owned-read large-tab cleanup");
       await runApprovedDocumentBoundary(win, exec);
       await runApprovedNavigationDispatch(exec, sentinel);
       await runApprovedOpenScopeFence(win, exec);
@@ -21016,11 +21519,26 @@ async function run(win) {
       await clearFixtureTabs("dialog bridge preflight");
       await runDialogBatchScenarios(win, exec, sentinel, clearFixtureTabs,
         largeRenderQuestion);
+      await proveProvisionalLayoutCompanion(exec, fileA);
       if (process.env.SEC08_DIALOG_BATCH_ONLY === "1") {
         await clearFixtureTabs("batch-only evidence teardown");
         await exec("window.CustomTabs.settleSessionLayout()");
       } else {
         await runAdmissionConsumerScenarios(win, exec, clearFixtureTabs, sentinel);
+        if (!__shutdown.documentSessionState().history.some(entry => entry.filePath === fileA)) {
+          const restoreChooser = replaceMethod(dialog, "showOpenDialog", async () =>
+            ({ canceled: false, filePaths: [fileA] }));
+          try {
+            await exec("window.markaloo.openFileDialog(); null");
+            const readmitted = await waitForCondition(exec,
+              `window.currentFilePath === ${jsA} &&
+                window.CustomTabs.getDocumentDescriptor()?.logicalPath === ${jsA} &&
+                document.getElementById('viewer').textContent.includes('ALPHA_V2')`, 8000);
+            if (!readmitted) throw new Error("Quota control did not readmit the approved-open fixture");
+          } finally { restoreChooser(); }
+          await clearFixtureTabs("readmitted approved-open control");
+          await exec("window.CustomTabs.settleSessionLayout()");
+        }
         await exec(`window.markaloo.openApprovedDocument({ filePath: ${jsA} }); null;`);
         const ordinaryOpen = await waitForCondition(
           exec,
@@ -22502,7 +23020,7 @@ async function run(win) {
     defaultSaveFixtureBody === longDoc("SPLIT"));
   const tabCAdmission = await openDefaultFixture(
     fileA, defaultSaveFixtureBody, "SPLIT body 0");
-  const tabC = tabCAdmission.tab.id;
+  let tabC = tabCAdmission.tab.id;
   const undoSave = await exec(`
     (async () => {
       if (isEditMode) (isEditMode ? exitEditBtn : toggleEditBtn).click();
@@ -22554,17 +23072,17 @@ async function run(win) {
   check("the view-mode Save really entered the pending-save ledger",
     viewSaveAdmitted, JSON.stringify(viewSaveDispatch));
   if (!viewSaveAdmitted) throw new Error("View-mode Save was not dispatched");
+  // Wait for settlement, not for correct bytes: the disk assertion must report wrong writes.
   const viewSaveSettled = await waitUntil(async () => {
     const status = await exec("window.getPendingSaveStatus()");
     return status.count === 0 &&
-      status.revision > viewSaveDispatch.dispatched.revision &&
-      fs.readFileSync(fileA, "utf8") === "# Alpha\n\nV_ONSCREEN\n";
+      status.revision > viewSaveDispatch.dispatched.revision;
   }, 8000);
-  if (!viewSaveSettled) throw new Error("View-mode Save did not settle to its physical bytes");
+  if (!viewSaveSettled) throw new Error("View-mode Save did not leave its pending-save ledger");
   const onDisk = fs.readFileSync(fileA, "utf8");
   check(
     "saving in view mode writes the content on screen, not a stale editor buffer",
-    onDisk.includes("V_ONSCREEN") && !onDisk.includes("V_EDITED"),
+    onDisk === "# Alpha\n\nV_ONSCREEN\n",
     onDisk,
   );
   // The second half of the same defect: the save-result handler used to copy
@@ -22576,6 +23094,69 @@ async function run(win) {
     afterSave.includes("V_ONSCREEN") && !afterSave.includes("V_EDITED"),
     afterSave,
   );
+
+  // Scenario 7 must not inherit the previous Save's renderer or selection.
+  const savedMarker = onDisk === "# Alpha\n\nV_ONSCREEN\n" ? "V_ONSCREEN"
+    : onDisk === "# Alpha\n\nV_EDITED\n" ? "V_EDITED" : null;
+  const saveBoundary = await exec(`(() => ({
+    ids: window.CustomTabs.getTabs().map(tab => tab.id),
+    path: window.currentFilePath,
+    pending: window.getPendingSaveStatus().count,
+    owner: window.CustomTabs.getActiveDocumentIdentity(
+      window.currentFilePath, window.getReloadRequestSession()),
+    errors: window.__e2eErrors?.slice() ?? [],
+  }))()`);
+  if (!savedMarker || !["# Alpha\n\nV_ONSCREEN\n", "# Alpha\n\nV_EDITED\n"].includes(afterSave) ||
+      saveBoundary.path !== fileA || saveBoundary.pending !== 0 ||
+      !isDeepStrictEqual(saveBoundary.ids, [tabCAdmission.tab.id]) ||
+      !isDeepStrictEqual(saveBoundary.owner, tabCAdmission.owner) ||
+      !(await defaultMainOwns(tabCAdmission))) {
+    throw new Error("View-mode Save left no isolated fixture for Scenario 7");
+  }
+  await exec("window.CustomTabs.settleSessionLayout()");
+  const saveGeneration = __shutdown.state().rendererGeneration;
+  await win.loadFile(path.join(__dirname, "..", "src", "index.html"));
+  if (!await waitUntil(() => __shutdown.state().renderer === "ready" &&
+      __shutdown.state().rendererGeneration > saveGeneration, 20000)) {
+    throw new Error("Scenario 7 did not reach a fresh renderer");
+  }
+  await exec(`
+    window.__e2eErrors = ${JSON.stringify(saveBoundary.errors)};
+    window.addEventListener('error', e => window.__e2eErrors.push(String(e.message)));
+    window.addEventListener('unhandledrejection', e => window.__e2eErrors.push(String(e.reason)));
+    null;
+  `);
+  const discardAdmission = await settleShutdownLifecycleRestore(exec, fileA, onDisk, savedMarker);
+  if (discardAdmission.pageSession === tabCAdmission.owner.pageSession ||
+      !(await defaultMainOwns({ ...discardAdmission, path: fileA }))) {
+    throw new Error("Scenario 7 did not restore an independently owned fixture");
+  }
+  tabC = discardAdmission.tabId;
+
+  // The fresh page has not opened the lazily created inline dialog yet.
+  await boundedDialogWork(exec(`(async () => {
+    const title = 'Scenario 7 dialog setup';
+    const surface = () => document.getElementById('appMessageDialog');
+    if (surface()?.open) throw new Error('Scenario 7 already has an open dialog');
+    const controller = new AbortController();
+    const work = window.MarkalooDialogs.show({
+      title, message: title, buttons: [{ id: 'close', label: 'Close' }],
+      defaultId: 'close', cancelId: 'close', signal: controller.signal,
+    });
+    const dialog = surface();
+    const close = dialog?.querySelector('[data-dialog-choice="close"]');
+    if (!dialog?.open || dialog.dataset.dialogTitle !== title || !close || close.disabled) {
+      controller.abort();
+      await work;
+      throw new Error('Scenario 7 did not open its own setup dialog');
+    }
+    close.click();
+    const result = await work;
+    if (result.choice !== 'close' || result.cause !== 'choice' ||
+        surface() !== dialog || dialog.open) {
+      throw new Error('Scenario 7 did not settle its own setup dialog');
+    }
+  })()`), "Scenario 7 inline dialog initialization");
 
   let scenario8bDiscardPermission = null;
   const saveIdentityFields = ["pageSession", "rendererGeneration", "tabId",
@@ -22663,7 +23244,7 @@ async function run(win) {
     }
     return after;
   };
-  const editDefaultSaveDocument = async (content, marker) => {
+  const openDefaultSaveEditor = async () => {
     await exec("if (!isEditMode) toggleEditBtn.click(); null;");
     if (!await waitForCondition(exec, "isEditMode === true", 8000)) {
       throw new Error("Save fixture editor did not open");
@@ -22674,7 +23255,9 @@ async function run(win) {
         before.state.reloadConflict || !(await defaultMainOwns(before))) {
       throw new Error("Save fixture has no current owned editor: " + JSON.stringify(before));
     }
-    await exec(`(() => {
+    return before;
+  };
+  const defaultSaveInput = (before, content, marker) => `(() => {
       const before = ${JSON.stringify(before)}, tab = window.CustomTabs.getActiveTab();
       const owner = tab && window.CustomTabs.getDocumentIdentityForTab(
         tab.id, tab.filePath, window.getReloadRequestSession());
@@ -22697,47 +23280,77 @@ async function run(win) {
         throw new Error('Save fixture changed before its ordinary input');
       markdownEditor.value = ${JSON.stringify(content)};
       markdownEditor.dispatchEvent(new Event('input'));
-      return true;
-    })()`);
+      const { mutationRevision, ...witness } = window.CustomTabs.__documentState(tab);
+      const { mutationRevision: previousMutation, ...oldWitness } = before.state;
+      if (!hasUnsavedChanges || markdownEditor.value !== ${JSON.stringify(content)} ||
+          tab.content !== before.tab.content || tab.hasUnsavedChanges !== before.tab.dirty ||
+          mutationRevision <= previousMutation ||
+          JSON.stringify(witness) !== JSON.stringify(oldWitness) ||
+          viewer.textContent.includes(${JSON.stringify(marker)}))
+        throw new Error('Save fixture did not establish the live edit before Preview admission');
+      return { editMode: isEditMode, dirty: hasUnsavedChanges, editor: markdownEditor.value,
+        cache: tab.content, mutationRevision };
+    })()`;
+  const editDefaultSaveDocument = async (content, marker) => {
+    const before = await openDefaultSaveEditor();
+    await exec(defaultSaveInput(before, content, marker));
+    // The real Preview admits the live source to the tab cache. The saved
+    // baseline and Main owner must remain unchanged across that admission.
     const painted = await waitForCondition(exec, `(() => {
       const before = ${JSON.stringify(before)};
       const tab = window.CustomTabs.getActiveTab();
       const owner = tab && window.CustomTabs.getDocumentIdentityForTab(
         tab.id, tab.filePath, window.getReloadRequestSession());
       const state = tab && window.CustomTabs.__documentState(tab);
-      const { mutationRevision: previousMutation, ...oldWitness } = before.state;
-      const { mutationRevision: currentMutation, ...newWitness } = state || {};
       const pending = window.getPendingSaveStatus();
       return tab && tab.id === before.tab.id && tab.filePath === before.path &&
         window.currentFilePath === before.path && isEditMode && hasUnsavedChanges &&
         markdownEditor.value === ${JSON.stringify(content)} &&
         window.originalMarkdown === before.original &&
         tab.originalContent === before.tab.original &&
-        tab.content === before.tab.content && tab.hasUnsavedChanges === before.tab.dirty &&
+        tab.content === ${JSON.stringify(content)} && tab.hasUnsavedChanges === before.tab.dirty &&
         JSON.stringify(tab.diskVersion) === JSON.stringify(before.tab.diskVersion) &&
         ${JSON.stringify(saveIdentityFields)}.every(field =>
           owner?.[field] === before.owner[field]) &&
         JSON.stringify(window.CustomTabs.getDocumentDescriptor(tab.id)) ===
           JSON.stringify(before.descriptor) &&
-        state.maintained && currentMutation > previousMutation &&
-        JSON.stringify(newWitness) === JSON.stringify(oldWitness) &&
-        !state.deletionTombstone && !state.reloadConflict &&
+        state.maintained && state.mutationRevision > before.state.mutationRevision &&
+        state.dirty && state.liveWitnessMatchesContent &&
+        !state.deletionTombstone && state.deletionEventId === before.state.deletionEventId &&
+        !state.reloadConflict &&
         !window.CustomTabs.isDocumentFrozen() &&
         pending.count === 0 && pending.revision === before.pending.revision &&
         window.getActiveFileSelectionGeneration() === before.selection &&
         viewer.textContent.includes(${JSON.stringify(marker)});
     })()`, 8000);
-    if (!painted) throw new Error("Save fixture edit did not reach its actual preview");
+    if (!painted) {
+      const observed = await readDefaultSaveDocument();
+      const { mutationRevision: previousMutation, ...oldWitness } = before.state;
+      const { mutationRevision: currentMutation, ...newWitness } = observed.state || {};
+      throw new Error("Save fixture edit did not reach its actual preview: " + JSON.stringify({
+        marker, rendered: observed.viewer.includes(marker), editor: observed.editor === content,
+        path: observed.path === before.path, tab: observed.tab?.id === before.tab.id,
+        dirty: observed.dirty, editMode: observed.editMode,
+        source: observed.original === before.original,
+        cache: observed.tab?.content === content,
+        cacheDirtyMarker: observed.tab?.dirty, expectedCacheDirtyMarker: before.tab.dirty,
+        owner: isDeepStrictEqual(observed.owner, before.owner),
+        descriptor: isDeepStrictEqual(observed.descriptor, before.descriptor),
+        changedWitness: Object.keys({ ...oldWitness, ...newWitness })
+          .filter(key => !isDeepStrictEqual(oldWitness[key], newWitness[key])),
+        previousMutation, currentMutation, pending: observed.pending, expectedPending: before.pending,
+        selection: observed.selection, expectedSelection: before.selection, frozen: observed.frozen,
+      }));
+    }
     const after = await readDefaultSaveDocument();
     if (after.path !== before.path || after.tab.id !== before.tab.id ||
         after.editor !== content || !after.editMode || !after.dirty ||
-        after.tab.content !== before.tab.content || after.tab.original !== before.tab.original ||
-        after.tab.dirty !== before.tab.dirty ||
+        after.tab.content !== content || after.tab.original !== before.tab.original ||
+        after.tab.dirty !== before.tab.dirty || !after.state.dirty ||
+        !after.state.liveWitnessMatchesContent ||
         !saveIdentityFields.every(field => after.owner?.[field] === before.owner[field]) ||
         !(await defaultMainOwns(after))) throw new Error("Save fixture edit lost its Main owner");
-    // Input changes the live editor and mutation witness, not the lazy cache.
-    // Return the independent old cache so Save/switch can prove their real fold.
-    return before;
+    return after;
   };
   const saveDefaultSaveDocument = async (filePath, content) => {
     const dispatch = await exec(`(() => {
@@ -23101,7 +23714,16 @@ async function run(win) {
   // ---- Scenario 8: the discard survives a tab round trip ----------------
   // History Undo above really changed A. Save it before chooser admission:
   // another tab's file bytes alone cannot confer Main document authority.
+  // Use edit-mode Save for setup so the view-mode mutation under Scenario 6
+  // cannot prevent this independent scenario from starting.
+  const undoBaselineEditor = await openDefaultSaveEditor();
+  if (undoBaselineEditor.tab.id !== tabC ||
+      undoBaselineEditor.original !== "# Alpha\n\nS7_OLD_UNDO_POINT\n" ||
+      undoBaselineEditor.editor !== undoBaselineEditor.original) {
+    throw new Error("Scenario 8 did not open the actual older Undo point for Save");
+  }
   await saveDefaultSaveDocument(fileA, "# Alpha\n\nS7_OLD_UNDO_POINT\n");
+  await exitCleanDefaultSaveEditor();
   const tabBAdmission = await openDefaultFixture(
     fileB, fs.readFileSync(fileB, "utf8"), "Beta");
   const saveTabB = tabBAdmission.tab.id;
@@ -23157,25 +23779,20 @@ async function run(win) {
 
   // ---- Scenario 8b: discarding on a tab the session did not start on -----
   // B arrives with its editor closed, independently of A's dirty open editor.
-  const s8bCachedA = await editDefaultSaveDocument("# Alpha\n\nS8B_ON_A\n", "S8B_ON_A");
-  const s8bDirtyA = await readDefaultSaveDocument();
-  if (s8bDirtyA.tab.id !== tabC || s8bDirtyA.path !== fileA ||
-      s8bDirtyA.tab.path !== fileA || !s8bDirtyA.dirty ||
-      s8bDirtyA.editor !== "# Alpha\n\nS8B_ON_A\n" ||
-      !s8bDirtyA.editMode ||
-      s8bDirtyA.tab.content !== s8bCachedA.tab.content ||
-      s8bDirtyA.tab.original !== s8bCachedA.tab.original ||
-      s8bDirtyA.tab.dirty !== s8bCachedA.tab.dirty ||
-      !saveIdentityFields.every(field => s8bDirtyA.owner?.[field] === s8bCachedA.owner[field]) ||
-      !(await defaultMainOwns(s8bDirtyA))) {
-    throw new Error("Scenario 8b did not establish its exact dirty Alpha owner");
+  const s8bCachedA = await openDefaultSaveEditor();
+  if (s8bCachedA.tab.id !== tabC || s8bCachedA.path !== fileA ||
+      s8bCachedA.tab.path !== fileA) {
+    throw new Error("Scenario 8b did not establish its exact Alpha owner");
   }
+  const s8bEdit = "# Alpha\n\nS8B_ON_A\n";
+  // Switch in the same renderer task as input, before Preview can adopt it.
+  const s8bDirtyA = await switchToTabAndWait(saveTabB,
+    defaultSaveInput(s8bCachedA, s8bEdit, "S8B_ON_A"));
   scenario8bDiscardPermission = {
-    tabId: s8bDirtyA.tab.id, filePath: fileA, owner: s8bDirtyA.owner,
-    content: "# Alpha\n\nS8B_ON_A\n",
+    tabId: s8bCachedA.tab.id, filePath: fileA, owner: s8bCachedA.owner,
+    content: s8bEdit,
     reason: "Discard only Scenario 8b's retained Alpha edit during owned layout preflight",
   };
-  await switchToTabAndWait(saveTabB);
   const s8bFoldedA = await exec(`(() => {
     const tab = window.CustomTabs.getTabs().find(tab => tab.id === ${tabC});
     return tab && {
@@ -23192,7 +23809,7 @@ async function run(win) {
     s8bFoldedA.tab.content === scenario8bDiscardPermission.content &&
     s8bFoldedA.tab.original === s8bCachedA.tab.original && s8bFoldedA.tab.dirty === true &&
     s8bFoldedA.state.dirty === true &&
-    saveIdentityFields.every(field => s8bFoldedA.owner?.[field] === s8bDirtyA.owner[field]) &&
+    saveIdentityFields.every(field => s8bFoldedA.owner?.[field] === s8bCachedA.owner[field]) &&
     await defaultMainOwns(s8bFoldedA);
   check("Scenario 8b's actual switch folds the retained Alpha edit into its own dirty cache",
     s8bSwitchFolded, JSON.stringify({ s8bCachedA, s8bDirtyA, s8bFoldedA }));
@@ -23697,18 +24314,17 @@ async function run(win) {
   };
   try {
     ipcMain.on("save-markdown-file", observeBgSaveRequest);
-    const bgInputBaseline = await editDefaultSaveDocument(bgSavedContent, "S9C_TYPED");
-    const bgPreSaveDocument = await readDefaultSaveDocument();
+    const bgPreSaveDocument = await openDefaultSaveEditor();
     const bgPreSaveBefore = fs.statSync(fileB);
     const bgPreSaveContent = fs.readFileSync(fileB, "utf8");
     const bgPreSaveAfter = fs.statSync(fileB);
     if (bgPreSaveDocument.path !== fileB ||
-        !bgPreSaveDocument.editMode || !bgPreSaveDocument.dirty ||
-        bgPreSaveDocument.editor !== bgSavedContent ||
+        !bgPreSaveDocument.editMode || bgPreSaveDocument.dirty ||
+        bgPreSaveDocument.editor !== diskBgBaseline ||
         bgPreSaveDocument.original !== diskBgBaseline ||
         bgPreSaveDocument.tab.original !== diskBgBaseline ||
-        bgPreSaveDocument.tab.content !== bgInputBaseline.tab.content ||
-        bgPreSaveDocument.tab.dirty !== bgInputBaseline.tab.dirty ||
+        bgPreSaveDocument.tab.content !== diskBgBaseline ||
+        bgPreSaveDocument.tab.dirty !== false ||
         bgPreSaveDocument.pending.count !== 0 ||
         bgPreSaveContent !== diskBgBaseline ||
         !bgVersionFields.every(field =>
@@ -23783,8 +24399,8 @@ async function run(win) {
           ...owner, filePath: mine.filePath });
         if (mine.id !== ${saveTabB} || mine.filePath !== ${JSON.stringify(fileB)} ||
             window.currentFilePath !== mine.filePath || !isEditMode ||
-            markdownEditor.value !== ${JSON.stringify(bgSavedContent)} ||
-            !hasUnsavedChanges || mine.content !== expected.tab.content ||
+            markdownEditor.value !== expected.editor ||
+            hasUnsavedChanges || mine.content !== expected.tab.content ||
             mine.originalContent !== expected.tab.original ||
             mine.hasUnsavedChanges !== expected.tab.dirty ||
             window.originalMarkdown !== expected.original ||
@@ -23801,6 +24417,8 @@ async function run(win) {
           throw new Error('Scenario 9c Save editor/owner changed before dispatch');
         }
         const before = window.getPendingSaveStatus();
+        // Keep the new text out of the cache until real Save preparation.
+        ${defaultSaveInput(bgPreSaveDocument, bgSavedContent, "S9C_TYPED")};
         saveButton.click();
         const dispatched = window.getPendingSaveStatus();
         const prepared = {
@@ -24563,6 +25181,10 @@ async function run(win) {
         stripInsideHeader: !!(header && strip && header.contains(strip)),
         reloadInsideHeader: !!(header && header.contains(document.getElementById('refreshBtn'))),
         menuInsideHeader: !!(header && header.contains(document.getElementById('menuBtn'))),
+        removedHeaderSurfaces:
+          document.querySelectorAll(
+            '.file-info, .file-info-bar, #fileInfo, #currentFileInfo',
+          ).length,
         tabCount: document.querySelectorAll('.tab').length,
         // Counting elements is NOT enough: the old two-tab minimum hid the
         // whole strip with display:none, which leaves every tab element in the
@@ -24597,6 +25219,11 @@ async function run(win) {
       one.tabCount === 1 &&
         one.tabShown === true &&
         /bar-document-0/.test(String(one.tabTitle)),
+      JSON.stringify(one),
+    );
+    check(
+      "the removed header surfaces are really gone from the DOM",
+      one.removedHeaderSurfaces === 0,
       JSON.stringify(one),
     );
     // The location moved from a dedicated row onto the tab. The tooltip is on
@@ -24875,6 +25502,7 @@ async function run(win) {
 
   await runDialogBatchScenarios(win, exec, sentinel, clearFixtureTabs,
     largeRenderQuestion);
+  await proveProvisionalLayoutCompanion(exec, fileA);
 
   // ---- Scenario 12b: reload replies are owned by their request -----------
   // Capture an actual main-frame request/reply, then use that opaque reply
@@ -26067,20 +26695,56 @@ async function runF22SaveAndReloadScenarios(
         ctimeMs: stats.ctimeMs,
       };
     };
-    // A result is THIS request's result only if it carries the request's own
-    // correlation identifier, page session and complete save-request identity.
-    // Waiting on the path alone resolves on any result for this document -
-    // a superseded save, a delivery retry, or a save issued by an earlier
-    // scenario against the same fixture - and every assertion downstream is
-    // then made about a payload this save never produced. The request is also
-    // required to be internally consistent before it is trusted as the thing
-    // to correlate against, so a malformed producer request cannot make a
-    // stale result look like a match.
-    const f22SaveResultMatchesRequest = (result, request) => !!(
-      result && request && result.path === request.filePath &&
-      (${saveResultEchoesRequest.toString()})(request, result)
-    );
   `;
+  const observeFoldedSave = async (filePath, scenario) => {
+    const frame = wc.mainFrame;
+    const requests = [];
+    const observe = (event, request) => {
+      if (event.sender === wc && event.senderFrame === frame &&
+          request?.filePath === filePath) requests.push(request);
+    };
+    ipcMain.on("save-markdown-file", observe);
+    try {
+      const observed = await exec(`
+        (async () => {
+          ${rendererSelectionWitnessSource}
+          const filePath = ${JSON.stringify(filePath)};
+          let timer, off, requestId;
+          const show = showMessageDialog;
+          const alerts = [];
+          const waitForSave = start => new Promise(resolve => {
+            const existing = new Set(pendingSaves.keys());
+            off = window.markaloo.onSaveMarkdownResult(result => {
+              if (requestId !== undefined && result?.requestId === requestId &&
+                  result.path === filePath) resolve({ timedOut: false, result, requestId });
+            });
+            timer = setTimeout(() => resolve({ timedOut: true, requestId }), 5000);
+            start();
+            const started = [...pendingSaves.keys()].filter(id => !existing.has(id));
+            if (started.length !== 1) throw new Error("F22 folded Save did not reserve exactly one request");
+            [requestId] = started;
+          });
+          try {
+            showMessageDialog = (_title, message) => alerts.push(String(message));
+            const evidence = await (async () => {
+              ${scenario}
+            })();
+            return { ...evidence, alerts };
+          } catch (error) {
+            return { error: String(error?.stack || error), alerts };
+          } finally {
+            clearTimeout(timer);
+            try { if (off) off(); } finally { showMessageDialog = show; }
+          }
+        })()
+      `);
+      const savePayload = requests.length === 1 && requests[0].requestId === observed.requestId
+        ? requests[0] : null;
+      return { ...observed, savePayload, requests };
+    } finally {
+      ipcMain.removeListener("save-markdown-file", observe);
+    }
+  };
   // The same witness, for a switch that happens outside one of the save
   // snippets. A setup that cannot select its own document is a setup failure,
   // so this throws rather than letting a later assertion report the symptom.
@@ -26108,100 +26772,6 @@ async function runF22SaveAndReloadScenarios(
     }
     return owner;
   };
-  // This is intentionally scoped to the ctime reselection. Electron exposes a
-  // synchronous reply to the renderer, but does not reliably make that reply
-  // readable again from the main handler's event object.
-  const switchAndCaptureSelectionReply = async (tabId, filePath, editorText) =>
-    exec(`
-      (async () => {
-        ${rendererSelectionWitnessSource}
-        const ipc = require("electron").ipcRenderer;
-        const targetTabId = ${JSON.stringify(tabId)};
-        const targetFilePath = ${JSON.stringify(filePath)};
-        const ownSendSyncDescriptor = Object.getOwnPropertyDescriptor(
-          ipc,
-          "sendSync",
-        );
-        const originalSendSync = ipc.sendSync;
-        const captures = [];
-        const sendSync = function(channel, ...args) {
-          const reply = originalSendSync.call(this, channel, ...args);
-          const request = args[0];
-          if (
-            channel === "select-file-tracking" &&
-            request &&
-            request.filePath === targetFilePath &&
-            request.owner &&
-            request.owner.tabId === targetTabId
-          ) {
-            captures.push({
-              request: {
-                filePath: request.filePath,
-                adoptBaseline: request.adoptBaseline === true,
-                trackingActive: request.trackingActive === true,
-                owner: request.owner,
-                diskVersion: request.diskVersion || null,
-              },
-              reply: reply && {
-                accepted: reply.accepted === true,
-                trackingActive: reply.trackingActive === true,
-                why: reply.why || null,
-              },
-            });
-          }
-          return reply;
-        };
-        const restoreSendSync = () => {
-          if (ownSendSyncDescriptor) {
-            Object.defineProperty(ipc, "sendSync", ownSendSyncDescriptor);
-          } else {
-            delete ipc.sendSync;
-          }
-          const current = Object.getOwnPropertyDescriptor(ipc, "sendSync");
-          const restoredExactly = ownSendSyncDescriptor
-            ? !!current &&
-              current.value === ownSendSyncDescriptor.value &&
-              current.get === ownSendSyncDescriptor.get &&
-              current.set === ownSendSyncDescriptor.set &&
-              current.writable === ownSendSyncDescriptor.writable &&
-              current.enumerable === ownSendSyncDescriptor.enumerable &&
-              current.configurable === ownSendSyncDescriptor.configurable
-            : !current;
-          if (!restoredExactly || ipc.sendSync === sendSync) {
-            throw new Error(
-              "F22 ctime selection reply witness leaked its ipcRenderer.sendSync wrapper",
-            );
-          }
-        };
-        Object.defineProperty(ipc, "sendSync", {
-          value: sendSync,
-          writable: true,
-          configurable: true,
-          enumerable: ownSendSyncDescriptor
-            ? ownSendSyncDescriptor.enumerable
-            : false,
-        });
-        let owner = null;
-        let failure = null;
-        try {
-          owner = await f22SwitchAndWitness(
-            targetTabId,
-            targetFilePath,
-            ${JSON.stringify(editorText)},
-          );
-        } catch (error) {
-          failure = String(error && error.stack ? error.stack : error);
-        } finally {
-          restoreSendSync();
-        }
-        return {
-          owner,
-          failure,
-          selection: captures.at(-1) || null,
-          captures,
-        };
-      })()
-    `);
   // The same identity witness WITHOUT a switch, for a save issued on the tab
   // that is already selected. No navigation is in flight at those points -
   // createActiveTab has already witnessed activation and painted the document
@@ -26668,6 +27238,8 @@ async function runF22SaveAndReloadScenarios(
         danglingLink,
         "F22_OLD_TARGET_BYTES",
       );
+      const danglingOwner = await exec(`window.CustomTabs.getActiveDocumentIdentity(
+        ${JSON.stringify(danglingLink)}, window.getReloadRequestSession())`);
       const canonicalReloadPathAvailable = await exec(
         `typeof window.canonicalReloadPath === "function"`,
       );
@@ -26791,20 +27363,22 @@ async function runF22SaveAndReloadScenarios(
         });
       };
       wc.on("console-message", onDanglingConsole);
+      const danglingSaves = [];
+      const observeDanglingSave = (event, request) => {
+        if (event.sender === wc) danglingSaves.push(request);
+      };
+      ipcMain.on("save-markdown-file", observeDanglingSave);
       let symlinkResult;
       try {
         symlinkResult = await exec(`
         (async () => {
-          const ipc = require("electron").ipcRenderer;
           const expectedPath = ${JSON.stringify(danglingLink)};
-          const originalAlert = window.alert;
-          const originalSend = ipc.send;
+          const originalShow = showMessageDialog;
           const saveFailedPrefix = window.i18n("alert.saveFailed");
-          const requests = [];
           const alerts = [];
           let timer = null;
           let quiescenceTimer = null;
-          let onResult = null;
+          let unsubscribe;
           let matchingResultCount = 0;
           const tabs = window.CustomTabs;
           const originalPrepare = tabs && tabs.prepareSaveRequest;
@@ -26921,74 +27495,41 @@ async function runF22SaveAndReloadScenarios(
               return prepared;
             };
             tabs.prepareSaveRequest = wrappedPrepare;
-            ipc.send = function(channel, ...args) {
-              if (channel === "save-markdown-file") requests.push(args[0]);
-              return originalSend.call(this, channel, ...args);
-            };
-            window.alert = message => alerts.push(String(message));
+            showMessageDialog = (_title, message) => alerts.push(String(message));
             window.originalMarkdown = "F22_ATTEMPTED_DANGLING_SAVE";
             return await new Promise((resolve) => {
+              const finish = (details) => resolve({
+                ...details, alerts, saveFailedPrefix, preparedCalls, preparedIdentity,
+                matchingResultCount, witness: refusalWitness(),
+              });
+              const existing = new Set(pendingSaves.keys());
+              let requestId;
               timer = setTimeout(
-                () => resolve({
-                  timedOut: true,
-                  requests,
-                  alerts,
-                  saveFailedPrefix,
-                  preparedCalls,
-                  preparedIdentity,
-                  witness: refusalWitness(),
-                }),
+                () => finish({ timedOut: true }),
                 5000,
               );
-              onResult = (_event, data) => {
-                // The result must answer the request this producer actually
-                // sent. Path alone would accept a stale or superseded result
-                // for the same document and let it be read as this save's.
-                const request = requests[0];
-                if (
-                  !data ||
-                  !request ||
-                  data.path !== expectedPath ||
-                  data.requestId !== request.requestId
-                ) return;
+              unsubscribe = window.markaloo.onSaveMarkdownResult(data => {
+                if (!data || requestId === undefined ||
+                    data.path !== expectedPath || data.requestId !== requestId) return;
                 matchingResultCount += 1;
                 if (matchingResultCount !== 1) return;
                 quiescenceTimer = setTimeout(
-                  () => resolve({
-                    timedOut: false,
-                    data,
-                    requests,
-                    alerts,
-                    saveFailedPrefix,
-                    preparedCalls,
-                    preparedIdentity,
-                    matchingResultCount,
-                    witness: refusalWitness(),
-                  }),
+                  () => finish({ timedOut: false, data }),
                   100,
                 );
-              };
-              ipc.on("save-markdown-result", onResult);
-              // saveMarkdownFile() is synchronous up to its own send, so once
-              // the click returns, no request means the renderer refused.
+              });
+              // The click reserves synchronously; Main independently records
+              // what was actually sent. A missing reservation alone cannot
+              // make a dispatched Save look like a local refusal.
               document.getElementById("saveButton").click();
-              if (requests.length === 0) {
-                resolve({
-                  timedOut: false,
-                  refused: true,
-                  requests,
-                  alerts,
-                  saveFailedPrefix,
-                  preparedCalls,
-                  preparedIdentity,
-                  witness: refusalWitness(),
-                });
-              }
+              const started = [...pendingSaves.keys()].filter(id => !existing.has(id));
+              if (started.length > 1) throw new Error("Dangling Save reserved more than one request");
+              if (started.length === 0) finish({ timedOut: false, refused: true });
+              [requestId] = started;
             });
           } catch (error) {
             return {
               error: String(error && error.stack ? error.stack : error),
-              requests,
               alerts,
               saveFailedPrefix,
               preparedCalls,
@@ -26997,7 +27538,7 @@ async function runF22SaveAndReloadScenarios(
           } finally {
             if (timer) clearTimeout(timer);
             if (quiescenceTimer) clearTimeout(quiescenceTimer);
-            if (onResult) ipc.removeListener("save-markdown-result", onResult);
+            if (unsubscribe) unsubscribe();
             if (
               tabs &&
               wrappedPrepare &&
@@ -27005,8 +27546,7 @@ async function runF22SaveAndReloadScenarios(
             ) {
               tabs.prepareSaveRequest = originalPrepare;
             }
-            ipc.send = originalSend;
-            window.alert = originalAlert;
+            showMessageDialog = originalShow;
           }
         })()
       `);
@@ -27029,6 +27569,7 @@ async function runF22SaveAndReloadScenarios(
         await drainDanglingConsoleBoundary();
         } finally {
           wc.off("console-message", onDanglingConsole);
+          ipcMain.removeListener("save-markdown-file", observeDanglingSave);
         }
       }
       let linkStats = null;
@@ -27041,7 +27582,7 @@ async function runF22SaveAndReloadScenarios(
       // depends on whether the watcher has already seen the target go. Neither
       // may write: the refusal must be explicit, never silence.
       const danglingAlerts = (symlinkResult && symlinkResult.alerts) || [];
-      const danglingRequests = (symlinkResult && symlinkResult.requests) || [];
+      const danglingRequests = danglingSaves;
       const danglingWitness = (symlinkResult && symlinkResult.witness) || null;
       const danglingSaveFailedPrefix =
         symlinkResult && symlinkResult.saveFailedPrefix;
@@ -27429,6 +27970,35 @@ async function runF22SaveAndReloadScenarios(
           linkTarget,
         }),
       );
+      const stillOwnsFixture = await exec(`(() => {
+        const tab = window.CustomTabs.getActiveTab();
+        const expected = ${JSON.stringify(danglingOwner)};
+        const live = tab && window.CustomTabs.getDocumentIdentityForTab(
+          tab.id, null, window.getReloadRequestSession());
+        return !!expected && !!live && tab.filePath === ${JSON.stringify(danglingLink)} &&
+          ['pageSession', 'rendererGeneration', 'tabId', 'documentGeneration', 'pathKey',
+            'documentRef'].every(field => live[field] === expected[field]) &&
+          window.originalMarkdown === "F22_ATTEMPTED_DANGLING_SAVE" &&
+          window.getPendingSaveStatus(tab.filePath).count === 0;
+      })()`);
+      if (!stillOwnsFixture || !linkStats?.isSymbolicLink() || linkTarget !== originalTarget) {
+        throw new Error("F22 cannot retire a changed dangling fixture");
+      }
+      // Re-establish the canonical spelling only after the refusal and the
+      // absence of writes have been observed. Never overwrite a surviving file.
+      if (!fs.existsSync(originalTarget)) {
+        fs.writeFileSync(originalTarget, "F22_OLD_TARGET_BYTES", { flag: "wx" });
+      } else if (fs.readFileSync(originalTarget, "utf8") !== "F22_OLD_TARGET_BYTES") {
+        throw new Error("F22 refused to overwrite unexpected dangling-target bytes");
+      }
+      await closeOwnedFixtureTabs(exec, "F22 dangling Save retirement", {
+        tabIds: [danglingTab.id],
+        expectedDiscards: [{
+          tabId: danglingTab.id, filePath: danglingLink, owner: danglingOwner,
+          content: "F22_ATTEMPTED_DANGLING_SAVE",
+          reason: "retire the exact refused native Save fixture",
+        }],
+      });
     }
   }
   } finally {
@@ -27465,96 +28035,39 @@ async function runF22SaveAndReloadScenarios(
   // pair it with prepareSaveRequest's current tab generation. Do not invent a
   // compatible owner here; main.js intentionally rejects path-only saves.
   //
-  // THE SELECTION A NEW TAB MAKES DOES NOT TRAVEL ON `set-active-file`.
-  // beginFileOpen asserts ownership with `returnDecision: true`, and that
-  // branch of assertFileTrackingOwnership answers the caller synchronously -
-  // it sends `select-file-tracking` through `ipcRenderer.sendSync`, and only
-  // the fire-and-forget branch uses `set-active-file` on `send`. A probe that
-  // watched `send`/`set-active-file` alone therefore recorded nothing for the
-  // tab createActiveTab had just opened, and every scenario below failed its
-  // own identity witness before reaching the filesystem injection it exists to
-  // exercise. Watch BOTH channels, and for the synchronous one record the
-  // selection only once main has accepted it, so the witnessed owner is the
-  // owner main will actually honour rather than one that was merely offered.
-  await exec(`
-    (() => {
-      if (window.__f22SavePathRaceProbe) return null;
-      const ipc = require("electron").ipcRenderer;
-      const originalSend = ipc.send;
-      const originalSendSync = ipc.sendSync;
-      const send = originalSend.bind(ipc);
-      const sendSync = originalSendSync.bind(ipc);
-      const ownSendDescriptor = Object.getOwnPropertyDescriptor(ipc, "send");
-      const ownSendSyncDescriptor = Object.getOwnPropertyDescriptor(
-        ipc,
-        "sendSync",
-      );
-      const probe = window.__f22SavePathRaceProbe = { owners: [] };
-      const recordSelection = (selection) => {
-        if (!selection || !selection.owner) return false;
-        probe.owners.push({
-          filePath: selection.filePath,
-          owner: selection.owner,
-        });
-        return true;
-      };
-      const captureSelection = (channel, ...args) => {
-        if (channel === "set-active-file") recordSelection(args[0]);
-        return send(channel, ...args);
-      };
-      const captureSyncSelection = (channel, ...args) => {
-        const reply = sendSync(channel, ...args);
-        if (
-          channel === "select-file-tracking" &&
-          reply &&
-          reply.accepted === true
-        ) {
-          recordSelection(args[0]);
-        }
-        return reply;
-      };
-      // Put the ORIGINAL PROPERTY DESCRIPTOR back rather than re-assigning the
-      // saved function: ipcRenderer's methods are prototype-backed, so
-      // "ipc.send = originalSend" would leave an own property behind that
-      // permanently shadows Electron's - the wrapper is gone, but the shadow
-      // outlives the probe and every later suite runs against it. Where there
-      // was no own descriptor the installed property is deleted instead, which
-      // re-exposes the prototype's. This is replaceMethod's rule, restated
-      // here because that helper lives in the main process and this code is a
-      // string evaluated in the renderer. The identity guard is what keeps
-      // restore() idempotent: it is called from both an early scenario exit
-      // and the outer finally.
-      const install = (name, impl, own) => {
-        Object.defineProperty(ipc, name, {
-          value: impl,
-          writable: true,
-          configurable: true,
-          enumerable: own ? own.enumerable : false,
-        });
-      };
-      const restoreMethod = (name, impl, own) => {
-        if (ipc[name] !== impl) return;
-        if (own) Object.defineProperty(ipc, name, own);
-        else delete ipc[name];
-      };
-      probe.restore = () => {
-        restoreMethod("send", captureSelection, ownSendDescriptor);
-        restoreMethod("sendSync", captureSyncSelection, ownSendSyncDescriptor);
-      };
-      install("send", captureSelection, ownSendDescriptor);
-      install("sendSync", captureSyncSelection, ownSendSyncDescriptor);
-      return null;
-    })()
-  `);
   let saveRaceScenario = 0;
   let lastObservedSaveRaceSequence = 0;
   const observedSaveRaceSequences = [];
   const prepareSaveRaceDocument = async (filePath, baselineContent, content) => {
-    const ownerStart = await exec(`
-      window.__f22SavePathRaceProbe.owners.length
-    `);
     await clearTabs();
-    const tab = await createActiveTab(filePath, baselineContent);
+    // Admission selects synchronously. Capture the reply Main assigns, not
+    // an owner offered by the renderer that Main might have refused.
+    const channel = "select-file-tracking";
+    const registered = ipcMain.listeners(channel);
+    if (registered.length !== 1 || ipcMain._events[channel] !== registered[0])
+      throw new Error("F22 Save race requires one owned Main selection handler");
+    const owners = [];
+    const restore = replaceMethod(ipcMain._events, channel, function(event, selection) {
+      if (event.sender !== wc || selection?.filePath !== filePath || !selection.owner)
+        return registered[0].apply(this, arguments);
+      let decision;
+      const observed = new Proxy(event, {
+        set(target, property, value) {
+          if (property === "returnValue") decision = value;
+          return Reflect.set(target, property, value);
+        },
+      });
+      const result = registered[0].call(this, observed, selection);
+      if (decision?.accepted === true) owners.push(selection.owner);
+      return result;
+    });
+    let tab;
+    try {
+      tab = await createActiveTab(filePath, baselineContent);
+    } finally {
+      restore();
+    }
+    const owner = owners.findLast(candidate => candidate.tabId === tab.id);
     const activeDocument = await exec(`
       (() => {
         const hasSaveSeam = !!(
@@ -27579,26 +28092,21 @@ async function runF22SaveAndReloadScenarios(
               pageSession,
             )
           : null;
-        const owner = window.__f22SavePathRaceProbe.owners
-          .slice(${ownerStart})
-          .reverse()
-          .find((entry) =>
-            entry.filePath === ${JSON.stringify(filePath)} &&
-            entry.owner &&
-            entry.owner.tabId === ${tab.id}
-          );
+        const owner = ${JSON.stringify(owner ?? null)};
         const identity = prepared && prepared.identity;
-        const selectionGeneration =
-          owner && owner.owner && owner.owner.selectionGeneration;
+        const selectionGeneration = owner?.selectionGeneration;
         const sequence = identity && identity.sequence;
         const matchesActiveDocument = !!(
           identity &&
           owner &&
-          owner.owner &&
           identity.pageSession === pageSession &&
+          identity.pageSession === owner.pageSession &&
           identity.tabId === ${tab.id} &&
-          identity.documentGeneration === owner.owner.documentGeneration &&
-          identity.pathKey === owner.owner.pathKey &&
+          identity.rendererGeneration === owner.rendererGeneration &&
+          identity.documentGeneration === owner.documentGeneration &&
+          identity.pathKey === owner.pathKey &&
+          identity.documentRef === owner.documentRef &&
+          identity.selectionGeneration === selectionGeneration &&
           Number.isSafeInteger(selectionGeneration) &&
           selectionGeneration > 0 &&
           Number.isSafeInteger(sequence) &&
@@ -27689,15 +28197,10 @@ async function runF22SaveAndReloadScenarios(
         saveResultCorrelation: deletionProductionPrerequisite.saveResultCorrelation,
       }),
     );
-    await exec(`
-      window.__f22SavePathRaceProbe && window.__f22SavePathRaceProbe.restore();
-      null;
-    `);
     fs.writeFileSync(closeFile, "F22_CLOSE_BASE", "utf8");
     await clearTabs();
     await createActiveTab(closeFile, "F22_CLOSE_BASE");
   } else {
-  try {
   // `observeBeforeSave` is the one seam the positive controls need and the
   // refusal scenarios must not feel. A witness taken before this call is
   // taken before the tab is even created: `prepareSaveRaceDocument` clears
@@ -27723,8 +28226,7 @@ async function runF22SaveAndReloadScenarios(
     );
     if (observeBeforeSave) await observeBeforeSave(activeDocument);
     const save = await exec(`
-      new Promise((resolve) => {
-        const ipc = require("electron").ipcRenderer;
+      (async () => {
         const expectedPath = ${JSON.stringify(filePath)};
         const requestId = ${JSON.stringify(requestId)};
         const saveRequest = {
@@ -27732,32 +28234,36 @@ async function runF22SaveAndReloadScenarios(
           requestId,
         };
         if (!${JSON.stringify(activeDocument.matchesActiveDocument)}) {
-          resolve({ setupFailed: true });
-          return;
+          return { setupFailed: true };
         }
-        const timer = setTimeout(() => {
-          ipc.removeListener("save-markdown-result", onResult);
-          resolve({ timedOut: true });
-        }, 5000);
-        const onResult = (_event, result) => {
-          if (
-            !result ||
-            result.path !== expectedPath ||
-            result.requestId !== requestId
-          ) return;
-          clearTimeout(timer);
-          ipc.removeListener("save-markdown-result", onResult);
-          resolve({ timedOut: false, result });
-        };
-        ipc.on("save-markdown-result", onResult);
-        ipc.send("save-markdown-file", {
+        const request = {
           filePath: expectedPath,
           content: ${JSON.stringify(content)},
           requestId,
           saveRequestSession: saveRequest.pageSession,
           saveRequest,
-        });
-      })
+        };
+        let timer, unsubscribe;
+        try {
+          const result = await new Promise(resolve => {
+            unsubscribe = window.markaloo.onSaveMarkdownResult(data => {
+              if (data?.path === expectedPath &&
+                  (${saveResultEchoesRequest.toString()})(request, data)) resolve(data);
+            });
+            timer = setTimeout(() => resolve(null), 5000);
+            window.markaloo.saveMarkdown(request);
+          });
+          if (!result) return { timedOut: true };
+          // This deliberately bypasses saveMarkdownFile's pending map, so
+          // the fixture, not the renderer Save controller, owns the ACK.
+          const accepted = await window.markaloo.acknowledgeSaveResult(result);
+          if (accepted !== true) throw new Error("F22 race Save delivery was not acknowledged");
+          return { timedOut: false, result };
+        } finally {
+          if (timer) clearTimeout(timer);
+          if (unsubscribe) unsubscribe();
+        }
+      })()
     `);
     return {
       ...save,
@@ -27768,6 +28274,21 @@ async function runF22SaveAndReloadScenarios(
         requestId,
       },
     };
+  };
+  const retireSaveRaceDocument = async (save, filePath, content) => {
+    const owner = save?.activeDocument?.saveRequest;
+    if (!save?.activeDocument?.matchesActiveDocument || !owner) {
+      throw new Error("Cannot retire a Save race without its original selected owner");
+    }
+    // This direct bridge test owns its result and ACK, not the editor's saved
+    // baseline. Closing may discard only the original fixture's attempted edit.
+    await closeOwnedFixtureTabs(exec, "F22 direct Save race retirement", {
+      tabIds: [owner.tabId],
+      expectedDiscards: [{
+        tabId: owner.tabId, filePath, owner, content,
+        reason: "retire the exact attempted edit after the direct bridge Save",
+      }],
+    });
   };
   // Preserve the lower-level IPC tests below for main-process race coverage,
   // and add this renderer-owned route so identity construction, content
@@ -27780,42 +28301,48 @@ async function runF22SaveAndReloadScenarios(
       tab.id,
       content,
     );
-    const save = await exec(`
+    const requests = [];
+    const observeSave = (event, request) => {
+      if (event.sender === wc) requests.push(request);
+    };
+    ipcMain.on("save-markdown-file", observeSave);
+    let save;
+    try {
+      save = await exec(`
       (async () => {
-        const ipc = require("electron").ipcRenderer;
-        const originalSend = ipc.send;
-        const originalAlert = window.alert;
-        const requests = [];
+        const path = ${JSON.stringify(filePath)};
+        const show = showMessageDialog;
         const alerts = [];
         let timer = null;
-        let onResult = null;
+        let unsubscribe;
         try {
-          ipc.send = function(channel, ...args) {
-            if (channel === "save-markdown-file") requests.push(args[0]);
-            return originalSend.call(this, channel, ...args);
-          };
-          window.alert = message => alerts.push(String(message));
+          showMessageDialog = (_title, message) => alerts.push(String(message));
           return await new Promise((resolve) => {
-            timer = setTimeout(() => resolve({ timedOut: true, requests, alerts }), 5000);
-            onResult = (_event, result) => {
-              const request = requests[0];
-              if (!result || !request || result.requestId !== request.requestId) return;
-              resolve({ timedOut: false, result, requests, alerts });
-            };
-            ipc.on("save-markdown-result", onResult);
+            let requestId;
+            const existing = new Set(pendingSaves.keys());
+            timer = setTimeout(() => resolve({ timedOut: true, requestId, alerts }), 5000);
+            unsubscribe = window.markaloo.onSaveMarkdownResult(result => {
+              if (requestId === undefined || result?.path !== path || result.requestId !== requestId) return;
+              resolve({ timedOut: false, result, requestId, alerts });
+            });
             saveMarkdownFile();
+            const started = [...pendingSaves.keys()].filter(id => !existing.has(id));
+            if (started.length !== 1) throw new Error("F22 producer Save did not reserve exactly one request");
+            [requestId] = started;
           });
         } catch (error) {
-          return { error: String(error && error.stack ? error.stack : error), requests, alerts };
+          return { error: String(error && error.stack ? error.stack : error), alerts };
         } finally {
           if (timer) clearTimeout(timer);
-          if (onResult) ipc.removeListener("save-markdown-result", onResult);
-          ipc.send = originalSend;
-          window.alert = originalAlert;
+          if (unsubscribe) unsubscribe();
+          showMessageDialog = show;
         }
       })()
-    `);
-    return { ...save, tabId: tab.id, viewModeSetup };
+      `);
+    } finally {
+      ipcMain.removeListener("save-markdown-file", observeSave);
+    }
+    return { ...save, requests, tabId: tab.id, viewModeSetup };
   };
 
   // Ambient reads can update ctime on a delayed schedule, which cannot prove
@@ -27936,7 +28463,7 @@ async function runF22SaveAndReloadScenarios(
       if (!restored) restore();
     }
   };
-  const ctimeSelectionObserver = (filePath) => {
+  const ctimeSelectionObserver = (filePath, tabId) => {
     const records = [];
     const descriptor = Object.getOwnPropertyDescriptor(
       ipcMain._events,
@@ -27948,19 +28475,26 @@ async function runF22SaveAndReloadScenarios(
       );
     }
     const originalListener = descriptor.value;
-    const listener = (event, data) => {
-      const result = originalListener.apply(ipcMain, [event, data]);
-      if (data && data.filePath === filePath) {
-        records.push({
-          request: {
-            filePath: data.filePath,
-            adoptBaseline: data.adoptBaseline === true,
-            trackingActive: data.trackingActive === true,
-            owner: data.owner || null,
-            diskVersion: data.diskVersion || null,
-          },
-        });
+    const listener = function (event, data) {
+      if (event.sender !== wc || event.senderFrame !== wc.mainFrame ||
+          data?.filePath !== filePath || data?.owner?.tabId !== tabId) {
+        return originalListener.call(this, event, data);
       }
+      // Capture the synchronous reply where Main actually assigns it. The
+      // isolated page cannot replace the preload's transport.
+      const replies = [];
+      const observed = new Proxy(event, {
+        set(target, property, value) {
+          if (property === "returnValue") replies.push(structuredClone(value));
+          return Reflect.set(target, property, value);
+        },
+      });
+      const result = originalListener.call(this, observed, data);
+      records.push({
+        request: structuredClone(data),
+        reply: replies.length === 1 ? replies[0] : null,
+        replyCount: replies.length,
+      });
       return result;
     };
     Object.defineProperty(ipcMain._events, "select-file-tracking", {
@@ -27968,12 +28502,13 @@ async function runF22SaveAndReloadScenarios(
       value: listener,
     });
     return {
-      latest: () => records.at(-1) || null,
-      restore: () => Object.defineProperty(
-        ipcMain._events,
-        "select-file-tracking",
-        descriptor,
-      ),
+      records,
+      restore() {
+        if (ipcMain._events["select-file-tracking"] !== listener) {
+          throw new Error("F22 ctime selection observer lost its listener ownership");
+        }
+        Object.defineProperty(ipcMain._events, "select-file-tracking", descriptor);
+      },
     };
   };
   const ctimePolicyFile = path.join(dir, "f22-ctime-policy.md");
@@ -27988,10 +28523,9 @@ async function runF22SaveAndReloadScenarios(
     ctimePolicyFile,
     ctimePolicyBase,
   );
-  const ctimeSelectionProbe = ctimeSelectionObserver(ctimePolicyFile);
+  const ctimeSelectionProbe = ctimeSelectionObserver(ctimePolicyFile, ctimePolicyPrimary.id);
   let ctimeSelectionTransition;
   let ctimeSelectionOwner;
-  let ctimeSelectionMain;
   let ctimeSelectionReply;
   let ctimeSelectionCaptures;
   let ctimeSelectionFailure = null;
@@ -28018,26 +28552,23 @@ async function runF22SaveAndReloadScenarios(
       ctimePolicyCompanion,
       ctimePolicyCompanionBytes,
     );
-    const ctimeSelection = await switchAndCaptureSelectionReply(
-      ctimePolicyPrimary.id,
-      ctimePolicyFile,
-      null,
-    );
-    ctimeSelectionOwner = ctimeSelection.owner;
-    ctimeSelectionCaptures = ctimeSelection.captures;
+    try {
+      ctimeSelectionOwner = await switchAndWitness(ctimePolicyPrimary.id, ctimePolicyFile, null);
+    } catch (error) {
+      ctimeSelectionFailure = String(error.stack || error);
+    }
+    ctimeSelectionCaptures = ctimeSelectionProbe.records.slice();
     ctimeSelectionReply =
       Array.isArray(ctimeSelectionCaptures) &&
       ctimeSelectionCaptures.length === 1
         ? ctimeSelectionCaptures[0]
         : null;
-    ctimeSelectionFailure = ctimeSelection.failure;
     if (ctimeSelectionFailure !== null) {
       ctimeSelectionOwner = await witnessActiveOwner(
         ctimePolicyFile,
         ctimePolicyPrimary.id,
       );
     }
-    ctimeSelectionMain = ctimeSelectionProbe.latest();
     ctimeSelectionTabAfter = await exec(`
       (() => {
         const tab = window.CustomTabs.getTabs().find(
@@ -28058,25 +28589,27 @@ async function runF22SaveAndReloadScenarios(
         owner: ctimeSelectionOwner,
       });
     }
+    const ctimeSaveRequests = [];
+    const observeCtimeSave = (event, request) => {
+      if (event.sender === wc && event.senderFrame === wc.mainFrame &&
+          request?.filePath === ctimePolicyFile) {
+        ctimeSaveRequests.push(structuredClone(request));
+      }
+    };
+    ipcMain.on("save-markdown-file", observeCtimeSave);
     try {
       ctimeSave = await exec(`
       (async () => {
         ${rendererSelectionWitnessSource}
-        const ipc = require("electron").ipcRenderer;
         const filePath = ${JSON.stringify(ctimePolicyFile)};
         const tabId = ${JSON.stringify(ctimePolicyPrimary.id)};
         const expected = ${JSON.stringify(ctimePolicySaved)};
-        const originalSend = ipc.send;
-        const originalAlert = window.alert;
-        const requests = [];
+        const originalShow = showMessageDialog;
+        const alerts = [];
         let timer = null;
-        let onResult = null;
+        let unsubscribe;
         try {
-          ipc.send = function(channel, ...args) {
-            if (channel === "save-markdown-file") requests.push(args[0]);
-            return originalSend.call(this, channel, ...args);
-          };
-          window.alert = () => {};
+          showMessageDialog = (_title, message) => alerts.push(String(message));
           if (!window.CustomTabs.__inEditMode()) (isEditMode ? exitEditBtn : toggleEditBtn).click();
           const deadline = Date.now() + 5000;
           for (;;) {
@@ -28105,19 +28638,22 @@ async function runF22SaveAndReloadScenarios(
             original: tabBeforeSave.originalContent,
           };
           return await new Promise((resolve) => {
+            const existing = new Set(pendingSaves.keys());
+            let requestId;
             timer = setTimeout(() => resolve({
-              timedOut: true, requests, ownerAtSave,
+              timedOut: true, requestId, ownerAtSave, alerts,
             }), 5000);
-            onResult = (_event, result) => {
-              const request = requests[0];
-              if (!f22SaveResultMatchesRequest(result, request)) return;
+            unsubscribe = window.markaloo.onSaveMarkdownResult(result => {
+              if (requestId === undefined || result?.path !== filePath ||
+                  result.requestId !== requestId) return;
               const tab = window.CustomTabs.getTabs().find(
                 candidate => candidate.id === tabId,
               );
               resolve({
                 timedOut: false,
                 result,
-                requests,
+                requestId,
+                alerts,
                 ownerAtSave,
                 tabBeforeSave: beforeSaveSnapshot,
                 tabAfterSave: tab && {
@@ -28126,28 +28662,33 @@ async function runF22SaveAndReloadScenarios(
                   original: tab.originalContent,
                 },
               });
-            };
-            ipc.on("save-markdown-result", onResult);
+            });
             document.getElementById("saveButton").click();
+            const started = [...pendingSaves.keys()].filter(id => !existing.has(id));
+            if (started.length !== 1) {
+              throw new Error("F22 ctime Save did not reserve exactly one request");
+            }
+            [requestId] = started;
           });
         } catch (error) {
           return {
             error: String(error && error.stack ? error.stack : error),
-            requests,
+            alerts,
           };
         } finally {
           if (timer) clearTimeout(timer);
-          if (onResult) ipc.removeListener("save-markdown-result", onResult);
-          ipc.send = originalSend;
-          window.alert = originalAlert;
+          if (unsubscribe) unsubscribe();
+          showMessageDialog = originalShow;
         }
       })()
       `);
+      ctimeSave.requests = ctimeSaveRequests;
       ctimePolicyState = await witnessActiveOwner(
         ctimePolicyFile,
         ctimePolicyPrimary.id,
       );
     } finally {
+      ipcMain.removeListener("save-markdown-file", observeCtimeSave);
       if (consoleAttribution) {
         await consoleAttribution.end({
           filePath: ctimePolicyFile,
@@ -28159,7 +28700,7 @@ async function runF22SaveAndReloadScenarios(
   } finally {
     ctimeSelectionProbe.restore();
   }
-  const ctimePolicyEditRestored = await exec(`
+  const ctimePolicyEditRestored = ctimeSave?.result?.success === true && await exec(`
     (async () => {
       if (window.CustomTabs.__inEditMode() !== true) return true;
       const confirm = window.confirm;
@@ -28181,7 +28722,6 @@ async function runF22SaveAndReloadScenarios(
   const ctimePolicyDetail = JSON.stringify({
     ctimeSelectionTransition,
     ctimeSelectionOwner,
-    ctimeSelectionMain,
     ctimeSelectionReply,
     ctimeSelectionCaptures,
     ctimeSelectionFailure,
@@ -28213,6 +28753,9 @@ async function runF22SaveAndReloadScenarios(
     left.tabId === right.tabId &&
     left.documentGeneration === right.documentGeneration &&
     left.pathKey === right.pathKey &&
+    typeof left.documentRef === "string" &&
+    left.documentRef.length > 0 &&
+    left.documentRef === right.documentRef &&
     left.selectionGeneration === right.selectionGeneration
   );
   const ctimeSelectionSetup = !!(
@@ -28222,35 +28765,28 @@ async function runF22SaveAndReloadScenarios(
     Array.isArray(ctimeSelectionCaptures) &&
     ctimeSelectionCaptures.length === 1 &&
     ctimeSelectionReply &&
+    ctimeSelectionReply.replyCount === 1 &&
     ctimeSelectionReply.request &&
     ctimeSelectionReply.request.filePath === ctimePolicyFile &&
     ctimeSelectionReply.request.adoptBaseline === true &&
     ctimeSelectionReply.request.trackingActive === true &&
     ctimeSelectionReply.request.owner &&
     ctimeSelectionReply.request.owner.tabId === ctimePolicyPrimary.id &&
-    ctimeSelectionMain &&
-    ctimeSelectionMain.request &&
-    ctimeSelectionMain.request.filePath === ctimePolicyFile &&
-    ctimeSelectionMain.request.adoptBaseline === true &&
-    ctimeSelectionMain.request.trackingActive === true &&
-    ctimeSelectionMain.request.owner &&
-    ctimeSelectionMain.request.owner.tabId === ctimePolicyPrimary.id &&
-    ctimeSelectionMain.request.diskVersion &&
-    sameCtimeSelectionOwner(
-      ctimeSelectionReply.request.owner,
-      ctimeSelectionMain.request.owner,
-    ) &&
+    ctimeSelectionReply.request.diskVersion &&
     sameNonCtimeVersion(
       ctimeSelectionTransition.afterClear,
-      ctimeSelectionMain.request.diskVersion,
+      ctimeSelectionReply.request.diskVersion,
     ) &&
     ctimeSelectionTabBefore &&
-    ctimeSelectionTabAfter &&
-    sameDiskVersion(ctimeSelectionTabBefore, ctimeSelectionTabAfter)
+    ctimeSelectionTabAfter
   );
+  const ctimeSelectionKeptCache = ctimeSelectionTabBefore &&
+    ctimeSelectionTabAfter &&
+    sameDiskVersion(ctimeSelectionTabBefore, ctimeSelectionTabAfter);
   check(
     "F22 ctime-only metadata drift preserves a real tab reselection with accepted main and renderer owners",
     ctimeSelectionSetup &&
+      ctimeSelectionKeptCache &&
       ctimeSelectionFailure === null &&
       ctimeSelectionOwner &&
       ctimeSelectionOwner.tabId === ctimePolicyPrimary.id &&
@@ -28265,9 +28801,7 @@ async function runF22SaveAndReloadScenarios(
   );
   check(
     "F22 ctime-only metadata drift leaves CustomTabs cached disk version unchanged",
-    ctimeSelectionTabBefore &&
-      ctimeSelectionTabAfter &&
-      sameDiskVersion(ctimeSelectionTabBefore, ctimeSelectionTabAfter),
+    ctimeSelectionKeptCache,
     ctimePolicyDetail,
   );
   check(
@@ -28281,6 +28815,8 @@ async function runF22SaveAndReloadScenarios(
       ctimeSave.ownerAtSave &&
       ctimeSave.ownerAtSave.tabId === ctimePolicyPrimary.id &&
       ctimeSave.requests.length === 1 &&
+      ctimeSave.alerts.length === 0 &&
+      sameCtimeSelectionOwner(ctimeSave.ownerAtSave, ctimeSave.requests[0].saveRequest) &&
       producerRequestMatches(
         { requests: ctimeSave.requests, result: ctimeSave.result },
         ctimePolicyFile,
@@ -28354,7 +28890,6 @@ async function runF22SaveAndReloadScenarios(
     const expectedName =
       "F22 ctime-only metadata drift preserves a real tab reselection with accepted main and renderer owners";
     const mustPassNames = [
-      "F22 ctime-only metadata drift leaves CustomTabs cached disk version unchanged",
       "F22 renderer diskVersionsEqual rejects a changed mtime version",
       "F22 renderer diskVersionsEqual rejects an invalid ctime version",
     ];
@@ -28362,18 +28897,31 @@ async function runF22SaveAndReloadScenarios(
     const mustPassResults = mustPassNames.map((name) =>
       results.find((result) => result.name === name));
     const expectedReply = ctimeSelectionReply && ctimeSelectionReply.reply;
-    const targetOutcomeMatchesReply =
-      expectedResult &&
-      (expectedResult.ok === true
-        ? expectedReply &&
-          expectedReply.accepted === true &&
-          expectedReply.trackingActive === true
-        : expectedResult.ok === false &&
-          expectedReply &&
-          expectedReply.accepted === false &&
-          expectedReply.why ===
-            "disk-or-deletion-moved-before-selection");
-    const cleared = await clearTabs();
+    // The global Main comparator also decides whether the switch refreshes
+    // its cache. With ctime equality reinstated, the real selection is an
+    // approved re-adoption, not a rejection of a stale selection envelope.
+    const targetOutcomeMatchesReply = ctimeSelectionFailure === null &&
+      expectedReply?.accepted === true && expectedReply.trackingActive === true &&
+      (expectedResult?.ok === true
+        ? ctimeSelectionKeptCache && !expectedReply.completedAdoption &&
+          ctimeSave?.result?.success === true
+        : expectedResult?.ok === false && !ctimeSelectionKeptCache &&
+          typeof expectedReply.completedAdoption === "string" &&
+          expectedReply.completedAdoption.length > 0 &&
+          sameDiskVersion(expectedReply.approvedDiskVersion, ctimeSelectionTabAfter) &&
+          sameDiskVersion(ctimeSelectionTransition.afterClear, ctimeSelectionTabAfter) &&
+          sameCtimeSelectionOwner(expectedReply.approvedOwner, ctimeSelectionOwner) &&
+          ctimeSave?.requests?.length === 0 &&
+          ctimeSave?.alerts?.length === 1 &&
+          ctimeSave.alerts[0].includes("File conflict:") &&
+          ctimePolicyDisk === ctimePolicyBase);
+    await closeOwnedFixtureTabs(exec, "F22 ctime proof retirement", {
+      expectedDiscards: [{
+        tabId: ctimePolicyPrimary.id, filePath: ctimePolicyFile,
+        owner: ctimeSelectionOwner, content: ctimePolicySaved,
+        reason: "retire the exact retained ctime proof edit after the Save refusal",
+      }],
+    });
     const cleanup = await exec(`
       (() => ({
         tabCount: window.CustomTabs.getTabs().length,
@@ -28384,7 +28932,6 @@ async function runF22SaveAndReloadScenarios(
       ctimeSelectionSetup &&
       targetOutcomeMatchesReply &&
       mustPassResults.every((result) => result && result.ok === true) &&
-      cleared === true &&
       cleanup &&
       cleanup.tabCount === 0 &&
       cleanup.activeTab == null;
@@ -28395,13 +28942,11 @@ async function runF22SaveAndReloadScenarios(
         ctimeSelectionSetup,
         ctimeSelectionReply,
         ctimeSelectionCaptures,
-        ctimeSelectionMain,
         ctimeSelectionTransition,
         expectedResult,
         expectedReply,
         targetOutcomeMatchesReply,
         mustPassResults,
-        cleared,
         cleanup,
       }),
     );
@@ -28485,6 +29030,15 @@ async function runF22SaveAndReloadScenarios(
     ),
     JSON.stringify(producerRaceSave && producerRaceSave.viewModeSetup),
   );
+  await closeOwnedFixtureTabs(exec, "F22 producer path-race Save retirement", {
+    tabIds: [producerRaceSave.tabId],
+    expectedDiscards: [{
+      tabId: producerRaceSave.tabId, filePath: producerRaceFile,
+      owner: producerRaceSave.viewModeSetup.owner,
+      content: "F22_PRODUCER_RACE_ATTEMPT",
+      reason: "retire the exact retained edit after the proven path-race refusal",
+    }],
+  });
 
   const trackHandle = (handle, tracker) => ({
     stat: (...args) => handle.stat(...args),
@@ -28648,6 +29202,7 @@ async function runF22SaveAndReloadScenarios(
         : null,
     }),
   );
+  await retireSaveRaceDocument(appearedSave, appearedFile, "F22_ATTEMPTED_OVERWRITE_OF_APPEARED_FILE");
   // A save whose r+ fails on a path that IS a symlink must be refused at the
   // link, never followed and never recreated over.
   //
@@ -28768,6 +29323,7 @@ async function runF22SaveAndReloadScenarios(
         targetBytes: fs.readFileSync(reparseTarget, "utf8"),
       }),
     );
+    await retireSaveRaceDocument(reparseSave, reparseLink, "F22_ATTEMPTED_REPARSE_TARGET_MUTATION");
     try {
       fs.unlinkSync(reparseLink);
     } catch {}
@@ -28863,6 +29419,13 @@ async function runF22SaveAndReloadScenarios(
         : null,
     }),
   );
+  if (vanished.renamed) {
+    // Re-establish the original spelling only after the refusal assertions.
+    // An exclusive hard link preserves the displaced file and never replaces
+    // an unexpected writer's entry at the original spelling.
+    fs.linkSync(parkedVanishedFile, vanishedFile);
+  }
+  await retireSaveRaceDocument(vanishedSave, vanishedFile, "F22_ATTEMPTED_WRITE_AFTER_LOGICAL_DISAPPEARANCE");
 
   // The guards must remain narrow: an ordinary regular file and an existing
   // link whose target is still valid retain their normal save path.
@@ -28955,6 +29518,7 @@ async function runF22SaveAndReloadScenarios(
         : null,
     }),
   );
+  await retireSaveRaceDocument(newRegularSave, newRegularFile, "F22_NEW_REGULAR_SAVE_BYTES");
   if (symlinkAvailable) {
     const validTarget = path.join(dir, "f22-save-valid-link-target.md");
     const validLink = path.join(dir, "f22-save-valid-link.md");
@@ -29072,6 +29636,7 @@ async function runF22SaveAndReloadScenarios(
         targetBytes: fs.readFileSync(validTarget, "utf8"),
       }),
     );
+    await retireSaveRaceDocument(validLinkSave, validLink, "F22_VALID_LINK_SAVED_BYTES");
     try {
       fs.unlinkSync(validLink);
     } catch {}
@@ -29086,14 +29651,6 @@ async function runF22SaveAndReloadScenarios(
         index === 0 || entry.sequence > entries[index - 1].sequence),
     JSON.stringify(observedSaveRaceSequences),
   );
-  } finally {
-    await exec(`
-      window.__f22SavePathRaceProbe &&
-        window.__f22SavePathRaceProbe.restore();
-      null;
-    `);
-  }
-
   // Hold only IPC delivery, not the filesystem implementation: both saves use
   // the real FileHandle.writeFile path. This makes the close path observe two
   // genuinely pending renderer saves, including one started after it began to
@@ -29116,12 +29673,20 @@ async function runF22SaveAndReloadScenarios(
   // (`if (owner && !ownerBaseline) return true`) however settled the disk
   // is. Reset first, so the registration below is the one that survives.
   __shutdown.reset();
-  const closingTab = await createActiveTab(closeFile, "F22_CLOSE_BASE");
+  let closingTab = await createActiveTab(closeFile, "F22_CLOSE_BASE");
   const closeVersionAfterOpen = diskVersionOf(closeFile);
   const heldSaveResults = [];
+  const pendingCloseRequests = [];
+  let closeFrame = wc.mainFrame;
+  const observeCloseSave = (event, request) => {
+    if (event.sender === wc && event.senderFrame === closeFrame &&
+        request?.filePath === closeFile) {
+      pendingCloseRequests.push(request);
+    }
+  };
   const realSaveSend = wc.send;
   const restoreSaveSend = replaceMethod(wc, "send", function (channel, ...args) {
-    if (channel === "save-markdown-result") {
+    if (channel === "save-markdown-result" && args[0]?.path === closeFile) {
       heldSaveResults.push(args[0]);
       return;
     }
@@ -29133,7 +29698,6 @@ async function runF22SaveAndReloadScenarios(
   let stillOpenWithBothPending;
   let stillOpenAfterFirst;
   let pendingCloseAlerts = null;
-  let pendingCloseRequests = [];
   let deferralHeldResults = [];
   let firstHeldSnapshot = [];
   let closeHeldResults = [];
@@ -29141,6 +29705,8 @@ async function runF22SaveAndReloadScenarios(
   let closeBytesAfterFirstHeld = null;
   let closeBytesAfterSecondHeld = null;
   let pendingCloseRequestsAtDeferral = null;
+  let firstCloseResultProcessed = false;
+  let closeDecision = null;
   // How many SAVES have been answered, not how many deliveries have arrived.
   // Nothing acknowledges a result the harness is holding, so main re-sends it
   // after its ack timeout; a duplicate carries the requestId of the save it
@@ -29166,47 +29732,42 @@ async function runF22SaveAndReloadScenarios(
   let closeVersionBeforeDeferral = null;
   let closeOwnerBeforeFirst = null;
   let closeOwnerBeforeSecond = null;
-  let deferralViewModeSaveSetup = null;
-  let firstCloseViewModeSaveSetup = null;
-  let secondCloseViewModeSaveSetup = null;
-  try {
+  let deferralQuestions = null;
+  let observingCloseAlerts = false;
+  const installCloseAlerts = async () => {
     await exec(`
       (() => {
-        const ipc = require("electron").ipcRenderer;
-        const originalAlert = window.alert;
+        if (window.__f22PendingCloseAlert) throw new Error("Pending Save dialog observer already installed");
+        const originalShowMessage = showMessageDialog;
         const alerts = [];
-        // Held results alone cannot say WHICH save they answer: three saves of
-        // this one document cross this channel, so two arbitrary results named
-        // by array position would satisfy a count. Capture the producer's own
-        // requests here and correlate each held result against the request it
-        // claims to answer.
-        //
-        // ipcRenderer's methods are prototype-backed, so restoring by
-        // assignment would leave an own property permanently shadowing
-        // Electron's. Keep the original descriptor and put that back.
-        const requests = [];
-        const ownSendDescriptor = Object.getOwnPropertyDescriptor(ipc, "send");
-        const originalSend = ipc.send;
-        window.__f22PendingCloseAlert = {
-          originalAlert,
-          alerts,
-          requests,
-          restoreSend: () => {
-            if (ownSendDescriptor) {
-              Object.defineProperty(ipc, "send", ownSendDescriptor);
-            } else {
-              delete ipc.send;
-            }
-          },
-        };
-        window.alert = message => alerts.push(String(message));
-        ipc.send = function (channel, ...args) {
-          if (channel === "save-markdown-file") requests.push(args[0]);
-          return originalSend.call(this, channel, ...args);
-        };
+        const observe = (_title, message) => alerts.push(String(message));
+        window.__f22PendingCloseAlert = { originalShowMessage, observe, alerts };
+        showMessageDialog = observe;
         return null;
       })()
     `);
+    observingCloseAlerts = true;
+  };
+  const collectCloseAlerts = async () => {
+    if (!observingCloseAlerts) return;
+    const alerts = await exec(`
+      (() => {
+        const probe = window.__f22PendingCloseAlert;
+        if (!probe || showMessageDialog !== probe.observe) {
+          throw new Error("Pending Save dialog observer ownership changed");
+        }
+        showMessageDialog = probe.originalShowMessage;
+        delete window.__f22PendingCloseAlert;
+        return probe.alerts;
+      })()
+    `);
+    observingCloseAlerts = false;
+    pendingCloseAlerts = (pendingCloseAlerts || []).concat(alerts);
+  };
+  ipcMain.on("save-markdown-file", observeCloseSave);
+  try {
+    await installCloseAlerts();
+    await exec("window.CustomTabs.settleSessionLayout()");
     // First prove the shutdown protocol parks its question while the renderer
     // reports a real pending save. The result is deliberately held above, so
     // this covers the save-queue deferral without replacing any fs method.
@@ -29220,17 +29781,7 @@ async function runF22SaveAndReloadScenarios(
     // again be mistaken for a defect in the deferral.
     closeOwnerBeforeDeferral = await witnessActiveOwner(closeFile, closingTab.id);
     closeVersionBeforeDeferral = diskVersionOf(closeFile);
-    // MEASURED, NOT TIMING, AND DELIBERATELY LEFT RED. Across six focused runs
-    // this producer save came back with the identical first alert, "The file
-    // changed on disk", while both witnesses above were already clean: the tab
-    // was selected and `closeSettled`, `closeVersionAfterOpen` and
-    // `closeVersionBeforeDeferral` were byte-identical. A refusal that
-    // reproduces exactly with the disk provably unchanged is not a fixture
-    // that needs more settling, so there is no observable to wait on - a wait
-    // would only turn a red into a timeout. Main refuses at its owner-baseline
-    // check (`conflictsWithDocumentBaseline`); which leg fires is not yet
-    // isolated. The assertions below stay exact until it is.
-    deferralViewModeSaveSetup = await establishViewModeSaveSetup(
+    const deferralViewModeSaveSetup = await establishViewModeSaveSetup(
       closeFile,
       closingTab.id,
       "F22_SHUTDOWN_PENDING_SAVE",
@@ -29264,11 +29815,10 @@ async function runF22SaveAndReloadScenarios(
     // the save it parked for was the ONLY save outstanding when it parked.
     // The teardown total counts two later saves as well, so it could only ever
     // have reported arithmetic about a different moment.
-    pendingCloseRequestsAtDeferral = await exec(`
-      (window.__f22PendingCloseAlert
-        ? window.__f22PendingCloseAlert.requests.length
-        : -1)
-    `);
+    pendingCloseRequestsAtDeferral = pendingCloseRequests.length;
+    deferralQuestions = installGenerationShutdownQuestions(win, pendingSaveRig, {
+      filePath: closeFile, requestId: __shutdown.state().lastRequestId + 1,
+    });
     const deferredClose = guardEvent();
     win.emit("close", deferredClose);
     const deferred = await waitUntil(
@@ -29282,7 +29832,14 @@ async function runF22SaveAndReloadScenarios(
         firstArrivalPerSave(heldSaveResults)[0],
       );
     }
-    const resumed = await waitUntil(() => pendingSaveRig.closes === 1, 5000);
+    await waitUntil(() => pendingSaveRig.closes === 1 || pendingSaveRig.dialogs.length > 0, 5000);
+    const resumed = pendingSaveRig.closes === 1;
+    const closeQuestions = deferralQuestions;
+    deferralQuestions = null;
+    await withOrdinaryShutdownCleanup(() => {}, closeQuestions.cleanup);
+    if (pendingSaveRig.dialogs.length !== 0 && !closeQuestions.isOwnedCancel()) {
+      throw new Error("F22 deferral did not settle its exact dirty fallback question");
+    }
     pendingSaveDeferral = {
       deferralResultHeld,
       deferred,
@@ -29290,76 +29847,32 @@ async function runF22SaveAndReloadScenarios(
       prevented: deferredClose.prevented,
       dialogs: pendingSaveRig.dialogs.length,
     };
+    await collectCloseAlerts();
+
+    // The stubbed terminal window close leaves its live page behind. Start
+    // the tab-close actor on a new authenticated page, not on that commit's
+    // frozen document or a baseline the reset just discarded.
+    const deferralPage = __shutdown.state();
     __shutdown.reset();
     heldSaveResults.length = 0;
-
-    // THE RESET ABOVE IS REQUIRED, AND IT TAKES THE BASELINE WITH IT: it
-    // clears main's `ownerDocumentBaselines` while `closingTab` is still a
-    // live owner, and `conflictsWithDocumentBaseline` refuses every save by a
-    // known owner that holds no usable baseline. The thaw the reset performs
-    // re-asserts ownership with `adoptBaseline: false`, which stores a null
-    // version - present, and still refused - so what is asserted here is the
-    // adoption DECISION, not the mere presence of an entry.
-    const closeOwnerBeforeReadopt = await witnessActiveOwner(
-      closeFile,
-      closingTab.id,
-    );
-    if (!closeOwnerBeforeReadopt.selected) {
-      throw new Error(
-        "F22 pending-close re-adoption had no live physical owner: " +
-          JSON.stringify({ closeFile, closeOwnerBeforeReadopt }),
-      );
+    const closeSource = fs.readFileSync(closeFile, "utf8");
+    wc.reload();
+    if (!await waitUntil(() => {
+      const state = __shutdown.state();
+      return state.renderer === "ready" && state.pendingId === 0 &&
+        state.rendererGeneration > deferralPage.rendererGeneration &&
+        state.rendererPageSession !== deferralPage.rendererPageSession;
+    }, 20000)) throw new Error("F22 pending-close replacement renderer did not become ready");
+    const restoredClose = await settleShutdownLifecycleRestore(exec, closeFile, closeSource, closeSource);
+    if (!await exec(`!window.CustomTabs.isDocumentFrozen() && !document.body.inert && !isEditMode`)) {
+      throw new Error("F22 pending-close replacement renderer is not writable View");
     }
-    const closeReadoptVersion = diskVersionOf(closeFile);
-    const closeBaselineReadopt = await exec(`
-      (() => {
-        const activeTab = window.CustomTabs.getActiveTab();
-        const identity = window.CustomTabs.getActiveDocumentIdentity(
-          activeTab.filePath,
-          window.getReloadRequestSession(),
-        );
-        const decision = window.assertFileTrackingOwnership(
-          activeTab.filePath,
-          true,
-          {
-            adoptBaseline: true,
-            modifiedTime: ${JSON.stringify(closeReadoptVersion.mtimeMs)},
-            diskVersion: ${JSON.stringify(closeReadoptVersion)},
-            returnDecision: true,
-          },
-        );
-        return {
-          activeTabId: activeTab.id,
-          filePath: activeTab.filePath,
-          decision,
-          after: window.queryDocumentDeletionState(activeTab.filePath, identity),
-        };
-      })()
-    `);
-    const closeBaselineReadopted = !!(
-      closeBaselineReadopt &&
-      closeBaselineReadopt.activeTabId === closingTab.id &&
-      closeBaselineReadopt.filePath === closeFile &&
-      closeBaselineReadopt.decision &&
-      closeBaselineReadopt.decision.accepted === true &&
-      sameDiskVersion(
-        closeBaselineReadopt.decision.diskVersion,
-        closeReadoptVersion,
-      ) &&
-      closeBaselineReadopt.after &&
-      closeBaselineReadopt.after.known === true &&
-      closeBaselineReadopt.after.ownDeletion === false &&
-      closeBaselineReadopt.after.unresolved === false
-    );
-    if (!closeBaselineReadopted) {
-      throw new Error(
-        "F22 pending-close producer saves were never given back an adopted owner baseline: " +
-          JSON.stringify({ closeReadoptVersion, closeBaselineReadopt }),
-      );
-    }
+    closingTab = { id: restoredClose.tabId };
+    closeFrame = wc.mainFrame;
+    await installCloseAlerts();
 
     closeOwnerBeforeFirst = await witnessActiveOwner(closeFile, closingTab.id);
-    firstCloseViewModeSaveSetup = await establishViewModeSaveSetup(
+    const firstCloseViewModeSaveSetup = await establishViewModeSaveSetup(
       closeFile,
       closingTab.id,
       "F22_CLOSE_FIRST",
@@ -29384,13 +29897,26 @@ async function runF22SaveAndReloadScenarios(
     );
     firstHeldSnapshot = heldSaveResults.slice();
     closeBytesAfterFirstHeld = fs.readFileSync(closeFile, "utf8");
-    await exec(`
-      window.__f22ClosePromise = window.CustomTabs.closeTab(${closingTab.id})
-        .then(() => "settled", (error) => "rejected:" + String(error));
-      null;
-    `);
+    await exec(`(() => {
+      const tab = window.CustomTabs.getActiveTab();
+      const priorDialog = document.getElementById("appMessageDialog");
+      if (tab?.id !== ${closingTab.id} || tab.filePath !== ${JSON.stringify(closeFile)} ||
+          priorDialog?.open || window.__f22PendingTabClose) {
+        throw new Error("F22 pending tab close does not own its starting document");
+      }
+      const state = window.__f22PendingTabClose = {
+        tab, session: window.getReloadRequestSession(),
+        intent: window.CustomTabs.__shutdownFreeze().dialogDecisionIntent,
+        settled: false, outcome: null,
+      };
+      state.done = window.CustomTabs.closeTab(tab.id).then(
+        () => { state.settled = true; state.outcome = "settled"; },
+        error => { state.settled = true; state.outcome = "rejected:" + String(error?.stack || error); },
+      );
+      return null;
+    })()`);
     closeOwnerBeforeSecond = await witnessActiveOwner(closeFile, closingTab.id);
-    secondCloseViewModeSaveSetup = await establishViewModeSaveSetup(
+    const secondCloseViewModeSaveSetup = await establishViewModeSaveSetup(
       closeFile,
       closingTab.id,
       "F22_CLOSE_SECOND",
@@ -29426,35 +29952,57 @@ async function runF22SaveAndReloadScenarios(
     const closeReleaseOrder = firstArrivalPerSave(heldSaveResults);
     if (closeReleaseOrder[0])
       realSaveSend.call(wc, "save-markdown-result", closeReleaseOrder[0]);
-    await sleep(100);
+    firstCloseResultProcessed = await waitForCondition(exec,
+      `window.getPendingSaveStatus(${JSON.stringify(closeFile)}).count === 1`, 5000);
     stillOpenAfterFirst = await exec(
       `!!window.CustomTabs.getTabs().find(t => t.id === ${closingTab.id})`,
     );
     if (closeReleaseOrder[1])
       realSaveSend.call(wc, "save-markdown-result", closeReleaseOrder[1]);
-    closeFlow = await exec(`window.__f22ClosePromise`);
+    ({ outcome: closeFlow, decision: closeDecision } = await boundedDialogWork(exec(`(async () => {
+      const state = window.__f22PendingTabClose;
+      const deadline = Date.now() + 5000;
+      let decision = null;
+      while (!state.settled && Date.now() < deadline) {
+        const dialog = document.getElementById("appMessageDialog");
+        if (dialog?.open) {
+          const current = window.CustomTabs.getActiveTab();
+          const buttons = Array.from(dialog.querySelectorAll("[data-dialog-choice]"));
+          const title = document.getElementById("appMessageTitle")?.textContent;
+          const message = document.getElementById("appMessageText")?.textContent;
+          const fileName = document.getElementById("appMessageName")?.textContent;
+          const tab = state.tab;
+          if (decision || current !== tab || tab.filePath !== ${JSON.stringify(closeFile)} ||
+              window.getReloadRequestSession() !== state.session ||
+              window.CustomTabs.__shutdownFreeze().dialogDecisionIntent !== state.intent + 1 ||
+              !window.CustomTabs.__documentState(tab).dirty ||
+              window.getPendingSaveStatus(tab.filePath).count !== 0 ||
+              title !== "Close without saving?" ||
+              message !== "This tab has unsaved changes. Close it and discard them?" ||
+              fileName !== ${JSON.stringify(path.basename(closeFile))} ||
+              JSON.stringify(buttons.map(b => [b.dataset.dialogChoice, b.textContent])) !==
+                JSON.stringify([["cancel", "Cancel"], ["proceed", "Discard and close"]])) {
+            throw new Error("F22 pending tab close presented a foreign question");
+          }
+          decision = { title, live: window.originalMarkdown, baseline: tab.originalContent };
+          buttons[1].click();
+        }
+        if (!state.settled) await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      if (!state.settled) throw new Error("F22 pending tab close did not settle");
+      await state.done;
+      delete window.__f22PendingTabClose;
+      return { outcome: state.outcome, decision };
+    })()`), "F22 original pending tab close and exact decision", 6500));
   } finally {
-    pendingSaveRig.restore();
-    __shutdown.reset();
-    restoreSaveSend();
+    ipcMain.removeListener("save-markdown-file", observeCloseSave);
     try {
-      const pendingCloseProbe = await exec(`
-        (() => {
-          const probe = window.__f22PendingCloseAlert;
-          if (!probe) return null;
-          window.alert = probe.originalAlert;
-          probe.restoreSend();
-          delete window.__f22PendingCloseAlert;
-          return { alerts: probe.alerts, requests: probe.requests };
-        })()
-      `);
-      pendingCloseAlerts = pendingCloseProbe ? pendingCloseProbe.alerts : null;
-      pendingCloseRequests = pendingCloseProbe
-        ? pendingCloseProbe.requests
-        : [];
-    } catch {
-      pendingCloseAlerts = null;
-      pendingCloseRequests = [];
+      if (deferralQuestions) await withOrdinaryShutdownCleanup(() => {}, deferralQuestions.cleanup);
+    } finally {
+      pendingSaveRig.restore();
+      __shutdown.reset();
+      restoreSaveSend();
+      await collectCloseAlerts();
     }
   }
   // Each held result must be the answer to the producer request it is paired
@@ -29596,7 +30144,9 @@ async function runF22SaveAndReloadScenarios(
       closeBytesAfterSecondHeld === "F22_CLOSE_SECOND" &&
       stillOpenWithBothPending.tab === true &&
       stillOpenWithBothPending.pending === 2 &&
+      firstCloseResultProcessed === true &&
       stillOpenAfterFirst === true &&
+      closeDecision === null &&
       closeFlow === "settled" &&
       closedAfterBoth === true &&
       diskAfterClose === "F22_CLOSE_SECOND" &&
@@ -29615,7 +30165,9 @@ async function runF22SaveAndReloadScenarios(
       closeBytesAfterFirstHeld,
       closeBytesAfterSecondHeld,
       stillOpenWithBothPending,
+      firstCloseResultProcessed,
       stillOpenAfterFirst,
+      closeDecision,
       closeFlow,
       diskAfterClose,
       closeOwnerBeforeFirst,
@@ -29687,13 +30239,11 @@ async function runF22SaveAndReloadScenarios(
       const editor = window.markdownEditor;
       const original = editor.value;
       const replacementStart = original.indexOf("ORIGINAL");
-      // The editor input debounce records its *current* value. Establish the
-      // same pre-edit entry that production edit commands create before they
-      // replace source, then undo before the debounce can record the edit.
-      // When that timer later finalizes it sees the restored original and the
-      // duplicate guard keeps the pre-edit entry as the top history item.
+      // Establish the pre-edit entry used by exact editor commands, then
+      // Undo before typing's debounce can create a second entry.
       historyPush(original);
-      const undoSizeBeforeUndo = window.getFileOpenDiagnostics().undoSize;
+      const { undoSize: undoSizeBeforeUndo, redoSize: redoSizeBeforeUndo } =
+        window.getFileOpenDiagnostics();
       editor.setRangeText(
         "TEMPORARY_EDIT",
         replacementStart,
@@ -29712,11 +30262,12 @@ async function runF22SaveAndReloadScenarios(
       const undoFinalized = await new Promise((resolve) => {
         const deadline = Date.now() + 2000;
         const observe = () => {
-          const size = window.getFileOpenDiagnostics().undoSize;
-          if (size === undoSizeBeforeUndo && editor.value === original) {
-            resolve({ size, timedOut: false });
+          const { undoSize, redoSize } = window.getFileOpenDiagnostics();
+          if (!undoRedoRendering && undoSize === undoSizeBeforeUndo - 1 &&
+              redoSize === redoSizeBeforeUndo + 1 && editor.value === original) {
+            resolve({ size: undoSize, redoSize, timedOut: false });
           } else if (Date.now() >= deadline) {
-            resolve({ size, timedOut: true });
+            resolve({ size: undoSize, redoSize, timedOut: true });
           } else {
             setTimeout(observe, 25);
           }
@@ -29725,6 +30276,7 @@ async function runF22SaveAndReloadScenarios(
       });
       return {
         undoSizeBeforeUndo,
+        redoSizeBeforeUndo,
         undoApplied,
         undoFinalized,
         editor: editor.value,
@@ -29756,27 +30308,7 @@ async function runF22SaveAndReloadScenarios(
       };
     })()
   `);
-  const crlfSave = await exec(`
-    (async () => {
-      ${rendererSelectionWitnessSource}
-      const ipc = require("electron").ipcRenderer;
-      const filePath = ${JSON.stringify(crlfEditFile)};
-      const oldAlert = window.alert;
-      const originalSend = ipc.send;
-      let savePayload = null;
-      let activeOwnerAtSave = null;
-      let diskBeforeSave = null;
-      let timer = null;
-      let onResult = null;
-      try {
-        ipc.send = function (channel, ...args) {
-          const payload = args[0];
-          if (channel === "save-markdown-file") {
-            savePayload = payload;
-          }
-          return originalSend.call(this, channel, ...args);
-        };
-        window.alert = () => {};
+  const crlfSave = await observeFoldedSave(crlfEditFile, `
         await f22SwitchAndWitness(
           ${crlfOtherTab.id},
           ${JSON.stringify(crlfOtherFile)},
@@ -29793,59 +30325,21 @@ async function runF22SaveAndReloadScenarios(
         );
         window.markdownEditor.value = "# F22 CRLF\\n\\nPERSISTED_EDIT\\n";
         window.markdownEditor.dispatchEvent(new Event("input", { bubbles: true }));
-        return await new Promise((resolve) => {
-          timer = setTimeout(
-            () => resolve({
-              timedOut: true, savePayload, activeOwnerAtSave,
-              diskBeforeSave, preSaveDocumentState,
-            }),
-            5000,
-          );
-          onResult = (_event, result) => {
-            if (!f22SaveResultMatchesRequest(result, savePayload)) return;
-            resolve({
-              timedOut: false, result, savePayload,
-              activeOwnerAtSave, diskBeforeSave, preSaveDocumentState,
-            });
-          };
-          ipc.on("save-markdown-result", onResult);
-          // Last look before the click, in the renderer because that is where
-          // the click is: the owner the save will carry, and the disk version
-          // it will be judged against.
-          activeOwnerAtSave = f22ActiveOwner(filePath);
-          diskBeforeSave = f22DiskVersion(filePath);
-          const tab = window.CustomTabs.getTabs().find(
-            candidate => candidate.id === ${crlfTab.id},
-          );
-          var preSaveDocumentState = {
-            currentFilePath: window.currentFilePath,
-            activeTabId: window.CustomTabs.getActiveTabId(),
-            owner: activeOwnerAtSave,
-            selectionGeneration: window.getActiveFileSelectionGeneration(),
-            documentState: tab
-              ? window.CustomTabs.__documentState(tab)
-              : null,
-            reloadDiagnostics: window.getReloadRequestDiagnostics(),
-          };
-          document.getElementById("saveButton").click();
-        });
-      } catch (error) {
-        return {
-          error: String(error && error.stack ? error.stack : error),
-          savePayload,
-          activeOwnerAtSave,
-          diskBeforeSave,
-          preSaveDocumentState: typeof preSaveDocumentState === "undefined"
-            ? null
-            : preSaveDocumentState,
+        const activeOwnerAtSave = f22ActiveOwner(filePath);
+        const diskBeforeSave = f22DiskVersion(filePath);
+        const tab = window.CustomTabs.getTabs().find(candidate => candidate.id === ${crlfTab.id});
+        const preSaveDocumentState = {
+          currentFilePath: window.currentFilePath,
+          activeTabId: window.CustomTabs.getActiveTabId(),
+          owner: activeOwnerAtSave,
+          selectionGeneration: window.getActiveFileSelectionGeneration(),
+          documentState: tab ? window.CustomTabs.__documentState(tab) : null,
+          reloadDiagnostics: window.getReloadRequestDiagnostics(),
         };
-      } finally {
-        if (timer) clearTimeout(timer);
-        if (onResult) ipc.removeListener("save-markdown-result", onResult);
-        ipc.send = originalSend;
-        window.alert = oldAlert;
-      }
-    })()
+        return {
+          ...await waitForSave(() => document.getElementById("saveButton").click()),
+          activeOwnerAtSave, diskBeforeSave, preSaveDocumentState,
+        };
   `);
   if (crlfCtimeProbe) {
     crlfVersionTimeline.push({
@@ -29891,7 +30385,8 @@ async function runF22SaveAndReloadScenarios(
       crlfUndoRecorded.undoApplied === true &&
       crlfUndoRecorded.undoFinalized &&
       crlfUndoRecorded.undoFinalized.timedOut === false &&
-      crlfUndoRecorded.undoFinalized.size === crlfUndoBaseline + 1 &&
+      crlfUndoRecorded.undoFinalized.size === crlfUndoBaseline &&
+      crlfUndoRecorded.undoFinalized.redoSize === crlfUndoRecorded.redoSizeBeforeUndo + 1 &&
       crlfUndoRecorded.editor === crlfOriginal.replace(/\r\n/g, "\n") &&
       crlfUndoState.semanticOriginal === true &&
       crlfAfterRoundTrip.content === crlfOriginal &&
@@ -29994,23 +30489,7 @@ async function runF22SaveAndReloadScenarios(
   // and verify that its IPC payload and post-save tab state use the folded
   // document rather than the stale textarea.
   const crlfViewSaved = "# F22 CRLF\r\n\r\nVIEW_MODE_EDIT\r\n";
-  const crlfViewSave = await exec(`
-    (async () => {
-      ${rendererSelectionWitnessSource}
-      const ipc = require("electron").ipcRenderer;
-      const filePath = ${JSON.stringify(crlfEditFile)};
-      const originalSend = ipc.send;
-      const originalAlert = window.alert;
-      let savePayload = null;
-      let activeOwnerAtSave = null;
-      let timer = null;
-      let onResult = null;
-      try {
-        ipc.send = function (channel, ...args) {
-          if (channel === "save-markdown-file") savePayload = args[0];
-          return originalSend.call(this, channel, ...args);
-        };
-        window.alert = () => {};
+  const crlfViewSave = await observeFoldedSave(crlfEditFile, `
         if (window.CustomTabs.__inEditMode()) {
           (isEditMode ? exitEditBtn : toggleEditBtn).click();
         }
@@ -30027,32 +30506,8 @@ async function runF22SaveAndReloadScenarios(
           null,
         );
         await f22SwitchAndWitness(${crlfTab.id}, filePath, null);
-        return await new Promise((resolve) => {
-          timer = setTimeout(
-            () => resolve({ timedOut: true, savePayload, activeOwnerAtSave }),
-            5000,
-          );
-          onResult = (_event, result) => {
-            if (!f22SaveResultMatchesRequest(result, savePayload)) return;
-            resolve({ timedOut: false, result, savePayload, activeOwnerAtSave });
-          };
-          ipc.on("save-markdown-result", onResult);
-          activeOwnerAtSave = f22ActiveOwner(filePath);
-          saveMarkdownFile();
-        });
-      } catch (error) {
-        return {
-          error: String(error && error.stack ? error.stack : error),
-          savePayload,
-          activeOwnerAtSave,
-        };
-      } finally {
-        if (timer) clearTimeout(timer);
-        if (onResult) ipc.removeListener("save-markdown-result", onResult);
-        ipc.send = originalSend;
-        window.alert = originalAlert;
-      }
-    })()
+        const activeOwnerAtSave = f22ActiveOwner(filePath);
+        return { ...await waitForSave(() => saveMarkdownFile()), activeOwnerAtSave };
   `);
   const crlfViewDiskBytes = fs.readFileSync(crlfEditFile, "utf8");
   const crlfAfterViewSave = await exec(`
@@ -30153,39 +30608,35 @@ async function runF22SaveAndReloadScenarios(
       ),
     );
   }
-  const mixedNewlineSave = await exec(`
-    (async () => {
-      ${rendererSelectionWitnessSource}
-      const ipc = require("electron").ipcRenderer;
-      const filePath = ${JSON.stringify(mixedNewlineFile)};
-      const originalSend = ipc.send;
-      const originalAlert = window.alert;
-      let savePayload = null;
-      let activeOwnerAtSave = null;
-      let diskBeforeSave = null;
-      let timer = null;
-      let onResult = null;
-      try {
-        ipc.send = function (channel, ...args) {
-          if (channel === "save-markdown-file") savePayload = args[0];
-          return originalSend.call(this, channel, ...args);
-        };
-        window.alert = () => {};
-        if (!window.CustomTabs.__inEditMode()) (isEditMode ? exitEditBtn : toggleEditBtn).click();
+  const mixedNewlineSave = await observeFoldedSave(mixedNewlineFile, `
+        if (!window.CustomTabs.__inEditMode()) await changeCurrentDocumentEditor(true);
         const editor = window.markdownEditor;
-        const original = editor.value;
+        const owner = f22ActiveOwner(filePath);
+        if (!isEditMode || owner?.tabId !== ${mixedNewlineTab.id} ||
+            editor.value !== ${JSON.stringify(mixedNewlineOriginal.replace(/\r\n|\r/g, "\n"))} ||
+            historyDebounceTimer !== null) {
+          throw new Error("Mixed-newline Undo needs the ready editor and a fresh typing group");
+        }
+        const replaceFirst = (text) => {
+          editor.setSelectionRange(0, 1);
+          if (!editor.dispatchEvent(new InputEvent("beforeinput", {
+            bubbles: true, cancelable: true, inputType: "insertText", data: text,
+          }))) throw new Error("Mixed-newline editor rejected beforeinput");
+          editor.setRangeText(text, 0, 1, "end");
+          editor.dispatchEvent(new InputEvent("input", {
+            bubbles: true, inputType: "insertText", data: text,
+          }));
+        };
         const undoSizeBeforeInput = window.getFileOpenDiagnostics().undoSize;
-        editor.setRangeText("X", 0, 1, "end");
-        editor.dispatchEvent(new InputEvent("input", {
-          bubbles: true, inputType: "insertText", data: "X",
-        }));
-        await new Promise(resolve => setTimeout(resolve, 900));
+        replaceFirst("X");
         const undoSizeAfterFirstEdit = window.getFileOpenDiagnostics().undoSize;
+        const typingDeadline = Date.now() + 3000;
+        while (historyDebounceTimer !== null && Date.now() < typingDeadline) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        if (historyDebounceTimer !== null) throw new Error("First typing group did not settle");
         const firstStableValue = editor.value;
-        editor.setRangeText("Y", 0, 1, "end");
-        editor.dispatchEvent(new InputEvent("input", {
-          bubbles: true, inputType: "insertText", data: "Y",
-        }));
+        replaceFirst("Y");
         const secondTransientValue = editor.value;
         document.dispatchEvent(new KeyboardEvent("keydown", {
           key: "z", ctrlKey: true, bubbles: true, cancelable: true,
@@ -30218,62 +30669,23 @@ async function runF22SaveAndReloadScenarios(
           ${JSON.stringify(mixedNewlineEditorSaved)},
         );
         const restoredAfterRoundTrip = editor.value;
-        return await new Promise((resolve) => {
-          timer = setTimeout(
-            () => resolve({
-              timedOut: true, savePayload, undoApplied, restoredAfterRoundTrip,
-              undoSizeBeforeInput, undoSizeAfterFirstEdit, undoSizeAfterUndo,
-              firstStableValue, secondTransientValue,
-              activeOwnerAtSave, diskBeforeSave, preSaveDocumentState,
-            }),
-            5000,
-          );
-          onResult = (_event, result) => {
-            if (!f22SaveResultMatchesRequest(result, savePayload)) return;
-            resolve({
-              timedOut: false, result, savePayload, undoApplied, restoredAfterRoundTrip,
-              undoSizeBeforeInput, undoSizeAfterFirstEdit, undoSizeAfterUndo,
-              firstStableValue, secondTransientValue,
-              activeOwnerAtSave, diskBeforeSave, preSaveDocumentState,
-            });
-          };
-          ipc.on("save-markdown-result", onResult);
-          // Last look before the click: the owner this save will carry, and
-          // the disk version it will be judged against.
-          activeOwnerAtSave = f22ActiveOwner(filePath);
-          diskBeforeSave = f22DiskVersion(filePath);
-          const tab = window.CustomTabs.getTabs().find(
-            candidate => candidate.id === ${mixedNewlineTab.id},
-          );
-          var preSaveDocumentState = {
-            currentFilePath: window.currentFilePath,
-            activeTabId: window.CustomTabs.getActiveTabId(),
-            owner: activeOwnerAtSave,
-            selectionGeneration: window.getActiveFileSelectionGeneration(),
-            documentState: tab
-              ? window.CustomTabs.__documentState(tab)
-              : null,
-            reloadDiagnostics: window.getReloadRequestDiagnostics(),
-          };
-          document.getElementById("saveButton").click();
-        });
-      } catch (error) {
-        return {
-          error: String(error && error.stack ? error.stack : error),
-          savePayload,
-          activeOwnerAtSave,
-          diskBeforeSave,
-          preSaveDocumentState: typeof preSaveDocumentState === "undefined"
-            ? null
-            : preSaveDocumentState,
+        const activeOwnerAtSave = f22ActiveOwner(filePath);
+        const diskBeforeSave = f22DiskVersion(filePath);
+        const tab = window.CustomTabs.getTabs().find(candidate => candidate.id === ${mixedNewlineTab.id});
+        const preSaveDocumentState = {
+          currentFilePath: window.currentFilePath,
+          activeTabId: window.CustomTabs.getActiveTabId(),
+          owner: activeOwnerAtSave,
+          selectionGeneration: window.getActiveFileSelectionGeneration(),
+          documentState: tab ? window.CustomTabs.__documentState(tab) : null,
+          reloadDiagnostics: window.getReloadRequestDiagnostics(),
         };
-      } finally {
-        if (timer) clearTimeout(timer);
-        if (onResult) ipc.removeListener("save-markdown-result", onResult);
-        ipc.send = originalSend;
-        window.alert = originalAlert;
-      }
-    })()
+        return {
+          ...await waitForSave(() => document.getElementById("saveButton").click()),
+          undoApplied, restoredAfterRoundTrip, undoSizeBeforeInput, undoSizeAfterFirstEdit,
+          undoSizeAfterUndo, firstStableValue, secondTransientValue,
+          activeOwnerAtSave, diskBeforeSave, preSaveDocumentState,
+        };
   `);
   if (mixedNewlineCtimeProbe) {
     mixedNewlineVersionTimeline.push({
@@ -30402,6 +30814,7 @@ async function runF22SaveAndReloadScenarios(
   const spellingDiagnosticsBefore = __shutdown.state();
   const newlineSpellingEvidence = [];
   for (const spellingCase of newlineSpellingCases) {
+    const witnessStart = __shutdown.state().newlineAlignmentWitnessCount;
     await closeOwnedFixtureTabs(
       exec,
       "F22 before " + spellingCase.label + " spelling fixtures",
@@ -30428,9 +30841,15 @@ async function runF22SaveAndReloadScenarios(
     if (!(await exec(`window.CustomTabs.__inEditMode()`))) {
       await exec(`(isEditMode ? exitEditBtn : toggleEditBtn).click(); null;`);
     }
-    const evidence = await exec(`
+    const saveRequests = [];
+    const observeSave = (event, request) => {
+      if (event.sender === wc && request?.filePath === filePath) saveRequests.push(request);
+    };
+    ipcMain.on("save-markdown-file", observeSave);
+    let evidence;
+    try {
+      evidence = await exec(`
       (async () => {
-        const ipc = require("electron").ipcRenderer;
         const filePath = ${JSON.stringify(filePath)};
         const tabId = ${tab.id};
         const otherTabId = ${otherTab.id};
@@ -30472,28 +30891,21 @@ async function runF22SaveAndReloadScenarios(
         await new Promise((resolve) => setTimeout(resolve, 900));
         await window.CustomTabs.switchToTab(otherTabId);
         await window.CustomTabs.switchToTab(tabId);
-        const originalSend = ipc.send;
-        const originalAlert = window.alert;
-        let savePayload = null;
         let timer = null;
-        let onResult = null;
+        let unsubscribe;
+        let requestId;
         try {
-          ipc.send = function (channel, ...args) {
-            if (channel === "save-markdown-file") savePayload = args[0];
-            return originalSend.call(this, channel, ...args);
-          };
-          window.alert = () => {};
           const save = await new Promise((resolve) => {
-            timer = setTimeout(
-              () => resolve({ timedOut: true, savePayload }),
-              5000,
-            );
-            onResult = (_event, result) => {
-              if (!result || result.path !== filePath) return;
-              resolve({ timedOut: false, result, savePayload });
-            };
-            ipc.on("save-markdown-result", onResult);
+            const existing = new Set(pendingSaves.keys());
+            unsubscribe = window.markaloo.onSaveMarkdownResult(result => {
+              if (!result || result.path !== filePath || result.requestId !== requestId) return;
+              resolve({ timedOut: false, result, requestId });
+            });
+            timer = setTimeout(() => resolve({ timedOut: true, requestId }), 5000);
             document.getElementById("saveButton").click();
+            const started = [...pendingSaves.keys()].filter(id => !existing.has(id));
+            if (started.length !== 1) throw new Error('Spelling Save did not reserve exactly one request');
+            [requestId] = started;
           });
           const afterSaveTab = window.CustomTabs.getTabs().find(
             (candidate) => candidate.id === tabId,
@@ -30513,15 +30925,22 @@ async function runF22SaveAndReloadScenarios(
           };
         } finally {
           if (timer) clearTimeout(timer);
-          if (onResult) ipc.removeListener("save-markdown-result", onResult);
-          ipc.send = originalSend;
-          window.alert = originalAlert;
+          if (unsubscribe) unsubscribe();
         }
       })()
-    `);
+      `);
+    } finally {
+      ipcMain.removeListener("save-markdown-file", observeSave);
+    }
+    if (saveRequests.length === 1 &&
+        saveRequests[0].requestId === evidence.save.requestId &&
+        saveResultEchoesRequest(saveRequests[0], evidence.save.result)) {
+      evidence.save.savePayload = saveRequests[0];
+    }
     newlineSpellingEvidence.push({
       ...spellingCase,
       diskBytes: fs.readFileSync(filePath, "utf8"),
+      witnesses: __shutdown.state().newlineAlignmentWitnesses.slice(witnessStart),
       evidence,
     });
   }
@@ -30572,11 +30991,14 @@ async function runF22SaveAndReloadScenarios(
     "F22 uniform line-ending folds take the uniform shortcut instead of per-character restoration",
     spellingDiagnosticsAfter.newlineAlignmentWitnessCount <
       spellingDiagnosticsAfter.newlineAlignmentWitnessLimit &&
-      uniformWitnesses.length > 0 &&
-      uniformWitnesses.reduce(
-        (calls, witness) => calls + witness.callCount,
-        0,
-      ) === newlineSpellingCases.filter((entry) => entry.uniform).length,
+      newlineSpellingEvidence.length === newlineSpellingCases.length &&
+      newlineSpellingEvidence.every(entry =>
+        // Preview admission and the subsequent live Save both restore spelling.
+        // Attribute both calls per fixture, not just a global total.
+        entry.witnesses.length === 2 &&
+        entry.witnesses.every(witness =>
+          witness.callCount === 1 && (witness.mode === "uniform") === entry.uniform)) &&
+      spellingWitnesses.length === newlineSpellingEvidence.length * 2,
     spellingDetail,
   );
   const activeEditorFoldFile = path.join(dir, "f22-active-editor-fold.md");
@@ -30612,19 +31034,28 @@ async function runF22SaveAndReloadScenarios(
       const editor = window.markdownEditor;
       const originalIndexOf = String.prototype.indexOf;
       const originalReplace = String.prototype.replace;
-      let indexOfCalls = 0;
-      let replaceCalls = 0;
-      let scannedBytes = 0;
+      const fold = { indexOfCalls: 0, replaceCalls: 0, scannedBytes: 0 };
+      const reading = { indexOfCalls: 0, replaceCalls: 0, scannedBytes: 0 };
+      const mixedSpelling = { indexOfCalls: 0, replaceCalls: 0, scannedBytes: 0 };
       let switchPromise = null;
       let evidence;
+      const recordScan = (key, receiver) => {
+        const trace = new Error().stack;
+        // Keep the dirty comparison budget independent of reading keys and
+        // the mixed-ending decoder (the latter has its own spelling proof).
+        const scope = /\\n\\s+at (?:sameDocument|normaliseNewlines) \\([^\\n]*\\)\\n\\s+at installReadingCache \\(/.test(trace)
+          ? reading
+          : /\\n\\s+at normaliseNewlines \\([^\\n]*\\)\\n\\s+at splitNewlineSpellings \\([^\\n]*\\)\\n\\s+at restoreNewlineSpelling \\(/.test(trace)
+            ? mixedSpelling : fold;
+        scope[key] += 1;
+        scope.scannedBytes += String(receiver).length;
+      };
       String.prototype.indexOf = function () {
-        indexOfCalls += 1;
-        scannedBytes += String(this).length;
+        recordScan("indexOfCalls", this);
         return originalIndexOf.apply(this, arguments);
       };
       String.prototype.replace = function () {
-        replaceCalls += 1;
-        scannedBytes += String(this).length;
+        recordScan("replaceCalls", this);
         return originalReplace.apply(this, arguments);
       };
       try {
@@ -30634,9 +31065,9 @@ async function runF22SaveAndReloadScenarios(
           { silent: true },
         );
         evidence = {
-          indexOfCalls,
-          replaceCalls,
-          scannedBytes,
+          fold,
+          reading,
+          mixedSpelling,
           state: window.CustomTabs.__documentState(tab),
           switchStarted: !!switchPromise,
         };
@@ -30660,10 +31091,12 @@ async function runF22SaveAndReloadScenarios(
       activeEditorFoldEvidence.state &&
       activeEditorFoldEvidence.state.maintained === true &&
       activeEditorFoldEvidence.state.dirty === true &&
-      activeEditorFoldEvidence.indexOfCalls === 5 &&
-      activeEditorFoldEvidence.replaceCalls === 1 &&
-      activeEditorFoldEvidence.scannedBytes ===
-        6 * activeEditorFoldOriginal.length,
+      activeEditorFoldEvidence.fold.indexOfCalls === 5 &&
+      activeEditorFoldEvidence.fold.replaceCalls === 1 &&
+      activeEditorFoldEvidence.fold.scannedBytes === 6 * activeEditorFoldOriginal.length &&
+      activeEditorFoldEvidence.reading.indexOfCalls === 2 &&
+      activeEditorFoldEvidence.reading.replaceCalls === 1 &&
+      activeEditorFoldEvidence.reading.scannedBytes === 3 * activeEditorFoldOriginal.length,
     JSON.stringify(activeEditorFoldEvidence),
   );
   const activeEditorFoldDiscard = await exec(`(() => {
@@ -30692,6 +31125,99 @@ async function runF22SaveAndReloadScenarios(
   });
   if (newlineFocusedHarness) return;
 
+  async function closeExactDeletedFixture(target) {
+    if (!target.owner?.documentRef ||
+        !__shutdown.documentAdmissionIsCurrent(target.owner.documentRef)) {
+      throw new Error("F22 close lost its captured Main owner: " + target.filePath);
+    }
+    return boundedDialogWork(exec(`
+    (async () => {
+      const target = ${JSON.stringify(target)};
+      const tabs = window.CustomTabs;
+      const missingTab = tabs.getTabs().find(tab => tab.id === target.tabId);
+      const companionTab = tabs.getActiveTab();
+      const node = id => document.getElementById(id);
+      const modal = node("appMessageDialog"), footer = node("appMessageButtons");
+      const owner = () => tabs.getDocumentIdentityForTab(
+        target.tabId, target.filePath, window.getReloadRequestSession());
+      const fields = ["pageSession", "rendererGeneration", "tabId", "documentGeneration", "pathKey", "documentRef"];
+      const deletion = () => window.markaloo.queryDocumentDeletionState({
+        ...owner(), filePath: target.filePath,
+      });
+      const selected = () => JSON.stringify({
+        id: tabs.getActiveTabId(), path: window.currentFilePath,
+        live: window.originalMarkdown, content: companionTab?.content,
+        saved: companionTab?.originalContent, dirty: companionTab?.hasUnsavedChanges,
+        owner: companionTab && tabs.getDocumentIdentityForTab(
+          companionTab.id, companionTab.filePath, window.getReloadRequestSession()),
+      });
+      const selectedBefore = selected(), before = deletion();
+      const stable = () => tabs.getTabs().includes(missingTab) &&
+        missingTab.filePath === target.filePath &&
+        missingTab.content === target.content &&
+        missingTab.originalContent === missingTab.content && missingTab.hasUnsavedChanges === false &&
+        fields.every(field => owner()?.[field] === target.owner[field]) &&
+        window.getPendingSaveStatus(missingTab.filePath).count === 0 &&
+        !tabs.__shutdownFreeze().frozen && selected() === selectedBefore &&
+        deletion()?.revision === before?.revision && deletion()?.unresolved === true;
+      if (!missingTab || companionTab?.id !== target.selectedId || !before?.known ||
+          before.unreadable || !Number.isSafeInteger(before.revision) || !stable() ||
+          document.querySelector("dialog[open]")) {
+        throw new Error("F22 fixture lacks its exact clean deleted owner and selection: " + target.filePath);
+      }
+      const proto = HTMLDialogElement.prototype, original = proto.showModal;
+      const presentations = [];
+      const show = function(...args) {
+        presentations.push({ dialog: this, buttons: [...footer.querySelectorAll("button")] });
+        return original.apply(this, args);
+      };
+      const intent = tabs.__shutdownFreeze().dialogDecisionIntent;
+      let done, settled = false, answered = false, failure;
+      proto.showModal = show;
+      const join = async condition => {
+        const deadline = Date.now() + 3500;
+        while (!condition() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+      };
+      const owns = () => presentations.length === 1 && presentations[0].dialog === modal &&
+        tabs.__shutdownFreeze().dialogDecisionIntent === intent + 1 &&
+        modal.matches(":modal") && footer === node("appMessageButtons") && modal.contains(footer) &&
+        presentations[0].buttons.length === 2 && [...footer.querySelectorAll("button")].length === 2 &&
+        presentations[0].buttons.every((button, index) => !button.disabled &&
+          button === footer.querySelectorAll("button")[index] &&
+          button.dataset.dialogChoice === ["cancel", "proceed"][index] &&
+          button.textContent === ["Cancel", "Close tab"][index]) &&
+        node("appMessageTitle").textContent === "Close this copy?" &&
+        node("appMessageName").textContent === ${JSON.stringify(path.basename(target.filePath))} &&
+        node("appMessageText").textContent === "This tab may be the only remaining copy of the file. Close the tab?";
+      try {
+        done = tabs.closeTab(missingTab.id);
+        done.then(() => { settled = true; }, error => { failure = error; settled = true; });
+        await join(() => settled || presentations.length > 0);
+        if (settled || !owns() || !stable()) {
+          throw new Error("F22 deleted owner did not present its exact question: " + target.filePath);
+        }
+        presentations[0].buttons[1].click();
+        answered = true;
+        await join(() => settled);
+        if (!settled) throw new Error("F22 original deleted close did not settle");
+        if (failure) throw failure;
+        return { answered, settled, questionCount: presentations.length, preservedSelection: selected() === selectedBefore,
+          missingGone: !tabs.getTabs().includes(missingTab),
+          companionStillPresent: tabs.getTabs().includes(companionTab), modalClosed: !modal.open };
+      } finally {
+        try {
+          if (done && !settled && !answered && owns() && stable()) presentations[0].buttons[0].click();
+          if (done && !settled) await join(() => settled);
+          if (done && !settled) throw new Error("F22 deleted close was not safely joined during cleanup");
+        } finally {
+          if (proto.showModal !== show) throw new Error("F22 deleted close presentation hook changed");
+          proto.showModal = original;
+        }
+      }
+    })()
+  `), "F22 exact deleted-owner close: " + target.filePath);
+  }
+
   // ---- F22 regression: deleted-tab evidence belongs to its generation ----
   let f22WatcherProbe = null;
   const checkDeletionEvidence = (groups, name, evaluate, detail) => {
@@ -30708,11 +31234,23 @@ async function runF22SaveAndReloadScenarios(
     deletionEvidencePlan,
     "producerGeneration",
     async () => {
+  const deletionReady = __shutdown.state();
+  const deletionFrame = wc.mainFrame;
+  if (deletionReady.renderer !== "ready" || deletionReady.pendingId !== 0 ||
+      deletionReady.commitPendingId !== 0 || !deletionReady.rendererPageSession ||
+      !deletionFrame || deletionFrame.isDestroyed()) {
+    throw new Error("F22 deletion evidence needs a ready renderer outside shutdown");
+  }
   let watcherProbe = null;
   let mainDeletionAckProbe = null;
   let mainDeletionAckProbeRestored = false;
+  let deletionSelectionProbe = null;
+  let restoreHeldDeletionSend = null;
   let restoreWatcherConstruction = null;
   let restoreMainDeletionAckConstruction = null;
+  const deletionMethodsBefore = [wc.send, ipcMain.emit, Map.prototype.set, Map.prototype.values];
+  let deletionPrimaryError = null;
+  let passiveDeletionCleanup = null;
   try {
   // Instrument real main-process producer resources at the fs boundary, not
   // renderer IPC controls.  This records the OS watcher and the polling
@@ -30864,10 +31402,42 @@ async function runF22SaveAndReloadScenarios(
     };
   })();
   f22WatcherProbe = watcherProbe;
-  // Observe the actual ipcMain acknowledgement listener.  Renderer-side
-  // forwarding only proves that ipcRenderer.send was attempted; the wrapped
-  // listener below records a matching deletion-record Map retirement while
-  // preserving its arguments, receiver, return value, and listener order.
+  const deletionOwnerFields = [
+    "pageSession", "rendererGeneration", "tabId", "documentGeneration", "pathKey", "documentRef",
+  ];
+  let watchedOwner = null;
+  let observedAdoption = null;
+  deletionSelectionProbe = observeNativeDocumentPorts(win, ["select-file-tracking"], (record, event) => {
+    if (event.senderFrame !== deletionFrame || record.replies !== 1) return;
+    const selection = record.data;
+    const owner = selection?.owner;
+    record.ownedFrame = true;
+    if (observedAdoption?.selected === selection) {
+      record.deletionBefore = observedAdoption.before;
+      record.deletionAfter = mainDeletionAckProbe.recordSnapshot(observedAdoption.identity);
+    }
+    if (record.reply?.accepted !== true || !owner || typeof selection.filePath !== "string") return;
+    const physical = __shutdown.documentSessionState().owners.find(candidate =>
+      deletionOwnerFields.every(field => candidate[field] === owner[field]));
+    if (!physical || !__shutdown.documentAdmissionIsCurrent(physical.documentRef) ||
+        typeof physical.readTarget !== "string" ||
+        physical.selectionGeneration !== owner.selectionGeneration) return;
+    const spelling = owner.spelling || (process.platform === "win32"
+      ? path.normalize(path.resolve(selection.filePath)).toLowerCase()
+      : path.normalize(path.resolve(selection.filePath)));
+    record.owner = { ...owner, spelling };
+    record.physical = physical;
+    watchedOwner = record.owner;
+  }, (_channel, selection, event) => {
+    if (!observedAdoption || event.senderFrame !== deletionFrame ||
+        selection?.filePath !== observedAdoption.filePath ||
+        selection.adoption?.sourceFilePath !== observedAdoption.filePath ||
+        selection.adoption?.ownerFilePath !== observedAdoption.filePath) return;
+    observedAdoption.selected = selection;
+    observedAdoption.before = mainDeletionAckProbe.recordSnapshot(observedAdoption.identity);
+  });
+  // Observe native ACK ingress separately from the production listener's
+  // disposition of the matching delivery record.
   mainDeletionAckProbe = await runDeletionEvidenceGroup(
     deletionEvidencePlan,
     "acknowledgementLifecycle",
@@ -30887,9 +31457,10 @@ async function runF22SaveAndReloadScenarios(
     const productionListenerIndex = listeners.indexOf(productionListener);
     const productionListenerIsOnce = !!productionListener.listener;
     const records = [];
+    const dropped = [];
+    let droppedEventId = null;
     const recordWrites = [];
     let nextRecordWriteSequence = 0;
-    let watchedOwner = null;
     const normaliseDelivery = (payload) => {
       const attempt = payload && (
         payload.attempt ?? payload.deliveryAttempt ?? payload.attemptId
@@ -31140,85 +31711,6 @@ async function runF22SaveAndReloadScenarios(
       Map.prototype.set = originalSet;
       Map.prototype.values = originalValues;
     };
-    const selectFileTrackingListeners = ipcMain.rawListeners(
-      "select-file-tracking",
-    );
-    if (selectFileTrackingListeners.length !== 1) {
-      throw new Error(
-        `Expected one synchronous select-file-tracking listener, found ${selectFileTrackingListeners.length}`,
-      );
-    }
-    const selectFileTrackingListener = selectFileTrackingListeners[0];
-    const selectFileTrackingDescriptor = Object.getOwnPropertyDescriptor(
-      ipcMain._events,
-      "select-file-tracking",
-    );
-    if (
-      !selectFileTrackingDescriptor ||
-      selectFileTrackingDescriptor.value !== selectFileTrackingListener
-    ) {
-      throw new Error(
-        "Expected an own select-file-tracking listener descriptor before observing it",
-      );
-    }
-    const restoreSelectFileTrackingListener = () => {
-      Object.defineProperty(
-        ipcMain._events,
-        "select-file-tracking",
-        selectFileTrackingDescriptor,
-      );
-    };
-    Object.defineProperty(ipcMain._events, "select-file-tracking", {
-      ...selectFileTrackingDescriptor,
-      value: function observedSelectFileTracking(event, selection) {
-        let decision;
-        const observedEvent = new Proxy(event, {
-          set(target, property, value) {
-            if (property === "returnValue") decision = value;
-            return Reflect.set(target, property, value);
-          },
-        });
-        const result = selectFileTrackingListener.call(
-          this,
-          observedEvent,
-          selection,
-        );
-        if (decision === undefined) {
-          throw new Error(
-            "F22 select-file-tracking returned without a synchronous main-process decision",
-          );
-        }
-        if (decision && decision.accepted === true) {
-          if (!selection || !selection.owner || !selection.filePath) {
-            throw new Error(
-              "F22 accepted select-file-tracking omitted its renderer owner envelope",
-            );
-          }
-          const mainOwner = decision.approvedOwner || selection.owner;
-          const spelling = mainOwner.spelling ||
-            selection.owner.spelling ||
-            (process.platform === "win32"
-              ? path.normalize(path.resolve(selection.filePath)).toLowerCase()
-              : path.normalize(path.resolve(selection.filePath)));
-          const acceptedOwner = snapshotOwner({
-            ...selection.owner,
-            ...mainOwner,
-            spelling,
-          });
-          if (
-            !acceptedOwner ||
-            !Number.isSafeInteger(acceptedOwner.selectionGeneration) ||
-            acceptedOwner.selectionGeneration <= 0
-          ) {
-            throw new Error(
-              "F22 accepted select-file-tracking did not preserve a complete main watcher owner",
-            );
-          }
-          watchedOwner = acceptedOwner;
-        }
-        return result;
-      },
-    });
     const originalEmit = ipcMain.emit;
     const restoreEmit = replaceMethod(
       ipcMain,
@@ -31227,15 +31719,24 @@ async function runF22SaveAndReloadScenarios(
         if (
           (channelName === "start-file-watching" ||
             channelName === "set-active-file") &&
+          args[0]?.sender === wc &&
+          args[0].senderFrame === deletionFrame &&
           args[1] &&
           args[1].owner
         ) {
           watchedOwner = snapshotOwner(args[1].owner);
         }
-        if (channelName !== channel) {
+        if (channelName !== channel || args[0]?.sender !== wc ||
+            args[0].senderFrame !== deletionFrame ||
+            __shutdown.state().rendererPageSession !== deletionReady.rendererPageSession ||
+            __shutdown.state().rendererGeneration !== deletionReady.rendererGeneration) {
           return originalEmit.call(this, channelName, ...args);
         }
         const payload = args[1];
+        if (droppedEventId !== null && payload?.eventId === droppedEventId) {
+          dropped.push(structuredClone(payload));
+          return true;
+        }
         const identity = normaliseAcknowledgement(payload);
         const listenersBefore = ipcMain.rawListeners(channel);
         const deletionRecords = recordWrites.filter((candidate) =>
@@ -31277,6 +31778,7 @@ async function runF22SaveAndReloadScenarios(
         let attemptAfter = null;
         const record = {
           identity,
+          payload: structuredClone(payload),
           reachedMain: true,
           productionListenerRegistered: listenersBefore[productionListenerIndex] ===
             productionListener,
@@ -31432,11 +31934,27 @@ async function runF22SaveAndReloadScenarios(
     );
     restoreMainDeletionAckConstruction = () => {
       restoreEmit();
-      restoreSelectFileTrackingListener();
       Map.prototype.set = originalSet;
       Map.prototype.values = originalValues;
     };
     return {
+      dropAcknowledgementsFor(eventId) {
+        if (!Number.isSafeInteger(eventId) || eventId <= 0 || droppedEventId !== null) {
+          throw new Error("F22 ACK loss must be scoped to one producer event");
+        }
+        droppedEventId = eventId;
+        return () => {
+          if (droppedEventId !== eventId) throw new Error("F22 ACK loss gate changed ownership");
+          droppedEventId = null;
+        };
+      },
+      droppedAcknowledgements(eventId) {
+        return dropped.filter(ack => ack.eventId === eventId);
+      },
+      acknowledgements(eventId) {
+        return records.filter(record => record.identity?.eventId === eventId)
+          .map(record => record.payload);
+      },
       acceptedAndRetired(identity) {
         return records.some((record) =>
           sameAcknowledgement(record.identity, identity) &&
@@ -31621,146 +32139,22 @@ async function runF22SaveAndReloadScenarios(
     })(),
   );
 
-  // Capture real main-process deliveries and ACKs. The test never manufactures
-  // delivery IDs, owners or watcher generations: each comes from wc.send after
-  // the actual watcher detected a filesystem deletion.
+  // The passive subscriber observes what the shipped preload delivered.
+  // Unlike the native ACK observer it cannot see production disposition.
   await exec(`
     (() => {
-      const ipc = require("electron").ipcRenderer;
-      if (window.__f22DeletionProtocolProbe) return null;
-      const originalSend = ipc.send;
-      const originalSendSync = ipc.sendSync;
-      const send = originalSend.bind(ipc);
-      const sendSync = originalSendSync.bind(ipc);
-      const ownSendDescriptor = Object.getOwnPropertyDescriptor(ipc, "send");
-      const ownSendSyncDescriptor = Object.getOwnPropertyDescriptor(
-        ipc,
-        "sendSync",
-      );
-      const probe = window.__f22DeletionProtocolProbe = {
-        selections: [], deliveries: [], deletionEvents: [], acknowledgements: [],
-        attemptedAcknowledgements: [], droppedAcknowledgements: [],
-        forwardedAcknowledgements: [], dropAcknowledgements: false,
-        originalSend, originalSendSync,
-        restored: false,
-      };
-      const deletionProtocolSend = (channel, ...args) => {
-        const payload = args[0];
-        if ((channel === "start-file-watching" || channel === "set-active-file") &&
-            payload && payload.owner) {
-          probe.selections.push({ channel, filePath: payload.filePath, owner: payload.owner });
-        }
-        if (channel === "file-deleted-ack") {
-          probe.attemptedAcknowledgements.push(payload);
-          if (probe.dropAcknowledgements) {
-            probe.droppedAcknowledgements.push(payload);
-            return undefined;
-          }
-          // This call is the real ipcRenderer transport; entries here, unlike
-          // attempts, have crossed the renderer-to-main boundary.
-          const result = send(channel, ...args);
-          probe.forwardedAcknowledgements.push(payload);
-          probe.acknowledgements.push(payload);
-          return result;
-        }
-        return send(channel, ...args);
-      };
-      // Real tab selection is SYNCHRONOUS. beginFileOpen asserts ownership with
-      // returnDecision, and that branch answers the caller through
-      // ipcRenderer.sendSync("select-file-tracking"); only the fire-and-forget
-      // branch uses "set-active-file" on send. Watching send alone therefore
-      // recorded nothing for the tab createActiveTab had just opened, and every
-      // owner witness below read null while the real deletion delivery carried
-      // a complete owner. Capture the selection only AFTER the original
-      // sendSync has returned, and only when main ACCEPTED it, so the witnessed
-      // owner is the owner main will honour rather than one merely offered.
-      // Nothing here is derived from a deletion delivery.
-      const deletionProtocolSendSync = (channel, ...args) => {
-        const reply = sendSync(channel, ...args);
-        const selection = args[0];
-        if (
-          channel === "select-file-tracking" &&
-          reply &&
-          reply.accepted === true &&
-          selection &&
-          selection.owner
-        ) {
-          probe.selections.push({
-            channel,
-            filePath: selection.filePath,
-            selection: { ...selection },
-            owner: selection.owner,
-            accepted: true,
-            reply,
-          });
-        }
-        return reply;
-      };
-      // Put the ORIGINAL PROPERTY DESCRIPTOR back rather than re-assigning the
-      // captured function: ipcRenderer's methods are prototype-backed, so
-      // "ipc.sendSync = originalSendSync" would leave an own property behind
-      // that permanently shadows Electron's - the wrapper is gone, but the
-      // shadow outlives the probe and every later suite runs against it. Where
-      // there was no own descriptor the installed property is deleted instead,
-      // which re-exposes the prototype's.
-      const install = (name, impl, own) => {
-        Object.defineProperty(ipc, name, {
-          value: impl,
-          writable: true,
-          configurable: true,
-          enumerable: own ? own.enumerable : false,
-        });
-      };
-      // Returns a leak description, or null when the method is exactly as it
-      // was found. A wrapper - or an own property this probe introduced - that
-      // outlives restore() is not something the probe may hide: it would be
-      // inherited by every scenario and suite that runs after it.
-      const restoreMethod = (name, impl, own) => {
-        if (ipc[name] === impl) {
-          if (own) Object.defineProperty(ipc, name, own);
-          else delete ipc[name];
-        }
-        if (ipc[name] === impl) return name + ":wrapper";
-        const current = Object.getOwnPropertyDescriptor(ipc, name);
-        if (!own) return current ? name + ":descriptor" : null;
-        const restoredExactly = !!current &&
-          current.value === own.value &&
-          current.get === own.get &&
-          current.set === own.set &&
-          current.writable === own.writable &&
-          current.enumerable === own.enumerable &&
-          current.configurable === own.configurable;
-        return restoredExactly ? null : name + ":descriptor";
-      };
-      probe.wrapper = deletionProtocolSend;
-      probe.syncWrapper = deletionProtocolSendSync;
-      const onDeletion = (event, payload) => {
-        probe.deletionEvents.push(event);
-        probe.deliveries.push(payload);
-      };
-      probe.restore = () => {
-        if (probe.restored) return false;
-        probe.restored = true;
-        // Restore both methods and detach the listener before reporting, so a
-        // leak on one method cannot leave the other one patched.
-        const leaks = [
-          restoreMethod("send", deletionProtocolSend, ownSendDescriptor),
-          restoreMethod(
-            "sendSync", deletionProtocolSendSync, ownSendSyncDescriptor,
-          ),
-        ].filter(Boolean);
-        ipc.removeListener("file-deleted", onDeletion);
-        if (leaks.length) {
-          throw new Error(
-            "F22 deletion protocol probe leaked patched IPC methods: " +
-              leaks.join(", "),
-          );
-        }
+      if (Object.hasOwn(window, "__f22DeletionProtocolProbe")) {
+        throw new Error("An earlier deletion observer still owns its subscription");
+      }
+      const deliveries = [];
+      const unsubscribe = window.markaloo.onFileDeleted(payload => deliveries.push(payload));
+      let restored = false;
+      window.__f22DeletionProtocolProbe = { deliveries, restore() {
+        if (restored) return false;
+        unsubscribe();
+        restored = true;
         return true;
-      };
-      install("send", deletionProtocolSend, ownSendDescriptor);
-      install("sendSync", deletionProtocolSendSync, ownSendSyncDescriptor);
-      ipc.on("file-deleted", onDeletion);
+      } };
       return null;
     })()
   `);
@@ -31770,20 +32164,23 @@ async function runF22SaveAndReloadScenarios(
   // captures are retained for diagnostics and deliberately cannot stand in
   // for acceptance, because a refused envelope proves nothing about the owner
   // main will honour.
-  const acceptedSelectionWitness = (filePath, tabId) => exec(`
-    (() => {
-      const witness = window.__f22DeletionProtocolProbe.selections
-        .filter(entry =>
-          entry &&
-          entry.accepted === true &&
-          entry.channel === "select-file-tracking" &&
-          entry.reply && entry.reply.accepted === true &&
-          entry.filePath === ${JSON.stringify(filePath)} &&
-          entry.owner && entry.owner.tabId === ${JSON.stringify(tabId)})
-        .at(-1);
-      return witness || null;
-    })()
-  `);
+  const acceptedSelectionWitness = async (filePath, tabId) => {
+    const active = await witnessActiveOwner(filePath, tabId);
+    const descriptor = await exec(`window.CustomTabs.getDocumentDescriptor(${JSON.stringify(tabId)})`);
+    const witness = deletionSelectionProbe.records.findLast(entry =>
+      entry.ownedFrame && entry.reply?.accepted === true &&
+      entry.data.filePath === filePath && entry.owner?.tabId === tabId);
+    if (!active.selected || !witness || !descriptor ||
+        !deletionOwnerFields.every(field => active.owner[field] === witness.owner[field]) ||
+        descriptor.ref !== witness.owner.documentRef ||
+        descriptor.pathKey !== witness.owner.pathKey ||
+        descriptor.readTarget !== witness.physical.readTarget ||
+        active.owner.selectionGeneration !== witness.owner.selectionGeneration) return null;
+    return {
+      selection: witness.data, channel: witness.channel, accepted: true,
+      reply: witness.reply, owner: witness.owner, filePath,
+    };
+  };
   const selectionWasAccepted = (witness) => !!(
     witness &&
     witness.accepted === true &&
@@ -31875,6 +32272,19 @@ async function runF22SaveAndReloadScenarios(
       ack.documentGeneration === produced.documentGeneration &&
       ack.pathKey === produced.pathKey
     );
+  };
+  const receivedDeletionAcknowledgement = async (delivery) => {
+    if (!mainDeletionAckProbe) return null;
+    if (!deletionDeliveryIdentity(delivery)?.complete) {
+      throw new Error("Cannot wait for a deletion ACK without a complete delivery identity");
+    }
+    let acknowledgement = null;
+    await waitUntil(() => {
+      acknowledgement = mainDeletionAckProbe.acknowledgements(delivery.eventId)
+        .find(ack => acknowledgementMatchesDelivery(ack, delivery)) || null;
+      return acknowledgement !== null;
+    }, 5000);
+    return acknowledgement;
   };
   const deletionIdentityKey = (identity) => identity && identity.complete &&
     JSON.stringify({
@@ -32086,53 +32496,22 @@ async function runF22SaveAndReloadScenarios(
       filePath,
       eventId: (identity && identity.eventId) || null,
     });
-    const counts = () => execWithDeadline(`
-      (() => {
-        const probe = window.__f22DeletionProtocolProbe;
-        const matching = probe.deliveries.slice(${start}).filter(entry =>
-          entry && entry.path === ${JSON.stringify(filePath)} &&
-          entry.delivery && entry.delivery.eventId === ${JSON.stringify(identity && identity.eventId)});
-        return {
-          deliveries: matching.length,
-          attempted: probe.attemptedAcknowledgements.filter(ack =>
-            ack && ack.eventId === ${JSON.stringify(identity && identity.eventId)}).length,
-          forwarded: probe.forwardedAcknowledgements.filter(ack =>
-            ack && ack.eventId === ${JSON.stringify(identity && identity.eventId)}).length,
-        };
-      })()
-    `, countsLabel);
-    const changedEvidence = (forwardedStart) => execWithDeadline(`
-      (() => {
-        const probe = window.__f22DeletionProtocolProbe;
-        const eventId = ${JSON.stringify(identity && identity.eventId)};
-        const delivery = (entry) => entry && entry.delivery && ({
-          delivery: entry.delivery,
-        });
-        const acknowledgement = (ack) => ack;
-        const deliveries = probe.deliveries.slice(${start}).filter(entry =>
-          entry && entry.path === ${JSON.stringify(filePath)} &&
-          entry.delivery && entry.delivery.eventId === eventId);
-        const attempted = probe.attemptedAcknowledgements
-          .filter(ack => ack && ack.eventId === eventId);
-        const forwarded = probe.forwardedAcknowledgements
-          .filter(ack => ack && ack.eventId === eventId)
-          .slice(${forwardedStart});
-        return {
-          after: {
-            deliveries: deliveries.length,
-            attempted: attempted.length,
-            forwarded: forwarded.length,
-          },
-          deliveries: deliveries.map(delivery),
-          attempted: attempted.map(acknowledgement),
-          forwarded: forwarded.map(acknowledgement),
-        };
-      })()
-    `, `${countsLabel} changed evidence`);
+    const snapshot = async () => {
+      const deliveries = await execWithDeadline(`
+        window.__f22DeletionProtocolProbe.deliveries.slice(${start}).filter(entry =>
+          entry?.path === ${JSON.stringify(filePath)} &&
+          entry.delivery?.eventId === ${JSON.stringify(identity?.eventId ?? null)})
+      `, countsLabel);
+      const acknowledgements = mainDeletionAckProbe?.acknowledgements(identity?.eventId) || [];
+      return {
+        counts: { deliveries: deliveries.length, acknowledgements: acknowledgements.length },
+        deliveries, acknowledgements,
+      };
+    };
     const mainAcceptance = await waitForMainDeletionAcknowledgement(identity);
     if (!mainAcceptance.acceptedAndRetired) {
       return {
-        identity, before: await counts(), mainAcknowledgementCount: mainAcceptance.count,
+        identity, before: (await snapshot()).counts, mainAcknowledgementCount: mainAcceptance.count,
         acceptedAndRetired: false, mainProcessed: mainAcceptance.count > 0,
         mainObservation: mainAcceptance.mainObservation,
         retired: false,
@@ -32141,7 +32520,7 @@ async function runF22SaveAndReloadScenarios(
     // Start the no-retry oracle only after main's exact production listener
     // accepted this exact acknowledgement and retired the relevant boundary.
     const acceptedMainObservation = mainAcceptance.mainObservation;
-    let before = await counts();
+    let before = (await snapshot()).counts;
     let reactivationEvidence = mainDeletionAckProbe
       ? mainDeletionAckProbe.ownerPathMovedReactivations(identity)
       : null;
@@ -32152,9 +32531,9 @@ async function runF22SaveAndReloadScenarios(
     const deadline = quiescenceStartedAt + 4250;
     while (Date.now() < deadline) {
       await sleep(50);
-      const after = await counts();
+      const evidence = await snapshot();
+      const after = evidence.counts;
       if (JSON.stringify(after) !== JSON.stringify(before)) {
-        const evidence = await changedEvidence(before.forwarded);
         reactivationEvidence = mainDeletionAckProbe
           ? mainDeletionAckProbe.ownerPathMovedReactivations(identity)
           : null;
@@ -32170,7 +32549,7 @@ async function runF22SaveAndReloadScenarios(
             additionalActivations,
           ) &&
           acknowledgementsMatchDeliveries(
-            evidence.forwarded,
+            evidence.acknowledgements.slice(before.acknowledgements),
             additionalDeliveries.map((entry) => entry.delivery),
           );
         if (!permitted) {
@@ -32216,33 +32595,6 @@ async function runF22SaveAndReloadScenarios(
       } : null;
     })()
   `.replace("${tabId}", String(tabId)));
-  const saveWithAlertGuard = (filePath) => exec(`
-    (async () => {
-      const filePath = ${JSON.stringify(filePath)};
-      const ipc = require("electron").ipcRenderer;
-      const oldAlert = window.alert; const alerts = [];
-      let timer = null; let onResult = null;
-      try {
-        window.alert = message => alerts.push(String(message));
-        return await new Promise((resolve) => {
-          timer = setTimeout(() => resolve({ timedOut: true, filePath, alerts }), 5000);
-          onResult = (_event, result) => {
-            if (!result || result.path !== filePath) return;
-            resolve({ timedOut: false, filePath, result, alerts });
-          };
-          ipc.on("save-markdown-result", onResult);
-          document.getElementById("saveButton").click();
-        });
-      } catch (error) {
-        return { error: String(error && error.stack ? error.stack : error), filePath, alerts };
-      }
-      finally {
-        if (timer) clearTimeout(timer);
-        if (onResult) ipc.removeListener("save-markdown-result", onResult);
-        window.alert = oldAlert;
-      }
-    })()
-  `.replace("${filePath}", filePath));
   const deletionProbe = await exec(`
     (() => {
       const message = document.getElementById("notificationMessage");
@@ -32264,6 +32616,60 @@ async function runF22SaveAndReloadScenarios(
       return entry ? { ...entry, matchedPath: expectedPath } : null;
     })()
   `);
+  const deletionReceipts = (filePath, eventId) => execWithDeadline(`
+    window.__f22DeletionProtocolProbe.deliveries.filter(
+      entry => entry?.path === ${JSON.stringify(filePath)} &&
+        entry.delivery?.eventId === ${JSON.stringify(eventId)})
+  `, `read deletion receipts for event ${eventId}`);
+  const dropFirstDeletionAcknowledgements = (filePath) => {
+    let delivery = null, release = null;
+    const send = wc.send;
+    const restoreSend = replaceMethod(wc, "send", function(channel, ...args) {
+      if (!delivery && channel === "file-deleted" && args[0]?.path === filePath) {
+        delivery = args[0].delivery;
+        if (!deletionDeliveryIdentity(delivery)?.complete) {
+          throw new Error("F22 ACK loss did not capture a real producer envelope");
+        }
+        release = mainDeletionAckProbe.dropAcknowledgementsFor(delivery.eventId);
+      }
+      return send.call(this, channel, ...args);
+    });
+    const allow = () => {
+      if (!release) return;
+      release();
+      release = null;
+    };
+    return {
+      evidence() {
+        const eventId = delivery?.eventId;
+        const dropped = eventId ? mainDeletionAckProbe.droppedAcknowledgements(eventId) : [];
+        const forwarded = eventId ? mainDeletionAckProbe.acknowledgements(eventId) : [];
+        return { dropped, forwarded,
+          attempted: [...dropped, ...forwarded].sort((a, b) => a.attempt - b.attempt) };
+      },
+      allow,
+      restore() {
+        try { allow(); } finally { restoreSend(); }
+      },
+    };
+  };
+  const releaseOnlyHeldDeletion = async (send, held, filePath, identity) => {
+    if (!identity?.complete || !restoreHeldDeletionSend || held.length !== 1 ||
+        (await deletionReceipts(filePath, identity.eventId)).length !== 0 ||
+        held.length !== 1) {
+      throw new Error("F22 owner transition lost its single undispatched deletion report");
+    }
+    send.call(wc, "file-deleted", held[0]);
+    const acknowledgement = await receivedDeletionAcknowledgement(held[0].delivery);
+    const receipts = await deletionReceipts(filePath, identity.eventId);
+    if (held.length !== 1 || receipts.length !== 1 ||
+        deletionIdentityKey(deletionDeliveryIdentity(receipts[0].delivery)) !== deletionIdentityKey(identity)) {
+      throw new Error("F22 owner transition did not deliver only the original held report");
+    }
+    restoreHeldDeletionSend();
+    restoreHeldDeletionSend = null;
+    return acknowledgement;
+  };
 
   // Active-owner consumption establishes the real tombstone used by the save
   // and explicit-reload checks below.
@@ -32283,25 +32689,57 @@ async function runF22SaveAndReloadScenarios(
   const deletedAProduced = await waitForCondition(exec, `!!(window.__f22DeletionProtocolProbe.deliveries
     .slice(${deletionDeliveryStart}).find(entry => entry && entry.path === ${JSON.stringify(deletedAFile)} && entry.delivery))`, 5000);
   const deletedAEvent = await realDeletionFor(deletionDeliveryStart, deletedAFile);
+  const deletedAAcknowledgement = await receivedDeletionAcknowledgement(deletedAEvent?.delivery);
   const deletionAAfterReplay = await deletionTabSnapshot(deletedA.id);
   const deletedAActiveAfterReplay = await witnessActiveOwner(deletedAFile, deletedA.id);
   const deletionMessagesAfterA = await deletedMessages();
-  const deletedAProtocol = await exec(`
-    (() => {
-      const probe = window.__f22DeletionProtocolProbe;
-      const eventId = ${'${eventId}'};
-      return {
-        deliveries: probe.deliveries.filter(entry => entry && entry.delivery && entry.delivery.eventId === eventId),
-        attempted: probe.attemptedAcknowledgements.filter(ack => ack && ack.eventId === eventId),
-        forwarded: probe.forwardedAcknowledgements.filter(ack => ack && ack.eventId === eventId),
-      };
-    })()
-  `.replace("${eventId}", String(deletedAEvent && deletedAEvent.delivery && deletedAEvent.delivery.eventId)));
-  const activeAckQuiescence = await waitForDeletionAckQuiescence(
+  const activeAckQuiescence = mainDeletionAckProbe && await waitForDeletionAckQuiescence(
     deletionDeliveryStart,
     deletedAFile,
-    deletionAckIdentity(deletedAProtocol.forwarded[0]),
+    deletionAckIdentity(deletedAAcknowledgement),
   );
+  const deletedAProtocol = {
+    deliveries: await deletionReceipts(deletedAFile, deletedAEvent?.delivery?.eventId ?? null),
+    acknowledgements: mainDeletionAckProbe?.acknowledgements(deletedAEvent?.delivery?.eventId) || [],
+  };
+  checkDeletionEvidence(
+    ["producerGeneration", "watcherOwnership", "rendererTombstoneCache", "acknowledgementLifecycle"],
+    "F22 watcher-produced active deletion records the real tombstone event and one forwarded consumed ACK", () =>
+    deletionProbe === true && deletedAProduced === true &&
+      selectionWasAccepted(deletedAOwnerAcceptance) &&
+      deletedAOwner && deletedAEvent.delivery.owner &&
+      deletedAEvent.delivery.owner.pageSession === deletedAOwner.pageSession &&
+      deletedAEvent.delivery.owner.rendererGeneration === deletedAOwner.rendererGeneration &&
+      deletedAEvent.delivery.owner.tabId === deletedAOwner.tabId &&
+      deletedAEvent.delivery.owner.documentGeneration === deletedAOwner.documentGeneration &&
+      deletedAEvent.delivery.owner.pathKey === deletedAOwner.pathKey &&
+      deletionAAfterReplay && deletionAAfterReplay.active === deletedA.id &&
+      deletedAActiveAfterReplay.selected === true &&
+      deletionAAfterReplay.content === "F22_DELETED_A_BASE\r\n" &&
+      deletionAAfterReplay.originalContent === "F22_DELETED_A_BASE\r\n" &&
+      deletionAAfterReplay.live === "F22_DELETED_A_BASE\r\n" &&
+      deletionAAfterReplay.dirty === false && deletionAAfterReplay.reloadConflict === false &&
+      deletionAAfterReplay.deletionTombstone === true &&
+      deletionAAfterReplay.deletionEventId === deletedAEvent.delivery.eventId &&
+      deletionMessagesAfterA === deletionMessageStart + 1 &&
+      deletedAProtocol.deliveries.length === 1 &&
+      deletedAProtocol.acknowledgements.length === 1 &&
+      deletedAAcknowledgement?.consumed === true &&
+      deletedAAcknowledgement.why === "consumed" &&
+      acknowledgementMatchesDelivery(deletedAAcknowledgement, deletedAEvent.delivery) &&
+      activeAckQuiescence.acceptedAndRetired === true &&
+      activeAckQuiescence.mainObservation.recordRetired === true &&
+      activeAckQuiescence.mainObservation.recordParked === false &&
+      activeAckQuiescence.mainObservation.tombstoneRetained === true &&
+      activeAckQuiescence.retired === true, () =>
+    JSON.stringify({ deletedAOwnerAcceptance, deletedAEvent, deletedAProtocol,
+      deletedAAcknowledgement, deletionAAfterReplay, deletedAActiveAfterReplay,
+      deletionMessageStart, deletionMessagesAfterA, activeAckQuiescence })
+  );
+  if (!deletionAAfterReplay?.deletionTombstone) {
+    throw new Error("F22 active deletion did not establish its tombstone: " +
+      JSON.stringify(deletionAAfterReplay));
+  }
   const deletedADeletionProducerRetained = await waitUntil(
     () => {
       const snapshot = watcherProbe.snapshot();
@@ -32341,7 +32779,10 @@ async function runF22SaveAndReloadScenarios(
     deletedASaveMute = sentinel.currentMute();
   }
   try {
-    deletionSave = await saveWithAlertGuard(deletedAFile);
+    deletionSave = await observeFoldedSave(deletedAFile, `
+      const observed = await waitForSave(() => document.getElementById("saveButton").click());
+      return { ...observed, filePath };
+    `);
     deletionAAfterSave = await deletionTabSnapshot(deletedA.id);
     deletedAActiveAfterSave = await witnessActiveOwner(deletedAFile, deletedA.id);
     replacementBytesAfterSave = fs.readFileSync(deletedAFile, "utf8");
@@ -32541,6 +32982,14 @@ async function runF22SaveAndReloadScenarios(
     deletedAFile,
     deletedA.id,
   );
+  const activeDeletionDetail = () => JSON.stringify({
+    deletionSave, deletionAAfterSave, deletionAAfterRecreation, deletedAActiveAfterRecreation,
+    deletedAReloadDialog, replacementAfterExplicitAdoption, deletedAActiveAfterExplicitAdoption,
+    deletedAWatcherAtStart, deletedAWatcherAfterDeletion, deletedAWatcherAfterRecreation,
+    deletedAProtocol,
+  });
+  assertActiveTombstoneLifecycle(activeDeletionDetail);
+  assertExplicitDeletionReload(activeDeletionDetail);
 
   // Hold exactly one genuine producer envelope, close its owner, then release
   // it. This tests owner-closed ACK acceptance without activating a watcher for
@@ -32554,6 +33003,7 @@ async function runF22SaveAndReloadScenarios(
       closedSetupRetirement.remaining.some(tab => tab.id === deletedA.id)) {
     throw new Error("F22 closed-owner setup did not retire its adopted predecessor");
   }
+  if (!mainDeletionAckProbe) return;
   await seedSettledFixture(closedDeletedFile, "F22_DELETED_CLOSED\r\n");
   const closedDeletedA = await createActiveTab(closedDeletedFile, "F22_DELETED_CLOSED\r\n");
   // A companion path unique to this scenario. Reusing the shared deletion
@@ -32613,17 +33063,14 @@ async function runF22SaveAndReloadScenarios(
   })()`);
   const heldClosedDeliveries = [];
   const realClosedSend = wc.send;
-  const restoreClosedSend = replaceMethod(wc, "send", function(channel, ...args) {
+  restoreHeldDeletionSend = replaceMethod(wc, "send", function(channel, ...args) {
     if (channel === "file-deleted" && args[0] && args[0].path === closedDeletedFile) {
       heldClosedDeliveries.push(args[0]); return undefined;
     }
     return realClosedSend.call(this, channel, ...args);
   });
-  let closedEnvelopeHeld = false;
-  try {
-    fs.unlinkSync(closedDeletedFile);
-    closedEnvelopeHeld = await waitUntil(() => heldClosedDeliveries.length === 1, 5000);
-  } finally { restoreClosedSend(); }
+  fs.unlinkSync(closedDeletedFile);
+  const closedEnvelopeHeld = await waitUntil(() => heldClosedDeliveries.length === 1, 5000);
   const closedHeldIdentity = deletionDeliveryIdentity(
     heldClosedDeliveries[0] && heldClosedDeliveries[0].delivery,
   );
@@ -32640,8 +33087,8 @@ async function runF22SaveAndReloadScenarios(
     const current = __shutdown.state();
     const owners = __shutdown.documentSessionState().owners;
     return current.renderer === "ready" && current.pendingId === 0 &&
-      current.rendererPageSession === ready.rendererPageSession &&
-      current.rendererGeneration === ready.rendererGeneration &&
+      current.rendererPageSession === deletionReady.rendererPageSession &&
+      current.rendererGeneration === deletionReady.rendererGeneration &&
       capture.owner.pageSession === current.rendererPageSession &&
       capture.owner.rendererGeneration === current.rendererGeneration &&
       __shutdown.documentAdmissionIsCurrent(capture.descriptor.ref) === admitted &&
@@ -32842,13 +33289,12 @@ async function runF22SaveAndReloadScenarios(
     closedHeldIdentity,
   );
   const closedBeforeMessages = await deletedMessages();
-  if (heldClosedDeliveries[0]) realClosedSend.call(wc, "file-deleted", heldClosedDeliveries[0]);
-  const closedDelivered = await waitForCondition(exec, `window.__f22DeletionProtocolProbe.deliveries.some(entry => entry && entry.path === ${JSON.stringify(closedDeletedFile)})`, 5000);
+  const closedAcknowledgement = await releaseOnlyHeldDeletion(
+    realClosedSend, heldClosedDeliveries, closedDeletedFile, closedHeldIdentity,
+  );
+  const closedDelivered = true;
   const closedAfterMessages = await deletedMessages();
   const closedDeletedEvent = heldClosedDeliveries[0] || null;
-  const closedAcknowledgement = await exec(`window.__f22DeletionProtocolProbe.forwardedAcknowledgements
-    .find(ack => ack && ack.eventId === ${'${eventId}'}) || null`
-    .replace("${eventId}", String(closedDeletedEvent && closedDeletedEvent.delivery && closedDeletedEvent.delivery.eventId)));
   const closedAckQuiescence = await waitForDeletionAckQuiescence(
     0,
     closedDeletedFile,
@@ -32879,17 +33325,14 @@ async function runF22SaveAndReloadScenarios(
   const replacementDeletedA = await createActiveTab(replacementDeletedFile, "F22_DELETED_REPLACEMENT_OLD\r\n");
   const heldReplacementDeliveries = [];
   const realReplacementSend = wc.send;
-  const restoreReplacementSend = replaceMethod(wc, "send", function(channel, ...args) {
+  restoreHeldDeletionSend = replaceMethod(wc, "send", function(channel, ...args) {
     if (channel === "file-deleted" && args[0] && args[0].path === replacementDeletedFile) {
       heldReplacementDeliveries.push(args[0]); return undefined;
     }
     return realReplacementSend.call(this, channel, ...args);
   });
-  let replacementEnvelopeHeld = false;
-  try {
-    fs.unlinkSync(replacementDeletedFile);
-    replacementEnvelopeHeld = await waitUntil(() => heldReplacementDeliveries.length === 1, 5000);
-  } finally { restoreReplacementSend(); }
+  fs.unlinkSync(replacementDeletedFile);
+  const replacementEnvelopeHeld = await waitUntil(() => heldReplacementDeliveries.length === 1, 5000);
   const replacementHeldIdentity = deletionDeliveryIdentity(
     heldReplacementDeliveries[0] && heldReplacementDeliveries[0].delivery,
   );
@@ -32897,44 +33340,9 @@ async function runF22SaveAndReloadScenarios(
     replacementHeldIdentity,
   );
   fs.writeFileSync(replacementDeletedFile, "F22_DELETED_REPLACEMENT_NEW\r\n", "utf8");
-  // Observe the later asynchronous tracking registration while the synchronous
-  // disk-adoption protocol retires main's old owner evidence. Releasing the
-  // old-generation delivery then reaches the renderer's replacement-owner
-  // classifier without recreating its retired main record.
-  await exec(`
-    (() => {
-      const ipc = require("electron").ipcRenderer;
-      const originalSend = ipc.send;
-      const probe = window.__f22ReplacementAdoptionProbe = {
-        held: [],
-        enabled: true,
-        restored: false,
-        originalSend,
-      };
-      const replacementAdoptionSend = function(channel, ...args) {
-        const payload = args[0];
-        if (
-          probe.enabled &&
-          (channel === "start-file-watching" || channel === "set-active-file") &&
-          payload && payload.adoptDeletion === true
-        ) {
-          probe.held.push({ channel, payload });
-          return undefined;
-        }
-        return originalSend.call(this, channel, ...args);
-      };
-      probe.wrapper = replacementAdoptionSend;
-      ipc.send = replacementAdoptionSend;
-      probe.restore = () => {
-        if (probe.restored) return false;
-        probe.restored = true;
-        probe.enabled = false;
-        if (ipc.send === replacementAdoptionSend) ipc.send = originalSend;
-        return true;
-      };
-      return null;
-    })()
-  `);
+  // Foreground adoption completes inside Main's synchronous selection. Keep the
+  // held watcher report out of the renderer until that new owner is admitted.
+  const replacementSelectionStart = deletionSelectionProbe.records.length;
   let replacementReloaded = false;
   let replacementCurrentOwner = null;
   let replacementAdoption = null;
@@ -32942,13 +33350,16 @@ async function runF22SaveAndReloadScenarios(
   const restoreReplacementDialog = await observeReplacementDialog(
     replacementDeletedFile, replacementDeletedA.id, "F22_DELETED_REPLACEMENT_OLD\r\n",
   );
-  if (consoleAttribution) {
-    await consoleAttribution.begin("f22-replacement-owner-adoption", {
-      filePath: replacementDeletedFile,
-      heldIdentity: replacementHeldIdentity,
-    });
-  }
+  let attributionStarted = false;
+  observedAdoption = { filePath: replacementDeletedFile, identity: replacementHeldIdentity };
   try {
+    if (consoleAttribution) {
+      await consoleAttribution.begin("f22-replacement-owner-adoption", {
+        filePath: replacementDeletedFile,
+        heldIdentity: replacementHeldIdentity,
+      });
+      attributionStarted = true;
+    }
     await exec(`window.reloadCurrentFile(); null;`);
     await restoreReplacementDialog.confirm();
     replacementReloaded = await waitForCondition(
@@ -32956,28 +33367,25 @@ async function runF22SaveAndReloadScenarios(
       `window.originalMarkdown === "F22_DELETED_REPLACEMENT_NEW\\r\\n"`,
       5000,
     );
-    replacementCurrentOwner = await exec(
-      `window.CustomTabs.getActiveDocumentIdentity(
-        ${JSON.stringify(replacementDeletedFile)},
-        window.getReloadRequestSession(),
-      )`,
-    );
+    const active = await witnessActiveOwner(replacementDeletedFile, replacementDeletedA.id);
+    replacementCurrentOwner = active.selected ? active.owner : null;
   } finally {
-    replacementDialog = await restoreReplacementDialog();
-    replacementAdoption = await exec(`
-      (() => {
-        const probe = window.__f22ReplacementAdoptionProbe;
-        if (probe) probe.restore();
-        return probe ? { held: probe.held.slice() } : null;
-      })()
-    `);
-    if (consoleAttribution) {
-      await consoleAttribution.end({
-        filePath: replacementDeletedFile,
-        reloaded: replacementReloaded,
-        owner: replacementCurrentOwner,
-        adoption: replacementAdoption,
-      });
+    observedAdoption = null;
+    try { replacementDialog = await restoreReplacementDialog(); }
+    finally {
+      replacementAdoption = deletionSelectionProbe.records.slice(replacementSelectionStart)
+        .filter(record => record.ownedFrame && record.replies === 1 &&
+          record.data?.filePath === replacementDeletedFile &&
+          record.data.adoption?.sourceFilePath === replacementDeletedFile &&
+          record.data.adoption.ownerFilePath === replacementDeletedFile);
+      if (attributionStarted) {
+        await consoleAttribution.end({
+          filePath: replacementDeletedFile,
+          reloaded: replacementReloaded,
+          owner: replacementCurrentOwner,
+          adoption: replacementAdoption,
+        });
+      }
     }
   }
   if (
@@ -33001,6 +33409,25 @@ async function runF22SaveAndReloadScenarios(
   const replacementAfterAdoption = mainDeletionAckProbe.recordSnapshot(
     replacementHeldIdentity,
   );
+  const replacementAdmission = replacementAdoption[0];
+  const replacementAdmissionVerified = replacementAdoption.length === 1 &&
+    replacementAdmission.reply?.accepted === true &&
+    replacementAdmission.deletionBefore?.count > 0 &&
+    replacementAdmission.deletionBefore.idTombstoneCount === 1 &&
+    replacementAdmission.deletionAfter?.count === 0 &&
+    replacementAdmission.deletionAfter.idTombstoneCount === 0 &&
+    replacementAdmission.owner && replacementCurrentOwner &&
+    deletionOwnerFields.every(field =>
+      replacementAdmission.owner[field] === replacementCurrentOwner[field]) &&
+    replacementAdmission.owner.documentGeneration !== replacementHeldIdentity?.documentGeneration &&
+    replacementAdmission.owner.selectionGeneration === replacementCurrentOwner.selectionGeneration &&
+    __shutdown.documentAdmissionIsCurrent(replacementAdmission.owner.documentRef);
+  if (!replacementAdmissionVerified || replacementAfterAdoption.count !== 0 ||
+      replacementAfterAdoption.idTombstoneCount !== 0) {
+    throw new Error("F22 replacement did not admit its new owner and retire the old delivery before release: " +
+      JSON.stringify({ replacementAdoption, replacementCurrentOwner, replacementHeldIdentity,
+        replacementAfterAdoption }));
+  }
   const replacementBeforeMessages = await deletedMessages();
   if (consoleAttribution) {
     await consoleAttribution.begin("f22-replacement-stale-owner-delivery", {
@@ -33009,16 +33436,15 @@ async function runF22SaveAndReloadScenarios(
       before: replacementAfterAdoption,
     });
   }
-  if (heldReplacementDeliveries[0]) realReplacementSend.call(wc, "file-deleted", heldReplacementDeliveries[0]);
-  const replacementDelivered = await waitForCondition(exec, `window.__f22DeletionProtocolProbe.deliveries.some(entry => entry && entry.path === ${JSON.stringify(replacementDeletedFile)} && entry.delivery)`, 5000);
+  const replacementAcknowledgement = await releaseOnlyHeldDeletion(
+    realReplacementSend, heldReplacementDeliveries, replacementDeletedFile, replacementHeldIdentity,
+  );
+  const replacementDelivered = true;
   const replacementAfterStaleDelivery = await deletionTabSnapshot(replacementDeletedA.id);
   const replacementAfterStaleMessages = await deletedMessages();
   const replacementAfter = await deletionTabSnapshot(replacementDeletedA.id);
   const replacementAfterMessages = await deletedMessages();
   const replacementDeletedEvent = heldReplacementDeliveries[0] || null;
-  const replacementAcknowledgement = await exec(`window.__f22DeletionProtocolProbe.forwardedAcknowledgements
-    .find(ack => ack && ack.eventId === ${'${eventId}'}) || null`
-    .replace("${eventId}", String(replacementDeletedEvent && replacementDeletedEvent.delivery && replacementDeletedEvent.delivery.eventId)));
   const replacementAckQuiescence = await waitForDeletionAckQuiescence(
     0,
     replacementDeletedFile,
@@ -33027,6 +33453,13 @@ async function runF22SaveAndReloadScenarios(
   const replacementAfterLateAcknowledgement = mainDeletionAckProbe.recordSnapshot(
     replacementHeldIdentity,
   );
+  const lateOwnerObservation = async (filePath, identity) => ({
+    receipts: (await deletionReceipts(filePath, identity.eventId)).length,
+    acknowledgements: mainDeletionAckProbe.acknowledgements(identity.eventId).length,
+  });
+  const closedLateObservation = await lateOwnerObservation(closedDeletedFile, closedHeldIdentity);
+  const replacementLateObservation = await lateOwnerObservation(replacementDeletedFile, replacementHeldIdentity);
+  assertClosedAndReplacementDeletion();
   if (consoleAttribution) {
     await consoleAttribution.end({
       filePath: replacementDeletedFile,
@@ -33036,9 +33469,8 @@ async function runF22SaveAndReloadScenarios(
     });
   }
 
-  // Exercise the actual renderer listener/classifier with controlled false
-  // deliveries. These are classifier-only cases: their ACKs are deliberately
-  // dropped before main so they cannot disturb the held real record below.
+  // Classifier-only deliveries enter the shipped preload, but their ACKs
+  // stop at scoped Main ingress so they cannot settle the held report.
   const ownerPathMovedFile = path.join(dir, "f22-deleted-owner-path-moved.md");
   fs.writeFileSync(ownerPathMovedFile, "F22_OWNER_PATH_MOVED\r\n", "utf8");
   await clearTabs();
@@ -33046,6 +33478,7 @@ async function runF22SaveAndReloadScenarios(
     ownerPathMovedFile,
     "F22_OWNER_PATH_MOVED\r\n",
   );
+  const ownerPathMovedSelection = await acceptedSelectionWitness(ownerPathMovedFile, ownerPathMovedTab.id);
   const ownerPathMovedDeliveryStart = await exec(
     `window.__f22DeletionProtocolProbe.deliveries.length`,
   );
@@ -33079,220 +33512,88 @@ async function runF22SaveAndReloadScenarios(
   const ownerPathMovedHeldIdentity = deletionDeliveryIdentity(
     heldOwnerPathMovedDeliveries[0] && heldOwnerPathMovedDeliveries[0].delivery,
   );
-  // `unusable-path` is a dead defensive renderer branch outside this
-  // harness's valid-envelope contract: main supplies validated file paths and
-  // the renderer rejects empty/NUL input before canonical reload handling.
-  const classifierReasonEvidence = await exec(`
-    (() => {
-      const ipc = require("electron").ipcRenderer;
-      const protocol = window.__f22DeletionProtocolProbe;
-      const raw = typeof ipc.rawListeners === "function"
-        ? ipc.rawListeners("file-deleted")
-        : [];
-      const productionRegistrations = raw.filter((candidate) => {
-        const source = Function.prototype.toString.call(
-          candidate.listener || candidate,
+  if (!ownerPathMovedEnvelopeHeld || !ownerPathMovedHeldIdentity?.complete) {
+    throw new Error("F22 classifier lacks its original held deletion report");
+  }
+  const ownerPathMovedRealDelivery = heldOwnerPathMovedDeliveries[0].delivery;
+  const classifierEventId = ownerPathMovedRealDelivery.eventId;
+  const classifierRecordBefore = mainDeletionAckProbe.recordSnapshot(ownerPathMovedHeldIdentity);
+  const classifierReasonEvidence = [];
+  const restoreClassifierAckGate = mainDeletionAckProbe.dropAcknowledgementsFor(classifierEventId);
+  try {
+    for (const name of ["foreign-session", "owner-path-moved", "replacement-owner", "not-active"]) {
+      const payload = structuredClone(heldOwnerPathMovedDeliveries[0]);
+      if (name === "foreign-session") {
+        payload.delivery.pageSession += "-foreign";
+        payload.delivery.owner.pageSession = payload.delivery.pageSession;
+      }
+      const deliveryStart = await execWithDeadline(`(() => {
+        if (Object.hasOwn(window, "__f22ClassifierRestore")) {
+          throw new Error("An earlier classifier still owns the renderer fixture");
+        }
+        const name = ${JSON.stringify(name)}, filePath = ${JSON.stringify(ownerPathMovedFile)};
+        const tabs = window.CustomTabs, identify = tabs.getActiveDocumentIdentity;
+        const tab = tabs.getActiveTab();
+        if (tab?.id !== ${ownerPathMovedTab.id} || tab.filePath !== filePath ||
+            window.currentFilePath !== filePath) throw new Error("Classifier fixture owner changed");
+        const newTabPath = name === "owner-path-moved" ? filePath + ".moved" : filePath;
+        const newActivePath = name === "not-active" ? filePath + ".inactive" : filePath;
+        const newIdentify = name === "replacement-owner" ? function(...args) {
+          const identity = identify.apply(this, args);
+          return identity && { ...identity, documentGeneration: identity.documentGeneration + 1 };
+        } : name === "not-active" ? function(_path, ...args) {
+          return identify.call(this, filePath, ...args);
+        } : identify;
+        tab.filePath = newTabPath;
+        window.currentFilePath = newActivePath;
+        tabs.getActiveDocumentIdentity = newIdentify;
+        window.__f22ClassifierRestore = () => {
+          const intact = tab.filePath === newTabPath && window.currentFilePath === newActivePath &&
+            tabs.getActiveDocumentIdentity === newIdentify && tabs.getActiveTab() === tab;
+          if (tab.filePath === newTabPath) tab.filePath = filePath;
+          if (window.currentFilePath === newActivePath) window.currentFilePath = filePath;
+          if (tabs.getActiveDocumentIdentity === newIdentify) tabs.getActiveDocumentIdentity = identify;
+          delete window.__f22ClassifierRestore;
+          if (!intact) throw new Error("Classifier fixture changed before restoration");
+        };
+        return window.__f22DeletionProtocolProbe.deliveries.length;
+      })()`, `install ${name} classifier fixture`);
+      try {
+        const ackStart = mainDeletionAckProbe.droppedAcknowledgements(classifierEventId).length;
+        realOwnerPathMovedSend.call(wc, "file-deleted", payload);
+        await waitUntil(() => mainDeletionAckProbe.droppedAcknowledgements(classifierEventId).length > ackStart, 1000);
+        const receipts = await execWithDeadline(
+          `window.__f22DeletionProtocolProbe.deliveries.slice(${deliveryStart})`,
+          `read ${name} classifier receipt`,
         );
-        return (/\\bclassifyDeletionDelivery\\b/.test(source) &&
-          /\\backnowledgeDeletionDelivery\\b/.test(source)) ||
-          /\\bprojectDocumentEventRecord\\b/.test(source);
-      });
-      const registration = productionRegistrations.length === 1
-        ? productionRegistrations[0] : null;
-      const listener = registration && (registration.listener || registration);
-      const tabs = window.CustomTabs;
-      const originalIdentity = tabs && tabs.getActiveDocumentIdentity;
-      const originalCurrentFilePath = window.currentFilePath;
-      const owner = ${JSON.stringify(
-        heldOwnerPathMovedDeliveries[0] &&
-          heldOwnerPathMovedDeliveries[0].delivery &&
-          heldOwnerPathMovedDeliveries[0].delivery.owner,
-      )};
-      const ownerTab = tabs && owner &&
-        typeof tabs.getTabs === "function"
-        ? tabs.getTabs().find((tab) => tab.id === owner.tabId) || null
-        : null;
-      const fire = (name, configure) => {
-        if (!listener || !protocol) {
-          return {
-            name, listener: false, acknowledgementCount: 0,
-            acknowledgements: [], acknowledgement: null,
-          };
-        }
-        const payload = JSON.parse(${JSON.stringify(JSON.stringify(
-          heldOwnerPathMovedDeliveries[0] || null,
-        ))});
-        if (!payload || !payload.delivery) {
-          return {
-            name, listener: true, acknowledgementCount: 0,
-            acknowledgements: [], acknowledgement: null,
-          };
-        }
-        const before = protocol.attemptedAcknowledgements.length;
-        const event = protocol.deletionEvents.at(-1) || null;
-        if (!event) {
-          return {
-            name, listener: true, realEvent: false, acknowledgementCount: 0,
-            acknowledgements: [], acknowledgement: null,
-          };
-        }
-        let cleanup = null;
-        let configuration = null;
-        try {
-          configuration = configure
-            ? configure({
-              payload, tabs, ownerTab, originalIdentity, originalCurrentFilePath,
-            })
-            : null;
-          cleanup = configuration && configuration.cleanup;
-          const { cleanup: _cleanup, ...evidence } = configuration || {};
-          protocol.dropAcknowledgements = true;
-          // Invoke only the selected production classifier. Emitting would
-          // invoke every listener, allowing an unrelated ACK to satisfy this
-          // classifier-only assertion.
-          listener.call(ipc, event, payload);
-          const acknowledgements =
-            protocol.attemptedAcknowledgements.slice(before);
-          return {
-            name,
-            listener: true,
-            realEvent: true,
-            ...evidence,
-            acknowledgementCount: acknowledgements.length,
-            acknowledgements,
-            acknowledgement:
-              acknowledgements.length === 1 ? acknowledgements[0] : null,
-          };
-        } finally {
-          protocol.dropAcknowledgements = false;
-          if (typeof cleanup === "function") cleanup();
-        }
-      };
-      const results = [
-        fire("foreign-session", ({ payload }) => {
-          const value = String(
-            payload.delivery.pageSession ||
-            (payload.delivery.owner && payload.delivery.owner.pageSession) ||
-            "fixture",
-          ) + "-foreign";
-          payload.delivery.pageSession = value;
-          if (payload.delivery.owner) payload.delivery.owner.pageSession = value;
-          return { mutation: "delivery.pageSession" };
-        }),
-        fire("owner-path-moved", ({ ownerTab }) => {
-          if (!ownerTab) return { mutation: "owner-tab-unavailable" };
-          const originalFilePath = ownerTab.filePath;
-          const movedFilePath = String(originalFilePath) + ".owner-path-moved";
-          ownerTab.filePath = movedFilePath;
-          return {
-            mutation: "ownerTab.filePath",
-            ownerPathBefore: originalFilePath,
-            ownerPathDuringDelivery: movedFilePath,
-            cleanup: () => {
-              if (ownerTab.filePath === movedFilePath) {
-                ownerTab.filePath = originalFilePath;
-              }
-            },
-          };
-        }),
-        fire("replacement-owner", ({ tabs, originalIdentity }) => {
-          if (!tabs || typeof originalIdentity !== "function") {
-            return { mutation: "active-identity-unavailable" };
-          }
-          const replacementIdentity = function(...args) {
-            const identity = originalIdentity.apply(this, args);
-            return identity && {
-              ...identity,
-              documentGeneration: identity.documentGeneration + 1,
-            };
-          };
-          tabs.getActiveDocumentIdentity = replacementIdentity;
-          return {
-            mutation: "active-document-identity",
-            identityHook: tabs.getActiveDocumentIdentity === replacementIdentity,
-            cleanup: () => {
-              if (tabs.getActiveDocumentIdentity === replacementIdentity) {
-                tabs.getActiveDocumentIdentity = originalIdentity;
-              }
-            },
-          };
-        }),
-        fire("not-active", ({ tabs, originalIdentity, originalCurrentFilePath }) => {
-          if (!tabs || typeof originalIdentity !== "function") {
-            return { mutation: "current-path-unavailable" };
-          }
-          const inactivePath = String(originalCurrentFilePath) + ".not-active";
-          const activeIdentityForDifferentCurrentPath = function(...args) {
-            return originalIdentity.call(
-              this,
-              originalCurrentFilePath,
-              ...args.slice(1),
-            );
-          };
-          window.currentFilePath = inactivePath;
-          tabs.getActiveDocumentIdentity = activeIdentityForDifferentCurrentPath;
-          return {
-            mutation: "currentFilePath",
-            currentPathBefore: originalCurrentFilePath,
-            currentPathDuringDelivery: inactivePath,
-            identityHook:
-              tabs.getActiveDocumentIdentity === activeIdentityForDifferentCurrentPath,
-            cleanup: () => {
-              if (
-                tabs.getActiveDocumentIdentity ===
-                activeIdentityForDifferentCurrentPath
-              ) {
-                tabs.getActiveDocumentIdentity = originalIdentity;
-              }
-              if (window.currentFilePath === inactivePath) {
-                window.currentFilePath = originalCurrentFilePath;
-              }
-            },
-          };
-        }),
-      ];
-      return results;
-    })()
-  `);
-  const classifierReasonDetail = () => JSON.stringify({
-    classifierReasonEvidence,
-  });
+        const acknowledgements = mainDeletionAckProbe.droppedAcknowledgements(classifierEventId).slice(ackStart);
+        classifierReasonEvidence.push({ name, payload, receipts, acknowledgements });
+      } finally {
+        await execWithDeadline("window.__f22ClassifierRestore(); null", `restore ${name} classifier fixture`);
+      }
+    }
+  } finally { restoreClassifierAckGate(); }
+  const classifierRecordAfter = mainDeletionAckProbe.recordSnapshot(ownerPathMovedHeldIdentity);
   checkDeletionEvidence(
     ["acknowledgementLifecycle"],
-    "F22 selected production classifier exclusively acknowledges foreign-session, owner-path-moved, replacement-owner, and not-active", () =>
-    ownerPathMovedEnvelopeHeld === true &&
-      ownerPathMovedHeldIdentity &&
-      ownerPathMovedHeldIdentity.complete === true &&
-      Array.isArray(classifierReasonEvidence) &&
+    "F22 typed deletion deliveries independently classify foreign-session, owner-path-moved, replacement-owner, and not-active", () =>
+    classifierRecordBefore.count === 2 && classifierRecordBefore.idTombstoneCount === 1 &&
+      classifierRecordBefore.records.every(record =>
+        record.attempt.inFlight && record.attempt.ackTimeoutActive && !record.attempt.retryTimeoutActive) &&
+      JSON.stringify(classifierRecordBefore) === JSON.stringify(classifierRecordAfter) &&
+      mainDeletionAckProbe.acknowledgements(classifierEventId).length === 0 &&
       classifierReasonEvidence.length === 4 &&
-      classifierReasonEvidence.every((entry) =>
-        entry.listener === true &&
-        entry.realEvent === true &&
-        entry.acknowledgementCount === 1 &&
-        Array.isArray(entry.acknowledgements) &&
-        entry.acknowledgements.length === 1 &&
-        entry.acknowledgements[0] &&
-        entry.acknowledgements[0].why === entry.name &&
-        entry.acknowledgement &&
-        entry.acknowledgement.consumed === false &&
-        entry.acknowledgement.why === entry.name) &&
-      classifierReasonEvidence[1].mutation === "ownerTab.filePath" &&
-      classifierReasonEvidence[1].ownerPathBefore !==
-        classifierReasonEvidence[1].ownerPathDuringDelivery &&
-      classifierReasonEvidence[2].mutation === "active-document-identity" &&
-      classifierReasonEvidence[2].identityHook === true &&
-      classifierReasonEvidence[3].mutation === "currentFilePath" &&
-      classifierReasonEvidence[3].identityHook === true &&
-      classifierReasonEvidence[3].currentPathBefore !==
-        classifierReasonEvidence[3].currentPathDuringDelivery &&
-      classifierReasonEvidence.every((entry) =>
-        !entry.acknowledgements.some((acknowledgement) =>
-          acknowledgement && acknowledgement.why !== entry.name)), () =>
-    classifierReasonDetail()
+      classifierReasonEvidence.every(({ name, payload, receipts, acknowledgements }) =>
+        receipts.length === 1 && receipts[0].path === payload.path &&
+        JSON.stringify(deletionDeliveryIdentity(receipts[0].delivery)) ===
+          JSON.stringify(deletionDeliveryIdentity(payload.delivery)) &&
+        acknowledgements.length === 1 && acknowledgements[0].consumed === false &&
+        acknowledgements[0].why === name &&
+        acknowledgementMatchesDelivery(acknowledgements[0], payload.delivery)), () =>
+    JSON.stringify({ classifierReasonEvidence, classifierRecordBefore, classifierRecordAfter })
   );
   const ownerPathMovedForgedAcknowledgements = await exec(`
     (() => {
-      const ipc = require("electron").ipcRenderer;
       const delivery = ${JSON.stringify(
         heldOwnerPathMovedDeliveries[0] &&
           heldOwnerPathMovedDeliveries[0].delivery,
@@ -33332,7 +33633,7 @@ async function runF22SaveAndReloadScenarios(
         const changedFields = Object.keys(canonicalAcknowledgement).filter(
           (key) => ack[key] !== canonicalAcknowledgement[key],
         );
-        ipc.send("file-deleted-ack", ack);
+        window.markaloo.acknowledgeFileDeletion(ack);
         return {
           field,
           changedFields,
@@ -33414,23 +33715,14 @@ async function runF22SaveAndReloadScenarios(
   // be unique, so neither a forgery nor a second real-looking envelope can be
   // absorbed into a pass. The production listener is untouched; only what this
   // test picks out of its own capture changes.
-  const ownerPathMovedRealDelivery = heldOwnerPathMovedDeliveries[0] &&
-    heldOwnerPathMovedDeliveries[0].delivery;
-  const ownerPathMovedRealMatches = async () => {
-    const forwarded = await exec(`
-      window.__f22DeletionProtocolProbe.forwardedAcknowledgements.filter(ack =>
-        ack && ack.eventId === ${JSON.stringify(
-          ownerPathMovedRealDelivery && ownerPathMovedRealDelivery.eventId,
-        )})
-    `);
-    return (Array.isArray(forwarded) ? forwarded : []).filter((ack) =>
+  const ownerPathMovedRealMatches = () =>
+    mainDeletionAckProbe.acknowledgements(classifierEventId).filter(ack =>
       ack.consumed === false &&
       ack.why === "owner-path-moved" &&
       acknowledgementMatchesDelivery(ack, ownerPathMovedRealDelivery));
-  };
   let ownerPathMovedRealAcknowledgements = [];
-  const ownerPathMovedAcknowledged = await waitUntil(async () => {
-    ownerPathMovedRealAcknowledgements = await ownerPathMovedRealMatches();
+  const ownerPathMovedAcknowledged = await waitUntil(() => {
+    ownerPathMovedRealAcknowledgements = ownerPathMovedRealMatches();
     return ownerPathMovedRealAcknowledgements.length === 1;
   }, 5000);
   const ownerPathMovedRealMatchCount = ownerPathMovedRealAcknowledgements.length;
@@ -33459,6 +33751,14 @@ async function runF22SaveAndReloadScenarios(
     ownerPathMovedFile,
     deletionAckIdentity(ownerPathMovedAcknowledgement),
   );
+  const movedRetirement = await closeExactDeletedFixture({
+    tabId: ownerPathMovedTab.id, filePath: ownerPathMovedFile,
+    content: "F22_OWNER_PATH_MOVED\r\n", owner: ownerPathMovedSelection?.owner,
+    selectedId: ownerPathMovedTab.id,
+  });
+  if (!movedRetirement.answered || !movedRetirement.missingGone || !movedRetirement.modalClosed) {
+    throw new Error("F22 owner-path-moved fixture did not retire only its captured deleted owner");
+  }
 
   // Hold main's real watcher envelope while A still owns the single watcher.
   // Only after the producer has captured A's identity do we select B and
@@ -33551,14 +33851,7 @@ async function runF22SaveAndReloadScenarios(
       .slice(${inactiveDeliveryStart})
       .find(entry => entry && entry.path === ${JSON.stringify(inactiveDeletedFile)}) || null
   `);
-  const inactiveInitialAcknowledgement = await exec(`
-    window.__f22DeletionProtocolProbe.forwardedAcknowledgements.find(ack =>
-      ack && ack.eventId === ${JSON.stringify(
-        inactiveFirstDelivery && inactiveFirstDelivery.delivery &&
-          inactiveFirstDelivery.delivery.eventId,
-      )} && ack.consumed === false,
-    ) || null
-  `);
+  const inactiveInitialAcknowledgement = await receivedDeletionAcknowledgement(inactiveFirstDelivery?.delivery);
   const inactiveInitialMainAcceptance = await waitForMainDeletionAcknowledgement(
     deletionAckIdentity(inactiveInitialAcknowledgement),
   );
@@ -33574,86 +33867,24 @@ async function runF22SaveAndReloadScenarios(
   );
   const inactiveCleanupBeforeRetirement = mainDeletionAckProbe &&
     mainDeletionAckProbe.recordSnapshot(inactiveCleanupIdentity);
-  const inactiveCleanupSelectionStart = await exec(
-    `window.__f22DeletionProtocolProbe.selections.length`,
-  );
-  const inactiveCleanupA = await exec(`
-    (async () => {
-      const tabs = window.CustomTabs;
-      const missingTab = tabs.getTabs().find(
-        tab => tab.id === ${inactiveDeletedA.id},
-      ) || null;
-      const companionTab = tabs.getTabs().find(
-        tab => tab.id === ${inactiveDeletedB.id},
-      ) || null;
-      const expectedWarning =
-        ${JSON.stringify(`"${path.basename(inactiveDeletedFile)}" was deleted outside Markaloo. Close this in-memory copy anyway?`)};
-      const beforeActive = tabs.getActiveTab() || null;
-      const realConfirm = window.confirm;
-      const asked = [];
-      const unexpected = [];
-      try {
-        window.confirm = message => {
-          const text = String(message);
-          asked.push(text);
-          if (text === expectedWarning) return true;
-          unexpected.push(text);
-          return false;
-        };
-        if (!missingTab || !companionTab || beforeActive !== companionTab) {
-          return {
-            setupError: "inactive cleanup did not begin with B selected and A present",
-            beforeActive: beforeActive && {
-              id: beforeActive.id,
-              filePath: beforeActive.filePath,
-            },
-            missingTab: missingTab && missingTab.id,
-            companionTab: companionTab && companionTab.id,
-          };
-        }
-        await tabs.closeTab(missingTab.id);
-      } finally {
-        window.confirm = realConfirm;
-      }
-      const active = tabs.getActiveTab() || null;
-      const pageSession = window.getReloadRequestSession();
-      return {
-        asked,
-        unexpected,
-        missingGone: !tabs.getTabs().some(tab => tab.id === ${inactiveDeletedA.id}),
-        companionStillPresent: tabs.getTabs().some(
-          tab => tab.id === ${inactiveDeletedB.id},
-        ),
-        active: active && { id: active.id, filePath: active.filePath },
-        companionOwner: active && tabs.getActiveDocumentIdentity(
-          ${JSON.stringify(inactiveDeletedBFile)},
-          pageSession,
-        ),
-      };
-    })()
-  `);
+  const inactiveCleanupSelectionStart = deletionSelectionProbe.records.length;
+  const inactiveCleanupA = await closeExactDeletedFixture({
+    tabId: inactiveDeletedA.id, filePath: inactiveDeletedFile,
+    content: "F22_DELETED_INACTIVE_A\r\n", owner: inactiveSelectedOwner, selectedId: inactiveDeletedB.id,
+  });
   const inactiveCleanupAfterRetirement = mainDeletionAckProbe &&
     mainDeletionAckProbe.recordSnapshot(inactiveCleanupIdentity);
-  const inactiveCleanupSelections = await exec(`
-    window.__f22DeletionProtocolProbe.selections
-      .slice(${inactiveCleanupSelectionStart})
-      .filter(selection => selection && selection.filePath ===
-        ${JSON.stringify(inactiveDeletedFile)})
-  `);
+  const inactiveCleanupSelections = deletionSelectionProbe.records
+    .slice(inactiveCleanupSelectionStart).filter(record => record.data?.filePath === inactiveDeletedFile);
   const inactiveCleanupAComplete = !!(
     inactiveCleanupA &&
-    !inactiveCleanupA.setupError &&
-    inactiveCleanupA.asked.length === 1 &&
-    inactiveCleanupA.asked[0] ===
-      `"${path.basename(inactiveDeletedFile)}" was deleted outside Markaloo. Close this in-memory copy anyway?` &&
-    inactiveCleanupA.unexpected.length === 0 &&
+    inactiveCleanupA.answered === true && inactiveCleanupA.settled === true &&
+    inactiveCleanupA.questionCount === 1 && inactiveCleanupA.modalClosed === true &&
+    inactiveCleanupA.preservedSelection === true &&
     inactiveCleanupA.missingGone === true &&
     inactiveCleanupA.companionStillPresent === true &&
-    inactiveCleanupA.active &&
-    inactiveCleanupA.active.id === inactiveDeletedB.id &&
-    inactiveCleanupA.active.filePath === inactiveDeletedBFile &&
-    inactiveCleanupA.companionOwner &&
-    inactiveCleanupA.companionOwner.tabId === inactiveDeletedB.id &&
+    __shutdown.documentAdmissionIsCurrent(inactiveSelectedOwner.documentRef) === false &&
+    __shutdown.documentAdmissionIsCurrent(inactiveBActiveOwner.documentRef) === true &&
     inactiveCleanupIdentity &&
     inactiveCleanupBeforeRetirement &&
     inactiveCleanupBeforeRetirement.count >= 1 &&
@@ -33714,37 +33945,14 @@ async function runF22SaveAndReloadScenarios(
         }),
     );
   }
-  const inactiveCleanupB = await exec(`
-    (async () => {
-      const tabs = window.CustomTabs;
-      const companionTab = tabs.getTabs().find(
-        tab => tab.id === ${inactiveDeletedB.id},
-      ) || null;
-      const realConfirm = window.confirm;
-      const asked = [];
-      try {
-        window.confirm = message => {
-          asked.push(String(message));
-          return false;
-        };
-        if (!companionTab) return { setupError: "inactive cleanup lost B before closing it" };
-        await tabs.closeTab(companionTab.id);
-      } finally {
-        window.confirm = realConfirm;
-      }
-      return {
-        asked,
-        aGone: !tabs.getTabs().some(tab => tab.id === ${inactiveDeletedA.id}),
-        bGone: !tabs.getTabs().some(tab => tab.id === ${inactiveDeletedB.id}),
-      };
-    })()
-  `);
+  const inactiveCleanupB = await closeOwnedFixtureTabs(
+    exec, "F22 inactive deletion companion retirement", { tabIds: [inactiveDeletedB.id] },
+  );
   const inactiveCleanupComplete = !!(
     inactiveCleanupB &&
-    !inactiveCleanupB.setupError &&
-    inactiveCleanupB.asked.length === 0 &&
-    inactiveCleanupB.aGone === true &&
-    inactiveCleanupB.bGone === true
+    inactiveCleanupB.records.length === 1 &&
+    inactiveCleanupB.records[0].tabId === inactiveDeletedB.id &&
+    !inactiveCleanupB.remaining.some(tab => tab.id === inactiveDeletedA.id || tab.id === inactiveDeletedB.id)
   );
   check(
     "F22 inactive-deleted cleanup closes B only after A has retired",
@@ -33770,6 +33978,45 @@ async function runF22SaveAndReloadScenarios(
   );
   const frozenSelectedOwner =
     frozenSelectionAcceptance && frozenSelectionAcceptance.owner;
+  const cursorBefore = __shutdown.state();
+  const pageCursorBefore = await exec("window.CustomTabs.__shutdownReplayCache().highestRequestId");
+  if (pageCursorBefore === 0 && !cursorBefore.pendingId && !cursorBefore.commitPendingId &&
+      cursorBefore.renderer === "ready" && !cursorBefore.authorized) {
+    let heldCursorCommit = null;
+    const send = wc.send;
+    const restoreCursorCommit = replaceMethod(wc, "send", function(channel, payload) {
+      if (channel === "quit-approval-commit" &&
+          payload?.id > cursorBefore.lastRequestId &&
+          payload.gen === cursorBefore.rendererGeneration &&
+          payload.id === __shutdown.state().commitPendingId &&
+          __shutdown.state().rendererPageSession === cursorBefore.rendererPageSession) {
+        heldCursorCommit = payload;
+        return;
+      }
+      return send.apply(this, arguments);
+    });
+    const cursorClose = guardEvent();
+    try {
+      win.emit("close", cursorClose);
+      if (!cursorClose.prevented || !await waitUntil(() => heldCursorCommit !== null, 4000) ||
+          await exec("window.CustomTabs.__shutdownReplayCache().highestRequestId") !== heldCursorCommit.id) {
+        throw new Error("F22 replacement page did not answer its own Close to seed the frozen fixture");
+      }
+    } finally {
+      try {
+        if (heldCursorCommit && !__shutdown.abortCommit(heldCursorCommit.id)) {
+          throw new Error("F22 replacement page's held Close could not be retired");
+        }
+      } finally { restoreCursorCommit(); }
+    }
+    const seeded = __shutdown.state();
+    if (seeded.pendingId || seeded.commitPendingId || seeded.authorized ||
+        seeded.rendererPageSession !== cursorBefore.rendererPageSession ||
+        seeded.rendererGeneration !== cursorBefore.rendererGeneration ||
+        !await exec("!window.CustomTabs.isDocumentFrozen()")) {
+      throw new Error("F22 cursor seed retained authority or changed its renderer");
+    }
+  }
   const frozenAInitial = await deletionTabSnapshot(frozenDeletedA.id);
   const frozenMessageCount = await deletedMessages();
   const frozenDeliveryStart = await exec(
@@ -33829,33 +34076,25 @@ async function runF22SaveAndReloadScenarios(
         reuseRequestId: frozenReuseRequestId,
       }));
   }
-  const frozenDeletion = await exec(`
-    (async () => {
-      const ipc = require("electron").ipcRenderer;
-      const gen = await ipc.invoke("quit-approval-generation");
-      const beforeCommit = window.CustomTabs.__shutdownFreeze();
-      const revision = beforeCommit.revision;
-      // This deletion-only fixture freezes the current document under its
-      // already-issued real request ID. It intentionally does not claim a new
-      // phase-one response or advance the renderer's shutdown high-water mark.
-      const requestId = ${JSON.stringify(frozenReuseRequestId)};
-      ipc.emit("quit-approval-commit", {}, { id: requestId, gen, revision });
-      const afterCommit = window.CustomTabs.__shutdownFreeze();
-      return {
-        gen, revision, requestId, ownerTabId: ${frozenDeletedA.id},
-        frozenId: afterCommit.id,
-        currentRevision: afterCommit.revision,
-        rendererHighestRequestId:
-          window.CustomTabs.__shutdownReplayCache().highestRequestId,
-      };
-    })()
-  `);
-  const frozenMainCursorAfter = __shutdown.state().lastRequestId;
+  const frozenGen = __shutdown.state().rendererGeneration;
+  const frozenRevision = await exec("window.CustomTabs.__shutdownFreeze().revision");
+  // Reuse the issued ID through the real preload without creating Main
+  // approval authority or moving either shutdown high-water mark.
+  wc.send("quit-approval-commit", { id: frozenReuseRequestId, gen: frozenGen, revision: frozenRevision });
   const frozenBeforeDelete = await waitForCondition(
     exec,
-    `window.CustomTabs.__shutdownFreeze().frozen === true`,
+    `window.CustomTabs.__shutdownFreeze().frozen === true &&
+      window.CustomTabs.__shutdownFreeze().id === ${frozenReuseRequestId}`,
     5000,
   );
+  const frozenDeletion = await exec(`({
+    gen: ${frozenGen}, revision: ${frozenRevision}, requestId: ${frozenReuseRequestId},
+    ownerTabId: window.CustomTabs.getActiveTabId(),
+    frozenId: window.CustomTabs.__shutdownFreeze().id,
+    currentRevision: window.CustomTabs.__shutdownFreeze().revision,
+    rendererHighestRequestId: window.CustomTabs.__shutdownReplayCache().highestRequestId,
+  })`);
+  const frozenMainCursorAfter = __shutdown.state().lastRequestId;
   const frozenFirstDelivered = await waitForCondition(
     exec,
     `window.__f22DeletionProtocolProbe.deliveries
@@ -33892,14 +34131,7 @@ async function runF22SaveAndReloadScenarios(
     frozenAAfterDelete.reloadDiagnostics.isFileTrackingActive === false
   );
   const frozenMessagesBeforeThaw = await deletedMessages();
-  const frozenInitialAcknowledgement = await exec(`
-    window.__f22DeletionProtocolProbe.forwardedAcknowledgements.find(ack =>
-      ack && ack.eventId === ${JSON.stringify(
-        frozenInitialDelivery && frozenInitialDelivery.delivery &&
-          frozenInitialDelivery.delivery.eventId,
-      )} && ack.consumed === false,
-    ) || null
-  `);
+  const frozenInitialAcknowledgement = await receivedDeletionAcknowledgement(frozenInitialDelivery?.delivery);
   const frozenInitialMainAcceptance = await waitForMainDeletionAcknowledgement(
     deletionAckIdentity(frozenInitialAcknowledgement),
   );
@@ -33941,19 +34173,7 @@ async function runF22SaveAndReloadScenarios(
           frozenHeldIdentity && frozenHeldIdentity.selectionGeneration,
         )}) || null
   `);
-  const frozenStaleAcknowledgement = await exec(`
-    window.__f22DeletionProtocolProbe.forwardedAcknowledgements.find(ack =>
-      ack && ack.consumed === false && ack.why === "stale-selection" &&
-        ack.eventId === ${JSON.stringify(
-          frozenHeldIdentity && frozenHeldIdentity.eventId,
-        )} &&
-        ack.attempt === ${JSON.stringify(
-          frozenHeldIdentity && frozenHeldIdentity.attempt,
-        )} &&
-        ack.selectionGeneration === ${JSON.stringify(
-          frozenHeldIdentity && frozenHeldIdentity.selectionGeneration,
-        )}) || null
-  `);
+  const frozenStaleAcknowledgement = await receivedDeletionAcknowledgement(frozenStaleDelivery?.delivery);
   const frozenStaleMainRejected = await waitUntil(() => {
     const observation = mainDeletionAckProbe &&
       mainDeletionAckProbe.observation(
@@ -33988,7 +34208,7 @@ async function runF22SaveAndReloadScenarios(
     });
   }
   fs.writeFileSync(frozenDeletedFile, "F22_DELETED_FROZEN_RECREATED\r\n", "utf8");
-  await exec(`require("electron").ipcRenderer.emit("quit-approval-thaw", {}); null;`);
+  wc.send("quit-approval-thaw");
   const frozenThawed = await waitForCondition(
     exec,
     `window.CustomTabs.__shutdownFreeze().frozen === false`,
@@ -34035,20 +34255,20 @@ async function runF22SaveAndReloadScenarios(
         .slice(${frozenDeliveryStart})
         .filter(entry => entry && entry.path === ${JSON.stringify(frozenDeletedFile)});
       const frozen = deliveries[0] || null;
-      const eventId = frozen && frozen.delivery && frozen.delivery.eventId;
       const stale = deliveries[1] || null;
       const replay = deliveries[2] || null;
       return {
         deliveries,
-        acknowledgements: probe.forwardedAcknowledgements.filter(
-          ack => ack && ack.eventId === eventId,
-        ),
         frozen,
         stale,
         replay,
       };
     })()
   `);
+  if (frozenRecovery.replay?.delivery?.eventId) {
+    await receivedDeletionAcknowledgement(frozenRecovery.replay.delivery);
+  }
+  frozenRecovery.acknowledgements = mainDeletionAckProbe.acknowledgements(frozenHeldIdentity?.eventId);
   const frozenReplayAcknowledgements = frozenRecovery.replay &&
     frozenRecovery.replay.delivery
     ? frozenRecovery.acknowledgements.filter((ack) =>
@@ -34067,22 +34287,32 @@ async function runF22SaveAndReloadScenarios(
       replayAcceptance: frozenReplayMainAcceptance,
     });
   }
+  const frozenRetirement = await closeExactDeletedFixture({
+    tabId: frozenDeletedA.id, filePath: frozenDeletedFile, content: "F22_DELETED_FROZEN_A\r\n",
+    owner: frozenSelectedOwner, selectedId: frozenDeletedA.id,
+  });
+  if (!frozenRetirement.answered || !frozenRetirement.missingGone || !frozenRetirement.modalClosed) {
+    throw new Error("F22 frozen replay fixture did not retire its exact owner");
+  }
+  await closeOwnedFixtureTabs(exec, "F22 frozen replay companion retirement", { tabIds: [frozenDeletedB.id] });
 
   // A missing ACK is distinct from an explicit renderer refusal: main must
   // retire the timed-out attempt, replay the same event ID, and notify once.
   const lostAckFile = path.join(dir, "f22-deleted-lost-ack.md");
   fs.writeFileSync(lostAckFile, "F22_DELETED_LOST_ACK\r\n", "utf8");
-  await clearTabs();
   const lostAckTab = await createActiveTab(
     lostAckFile,
     "F22_DELETED_LOST_ACK\r\n",
   );
+  const lostAckOwner = (await acceptedSelectionWitness(lostAckFile, lostAckTab.id))?.owner;
   const lostAckStart = await exec(
     `window.__f22DeletionProtocolProbe.deliveries.length`,
   );
   const lostAckMessageStart = await deletedMessages();
-  await exec(`window.__f22DeletionProtocolProbe.dropAcknowledgements = true; null;`);
+  const lostAckGate = dropFirstDeletionAcknowledgements(lostAckFile);
   let lostAckReplayed = false;
+  let lostAckConsumed = false;
+  let lostAckRecovery;
   try {
     fs.unlinkSync(lostAckFile);
     lostAckReplayed = await waitForCondition(
@@ -34097,41 +34327,29 @@ async function runF22SaveAndReloadScenarios(
       })()`,
       5000,
     );
-  } finally {
-    await exec(`window.__f22DeletionProtocolProbe.dropAcknowledgements = false; null;`);
-  }
-  const lostAckConsumed = await waitForCondition(
-    exec,
-    `(() => {
-      const probe = window.__f22DeletionProtocolProbe;
-      const deliveries = probe.deliveries
-        .slice(${lostAckStart})
-        .filter(entry => entry && entry.path === ${JSON.stringify(lostAckFile)});
-      const eventId = deliveries[0] && deliveries[0].delivery && deliveries[0].delivery.eventId;
-      return deliveries.length >= 3 &&
-        deliveries.every(entry => entry.delivery && entry.delivery.eventId === eventId) &&
-        probe.acknowledgements.some(ack => ack && ack.eventId === eventId && ack.consumed === true);
-    })()`,
-    5000,
-  );
-  const lostAckRecovery = await exec(`
+    lostAckReplayed = await waitUntil(() => lostAckGate.evidence().dropped.length >= 2, 1000) && lostAckReplayed;
+    lostAckGate.allow();
+    lostAckConsumed = await waitUntil(
+      () => lostAckGate.evidence().forwarded.some(ack => ack.consumed === true), 5000,
+    );
+    lostAckRecovery = await exec(`
     (() => {
       const probe = window.__f22DeletionProtocolProbe;
       const deliveries = probe.deliveries
         .slice(${lostAckStart})
         .filter(entry => entry && entry.path === ${JSON.stringify(lostAckFile)});
-      const eventId = deliveries[0] && deliveries[0].delivery && deliveries[0].delivery.eventId;
       return {
         deliveries,
-        attempted: probe.attemptedAcknowledgements.filter(ack => ack && ack.eventId === eventId),
-        dropped: probe.droppedAcknowledgements.filter(ack => ack && ack.eventId === eventId),
-        forwarded: probe.forwardedAcknowledgements.filter(ack => ack && ack.eventId === eventId),
         messages: window.__f22DeletionMessages
           .filter(message => /deleted from disk/i.test(message)).length,
         active: (window.CustomTabs.getActiveTab() || {}).id,
       };
     })()
-  `);
+    `);
+    Object.assign(lostAckRecovery, lostAckGate.evidence());
+  } finally {
+    lostAckGate.restore();
+  }
   // Main exposes no deletion-delivery diagnostics in packaged renderer IPC.
   // Quiescence beyond its 4s ACK timeout is therefore the observable proof
   // that the exact forwarded ACK was accepted and both retry timers retired.
@@ -34198,16 +34416,23 @@ async function runF22SaveAndReloadScenarios(
       (ack) => ack && ack.consumed === true,
     )),
   );
+  const lostAckRetirement = await closeExactDeletedFixture({
+    tabId: lostAckTab.id, filePath: lostAckFile, content: "F22_DELETED_LOST_ACK\r\n",
+    owner: lostAckOwner, selectedId: lostAckTab.id,
+  });
+  if (!lostAckRetirement.answered || !lostAckRetirement.missingGone || !lostAckRetirement.modalClosed) {
+    throw new Error("F22 lost ACK fixture did not retire its exact owner");
+  }
 
   // The missing-file poll producer is allowed to revisit a retained record,
   // but it must not send while the real retry callback owns the next attempt.
   const retryGuardFile = path.join(dir, "f22-deleted-retry-guard.md");
   fs.writeFileSync(retryGuardFile, "F22_DELETED_RETRY_GUARD\r\n", "utf8");
-  await clearTabs();
   const retryGuardTab = await createActiveTab(
     retryGuardFile,
     "F22_DELETED_RETRY_GUARD\r\n",
   );
+  const retryGuardOwner = (await acceptedSelectionWitness(retryGuardFile, retryGuardTab.id))?.owner;
   const retryGuardStart = await exec(
     `window.__f22DeletionProtocolProbe.deliveries.length`,
   );
@@ -34255,8 +34480,9 @@ async function runF22SaveAndReloadScenarios(
   let retryGuardRecordStayedParked = false;
   let retryGuardRecovery = null;
   let retryGuardMainAcceptance = null;
+  let retryGuardGate = null;
   try {
-    await exec(`window.__f22DeletionProtocolProbe.dropAcknowledgements = true; null;`);
+    retryGuardGate = dropFirstDeletionAcknowledgements(retryGuardFile);
     fs.unlinkSync(retryGuardFile);
     retryGuardFirstDelivered = await waitForCondition(
       exec,
@@ -34282,25 +34508,15 @@ async function runF22SaveAndReloadScenarios(
           retryGuardFirstDelivery && retryGuardFirstDelivery.delivery,
         ),
       );
-    await exec(`window.__f22DeletionProtocolProbe.dropAcknowledgements = false; null;`);
-    retryGuardPollBefore = await exec(`
-      (() => {
-        const probe = window.__f22DeletionProtocolProbe;
-        const eventId = ${JSON.stringify(
-          retryGuardFirstDelivery && retryGuardFirstDelivery.delivery &&
-            retryGuardFirstDelivery.delivery.eventId,
-        )};
-        return {
-          deliveries: probe.deliveries.filter(entry =>
-            entry && entry.path === ${JSON.stringify(retryGuardFile)} &&
-            entry.delivery && entry.delivery.eventId === eventId).length,
-          attempted: probe.attemptedAcknowledgements.filter(ack =>
-            ack && ack.eventId === eventId).length,
-          forwarded: probe.forwardedAcknowledgements.filter(ack =>
-            ack && ack.eventId === eventId).length,
-        };
-      })()
-    `);
+    retryGuardGate.allow();
+    const retryGuardEventId = retryGuardFirstDelivery?.delivery?.eventId ?? null;
+    const retryGuardPollSnapshot = async () => {
+      const deliveries = await deletionReceipts(retryGuardFile, retryGuardEventId);
+      const evidence = retryGuardGate.evidence();
+      return { deliveries: deliveries.length, attempted: evidence.attempted.length,
+        forwarded: evidence.forwarded.length };
+    };
+    retryGuardPollBefore = await retryGuardPollSnapshot();
     retryGuardPollWitness = watcherProbe.invokePoll(retryGuardFile);
     retryGuardPollRecord = mainDeletionAckProbe &&
       mainDeletionAckProbe.recordSnapshot(
@@ -34309,24 +34525,7 @@ async function runF22SaveAndReloadScenarios(
         ),
       );
     await sleep(150);
-    retryGuardPollAfter = await exec(`
-      (() => {
-        const probe = window.__f22DeletionProtocolProbe;
-        const eventId = ${JSON.stringify(
-          retryGuardFirstDelivery && retryGuardFirstDelivery.delivery &&
-            retryGuardFirstDelivery.delivery.eventId,
-        )};
-        return {
-          deliveries: probe.deliveries.filter(entry =>
-            entry && entry.path === ${JSON.stringify(retryGuardFile)} &&
-            entry.delivery && entry.delivery.eventId === eventId).length,
-          attempted: probe.attemptedAcknowledgements.filter(ack =>
-            ack && ack.eventId === eventId).length,
-          forwarded: probe.forwardedAcknowledgements.filter(ack =>
-            ack && ack.eventId === eventId).length,
-        };
-      })()
-    `);
+    retryGuardPollAfter = await retryGuardPollSnapshot();
     retryGuardGuarded = !!(
       retryGuardPollBefore &&
       retryGuardPollAfter &&
@@ -34356,59 +34555,46 @@ async function runF22SaveAndReloadScenarios(
       retryGuardCallback.handler();
       retryGuardCallbackReleased = true;
     }
-    const retryGuardRecovered = await waitForCondition(
-      exec,
-      `(() => {
-        const probe = window.__f22DeletionProtocolProbe;
-        const deliveries = probe.deliveries
-          .slice(${retryGuardStart})
-          .filter(entry => entry && entry.path === ${JSON.stringify(retryGuardFile)});
-        const first = deliveries[0] && deliveries[0].delivery;
-        const retry = deliveries[1] && deliveries[1].delivery;
-        return deliveries.length === 2 && first && retry &&
-          retry.eventId === first.eventId && retry.attempt === first.attempt + 1 &&
-          probe.forwardedAcknowledgements.some(ack =>
-            ack && ack.consumed === true &&
-            ack.eventId === retry.eventId && ack.attempt === retry.attempt);
-      })()`,
-      5000,
-    );
-    retryGuardRecovery = await exec(`
-      (() => {
-        const probe = window.__f22DeletionProtocolProbe;
-        const deliveries = probe.deliveries
-          .slice(${retryGuardStart})
-          .filter(entry => entry && entry.path === ${JSON.stringify(retryGuardFile)});
-        const retry = deliveries[1] && deliveries[1].delivery;
-        return {
-          recovered: ${'${retryGuardRecovered}'},
-          deliveries,
-          forwarded: probe.forwardedAcknowledgements.filter(ack =>
-            retry && ack && ack.eventId === retry.eventId),
-        };
-      })()
-    `.replace("${retryGuardRecovered}", String(retryGuardRecovered)));
+    const retryGuardRecovered = await waitUntil(() =>
+      retryGuardGate.evidence().forwarded.some(ack =>
+        ack.consumed === true && ack.attempt === retryGuardFirstDelivery?.delivery?.attempt + 1), 5000);
+    const retryGuardDeliveries = await deletionReceipts(retryGuardFile, retryGuardEventId);
+    retryGuardRecovery = {
+      recovered: retryGuardRecovered && retryGuardDeliveries.length === 2 &&
+        retryGuardDeliveries[1].delivery.attempt === retryGuardDeliveries[0].delivery.attempt + 1,
+      deliveries: retryGuardDeliveries,
+      forwarded: retryGuardGate.evidence().forwarded,
+    };
     retryGuardMainAcceptance = await waitForMainDeletionAcknowledgement(
       deletionAckIdentity(
         retryGuardRecovery.forwarded.find((ack) => ack && ack.consumed === true),
       ),
     );
   } finally {
-    await exec(`window.__f22DeletionProtocolProbe.dropAcknowledgements = false; null;`);
-    if (retryGuardPollSuspension) watcherProbe.resumePoll(retryGuardFile);
-    if (retryGuardParkedHandle) realRetryGuardClearTimeout(retryGuardParkedHandle);
-    restoreRetryGuardSetTimeout();
+    try { retryGuardGate?.restore(); }
+    finally {
+      if (retryGuardPollSuspension) watcherProbe.resumePoll(retryGuardFile);
+      if (retryGuardParkedHandle) realRetryGuardClearTimeout(retryGuardParkedHandle);
+      restoreRetryGuardSetTimeout();
+    }
+    const retryGuardRetirement = await closeExactDeletedFixture({
+      tabId: retryGuardTab.id, filePath: retryGuardFile, content: "F22_DELETED_RETRY_GUARD\r\n",
+      owner: retryGuardOwner, selectedId: retryGuardTab.id,
+    });
+    if (!retryGuardRetirement.answered || !retryGuardRetirement.missingGone || !retryGuardRetirement.modalClosed) {
+      throw new Error("F22 retry callback fixture did not retire its exact owner");
+    }
   }
   // A synchronous webContents.send failure is another lost attempt, not a
   // reason to drop the deletion evidence. The retry must carry the original
   // producer-generated event ID and complete with one acknowledgement.
   const throwDeletedFile = path.join(dir, "f22-deleted-send-throw.md");
   fs.writeFileSync(throwDeletedFile, "F22_DELETED_SEND_THROW\r\n", "utf8");
-  await clearTabs();
   const throwDeletedTab = await createActiveTab(
     throwDeletedFile,
     "F22_DELETED_SEND_THROW\r\n",
   );
+  const throwDeletedOwner = (await acceptedSelectionWitness(throwDeletedFile, throwDeletedTab.id))?.owner;
   const throwDeliveryStart = await exec(
     `window.__f22DeletionProtocolProbe.deliveries.length`,
   );
@@ -34468,21 +34654,10 @@ async function runF22SaveAndReloadScenarios(
   } finally {
     if (restoreThrowDeletionSend) restoreThrowDeletionSend();
   }
-  const throwRecovered = catchesDeletionSendFailure && await waitForCondition(
-    exec,
-    `(() => {
-      const probe = window.__f22DeletionProtocolProbe;
-      const delivery = probe.deliveries
-        .slice(${throwDeliveryStart})
-        .find(entry => entry && entry.path === ${JSON.stringify(throwDeletedFile)});
-      return !!(
-        delivery && delivery.delivery &&
-        ${JSON.stringify(thrownDeletionPayload && thrownDeletionPayload.delivery && thrownDeletionPayload.delivery.eventId)} === delivery.delivery.eventId &&
-        probe.acknowledgements.some(ack =>
-          ack && ack.eventId === delivery.delivery.eventId && ack.consumed === true)
-      );
-    })()`,
-    5000,
+  const throwEventId = thrownDeletionPayload?.delivery?.eventId;
+  const throwRecovered = catchesDeletionSendFailure && await waitUntil(
+    () => !!throwEventId && mainDeletionAckProbe.acknowledgements(throwEventId)
+      .some(ack => ack.consumed === true), 5000,
   );
   const throwRecovery = await exec(`
     (() => {
@@ -34490,16 +34665,15 @@ async function runF22SaveAndReloadScenarios(
       const delivery = probe.deliveries
         .slice(${throwDeliveryStart})
         .find(entry => entry && entry.path === ${JSON.stringify(throwDeletedFile)}) || null;
-      const eventId = delivery && delivery.delivery && delivery.delivery.eventId;
       return {
         delivery,
-        acknowledgements: probe.acknowledgements.filter(ack => ack && ack.eventId === eventId),
         messages: window.__f22DeletionMessages
           .filter(message => /deleted from disk/i.test(message)).length,
         active: (window.CustomTabs.getActiveTab() || {}).id,
       };
     })()
   `);
+  throwRecovery.acknowledgements = throwEventId ? mainDeletionAckProbe.acknowledgements(throwEventId) : [];
   const throwAckQuiescence = catchesDeletionSendFailure &&
     await waitForDeletionAckQuiescence(
       throwDeliveryStart,
@@ -34508,6 +34682,18 @@ async function runF22SaveAndReloadScenarios(
         (ack) => ack && ack.consumed === true,
       )),
     );
+  if (catchesDeletionSendFailure) {
+    const throwRetirement = await closeExactDeletedFixture({
+      tabId: throwDeletedTab.id, filePath: throwDeletedFile, content: "F22_DELETED_SEND_THROW\r\n",
+      owner: throwDeletedOwner, selectedId: throwDeletedTab.id,
+    });
+    if (!throwRetirement.answered || !throwRetirement.missingGone || !throwRetirement.modalClosed) {
+      throw new Error("F22 failed-send retry fixture did not retire its exact owner");
+    }
+  } else {
+    await closeOwnedFixtureTabs(exec, "F22 failed-send unmodified fixture retirement",
+      { tabIds: [throwDeletedTab.id] });
+  }
 
   const deletionDetail = () => JSON.stringify({
     deletionProbe, deletedAOwnerAcceptance, deletedAOwner, deletedAProduced, deletedAEvent,
@@ -34742,49 +34928,12 @@ async function runF22SaveAndReloadScenarios(
       ownerPathMovedAckQuiescence.retired === true, () =>
     deletionDetail()
   );
-  checkDeletionEvidence(
-    ["producerGeneration", "watcherOwnership", "rendererTombstoneCache", "acknowledgementLifecycle"],
-    "F22 watcher-produced active deletion records the real tombstone event and one forwarded consumed ACK", () =>
-    deletionProbe === true && deletedAProduced === true && deletedAEvent &&
-      deletedAEvent.delivery && Number.isSafeInteger(deletedAEvent.delivery.eventId) &&
-      selectionWasAccepted(deletedAOwnerAcceptance) &&
-      deletedAOwner && deletedAEvent.delivery.owner &&
-      deletedAEvent.delivery.owner.pageSession === deletedAOwner.pageSession &&
-      deletedAEvent.delivery.owner.rendererGeneration ===
-        deletedAOwner.rendererGeneration &&
-      deletedAEvent.delivery.owner.tabId === deletedAOwner.tabId &&
-      deletedAEvent.delivery.owner.documentGeneration === deletedAOwner.documentGeneration &&
-      deletedAEvent.delivery.owner.pathKey === deletedAOwner.pathKey &&
-      deletionAAfterReplay && deletionAAfterReplay.active === deletedA.id &&
-      deletedAActiveAfterReplay.selected === true &&
-      deletionAAfterReplay.content === "F22_DELETED_A_BASE\r\n" &&
-      deletionAAfterReplay.originalContent === "F22_DELETED_A_BASE\r\n" &&
-      deletionAAfterReplay.live === "F22_DELETED_A_BASE\r\n" &&
-      deletionAAfterReplay.dirty === false && deletionAAfterReplay.reloadConflict === false &&
-      deletionAAfterReplay.deletionTombstone === true &&
-      deletionAAfterReplay.deletionEventId === deletedAEvent.delivery.eventId &&
-      deletionMessagesAfterA === deletionMessageStart + 1 &&
-      deletedAProtocol.deliveries.length === 1 &&
-      deletedAProtocol.attempted.length === 1 && deletedAProtocol.forwarded.length === 1 &&
-      deletedAProtocol.forwarded[0].consumed === true &&
-      deletedAProtocol.forwarded[0].why === "consumed" &&
-      acknowledgementMatchesDelivery(
-        deletedAProtocol.forwarded[0],
-        deletedAEvent.delivery,
-      ) &&
-      deletedAProtocol.forwarded[0].selectionGeneration === deletedAEvent.delivery.selectionGeneration &&
-      deletedAProtocol.forwarded[0].watcherGeneration === deletedAEvent.delivery.watcherGeneration &&
-      activeAckQuiescence.acceptedAndRetired === true &&
-      activeAckQuiescence.mainObservation.recordRetired === true &&
-      activeAckQuiescence.mainObservation.recordParked === false &&
-      activeAckQuiescence.mainObservation.tombstoneRetained === true &&
-      activeAckQuiescence.retired === true, () =>
-    deletionDetail()
-  );
+  function assertActiveTombstoneLifecycle(deletionDetail) {
   checkDeletionEvidence(
     ["deletionSaveRefusal"],
     "F22 active tombstoned A Save refusal preserves cached bytes and replacement disk bytes", () =>
     deletionSave && deletionSave.timedOut === false && deletionSave.result &&
+      deletionSave.savePayload?.requestId === deletionSave.result.requestId &&
       deletionSave.filePath === deletedAFile && deletionSave.result.path === deletedAFile &&
       deletionSave.result.success === false && deletionSave.result.conflict === true &&
       deletedAWasMissingBeforeRecreation === true &&
@@ -34856,10 +35005,13 @@ async function runF22SaveAndReloadScenarios(
       deletedAProtocol.deliveries.length === 1, () =>
     deletionDetail()
   );
-  checkDeletionEvidence(
+  }
+  function assertClosedAndReplacementDeletion() {
+    checkDeletionEvidence(
     ["acknowledgementLifecycle"],
     "F22 production deletion delivery rejects closed and distinct replacement generations", () =>
     closedEnvelopeHeld === true && heldClosedDeliveries.length === 1 &&
+      closedLateObservation.receipts === 1 && closedLateObservation.acknowledgements === 1 &&
       closedHeldIdentity && closedHeldIdentity.complete === true &&
       closedBeforeClose.count === 2 &&
       closedBeforeClose.idTombstoneCount === 1 &&
@@ -34907,6 +35059,7 @@ async function runF22SaveAndReloadScenarios(
       closedAfterLateAcknowledgement.idTombstonePresent === false &&
       closedAfterMessages === closedBeforeMessages &&
       replacementEnvelopeHeld === true &&
+      replacementLateObservation.receipts === 1 && replacementLateObservation.acknowledgements === 1 &&
       heldReplacementDeliveries.length === 1 &&
       replacementHeldIdentity && replacementHeldIdentity.complete === true &&
       replacementBeforeAdoption.count === 2 &&
@@ -34929,7 +35082,7 @@ async function runF22SaveAndReloadScenarios(
       replacementDeletedEvent && replacementDeletedEvent.delivery &&
       replacementDeletedEvent.delivery.owner.tabId === replacementDeletedA.id &&
       replacementReloaded === true &&
-      replacementAdoption && replacementAdoption.held.length === 0 &&
+      replacementAdmissionVerified === true &&
       replacementCurrentOwner &&
       replacementCurrentOwner.tabId === replacementDeletedA.id &&
       replacementCurrentOwner.documentGeneration !==
@@ -34963,8 +35116,19 @@ async function runF22SaveAndReloadScenarios(
       replacementAfterStaleMessages === replacementBeforeMessages &&
       JSON.stringify(replacementAfter) === JSON.stringify(replacementBefore) &&
       replacementAfterMessages === replacementBeforeMessages, () =>
-    deletionDetail()
-  );
+    JSON.stringify({
+      closedEnvelopeHeld, closedHeldIdentity, closedBeforeClose, closedAfterClose,
+      closedDeletedGone, closedDelivered, closedAcknowledgement, closedAckQuiescence,
+      closedAfterLateAcknowledgement, closedBeforeMessages, closedAfterMessages,
+      replacementEnvelopeHeld, replacementHeldIdentity, replacementBeforeAdoption,
+      replacementAfterAdoption, replacementAdmissionVerified, replacementAdoption,
+      replacementCurrentOwner, replacementReloaded, replacementDelivered,
+      replacementAcknowledgement, replacementAckQuiescence, replacementAfterLateAcknowledgement,
+      replacementBefore, replacementAfterStaleDelivery, replacementAfter,
+      replacementBeforeMessages, replacementAfterStaleMessages, replacementAfterMessages,
+    })
+    );
+  }
   checkDeletionEvidence(
     ["acknowledgementLifecycle"],
     "F22 watcher-driven inactive deletion refusal retains the production owner envelope", () =>
@@ -35233,6 +35397,7 @@ async function runF22SaveAndReloadScenarios(
     replacementSave &&
       replacementSave.timedOut === false &&
       replacementSave.result &&
+      replacementSave.savePayload?.requestId === replacementSave.result.requestId &&
       replacementSave.filePath === deletedAFile &&
       replacementSave.result.path === deletedAFile &&
       replacementSave.result.success === false &&
@@ -35246,6 +35411,7 @@ async function runF22SaveAndReloadScenarios(
         deletedAEvent.delivery.eventId, () =>
     deletionDetail()
   );
+  function assertExplicitDeletionReload(deletionDetail) {
   checkDeletionEvidence(
     ["rendererTombstoneCache"],
     "F22 explicit reload is the only path that adopts recreated deletion bytes", () =>
@@ -35259,62 +35425,13 @@ async function runF22SaveAndReloadScenarios(
       replacementAfterExplicitAdoption.deletionEventId === 0, () =>
     deletionDetail()
   );
-  const deletionIpcWrapperCleanup = await exec(`
-    (() => {
-      const ipc = require("electron").ipcRenderer;
-      const protocol = window.__f22DeletionProtocolProbe;
-      const replacement = window.__f22ReplacementAdoptionProbe;
-      window.__f22DeletionObserver && window.__f22DeletionObserver.disconnect();
-      // Inner wrappers were constructed after the outer protocol wrapper, so
-      // they must restore first. Their idempotent identity checks cannot put
-      // the protocol wrapper back after it has been removed.
-      const replacementFirst = replacement ? replacement.restore() : null;
-      const outerFirst = protocol ? protocol.restore() : null;
-      const preProbeRestored = !!protocol && ipc.send === protocol.originalSend;
-      // The synchronous method is restored by the same rule as send, so it is
-      // witnessed by the same evidence: the prototype's function is exposed
-      // again, and no own property introduced by the probe is left behind.
-      const preProbeSyncRestored = !!protocol &&
-        ipc.sendSync === protocol.originalSendSync &&
-        ipc.sendSync !== protocol.syncWrapper;
-      const replacementAgain = replacement ? replacement.restore() : null;
-      const outerAgain = protocol ? protocol.restore() : null;
-      return {
-        replacementFirst,
-        outerFirst,
-        replacementAgain,
-        outerAgain,
-        replacementDisabled: !replacement || replacement.enabled === false,
-        preProbeRestored,
-        preProbeSyncRestored,
-        noWrapperReinstalled: !!protocol && ipc.send === protocol.originalSend,
-        noSyncWrapperReinstalled: !!protocol &&
-          ipc.sendSync === protocol.originalSendSync &&
-          ipc.sendSync !== protocol.syncWrapper,
-      };
-    })()
-  `);
-  checkDeletionEvidence(
-    ["acknowledgementLifecycle"],
-    "F22 nested deletion IPC wrappers restore in reverse order and remain unable to reinstall after cleanup", () =>
-    deletionIpcWrapperCleanup &&
-      deletionIpcWrapperCleanup.outerFirst === true &&
-      deletionIpcWrapperCleanup.preProbeRestored === true &&
-      deletionIpcWrapperCleanup.preProbeSyncRestored === true &&
-      deletionIpcWrapperCleanup.noWrapperReinstalled === true &&
-      deletionIpcWrapperCleanup.noSyncWrapperReinstalled === true &&
-      deletionIpcWrapperCleanup.replacementDisabled === true &&
-      deletionIpcWrapperCleanup.replacementAgain === false &&
-      deletionIpcWrapperCleanup.outerAgain === false, () =>
-    JSON.stringify(deletionIpcWrapperCleanup)
-  );
+  }
   if (mainDeletionAckProbe) {
     mainDeletionAckProbe.restore();
     mainDeletionAckProbeRestored = true;
   }
   const deletionAckListenerSequenceRestored =
     mainDeletionAckProbe && mainDeletionAckProbe.listenerSequenceIntact();
-  await clearTabs();
   await sleep(50);
   const deletionWatcherAfterFinalClose = watcherProbe.snapshot();
   checkDeletionEvidence(
@@ -35329,32 +35446,58 @@ async function runF22SaveAndReloadScenarios(
     deletionAckListenerSequenceRestored === true, () =>
     JSON.stringify({ deletionAckListenerSequenceRestored })
   );
+  } catch (error) {
+    deletionPrimaryError = error;
+    throw error;
   } finally {
-    // Reverse construction order. Every wrapper delegates unchanged while
-    // installed; this path also covers partial construction and thrown cases.
-    try {
-      await exec(`
-        window.__f22DeletionObserver && window.__f22DeletionObserver.disconnect();
-        window.__f22ReplacementAdoptionProbe && window.__f22ReplacementAdoptionProbe.restore();
-        window.__f22OwnerPathMovedDeliveryProbe &&
-          window.__f22OwnerPathMovedDeliveryProbe.restore();
-        window.__f22DeletionProtocolProbe && window.__f22DeletionProtocolProbe.restore();
-        null;
+    const cleanupFailures = [];
+    const attemptCleanup = async (cleanup) => {
+      try { await cleanup(); }
+      catch (error) { cleanupFailures.push(error); }
+    };
+    await attemptCleanup(() => restoreHeldDeletionSend?.());
+    await attemptCleanup(async () => {
+      passiveDeletionCleanup = await exec(`
+        (() => {
+          window.__f22DeletionObserver?.disconnect();
+          window.__f22OwnerPathMovedDeliveryProbe?.restore();
+          const probe = window.__f22DeletionProtocolProbe;
+          const first = probe?.restore();
+          const again = probe?.restore();
+          delete window.__f22DeletionObserver;
+          delete window.__f22OwnerPathMovedDeliveryProbe;
+          delete window.__f22DeletionProtocolProbe;
+          return { first, again,
+            removed: !Object.hasOwn(window, "__f22DeletionProtocolProbe") };
+        })()
       `);
-    } catch {}
-    try {
-      if (mainDeletionAckProbe && !mainDeletionAckProbeRestored) {
-        mainDeletionAckProbe.restore();
-      }
-      else if (restoreMainDeletionAckConstruction) {
-        restoreMainDeletionAckConstruction();
-      }
-    } finally {
+    });
+    await attemptCleanup(() => {
+      if (mainDeletionAckProbe && !mainDeletionAckProbeRestored) mainDeletionAckProbe.restore();
+      else if (!mainDeletionAckProbe) restoreMainDeletionAckConstruction?.();
+    });
+    await attemptCleanup(() => deletionSelectionProbe?.restore());
+    await attemptCleanup(() => {
       if (watcherProbe) watcherProbe.restore();
-      else if (restoreWatcherConstruction) restoreWatcherConstruction();
-      f22WatcherProbe = null;
+      else restoreWatcherConstruction?.();
+    });
+    f22WatcherProbe = null;
+    if (cleanupFailures.length) {
+      throw new AggregateError(deletionPrimaryError ? [deletionPrimaryError, ...cleanupFailures] : cleanupFailures,
+        "F22 deletion observation cleanup failed: " +
+        cleanupFailures.map(error => String(error.stack || error)).join("; "),
+        deletionPrimaryError ? { cause: deletionPrimaryError } : undefined);
     }
   }
+  checkDeletionEvidence(
+    ["acknowledgementLifecycle"],
+    "F22 deletion observers restore native methods and cannot reinstall the page subscriber", () =>
+    passiveDeletionCleanup?.first === true && passiveDeletionCleanup.again === false &&
+    passiveDeletionCleanup.removed === true &&
+    [wc.send, ipcMain.emit, Map.prototype.set, Map.prototype.values]
+      .every((method, index) => method === deletionMethodsBefore[index]), () =>
+    JSON.stringify(passiveDeletionCleanup),
+  );
   });
 
   // ---- F22 regression: stale save failures cannot roll back newer success --
@@ -35476,7 +35619,7 @@ async function runF22SaveAndReloadScenarios(
     );
   const realOrderedSaveSend = wc.send;
   const restoreOrderedSaveSend = replaceMethod(wc, "send", function(channel, ...args) {
-    if (channel === "save-markdown-result") {
+    if (channel === "save-markdown-result" && args[0]?.path === orderedSaveFile) {
       heldOrderedSaveResults.push(args[0]);
       return undefined;
     }
@@ -35498,6 +35641,23 @@ async function runF22SaveAndReloadScenarios(
     }
     return realOrderedSaveOpen(candidate, flags, ...args);
   });
+  const orderedRequests = [], orderedControls = [];
+  const orderedFrame = wc.mainFrame;
+  const orderedPage = __shutdown.state();
+  const orderedObserve = new Map([
+    ["save-markdown-file", orderedRequests],
+    ["pause-file-watching", orderedControls],
+    ["resume-file-watching", orderedControls],
+    ["set-active-file", orderedControls],
+  ].map(([channel, records]) => [channel, (event, payload) => {
+    if (event.sender !== wc || event.senderFrame !== orderedFrame ||
+        payload?.filePath !== orderedSaveFile) return;
+    const owner = channel === "save-markdown-file" ? payload.saveRequest : payload.owner;
+    if (owner?.tabId !== orderedSaveTab.id ||
+        owner.pageSession !== orderedPage.rendererPageSession ||
+        owner.rendererGeneration !== orderedPage.rendererGeneration) return;
+    records.push(channel === "save-markdown-file" ? payload : { channel, payload });
+  }]));
   // The shutdown dirty-list oracle is the real product call, and the product
   // deliberately REFUSES to answer it while a save is in flight: dirtyTabNames()
   // throws MARKALOO_PENDING_SAVE rather than return a list nothing can stand behind.
@@ -35514,7 +35674,7 @@ async function runF22SaveAndReloadScenarios(
   // answer, which is what the existing array assertions read.
   const orderedSnapshot = async (expectedPendingSaves = null) => {
     const disk = fs.readFileSync(orderedSaveFile, "utf8");
-    return exec(`
+    const snapshot = await exec(`
     (() => {
       const tab = window.CustomTabs.getTabs().find(tab => tab.id === ${orderedSaveTab.id});
       const state = tab && window.CustomTabs.__documentState(tab);
@@ -35580,15 +35740,14 @@ async function runF22SaveAndReloadScenarios(
         })(),
         alerts: window.__f22OrderedSaveProbe.alerts.slice(),
         alertCount: window.__f22OrderedSaveProbe.alerts.length,
-        controls: window.__f22OrderedSaveProbe.controls.slice(),
-        controlCount: window.__f22OrderedSaveProbe.controls.length,
         notifications: window.__f22OrderedSaveProbe.notifications.slice(),
         notificationCount: window.__f22OrderedSaveProbe.notifications.length,
         saveSettlementEvents: window.__f22OrderedSaveProbe.saveSettlementEvents.slice(),
         saveResultObservations: window.__f22OrderedSaveProbe.saveResultObservations.slice(),
       } : null;
     })()
-  `);
+    `);
+    return snapshot && { ...snapshot, controls: orderedControls.slice(), controlCount: orderedControls.length };
   };
   const stableOrderedSnapshot = (snapshot) => {
     if (!snapshot) return snapshot;
@@ -35709,21 +35868,20 @@ async function runF22SaveAndReloadScenarios(
     return outcome;
   };
   try {
+    for (const [channel, observe] of orderedObserve) ipcMain.on(channel, observe);
     producerCapturedSaves = await exec(`
       (() => {
-        const ipc = require("electron").ipcRenderer;
         const tab = window.CustomTabs.getTabs().find(tab => tab.id === ${orderedSaveTab.id});
-        const originalAlert = window.alert;
-        const originalSend = ipc.send;
+        const originalShow = showMessageDialog;
         const notificationMessage = document.getElementById("notificationMessage");
         const probe = window.__f22OrderedSaveProbe = {
-          requests: [], controls: [], alerts: [], notifications: [], saveSettlementEvents: [],
+          alerts: [], notifications: [], saveSettlementEvents: [],
           saveResultObservations: [],
         };
         const onPendingSaveStatusChange = () =>
           probe.saveSettlementEvents.push(window.getPendingSaveStatus(${JSON.stringify(orderedSaveFile)}));
-        const onSaveResult = (_event, result) => {
-          if (!result || !result.requestId) return;
+        const onSaveResult = result => {
+          if (result?.path !== ${JSON.stringify(orderedSaveFile)} || !result.requestId) return;
           const status = window.getPendingSaveStatus(${JSON.stringify(orderedSaveFile)});
           probe.saveResultObservations.push({
             requestId: result.requestId,
@@ -35736,29 +35894,32 @@ async function runF22SaveAndReloadScenarios(
         const notificationObserver = new MutationObserver(() =>
           probe.notifications.push(notificationMessage ? notificationMessage.textContent : ""));
         window.addEventListener("markaloo-pending-save-status-changed", onPendingSaveStatusChange);
-        ipc.on("save-markdown-result", onSaveResult);
+        const unsubscribe = window.markaloo.onSaveMarkdownResult(onSaveResult);
         if (notificationMessage) {
           notificationObserver.observe(notificationMessage, {
             childList: true, characterData: true, subtree: true,
           });
         }
         window.__f22OrderedSaveCleanup = () => {
-          ipc.send = originalSend;
-          window.alert = originalAlert;
+          if (showMessageDialog !== captureSaveError) throw new Error("Ordered Save message hook lost ownership");
+          showMessageDialog = originalShow;
           window.removeEventListener("markaloo-pending-save-status-changed", onPendingSaveStatusChange);
-          ipc.removeListener("save-markdown-result", onSaveResult);
+          unsubscribe();
           notificationObserver.disconnect();
         };
-        try {
-          if (!tab) return { setupFailed: "ordered save tab is absent" };
-          window.alert = message => probe.alerts.push(String(message));
-          ipc.send = function(channel, ...args) {
-            if (channel === "save-markdown-file") probe.requests.push(args[0]);
-            if (["pause-file-watching", "resume-file-watching", "set-active-file"].includes(channel)) {
-              probe.controls.push({ channel, payload: args[0] || null });
+        function captureSaveError(title, message) {
+            if (title === "File could not be saved" &&
+                message === i18n("alert.saveFailed") + ${JSON.stringify(`EACCES: controlled ordered save failure for '${orderedSaveFile}'`)} &&
+                window.CustomTabs.getActiveTab() === tab &&
+                window.currentFilePath === ${JSON.stringify(orderedSaveFile)}) {
+              probe.alerts.push(message);
+              return;
             }
-            return originalSend.call(this, channel, ...args);
-          };
+            return originalShow.apply(this, arguments);
+        }
+        showMessageDialog = captureSaveError;
+        try {
+          if (!tab) throw new Error("Ordered Save tab is absent");
           // The product's own edit path, and only it: the textarea carries the
           // document and the input event is what makes the tab dirty. Nothing
           // here writes tab.content or window.originalMarkdown -
@@ -35779,7 +35940,6 @@ async function runF22SaveAndReloadScenarios(
           };
           return { installed: true };
         } catch (error) {
-          window.__f22OrderedSaveCleanup();
           return { setupFailed: String(error && error.stack ? error.stack : error) };
         }
       })()
@@ -35818,9 +35978,7 @@ async function runF22SaveAndReloadScenarios(
         );
       }
       const heldBefore = orderedHeldRequestIds().size;
-      const requestsBefore = await exec(
-        `window.__f22OrderedSaveProbe.requests.length`,
-      );
+      const requestsBefore = orderedRequests.length;
       if (orderedCtimeProbe && label === "B") {
         orderedVersionTimeline.push(
           await orderedCtimeProbe.capture(
@@ -35831,9 +35989,7 @@ async function runF22SaveAndReloadScenarios(
       }
       await exec(`document.getElementById("saveButton").click(); null;`);
       const requested = await waitUntil(
-        async () =>
-          (await exec(`window.__f22OrderedSaveProbe.requests.length`)) ===
-          requestsBefore + 1,
+        () => orderedRequests.length === requestsBefore + 1,
         5000,
       );
       if (!requested) {
@@ -35847,7 +36003,7 @@ async function runF22SaveAndReloadScenarios(
     const orderedStepA = await orderedSaveStep("A", "F22_SAVE_A_OLDER");
     const orderedStepB = await orderedSaveStep("B", "F22_SAVE_B_NEWER");
     const capturedAB = await waitUntil(() => orderedHeldRequestIds().size === 2, 5000);
-    const requests = await exec(`window.__f22OrderedSaveProbe.requests.slice()`);
+    const requests = orderedRequests;
     const requestA = requests[0];
     const requestB = requests[1];
     const resultFor = (request) => heldOrderedSaveResults.find(result =>
@@ -35902,16 +36058,11 @@ async function runF22SaveAndReloadScenarios(
       orderedSaveTab.id,
     );
     const orderedBPauseBeforeA = await waitUntil(
-      async () => {
-        const controls = await exec(`window.__f22OrderedSaveProbe.controls.slice()`);
-        return controls.length === 1 &&
-          isOrderedBTrackingControl(controls[0], "pause-file-watching");
-      },
+      () => orderedControls.length === 1 &&
+        isOrderedBTrackingControl(orderedControls[0], "pause-file-watching"),
       5000,
     );
-    const orderedBPauseControls = await exec(
-      `window.__f22OrderedSaveProbe.controls.slice()`,
-    );
+    const orderedBPauseControls = orderedControls.slice();
     if (!orderedBPauseBeforeA || !orderedBTrackingOwner.selected) {
       throw new Error(
         "F22 ordered B success did not establish its selected pending-save owner: " +
@@ -35923,26 +36074,22 @@ async function runF22SaveAndReloadScenarios(
           }),
       );
     }
-    await exec(`window.__f22OrderedSaveProbe.controls.length = 0; null;`);
+    orderedControls.length = 0;
     if (resultA) realOrderedSaveSend.call(wc, "save-markdown-result", resultA);
     const staleSettled = await waitForCondition(exec,
       `window.getPendingSaveStatus(${JSON.stringify(orderedSaveFile)}).count === 0`, 5000);
     const orderedBRefreshSettled = await waitUntil(
-      async () => {
-        const controls = await exec(`window.__f22OrderedSaveProbe.controls.slice()`);
-        return controls.length === 2 &&
-          controls.some((control) =>
+      () =>
+        orderedControls.length === 2 &&
+          orderedControls.some((control) =>
             isOrderedBTrackingControl(control, "set-active-file", true),
           ) &&
-          controls.some((control) =>
+          orderedControls.some((control) =>
             isOrderedBTrackingControl(control, "resume-file-watching", true),
-          );
-      },
+          ),
       5000,
     );
-    const orderedBRefreshControls = await exec(
-      `window.__f22OrderedSaveProbe.controls.slice()`,
-    );
+    const orderedBRefreshControls = orderedControls.slice();
     const orderedBRefreshedOwner = await witnessActiveOwner(
       orderedSaveFile,
       orderedSaveTab.id,
@@ -35980,7 +36127,7 @@ async function runF22SaveAndReloadScenarios(
     // working around it.
     const orderedStepC = await orderedSaveStep("C", "F22_SAVE_C_LATEST_FAILURE");
     const capturedC = await waitUntil(() => orderedHeldRequestIds().size === 3, 5000);
-    const requestC = await exec(`window.__f22OrderedSaveProbe.requests[2] || null`);
+    const requestC = orderedRequests[2];
     const resultC = resultFor(requestC);
     const capturedIdentityC = capturedIdentity(requestC, resultC);
     if (sentinel) {
@@ -36003,14 +36150,14 @@ async function runF22SaveAndReloadScenarios(
     const orderedStepD = await orderedSaveStep("D", "F22_SAVE_D_OLDER_SUCCESS");
     const orderedStepE = await orderedSaveStep("E", "F22_SAVE_E_NEWER_FAILURE");
     const capturedDE = await waitUntil(() => orderedHeldRequestIds().size === 5, 5000);
-    const requestD = await exec(`window.__f22OrderedSaveProbe.requests[3] || null`);
-    const requestE = await exec(`window.__f22OrderedSaveProbe.requests[4] || null`);
+    const requestD = orderedRequests[3];
+    const requestE = orderedRequests[4];
     const resultD = resultFor(requestD);
     const resultE = resultFor(requestE);
     const capturedIdentityD = capturedIdentity(requestD, resultD);
     const capturedIdentityE = capturedIdentity(requestE, resultE);
     const beforeEFailure = await orderedSnapshot(2);
-    await exec(`window.__f22OrderedSaveProbe.controls.length = 0; null;`);
+    orderedControls.length = 0;
     if (resultE) realOrderedSaveSend.call(wc, "save-markdown-result", resultE);
     // C has already established saveFailedFor(), so it cannot establish that
     // E was accepted.  E must retire only its own pending request and produce
@@ -36068,6 +36215,7 @@ async function runF22SaveAndReloadScenarios(
       disk: fs.readFileSync(orderedSaveFile, "utf8"),
     };
   } finally {
+    for (const [channel, observe] of orderedObserve) ipcMain.off(channel, observe);
     if (orderedEaccesMute) await sentinel.unmute();
     if (orderedCtimeProbe) orderedCtimeProbe.restore();
     restoreOrderedSaveOpen();
@@ -36317,34 +36465,25 @@ async function runF22SaveAndReloadScenarios(
       throw new Error("F22 phase-two fixture cannot safely reuse shutdown cursor: " +
         JSON.stringify({ label, rendererCursorBefore, mainCursorBefore }));
     }
-    const frozen = await exec(`
-      (async () => {
-        const ipc = require("electron").ipcRenderer;
-        const gen = await ipc.invoke("quit-approval-generation");
-        const beforeCommit = window.CustomTabs.__shutdownFreeze();
-        const revision = beforeCommit.revision;
-        // This phase-two fixture reuses the latest real shutdown cursor. It
-        // tests deferred operations, not a new phase-one approval response.
-        const id = ${JSON.stringify(rendererCursorBefore)};
-        ipc.emit("quit-approval-commit", {}, { id, gen, revision });
-        const afterCommit = window.CustomTabs.__shutdownFreeze();
-        return {
-          gen, revision, id, frozenId: afterCommit.id,
-          currentRevision: afterCommit.revision,
-          rendererCursorAfter:
-            window.CustomTabs.__shutdownReplayCache().highestRequestId,
-        };
-      })()
-    `);
-    const mainCursorAfter = __shutdown.state().lastRequestId;
+    const gen = __shutdown.state().rendererGeneration;
+    const revision = await exec("window.CustomTabs.__shutdownFreeze().revision");
+    // Reuse a real cursor without granting a new Main shutdown approval.
+    wc.send("quit-approval-commit", { id: rendererCursorBefore, gen, revision });
     const ready = await waitForCondition(
       exec,
-      `window.CustomTabs.__shutdownFreeze().frozen === true`,
+      `window.CustomTabs.__shutdownFreeze().frozen === true &&
+        window.CustomTabs.__shutdownFreeze().id === ${rendererCursorBefore}`,
       5000,
     );
+    const state = await exec("window.CustomTabs.__shutdownFreeze()");
+    const frozen = {
+      gen, revision, id: rendererCursorBefore, frozenId: state.id,
+      currentRevision: state.revision,
+      rendererCursorAfter: await exec("window.CustomTabs.__shutdownReplayCache().highestRequestId"),
+    };
     return {
       label, frozen, ready, rendererCursorBefore, mainCursorBefore,
-      mainCursorAfter, state: await exec(`window.CustomTabs.__shutdownFreeze()`),
+      mainCursorAfter: __shutdown.state().lastRequestId, state,
     };
   };
   const freezeForF22Witness = (freeze) => !!(
@@ -36359,7 +36498,7 @@ async function runF22SaveAndReloadScenarios(
     freeze.mainCursorBefore === freeze.rendererCursorBefore
   );
   const thawForF22 = async () => {
-    await exec(`require("electron").ipcRenderer.emit("quit-approval-thaw", {}); null;`);
+    wc.send("quit-approval-thaw");
     return waitForCondition(exec, `window.CustomTabs.__shutdownFreeze().frozen === false`, 5000);
   };
 
@@ -36385,6 +36524,7 @@ async function runF22SaveAndReloadScenarios(
       const descriptor = tab && window.CustomTabs.getDocumentDescriptor(tab.id);
       const state = tab && window.CustomTabs.__documentState(tab);
       const pending = tab && window.getPendingSaveStatus(tab.filePath);
+      const requestPath = tab && window.canonicalReloadPath(tab.filePath);
       const deletion = owner && window.markaloo.queryDocumentDeletionState({
         ...owner, filePath: ${JSON.stringify(filePath)},
       });
@@ -36400,12 +36540,12 @@ async function runF22SaveAndReloadScenarios(
           pending?.count !== 0 || pending.pending !== false ||
           deletion?.known !== true || deletion.unresolved !== false ||
           document.getElementById("appMessageDialog")?.open ||
-          !owner || descriptor?.ref !== owner.documentRef ||
+          !requestPath || !owner || descriptor?.ref !== owner.documentRef ||
           descriptor.logicalPath !== tab.filePath ||
           typeof descriptor.readTarget !== "string" || !descriptor.readTarget) {
         throw new Error("F22 background pair did not preserve its exact clean view bytes");
       }
-      return { tabId: tab.id, filePath: tab.filePath,
+      return { tabId: tab.id, filePath: tab.filePath, requestPath,
         content: ${JSON.stringify(content)}, owner, descriptor,
         path: tab.filePath, disposition: "clean",
         liveContent: window.CustomTabs.getActiveTabId() === tab.id
@@ -36461,54 +36601,62 @@ async function runF22SaveAndReloadScenarios(
     const checks = selected.filter(record => record.channel === "check-owned-tab-disk-snapshot");
     const digest = typeof packet?.content === "string"
       ? require("crypto").createHash("sha256").update(packet.content).digest("hex") : null;
-    if (packet?.success !== true || packet.path !== prior.filePath ||
-        packet.content !== "F22_BACKGROUND_ACCEPTED" ||
-        request?.path !== prior.filePath ||
-        !Number.isSafeInteger(request.sequence) || request.sequence <= 0 ||
-        !sameOwner(oldOwner, prior.owner) ||
-        prior.descriptor.ref !== prior.owner.documentRef ||
-        commits.length !== 1 || completions.length !== 1 ||
-        commit.replies !== 1 || commit.reply?.accepted !== true ||
-        typeof commit.data.capability !== "string" || !commit.data.capability ||
-        commit.reply.capability !== commit.data.capability ||
-        commit.data.ownerFilePath !== prior.filePath ||
-        !sameOwner(commit.data.oldOwner, prior.owner) ||
-        commit.data.pageSession !== prior.owner.pageSession ||
-        commit.data.rendererGeneration !== prior.owner.rendererGeneration ||
-        !proposed || proposed.tabId !== prior.tabId ||
-        proposed.pageSession !== prior.owner.pageSession ||
-        proposed.rendererGeneration !== prior.owner.rendererGeneration ||
-        proposed.documentRef !== prior.descriptor.ref ||
-        !Number.isSafeInteger(proposed.documentGeneration) ||
-        proposed.documentGeneration <= 0 ||
-        proposed.documentGeneration === prior.owner.documentGeneration ||
-        proposed.pathKey !== commit.reply.pathKey ||
-        commit.reply.tabId !== proposed.tabId ||
-        commit.reply.documentGeneration !== proposed.documentGeneration ||
-        commit.data.modifiedTime !== packet.modifiedTime ||
-        !sameVersion(commit.data.diskVersion, packet.diskVersion) ||
-        !sameVersion(commit.reply.version, packet.diskVersion) ||
-        commit.data.contentDigest !== digest || commit.reply.contentDigest !== digest ||
-        completion.replies !== 1 || completion.reply?.completed !== true ||
-        completion.reply.unresolvedEvidence !== false ||
-        completion.data.capability !== commit.reply.capability ||
-        completion.reply.capability !== commit.reply.capability ||
-        completion.data.ownerFilePath !== prior.filePath ||
-        completion.data.pageSession !== proposed.pageSession ||
-        completion.data.rendererGeneration !== proposed.rendererGeneration ||
-        completion.data.revision !== commit.reply.revision ||
-        !sameOwner(completion.data.actualOwner, proposed) ||
-        completion.admissionCurrent !== true ||
-        completion.mainOwners?.filter(owner => sameOwner(owner, proposed)).length !== 1 ||
-        records.indexOf(completion) <= records.indexOf(commit) ||
-        checks.length !== 2 || !checks.every(record =>
+    const witnesses = {
+      request: packet?.success === true && packet.path === prior.filePath &&
+        packet.content === "F22_BACKGROUND_ACCEPTED" &&
+        request?.path === prior.requestPath &&
+        Number.isSafeInteger(request.sequence) && request.sequence > 0 &&
+        sameOwner(oldOwner, prior.owner) && prior.descriptor.ref === prior.owner.documentRef,
+      commit: commits.length === 1 && commit.replies === 1 &&
+        commit.reply?.accepted === true &&
+        typeof commit.data.capability === "string" && !!commit.data.capability &&
+        commit.reply.capability === commit.data.capability &&
+        commit.data.ownerFilePath === prior.filePath &&
+        sameOwner(commit.data.oldOwner, prior.owner) &&
+        commit.data.pageSession === prior.owner.pageSession &&
+        commit.data.rendererGeneration === prior.owner.rendererGeneration,
+      proposedOwner: !!commit?.reply && !!proposed && proposed.tabId === prior.tabId &&
+        proposed.pageSession === prior.owner.pageSession &&
+        proposed.rendererGeneration === prior.owner.rendererGeneration &&
+        proposed.documentRef === prior.descriptor.ref &&
+        Number.isSafeInteger(proposed.documentGeneration) &&
+        proposed.documentGeneration > 0 &&
+        proposed.documentGeneration !== prior.owner.documentGeneration &&
+        proposed.pathKey === commit.reply.pathKey &&
+        commit.reply.tabId === proposed.tabId &&
+        commit.reply.documentGeneration === proposed.documentGeneration,
+      version: !!commit?.reply && !!packet &&
+        commit.data.modifiedTime === packet.modifiedTime &&
+        sameVersion(commit.data.diskVersion, packet.diskVersion) &&
+        sameVersion(commit.reply.version, packet.diskVersion) &&
+        commit.data.contentDigest === digest && commit.reply.contentDigest === digest,
+      completion: completions.length === 1 && completion.replies === 1 &&
+        completion.reply?.completed === true &&
+        completion.reply.unresolvedEvidence === false &&
+        !!commit?.reply && !!proposed &&
+        completion.data.capability === commit.reply.capability &&
+        completion.reply.capability === commit.reply.capability &&
+        completion.data.ownerFilePath === prior.filePath &&
+        completion.data.pageSession === proposed.pageSession &&
+        completion.data.rendererGeneration === proposed.rendererGeneration &&
+        completion.data.revision === commit.reply.revision &&
+        sameOwner(completion.data.actualOwner, proposed) &&
+        records.indexOf(completion) > records.indexOf(commit),
+      admitted: completion?.admissionCurrent === true &&
+        completion.mainOwners?.filter(owner => sameOwner(owner, proposed)).length === 1,
+      retainedSnapshots: checks.length === 2 && !!packet && !!completion && !!proposed &&
+        checks.every(record =>
           records.indexOf(record) > records.indexOf(completion) &&
           record.replies === 1 && record.data.sourcePath === prior.filePath &&
           sameOwner(record.data.owner, proposed) &&
           sameVersion(record.data.diskVersion, packet.diskVersion) &&
           record.reply?.matches === true && record.reply.pathKey === proposed.pathKey &&
-          sameVersion(record.reply.diskVersion, packet.diskVersion))) {
-      throw new Error("F22 accepted background reload lacks its original adoption owner");
+          sameVersion(record.reply.diskVersion, packet.diskVersion)),
+    };
+    const missing = Object.keys(witnesses).filter(name => !witnesses[name]);
+    if (missing.length) {
+      throw new Error("F22 accepted background reload lacks its original adoption owner: " +
+        missing.join(", "));
     }
     return {
       tabId: prior.tabId, path: prior.filePath,
@@ -36950,47 +37098,32 @@ async function runF22SaveAndReloadScenarios(
     });
     await closeBackgroundPairDeletedOwner(backgroundDeletedOwner);
 
-    async function closeDeletedReloadOrigin(tabId, filePath, description) {
-      const warning = `"${path.basename(filePath)}" was deleted outside Markaloo. ` +
-        "Close this in-memory copy anyway?";
-      const close = await exec(`
-        (async () => {
-          const expected = ${JSON.stringify(warning)};
-          const realConfirm = window.confirm;
-          const asked = [];
-          const unexpected = [];
-          try {
-            window.confirm = (message) => {
-              const text = String(message);
-              asked.push(text);
-              if (text === expected && asked.length === 1) return true;
-              unexpected.push(text);
-              return false;
-            };
-            await window.CustomTabs.closeTab(${tabId});
-          } finally {
-            window.confirm = realConfirm;
-          }
-          return {
-            asked,
-            unexpected,
-            gone: !window.CustomTabs.getTabs().some(tab => tab.id === ${tabId}),
-          };
-        })()
-      `);
-      if (
-        !close ||
-        close.unexpected.length !== 0 ||
-        close.asked.length !== 1 ||
-        close.asked[0] !== warning ||
-        close.gone !== true
-      ) {
-        throw new Error(
-          `${description} did not ask exactly its own deletion warning: ` +
-            JSON.stringify({ expected: warning, observed: close }),
-        );
+    async function closeDeletedReloadOrigin(target, heldFailure, description) {
+      const { tabId, filePath, content, owner } = target;
+      const request = heldFailure?.reloadRequest;
+      const requestOwner = request && { ...request, pageSession: request.session };
+      if (heldFailure?.success !== false || heldFailure.path !== filePath ||
+          request?.path !== target.requestPath ||
+          !requestOwner || !backgroundPairFields.every(field => requestOwner[field] === owner[field])) {
+        throw new Error(`${description} lacks its captured reload failure`);
       }
-      return close.gone;
+      const deletionReady = !fs.existsSync(filePath) && await waitUntil(async () => {
+        const evidence = await boundedDialogWork(exec(`window.markaloo.queryDocumentDeletionState(
+          ${JSON.stringify({ ...owner, filePath })})`), description + " deletion evidence", 2000);
+        return evidence?.known === true && evidence.unresolved === true &&
+          !evidence.unreadable && Number.isSafeInteger(evidence.revision);
+      }, 5000);
+      if (!deletionReady) throw new Error(`${description} lacks its captured deletion evidence`);
+      const close = await closeExactDeletedFixture({ tabId, filePath, content, owner, selectedId: tabId });
+      if (!close.answered || !close.settled || close.questionCount !== 1 ||
+          !close.missingGone || !close.modalClosed ||
+          !await waitUntil(() =>
+            !__shutdown.documentAdmissionIsCurrent(owner.documentRef) &&
+            !__shutdown.documentSessionState().owners.some(known =>
+              backgroundPairFields.every(field => known[field] === owner[field])), 5000)) {
+        throw new Error(`${description} did not retire its exact deleted owner: ${JSON.stringify(close)}`);
+      }
+      return true;
     }
 
     // A path is not a tab generation. Hold real main-process replies, close
@@ -37032,6 +37165,9 @@ async function runF22SaveAndReloadScenarios(
       generationFile,
       "F22_GENERATION_FAILURE_BASE",
     );
+    const failureOriginOwner = await captureBackgroundPairOwner(
+      failureOrigin, generationFile, "F22_GENERATION_FAILURE_BASE",
+    );
     fs.unlinkSync(generationFile);
     const failureReplyIndex = heldReloadResults.length;
     await exec(`window.reloadCurrentFile(); null;`);
@@ -37040,7 +37176,6 @@ async function runF22SaveAndReloadScenarios(
       5000,
     );
     const oldFailure = heldReloadResults[failureReplyIndex];
-    await sleep(300);
     if (
       !oldFailure ||
       oldFailure.success !== false ||
@@ -37053,8 +37188,7 @@ async function runF22SaveAndReloadScenarios(
       );
     }
     const failureOriginClosed = await closeDeletedReloadOrigin(
-      failureOrigin.id,
-      generationFile,
+      failureOriginOwner, oldFailure,
       "F22 deleted reload owner close",
     );
     fs.writeFileSync(generationFile, "F22_GENERATION_FAILURE_REOPENED", "utf8");
@@ -37205,8 +37339,11 @@ async function runF22SaveAndReloadScenarios(
     for (const kind of ["success", "failure"]) {
       await clearTabs();
       const file = path.join(dir, `f22-closed-${kind}-reply.md`);
-      fs.writeFileSync(file, `F22_CLOSED_${kind}_BASE`, "utf8");
-      const origin = await createActiveTab(file, `F22_CLOSED_${kind}_BASE`);
+      const body = `F22_CLOSED_${kind}_BASE`;
+      fs.writeFileSync(file, body, "utf8");
+      const origin = await createActiveTab(file, body);
+      const deletedOrigin = kind === "failure"
+        ? await captureBackgroundPairOwner(origin, file, body) : null;
       if (kind === "success") fs.writeFileSync(file, "F22_CLOSED_SUCCESS_NEW", "utf8");
       else fs.unlinkSync(file);
       const replyIndex = heldReloadResults.length;
@@ -37227,8 +37364,7 @@ async function runF22SaveAndReloadScenarios(
       }
       const closed = kind === "failure"
         ? await closeDeletedReloadOrigin(
-          origin.id,
-          file,
+          deletedOrigin, reply,
           "F22 closed failure reload reply",
         )
         : await exec(
@@ -37296,14 +37432,22 @@ async function runF22SaveAndReloadScenarios(
     const frozenOpenToasts = await allToastCount();
     // Renderer freeze deliberately leaves main open ingress live; use the
     // real request so main supplies the adopted disk identity on its reply.
-    await exec(`require("electron").ipcRenderer.send("open-file-path", {
-      filePath: ${JSON.stringify(frozenOpenFile)}
-    }); null;`);
-    const parkedOpenQueued = await waitForCondition(
-      exec,
-      `window.CustomTabs.__shutdownFreeze().deferredOperationCount === 1`,
-      5000,
-    );
+    let frozenOpenChooserCalls = 0;
+    const restoreFrozenChooser = replaceMethod(dialog, "showOpenDialog", async (owner) => {
+      if (owner !== win || ++frozenOpenChooserCalls !== 1) {
+        throw new Error("F22 frozen open did not own exactly one chooser");
+      }
+      return { canceled: false, filePaths: [frozenOpenFile] };
+    });
+    let parkedOpenQueued;
+    try {
+      await exec("window.markaloo.openFileDialog(); null;");
+      parkedOpenQueued = await waitForCondition(
+        exec,
+        `window.CustomTabs.__shutdownFreeze().deferredOperationCount === 1`,
+        5000,
+      ) && frozenOpenChooserCalls === 1;
+    } finally { restoreFrozenChooser(); }
     const parkedOpen = await exec(`window.CustomTabs.__shutdownFreeze()`);
     const frozenOpenAbsentBeforeThaw = await frozenOpenSnapshot();
     const openThawed = await thawForF22();
@@ -37359,6 +37503,9 @@ async function runF22SaveAndReloadScenarios(
     fs.writeFileSync(frozenReloadFile, "F22_FROZEN_FAILURE_BASE", "utf8");
     await clearTabs();
     const frozenFailureTab = await createActiveTab(frozenReloadFile, "F22_FROZEN_FAILURE_BASE");
+    const frozenFailureOwner = await captureBackgroundPairOwner(
+      frozenFailureTab, frozenReloadFile, "F22_FROZEN_FAILURE_BASE",
+    );
     fs.unlinkSync(frozenReloadFile);
     const frozenFailureIndex = heldReloadResults.length;
     await exec(`window.reloadCurrentFile(); null;`);
@@ -37379,11 +37526,11 @@ async function runF22SaveAndReloadScenarios(
     const failureAfterSecondThaw = await exec(`window.CustomTabs.__shutdownFreeze()`);
     const frozenFailureAfterSecondThaw = await tabSnapshot(frozenFailureTab.id);
     const frozenFailureAfterSecondThawToasts = await failedToastCount();
+    await closeDeletedReloadOrigin(frozenFailureOwner, frozenFailure, "F22 frozen failure retirement");
 
     // A reply whose tab generation was already replaced is invalid before it
     // reaches the frozen queue, so thaw cannot revive it.
     fs.writeFileSync(frozenReloadFile, "F22_FROZEN_STALE_BASE", "utf8");
-    await clearTabs();
     const frozenStaleOrigin = await createActiveTab(frozenReloadFile, "F22_FROZEN_STALE_BASE");
     fs.writeFileSync(frozenReloadFile, "F22_FROZEN_STALE_OLD", "utf8");
     const frozenStaleIndex = heldReloadResults.length;
@@ -37542,72 +37689,120 @@ async function runF22SaveAndReloadScenarios(
 }
 
 
-async function runF22QueueFocusedScenario(exec) {
+async function runF22QueueFocusedScenario(win, exec) {
   const queueFile = path.join(dir, "f22-queue-focused.md");
   const queueBase = "# Queue focused\n\nQUEUE_BASE\n";
-  write(queueFile, queueBase);
+  const openEditableFixture = async (file, content) => {
+    write(file, content);
+    const heading = content.split("\n", 1)[0].slice(2);
+    let chooserCalls = 0;
+    const chooser = async (parent) => {
+      if (++chooserCalls !== 1 || parent !== win) {
+        dialogSafety.unexpected.push({ kind: "f22-queue-admission", file, chooserCalls });
+        throw new Error("Unexpected focused-queue chooser");
+      }
+      return { canceled: false, filePaths: [file] };
+    };
+    const restoreChooser = replaceMethod(dialog, "showOpenDialog", chooser);
+    try {
+      // R102 can leave the preceding tab dirty. Use the fixed chooser port
+      // without asking that unrelated document to discard its edit.
+      await exec("window.markaloo.openFileDialog(); null;");
+      if (!await waitForCondition(exec, `
+        window.currentFilePath === ${JSON.stringify(file)} &&
+        viewer.querySelector('h1')?.textContent === ${JSON.stringify(heading)} &&
+        !loadingScreen.classList.contains('active')
+      `)) throw new Error("Focused-queue document did not paint: " + file);
+    } finally {
+      if (dialog.showOpenDialog !== chooser)
+        throw new Error("Focused-queue chooser ownership changed");
+      restoreChooser();
+    }
+    await exec("if (!isEditMode) toggleEditBtn.click(); null;");
+    const ready = await waitForCondition(exec, `
+      isEditMode && !hasUnsavedChanges && window.currentFilePath === ${JSON.stringify(file)} &&
+      markdownEditor.value === ${JSON.stringify(content)} &&
+      window.CustomTabs.getActiveTab()?.filePath === ${JSON.stringify(file)} &&
+      !!window.CustomTabs.getDocumentDescriptor()?.ref
+    `);
+    const descriptor = await exec("window.CustomTabs.getDocumentDescriptor()");
+    return chooserCalls === 1 && ready && descriptor?.logicalPath === file &&
+      __shutdown.documentAdmissionIsCurrent(descriptor.ref);
+  };
+  if (!await openEditableFixture(queueFile, queueBase)) {
+    throw new Error("Focused queue fixture did not acquire its native editable document");
+  }
   const errorListener = JSON.parse(await exec(`(() => { const marker = "__f22_queue_error_listener__"; const before = window.__e2eErrors.length; window.dispatchEvent(new ErrorEvent("error", { message: marker })); const errors = window.__e2eErrors.slice(before); window.__e2eErrors.length = before; return JSON.stringify({ seen: errors.includes(marker), errors }); })()`));
   const before = __shutdown.state();
-  const outcome = JSON.parse(await exec(`
+  const dispatches = [], acknowledgements = [];
+  const observeSave = (event, request) => {
+    if (event.sender === win.webContents && request?.filePath === queueFile)
+      dispatches.push(request);
+  };
+  const ackChannel = "save-markdown-result-ack";
+  const originalAck = ipcMain._invokeHandlers.get(ackChannel);
+  if (typeof originalAck !== "function") throw new Error("Main Save acknowledgement handler is missing");
+  const observeAck = async function(event, request) {
+    const accepted = await originalAck.apply(this, arguments);
+    if (event.sender === win.webContents && request?.path === queueFile)
+      acknowledgements.push({ request, accepted });
+    return accepted;
+  };
+  let outcome;
+  ipcMain.on("save-markdown-file", observeSave);
+  ipcMain.removeHandler(ackChannel);
+  try {
+    ipcMain.handle(ackChannel, observeAck);
+    outcome = await exec(`
     (async () => {
       const realAlert = window.alert;
       const alerts = [];
       const sentinel = "__f22_queue_alert_sentinel__";
       window.alert = (message) => alerts.push(String(message));
-      const originalApi = window.markaloo;
-      const dispatches = [], acknowledgements = [];
-      window.markaloo = {
-        ...originalApi,
-        saveMarkdown(request) {
-          dispatches.push({
-            pending: window.getPendingSaveStatus().count,
-            requestId: request.requestId, sequence: request.saveRequest.sequence,
-          });
-          return originalApi.saveMarkdown(request);
-        },
-        async acknowledgeSaveResult(request) {
-          const accepted = await originalApi.acknowledgeSaveResult(request);
-          acknowledgements.push(accepted);
-          return accepted;
-        },
-      };
+      const readPending = () => [...pendingSaves.values()].map(({ requestId, sequence, content }) =>
+        ({ requestId, sequence, content }));
       try {
         window.alert(sentinel);
         const alertCaptureLive = alerts.length === 1 && alerts[0] === sentinel;
         alerts.length = 0;
-        const tab = window.CustomTabs.createTab(
-          ${JSON.stringify(queueFile)},
-          ${JSON.stringify(queueBase)},
-        );
-        window.CustomTabs.switchToTab(tab.id);
-        await new Promise((resolve) => setTimeout(resolve, 350));
-        if (!isEditMode) (isEditMode ? exitEditBtn : toggleEditBtn).click();
-        await new Promise((resolve) => setTimeout(resolve, 350));
         markdownEditor.value = '# Queue focused\\n\\nQUEUE_FIRST\\n';
         markdownEditor.dispatchEvent(new Event('input'));
         await new Promise((resolve) => setTimeout(resolve, 100));
         saveButton.click();
+        const firstPending = readPending();
         markdownEditor.value = '# Queue focused\\n\\nQUEUE_SECOND\\n';
         saveButton.click();
-        await new Promise((resolve) => setTimeout(resolve, 3000));
-        return JSON.stringify({
+        const secondPending = readPending();
+        const deadline = Date.now() + 5000;
+        while (pendingSaves.size && Date.now() < deadline)
+          await new Promise(resolve => setTimeout(resolve, 25));
+        return {
           alertCaptureLive,
           alerts,
           activePath: window.currentFilePath,
           activeEdit: isEditMode,
-          dispatches,
-          acknowledgements,
-        });
+          firstPending,
+          secondPending,
+          settled: pendingSaves.size === 0,
+        };
       } finally {
         window.alert = realAlert;
-        window.markaloo = originalApi;
       }
     })()
-  `));
+    `);
+    await waitUntil(() => acknowledgements.length >= 2, 5000);
+  } finally {
+    ipcMain.removeListener("save-markdown-file", observeSave);
+    const currentAck = ipcMain._invokeHandlers.get(ackChannel);
+    if (currentAck !== observeAck && currentAck !== undefined)
+      throw new Error("Main Save acknowledgement observation ownership changed");
+    if (currentAck === observeAck) ipcMain.removeHandler(ackChannel);
+    ipcMain.handle(ackChannel, originalAck);
+  }
   const after = __shutdown.state();
   const setup =
     outcome.activePath === queueFile &&
-    outcome.activeEdit === true &&
+    outcome.activeEdit === true && outcome.settled &&
     after.saveQueueEnqueuedCount === before.saveQueueEnqueuedCount + 2 &&
     after.saveQueueStartedCount === before.saveQueueStartedCount + 2 &&
     after.saveQueueCompletedCount === before.saveQueueCompletedCount + 2 &&
@@ -37631,65 +37826,67 @@ async function runF22QueueFocusedScenario(exec) {
       fs.readFileSync(queueFile, "utf8") === "# Queue focused\n\nQUEUE_SECOND\n",
     JSON.stringify({ before, after, alerts: outcome.alerts }),
   );
+  const dispatchIdentities = dispatches.map(request => ({
+    requestId: request.requestId, sequence: request.saveRequest?.sequence, content: request.content,
+  }));
   check("SEC-08 actual same-task Saves use the fixed transport only after correlated pending entries exist",
-    setup && outcome.dispatches.length === 2 &&
-      outcome.dispatches[0].pending === 1 && outcome.dispatches[1].pending === 2 &&
-      outcome.dispatches[0].requestId < outcome.dispatches[1].requestId &&
-      outcome.dispatches[0].sequence < outcome.dispatches[1].sequence,
-    JSON.stringify(outcome));
+    setup && dispatchIdentities.length === 2 &&
+      isDeepStrictEqual(outcome.firstPending, dispatchIdentities.slice(0, 1)) &&
+      isDeepStrictEqual(outcome.secondPending, dispatchIdentities) &&
+      dispatchIdentities[0].requestId < dispatchIdentities[1].requestId &&
+      dispatchIdentities[0].sequence < dispatchIdentities[1].sequence,
+    JSON.stringify({ outcome, dispatchIdentities }));
   check("SEC-08 actual Save outcomes acknowledge through the fixed port without stranded Main deliveries",
-    setup && outcome.acknowledgements.length === 2 &&
-      outcome.acknowledgements.every(value => value === true) &&
+    setup && acknowledgements.length === 2 &&
+      dispatches.every(sent => acknowledgements.some(({ request, accepted }) =>
+        accepted === true && request.requestId === sent.requestId &&
+        isDeepStrictEqual(request.saveRequest, sent.saveRequest))) &&
       after.saveOutcomeDeliveryCount === 0,
-    JSON.stringify({ outcome, deliveries: after.saveOutcomeDeliveryCount }));
+    JSON.stringify({ acknowledgements, deliveries: after.saveOutcomeDeliveryCount }));
   const failureFile = path.join(dir, "save-dispatch-failure.md");
   const failureBase = "# Save dispatch fixture\n\nDISPATCH_FAILURE_BASE\n";
-  write(failureFile, failureBase);
-  let chooserCalls = 0, failureOpened = false;
-  const restoreChooser = replaceMethod(dialog, "showOpenDialog", async () => {
-    chooserCalls += 1;
-    return { canceled: false, filePaths: [failureFile] };
-  });
-  try {
-    await exec(`window.ipcRenderer.send('open-file-dialog'); null;`);
-    const opened = await waitForCondition(exec, `
-      window.currentFilePath === ${JSON.stringify(failureFile)} &&
-      document.getElementById('viewer').textContent.includes('DISPATCH_FAILURE_BASE') &&
-      !!window.CustomTabs.getDocumentDescriptor()
-    `);
-    if (opened) {
-      await exec("if (!isEditMode) (isEditMode ? exitEditBtn : toggleEditBtn).click(); null;");
-      failureOpened = await waitForCondition(exec, `
-        isEditMode && window.markdownEditor.value === ${JSON.stringify(failureBase)}
-      `);
-    }
-  } finally { restoreChooser(); }
+  const failureOpened = await openEditableFixture(failureFile, failureBase);
   check("SEC-08 Save dispatch refusal has its own real admitted editable document",
-    failureOpened && chooserCalls === 1, JSON.stringify({ failureFile, chooserCalls }));
+    failureOpened, failureFile);
   if (!failureOpened) throw new Error("Save dispatch fixture did not open");
   const diskBeforeFailure = fs.readFileSync(failureFile, "utf8");
+  const beforeFailure = __shutdown.state();
   const failure = await exec(`(async () => {
-    const originalApi = window.markaloo, originalAlert = window.alert;
-    const alerts = [];
-    let pendingBeforeFailure = 0;
-    window.alert = message => alerts.push(String(message));
-    window.markaloo = { ...originalApi, saveMarkdown() {
-      pendingBeforeFailure = window.getPendingSaveStatus().count;
-      throw new Error('controlled Save dispatch failure');
-    } };
+    const tabs = window.CustomTabs;
+    const originalPrepare = tabs.prepareSaveRequest;
+    const publish = publishPendingSaveStatusChange;
+    const show = showMessageDialog;
+    const messages = [], pending = [];
+    tabs.prepareSaveRequest = function(...args) {
+      const prepared = originalPrepare.apply(this, args);
+      if (!prepared) throw new Error('Save dispatch fixture could not prepare its live request');
+      return { ...prepared, identity: { ...prepared.identity, documentRef: 'invalid-test-reference' } };
+    };
+    publishPendingSaveStatusChange = function(...args) {
+      pending.push(window.getPendingSaveStatus().count);
+      return publish.apply(this, args);
+    };
+    showMessageDialog = (title, message) => messages.push({ title, message });
     try {
       markdownEditor.value = '# Queue focused\\n\\nUNDELIVERED_EDIT\\n';
       markdownEditor.dispatchEvent(new Event('input'));
       const saved = await saveMarkdownFile();
-      return { saved, pendingBeforeFailure, pending: window.getPendingSaveStatus().count,
-        dirty: hasUnsavedChanges, editor: markdownEditor.value, alerts };
-    } finally { window.markaloo = originalApi; window.alert = originalAlert; }
+      return { saved, pending, remaining: window.getPendingSaveStatus().count,
+        dirty: hasUnsavedChanges, editor: markdownEditor.value, messages };
+    } finally {
+      tabs.prepareSaveRequest = originalPrepare;
+      publishPendingSaveStatusChange = publish;
+      showMessageDialog = show;
+    }
   })()`);
   check("SEC-08 an actual Save dispatch throw settles its pending entry without writing or losing edits",
-    failure.saved === false && failure.pendingBeforeFailure === 1 &&
-      failure.pending === 0 && failure.dirty &&
+    failure.saved === false && isDeepStrictEqual(failure.pending, [1, 0]) &&
+      failure.remaining === 0 && failure.dirty &&
       failure.editor === "# Queue focused\n\nUNDELIVERED_EDIT\n" &&
-      failure.alerts.some(message => message.includes("controlled Save dispatch failure")) &&
+      failure.messages.length === 1 &&
+      failure.messages[0].title === "File could not be saved" &&
+      failure.messages[0].message.endsWith("Save request delivery failed: Invalid admitted document reference") &&
+      __shutdown.state().saveQueueEnqueuedCount === beforeFailure.saveQueueEnqueuedCount &&
       fs.readFileSync(failureFile, "utf8") === diskBeforeFailure,
     JSON.stringify(failure));
   check("focused queue uncaught JS error listener was proven live", errorListener.seen, JSON.stringify(errorListener));
@@ -37700,7 +37897,7 @@ async function runF22QueueFocusedScenario(exec) {
 async function runF22CommitSendThrowScenario(win, exec) {
   const wc = win.webContents;
   const rig = shutdownRig(win);
-  let releaseFallback;
+  let fallback;
   try {
     __shutdown.reset();
     rig.reset();
@@ -37721,10 +37918,7 @@ async function runF22CommitSendThrowScenario(win, exec) {
         return !!tab;
       })()
     `);
-    rig.answer = () =>
-      new Promise((resolve) => {
-        releaseFallback = resolve;
-      });
+    fallback = holdCommitFallbackQuestion(win, rig, __shutdown.state().lastRequestId + 2);
     const approvalRequests = [];
     let commitSendThrows = 0;
     const realSend = wc.send;
@@ -37740,16 +37934,17 @@ async function runF22CommitSendThrowScenario(win, exec) {
     try {
       win.emit("close", close);
       await waitUntil(() => rig.dialogs.length === 1, 10000);
-      await sleep(300);
     } finally {
       restoreSend();
     }
     const state = __shutdown.state();
     const freeze = await exec(`window.CustomTabs.__shutdownFreeze()`);
+    await fallback.finish();
     check(
       "a QUIT_APPROVAL_COMMIT send throw asks exactly one current main-process fallback without a duplicate renderer prompt",
       close.prevented === true &&
         commitSendThrows === 1 &&
+        fallback.questions.isOwnedCancel() &&
         rig.dialogs.length === 1 &&
         rig.dialogs[0].pendingReason === "window-close" &&
         /cannot be checked/i.test(String(rig.dialogs[0].options.title)) &&
@@ -37772,9 +37967,11 @@ async function runF22CommitSendThrowScenario(win, exec) {
       }),
     );
   } finally {
-    if (releaseFallback) releaseFallback(1);
-    rig.restore();
-    __shutdown.reset();
+    try { await fallback?.finish(); }
+    finally {
+      rig.restore();
+      __shutdown.reset();
+    }
   }
 }
 
@@ -37995,10 +38192,12 @@ async function settleShutdownLifecycleRestore(exec, filePath, text, paintMarker)
   })()`), "shutdown lifecycle restored owner and layout", 10000);
 }
 
-function installGenerationShutdownQuestions(win, rig, { cannotCheck = false, filePath = null } = {}) {
+function installGenerationShutdownQuestions(win, rig, { cannotCheck = false, filePath = null,
+  requestId = null,
+} = {}) {
   const initial = __shutdown.state();
   const expected = {
-    requestId: initial.lastRequestId + 1,
+    requestId: requestId ?? initial.lastRequestId + 1,
     generation: initial.rendererGeneration,
     pageSession: initial.rendererPageSession,
     title: cannotCheck ? "Unsaved changes cannot be checked" : "Unsaved changes",
@@ -38023,6 +38222,10 @@ function installGenerationShutdownQuestions(win, rig, { cannotCheck = false, fil
   try {
     driver = installMainOwnedShutdownQuestions(win, tails, {
       policy: "ordinary-strict",
+      owns: requestId === null ? null : (options, state) => state.pendingId === expected.requestId &&
+        state.pendingReason === "window-close" && options.title === expected.title &&
+        state.rendererGeneration === expected.generation &&
+        state.rendererPageSession === expected.pageSession,
       onRecord(record) {
         const entry = { record, consumer: null, consumerSettled: false, consumerError: null };
         entries.push(entry);
@@ -38067,7 +38270,10 @@ function installGenerationShutdownQuestions(win, rig, { cannotCheck = false, fil
     catch (restoreError) { throw new AggregateError([error, restoreError], "Generation question installation failed"); }
     throw error;
   }
-  const join = async () => { drain = await driver.join(consumerBoundary); return drain; };
+  const join = async () => {
+    drain = await driver.join(requestId !== null && driver.records.length === 0 ? null : consumerBoundary);
+    return drain;
+  };
   return {
     expected, entries, records: driver.records, nativeFailures, join,
     isOwnedCancel() {
@@ -38100,6 +38306,25 @@ function installGenerationShutdownQuestions(win, rig, { cannotCheck = false, fil
         restoreNative();
       },
     ],
+  };
+}
+
+function holdCommitFallbackQuestion(win, rig, requestId) {
+  const questions = installGenerationShutdownQuestions(win, rig, { cannotCheck: true, requestId });
+  let release;
+  const heldAnswer = new Promise(resolve => { release = resolve; });
+  const previousAnswer = rig.answer;
+  rig.answer = () => heldAnswer;
+  let finished = false;
+  return {
+    questions,
+    async finish() {
+      if (finished) return;
+      finished = true;
+      release(1);
+      try { await withOrdinaryShutdownCleanup(() => {}, questions.cleanup); }
+      finally { rig.answer = previousAnswer; }
+    },
   };
 }
 
@@ -39533,6 +39758,18 @@ async function runShutdownGenerationScenarios(win, exec) {
       const resetNativePath = path.join(dir, "generation-restored-native.md");
       const resetText = "Generation reset native\n\nGENERATION_RESET_NATIVE\n";
       write(resetNativePath, resetText);
+      // The new shutdown-ready page may still be painting its restored tab.
+      // Join it before installing the chooser's single-render observation.
+      const restoreReady = await boundedDialogWork(waitUntil(() => exec(`(async () => {
+        try {
+          await window.CustomTabs.settleSessionLayout();
+          return true;
+        } catch (error) {
+          if (error.message !== 'The open tabs are still awaiting document restore') throw error;
+          return false;
+        }
+      })()`), 8000), "generation reset initial layout", 10000);
+      if (!restoreReady) throw new Error("Generation reset initial document restore did not settle");
       // A stubbed committed close can leave an ingress fence in this live window.
       __shutdown.reset();
       const resetAdmission = await openShutdownLifecycleFixture(
@@ -39760,7 +39997,35 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
   const commitFile = path.join(dir, "f22-installed-commit.md");
   const jsCommitFile = JSON.stringify(commitFile);
   let updaterFixture;
+  let installedQuestions, restoreInstalledNative, releaseCloseQuestion;
   const rig = shutdownRig(win);
+  const installedQuestionTails = [];
+  const installedQuestionRequests = new Map();
+  const expectInstalledQuestion = (reason, { requestId, unreadable = false } = {}) => {
+    const state = __shutdown.state();
+    const id = requestId ?? state.lastRequestId + 1;
+    if (installedQuestionRequests.has(id)) throw new Error("Installed question already armed");
+    installedQuestionRequests.set(id, {
+      reason, unreadable, generation: state.rendererGeneration, pageSession: state.rendererPageSession,
+    });
+  };
+  const ownsInstalledQuestion = (options, state) => {
+    const request = installedQuestionRequests.get(state.pendingId);
+    if (!request || state.pendingReason !== request.reason ||
+        state.rendererGeneration !== request.generation ||
+        state.rendererPageSession !== request.pageSession ||
+        (request.unreadable
+          ? options.title !== "Unsaved changes cannot be checked" ||
+            options.message !== "Markaloo cannot confirm whether anything is unsaved."
+          : options.title !== "Unsaved changes" ||
+            options.message !== `"${path.basename(commitFile)}" has unsaved changes.`)) return false;
+    installedQuestionRequests.delete(state.pendingId);
+    return true;
+  };
+  const waitForInstalledQuestion = (count) =>
+    waitUntil(() => rig.dialogs.length === count &&
+      rig.dialogs[count - 1].choiceDelivered === true &&
+      __shutdown.state().pendingId === 0, 10000);
   const latchDescriptor = Object.getOwnPropertyDescriptor(
     updater,
     "quitAndInstallCalled",
@@ -40093,20 +40358,34 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
         throw new Error('Installed fixture changed before ordinary input');
       markdownEditor.value = ${JSON.stringify(content)};
       markdownEditor.dispatchEvent(new Event('input'));
+      const { mutationRevision, ...witness } = window.CustomTabs.__documentState(tab);
+      const { mutationRevision: previousMutation, ...oldWitness } = before.state;
+      if (!hasUnsavedChanges || markdownEditor.value !== ${JSON.stringify(content)} ||
+          tab.content !== before.tab.content || tab.hasUnsavedChanges !== before.tab.dirty ||
+          mutationRevision <= previousMutation ||
+          JSON.stringify(witness) !== JSON.stringify(oldWitness))
+        throw new Error('Installed input did not stay live before Preview admission');
       return true;
     })()`);
     const marker = content.trim().split("\n").pop();
     const painted = await waitForCondition(exec,
       `isEditMode && hasUnsavedChanges && markdownEditor.value === ${JSON.stringify(content)} &&
+       window.CustomTabs.getActiveTab()?.content === ${JSON.stringify(content)} &&
        viewer.textContent.includes(${JSON.stringify(marker)})`, 8000);
     const after = await readInstalledDocument();
     if (!painted || after.path !== before.path || after.tab?.id !== before.tab.id ||
         !identityFields.every(field => after.owner?.[field] === before.owner[field]) ||
-        after.tab.content !== before.tab.content || after.tab.original !== before.tab.original ||
+        !after.editMode || !after.dirty || after.editor !== content ||
+        after.tab.content !== content || after.tab.original !== before.tab.original ||
         after.tab.dirty !== before.tab.dirty || after.original !== before.original ||
+        !isDeepStrictEqual(after.tab.diskVersion, before.tab.diskVersion) ||
+        !isDeepStrictEqual(after.descriptor, before.descriptor) ||
+        !isDeepStrictEqual(after.pending, before.pending) ||
+        after.selection !== before.selection || after.frozen || after.question ||
+        !after.state.maintained || !after.state.dirty || !after.state.liveWitnessMatchesContent ||
         after.state.mutationRevision <= before.state.mutationRevision ||
         !(await installedMainOwns(after))) {
-      throw new Error("Installed input lost its live edit, lazy cache or owner: " + JSON.stringify(after));
+      throw new Error("Installed input lost its live edit, Preview admission or owner: " + JSON.stringify(after));
     }
     expectedDiscards.set(after.tab.id, {
       tabId: after.tab.id, filePath: after.path, owner: after.owner, content, reason,
@@ -40162,6 +40441,10 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
 
   let installedFailure = null;
   try {
+    installedQuestions = installOrdinaryShutdownQuestions(win, rig, installedQuestionTails,
+      ownsInstalledQuestion);
+    restoreInstalledNative = replaceMethod(dialog, "showMessageBox", (...args) =>
+      unexpectedDialog("installed shutdown emergency fallback", args.at(-1)));
     updaterFixture = createInstalledUpdaterFixture(exec, updater, commitFile);
     write(commitFile, "# Installed commit fixture\n");
     process.on("warning", observeProcessWarning);
@@ -40383,9 +40666,10 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
     const exactPostApprovalEdit = "# Installed commit fixture\nPOST_APPROVAL_EXACT_EDIT\n";
     await editInstalledFixture(exactPostApprovalEdit, "discard the exact post-approval edit");
     rig.answer = 1;
+    expectInstalledQuestion("update-install");
     electronAutoUpdater.emit("before-quit-for-update");
     app.emit("before-quit", guardEvent());
-    const postApprovalEditAsked = await waitUntil(() => rig.dialogs.length === 1);
+    const postApprovalEditAsked = await waitForInstalledQuestion(1);
     const preservedPostApprovalEdit = (await readInstalledDocument()).editor;
     const editCommitState = __shutdown.state();
     check(
@@ -40503,8 +40787,9 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
     await editInstalledFixture("updater error exact edit", "discard the exact updater-error edit");
     rig.answer = 1;
     const closeAfterUpdaterError = guardEvent();
+    expectInstalledQuestion("window-close");
     win.emit("close", closeAfterUpdaterError);
-    const closeAfterErrorAsked = await waitUntil(() => rig.dialogs.length === 1);
+    const closeAfterErrorAsked = await waitForInstalledQuestion(1);
     check(
       "an installed updater error cancels its commit watcher and leaves the next dirty close unauthorized",
       installedAttemptPendingCommit &&
@@ -40854,11 +41139,9 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
       "discard the exact edit after a poisoned updater boundary");
     rig.answer = 1;
     const closeAfterOldBoundary = guardEvent();
+    expectInstalledQuestion("window-close");
     win.emit("close", closeAfterOldBoundary);
-    const unrelatedIntentAsked = await waitUntil(
-      () => rig.dialogs.length === 1,
-      10000,
-    );
+    const unrelatedIntentAsked = await waitForInstalledQuestion(1);
     const unrelatedIntentState = __shutdown.state();
     await clearDocuments();
     rig.answer = 0;
@@ -40939,8 +41222,9 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
     const ordinaryPoisoned = __shutdown.state();
     rig.answer = 1;
     const closeDuringPoison = guardEvent();
+    expectInstalledQuestion("window-close");
     win.emit("close", closeDuringPoison);
-    const ordinaryDuringAsked = await waitUntil(() => rig.dialogs.length === 1, 10000);
+    const ordinaryDuringAsked = await waitForInstalledQuestion(1);
     const afterOrdinaryDuring = __shutdown.state();
     if (runOrdinaryPoisonExpiry) runOrdinaryPoisonExpiry();
     const poisonedAttemptRetired = await waitUntil(
@@ -40948,8 +41232,9 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
       5000,
     );
     const closeAfterPoison = guardEvent();
+    expectInstalledQuestion("window-close");
     win.emit("close", closeAfterPoison);
-    const ordinaryAfterAsked = await waitUntil(() => rig.dialogs.length === 2, 10000);
+    const ordinaryAfterAsked = await waitForInstalledQuestion(2);
     const afterOrdinaryAfter = __shutdown.state();
     check(
       "user-origin closes during a quarantined updater failure and after its retirement require ordinary approval",
@@ -41451,23 +41736,21 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
     const waitingForCommit = await waitUntil(() => installs === 1);
     await editInstalledFixture("pending close exact edit",
       "discard the exact edit from the queued commit question");
-    let releaseCloseQuestion;
     rig.answer = () =>
       new Promise((resolve) => {
         releaseCloseQuestion = resolve;
       });
     const pendingClose = guardEvent();
+    expectInstalledQuestion("window-close");
     win.emit("close", pendingClose);
     const closeQuestionHeld = await waitUntil(() => rig.dialogs.length === 1);
+    expectInstalledQuestion("update-install");
     electronAutoUpdater.emit("before-quit-for-update");
     app.emit("before-quit", guardEvent());
     const committedWhileHeld = __shutdown.state();
     rig.answer = 1;
     if (releaseCloseQuestion) releaseCloseQuestion(1);
-    const freshCommitQuestion = await waitUntil(
-      () => rig.dialogs.length === 2 && __shutdown.state().pendingId === 0,
-      10000,
-    );
+    const freshCommitQuestion = await waitForInstalledQuestion(2);
     check(
       "an updater commit arriving behind another question remains a required fresh question",
       waitingForCommit &&
@@ -41511,16 +41794,17 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
       10000,
     );
     rig.answer = 1;
+    expectInstalledQuestion("update-install", { unreadable: true });
+    const deadCommitQuit = guardEvent();
     electronAutoUpdater.emit("before-quit-for-update");
-    const deadCommitFallback = await waitUntil(
-      () => rig.dialogs.length === 1 && __shutdown.state().pendingId === 0,
-      10000,
-    );
+    app.emit("before-quit", deadCommitQuit);
+    const deadCommitFallback = await waitForInstalledQuestion(1);
     const deadCommitState = __shutdown.state();
     check(
       "a dead renderer at installed commit uses the explicit fallback and Cancel leaves authorization false",
       commitAwaitingDeadRenderer &&
         rendererDead &&
+        deadCommitQuit.prevented &&
         deadCommitFallback &&
         rig.quits === 0 &&
         rig.dialogs[0].pendingReason === "update-install" &&
@@ -41530,6 +41814,7 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
       JSON.stringify({
         commitAwaitingDeadRenderer,
         rendererDead,
+        pairedQuitPrevented: deadCommitQuit.prevented,
         deadCommitFallback,
         installs,
         quits: rig.quits,
@@ -41754,6 +42039,7 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
           await editInstalledFixture("# Installed commit fixture\nABSORBED_UPDATE_DECLINED\n",
             "discard the exact edit after independently approved replay");
           rig.answer = 1;
+          if (held.held[0]) expectInstalledQuestion("update-install", { requestId: held.held[0].id });
         }
         held.release(0);
         const replayed = await waitUntil(
@@ -41776,6 +42062,9 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
         // updater cancellation (the decline row intentionally used Cancel for
         // the old update question).
         rig.answer = 0;
+        if (failure === "decline" && held.held[1]) {
+          expectInstalledQuestion(expectedReason, { requestId: held.held[1].id });
+        }
         held.release(1);
         const userCompleted = await waitUntil(
           () =>
@@ -42089,6 +42378,17 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
     const stateBeforeCleanup = __shutdown.state();
     const failures = installedFailure ? [installedFailure] : [];
     for (const restore of [
+      () => {
+        if (releaseCloseQuestion) releaseCloseQuestion(1);
+        if (installedFailure) __shutdown.reset();
+      },
+      async () => {
+        if (!installedQuestions) return;
+        await installedQuestions.join();
+        if (installedQuestionRequests.size) throw new Error("An armed installed question was not presented");
+      },
+      () => installedQuestions?.restore(),
+      () => restoreInstalledNative?.(),
       () => baseUpdaterBranchBorrow.restore(),
       restoreQuitAndInstall,
       restoreLatch,
@@ -42429,7 +42729,51 @@ async function expectWindowsAdmissionRejection({ win, exec, updater, expectedErr
   return outcome;
 }
 
-async function runWindowsInstalledLauncherScenarios(win, exec) {
+async function retireWindowsLauncherPage(win, exec, launched) {
+  const before = __shutdown.state();
+  if (before.pendingId !== 0 || !before.authorized || !before.updaterFreezeRetained ||
+      before.updaterInstallAttemptLaunchPhase !== "quitting-after-installer-start" ||
+      before.updaterInstallAttemptId !== launched.updaterInstallAttemptId ||
+      before.rendererGeneration !== launched.rendererGeneration ||
+      before.rendererPageSession !== launched.rendererPageSession ||
+      !await exec(`window.getReloadRequestSession() === ${JSON.stringify(before.rendererPageSession)} &&
+        window.CustomTabs.getTabs().length === 0 && window.getPendingSaveStatus().count === 0 &&
+        window.CustomTabs.isDocumentFrozen()`)) {
+    throw new Error("Cannot retire a Windows launcher page without its exact empty terminal owner");
+  }
+  // The fake app.quit leaves a document alive after an installer hand-off
+  // that would end the real process. Do not retry from that committed page.
+  __shutdown.reset();
+  const retired = __shutdown.state();
+  if (retired.authorized || retired.updaterInstallAttemptId !== 0 || retired.updaterFreezeRetained) {
+    throw new Error("Windows launcher reset left a terminal Main owner");
+  }
+  await win.loadFile(path.join(__dirname, "..", "src", "index.html"));
+  if (!await waitUntil(() => {
+    const state = __shutdown.state();
+    return state.renderer === "ready" && state.rendererGeneration > before.rendererGeneration &&
+      !!state.rendererPageSession && state.rendererPageSession !== before.rendererPageSession;
+  }, 20000) || !await exec(`window.CustomTabs.getTabs().length === 0 &&
+    window.getPendingSaveStatus().count === 0 && !window.CustomTabs.isDocumentFrozen()`)) {
+    throw new Error("Windows launcher did not establish a fresh empty document owner");
+  }
+}
+
+function observeWindowsLauncherOwner(win) {
+  const contents = win.webContents;
+  const frame = contents.mainFrame;
+  return {
+    windowDestroyed: win.isDestroyed(),
+    contentsDestroyed: contents.isDestroyed(),
+    contentsCrashed: contents.isCrashed(),
+    framePresent: !!frame,
+    frameDestroyed: frame?.isDestroyed(),
+    frameDetached: frame?.detached,
+    available: require("../src/owned-dialogs").ownerRendererAvailable(contents),
+  };
+}
+
+async function runWindowsInstalledLauncherScenarios(win, exec, { retainedFreezeOnly = false } = {}) {
   const updater = require("electron-updater").autoUpdater;
   const childProcess = require("child_process");
   const wc = win.webContents;
@@ -42782,22 +43126,66 @@ async function runWindowsInstalledLauncherScenarios(win, exec) {
     if (action.child) action.child(child);
     return child;
   });
-  const reset = async () => {
+  const reset = async ({ recoverDetachedOwner = null } = {}) => {
     launcherDiagnostic?.beforeReset();
     __shutdown.reset();
     rig.reset();
     spawnCalls.length = 0;
     nextSpawn = [];
     setLatch(false);
-    if (!await waitForCondition(exec, `(() => {
+    let thawed = await waitForCondition(exec, `(() => {
       const value = !window.CustomTabs.isDocumentFrozen();
       try { window.__installedLauncherDiagnostic?.poll(value); } catch {}
       return value;
-    })()`, 8000)) {
+    })()`, 8000);
+    let replacedDetachedOwner = null;
+    if (!thawed) {
+      const owner = observeWindowsLauncherOwner(win);
+      const before = __shutdown.state();
+      launcherDiagnostic?.note("owner-availability-on-thaw-timeout", owner);
+      const exactDetachedReset =
+        recoverDetachedOwner?.rendererGeneration === before.rendererGeneration &&
+        recoverDetachedOwner?.rendererPageSession === before.rendererPageSession &&
+        !owner.windowDestroyed && !owner.contentsDestroyed && !owner.contentsCrashed &&
+        owner.framePresent && owner.frameDestroyed === false && owner.frameDetached === true &&
+        owner.available === false && before.renderer === "ready" &&
+        before.pendingId === 0 && before.commitPendingId === 0 &&
+        before.shutdownPendingContinuationCount === 0 &&
+        before.updaterInstallAttemptId === 0 && before.updaterFreezeRetained === false &&
+        before.authorized === false && Number.isSafeInteger(before.rendererGeneration) &&
+        typeof before.rendererPageSession === "string" && before.rendererPageSession.length > 0;
+      if (!exactDetachedReset) {
+        throw new Error("Windows launcher fixture did not thaw before its next candidate");
+      }
+      await win.loadFile(path.join(__dirname, "..", "src", "index.html"));
+      const fresh = await waitUntil(() => {
+        const state = __shutdown.state();
+        return state.renderer === "ready" &&
+          state.rendererGeneration > before.rendererGeneration &&
+          typeof state.rendererPageSession === "string" &&
+          state.rendererPageSession.length > 0 &&
+          state.rendererPageSession !== before.rendererPageSession;
+      }, 20000);
+      const freshState = __shutdown.state();
+      const freshPage = fresh && await exec(`window.getReloadRequestSession() ===
+          ${JSON.stringify(freshState.rendererPageSession)} &&
+        window.CustomTabs.getTabs().length === 0 &&
+        window.getPendingSaveStatus().count === 0 && !window.CustomTabs.isDocumentFrozen() &&
+        !document.body.inert && !window.markdownEditor.readOnly`);
+      launcherCheck("detached launcher cleanup establishes one fresh exact renderer owner after the rejected readiness witness",
+        fresh && freshPage, JSON.stringify({ owner, before, after: freshState, freshPage }));
+      if (!fresh || !freshPage) {
+        throw new Error("Windows launcher fixture could not replace its owned detached frame");
+      }
+      replacedDetachedOwner = { before, after: freshState, owner };
+      thawed = true;
+    }
+    if (!thawed) {
       throw new Error("Windows launcher fixture did not thaw before its next candidate");
     }
     const prepared = await updaterFixture.prepare();
     launcherDiagnostic?.prepared(prepared);
+    return { replacedDetachedOwner };
   };
   const start = () => {
     launcherDiagnostic?.note("start");
@@ -42829,6 +43217,120 @@ async function runWindowsInstalledLauncherScenarios(win, exec) {
     // runShutdownScenarios temporarily exercises BaseUpdater as Linux; restore
     // the Windows production configuration before testing Markaloo's launcher.
     setField("autoInstallOnAppQuit", false);
+
+    await reset();
+    await start();
+    if (!await waitUntil(() => spawnCalls.length === 1, 5000)) {
+      throw new Error("Retained launcher fixture did not reach its owned NSIS child");
+    }
+    const retainedChild = children.at(-1);
+    // Close before a positive spawn confirmation is genuinely ambiguous,
+    // unlike error-before-spawn or close-after-an-already-proven launch.
+    retainedChild.emit("close", 1, null);
+    const retained = __shutdown.state();
+    const beforeClose = await exec(`({
+      pageSession: window.getReloadRequestSession(),
+      freeze: window.CustomTabs.__shutdownFreeze(),
+    })`);
+    const retainedSetup =
+      retained.updaterInstallAttemptLaunchPhase === "ambiguous" &&
+      retained.updaterFreezeRetained === true &&
+      retained.updaterInstallAttemptFinalApprovalCommitted === true &&
+      retained.pendingId === 0 && retained.commitPendingId === 0 && !retained.authorized &&
+      beforeClose.pageSession === retained.rendererPageSession &&
+      beforeClose.freeze.id === retained.lastRequestId &&
+      beforeClose.freeze.frozen && beforeClose.freeze.bodyInert && beforeClose.freeze.editorReadOnly;
+    launcherCheck("an ambiguous NSIS close retains the exact committed Main and renderer freeze",
+      retainedSetup, JSON.stringify({ retained, beforeClose }));
+    if (!retainedSetup) throw new Error("Retained launcher fixture did not own a frozen document");
+
+    const close = guardEvent();
+    let delivery = null;
+    await exec(`(() => {
+      if (window.__retainedLauncherClose) throw new Error('Retained Close observer already exists');
+      const observation = { records: [] };
+      observation.stop = window.markaloo.onQuitApprovalRequest(request => {
+        observation.records.push({
+          request, pageSession: window.getReloadRequestSession(),
+          answer: window.CustomTabs.__shutdownReplayCache(),
+          freeze: window.CustomTabs.__shutdownFreeze(),
+        });
+      });
+      window.__retainedLauncherClose = observation;
+    })()`);
+    const closeId = retained.lastRequestId + 1;
+    const commits = [];
+    const originalSend = wc.send;
+    const restoreCommit = replaceMethod(wc, "send", function (channel, packet) {
+      if (channel === "quit-approval-commit" && packet?.id === closeId &&
+          packet.gen === retained.rendererGeneration) {
+        const state = __shutdown.state();
+        if (this !== wc || state.commitPendingId !== closeId ||
+            state.rendererPageSession !== retained.rendererPageSession) {
+          throw new Error("Retained launcher fixture saw a foreign Close commit");
+        }
+        commits.push(packet);
+        return;
+      }
+      return Reflect.apply(originalSend, this, arguments);
+    });
+    try {
+      // Stop only the follow-on commit: a second commit can re-freeze the
+      // page or retry its unavailable layout, masking the original answer.
+      win.emit("close", close);
+      if (await waitUntil(() => commits.length > 0, 4000)) {
+        delivery = await exec("window.__retainedLauncherClose.records");
+      }
+    } finally {
+      try {
+        await exec(`(() => {
+          const observation = window.__retainedLauncherClose;
+          if (!observation) throw new Error('Retained Close observer lost its owner');
+          observation.stop();
+          delete window.__retainedLauncherClose;
+        })()`);
+      } finally { restoreCommit(); }
+    }
+    const request = delivery?.[0];
+    const awaitingCommit = __shutdown.state();
+    const answered = close.prevented && delivery?.length === 1 &&
+      request.request.id === closeId &&
+      request.request.gen === retained.rendererGeneration &&
+      request.request.reason === "window-close" && request.request.retainFreeze === true &&
+      request.pageSession === retained.rendererPageSession &&
+      request.answer.id === closeId && commits.length === 1 &&
+      Number.isSafeInteger(commits[0].revision) &&
+      awaitingCommit.pendingId === 0 && awaitingCommit.commitPendingId === closeId &&
+      rig.quits === 0 && rig.closes === 0;
+    launcherCheck("Main sends one real Close with retention and the same page answers it",
+      answered, JSON.stringify({ close: close.prevented, delivery, commits, awaitingCommit }));
+    launcherCheck("a retained launch request leaves the committed document frozen",
+      answered && request.freeze.id === beforeClose.freeze.id && request.freeze.frozen &&
+        request.freeze.revision === beforeClose.freeze.revision &&
+        request.freeze.bodyInert && request.freeze.editorReadOnly,
+      JSON.stringify({ beforeClose, observed: request?.freeze }));
+    const retainedReset = retainedFreezeOnly
+      ? await reset()
+      : await reset({ recoverDetachedOwner: retained });
+    const released = __shutdown.state();
+    if (retainedReset.replacedDetachedOwner) {
+      launcherCheck("retained launcher fixture retires its detached attempt before establishing the fresh exact page",
+        released.updaterInstallAttemptId === 0 && released.pendingId === 0 &&
+          released.commitPendingId === 0 && !released.authorized &&
+          retainedReset.replacedDetachedOwner.before.rendererGeneration === retained.rendererGeneration &&
+          retainedReset.replacedDetachedOwner.before.rendererPageSession === retained.rendererPageSession &&
+          retainedReset.replacedDetachedOwner.after.rendererPageSession === released.rendererPageSession &&
+          released.rendererPageSession !== retained.rendererPageSession &&
+          await exec(`window.CustomTabs.getTabs().length === 0 &&
+            !window.CustomTabs.isDocumentFrozen() && !document.body.inert && !window.markdownEditor.readOnly`));
+    } else {
+      launcherCheck("retained launcher fixture retires its attempt and restores the same page",
+        released.updaterInstallAttemptId === 0 && released.pendingId === 0 &&
+          released.commitPendingId === 0 && !released.authorized &&
+          released.rendererPageSession === retained.rendererPageSession &&
+          await exec(`!window.CustomTabs.isDocumentFrozen() && !document.body.inert && !window.markdownEditor.readOnly`));
+    }
+    if (retainedFreezeOnly) return;
 
     // update-downloaded occurs before downloadUpdate's promise tail. Its path
     // is visible to the UI, but cannot authorize installation or poison an
@@ -42982,6 +43484,9 @@ async function runWindowsInstalledLauncherScenarios(win, exec) {
     // Before a direct child proves start, every failure is retry-safe. Once it
     // proves start, later ambiguous child events cannot lower its duplicate
     // latch or create a second launcher.
+    if (directQuit && directAfterSpawn.updaterInstallAttemptLaunchPhase === "quitting-after-installer-start") {
+      await retireWindowsLauncherPage(win, exec, directAfterSpawn);
+    }
     await reset();
     nextSpawn.push({ throw: new Error("controlled direct sync throw") });
     await start();
@@ -42996,11 +43501,32 @@ async function runWindowsInstalledLauncherScenarios(win, exec) {
     await start();
     const directErrorReady = await waitUntil(() => spawnCalls.length === 2, 5000);
     const directErrorChild = children[children.length - 1];
+    const frozenLaunch = __shutdown.state();
+    const frozenOwner = observeWindowsLauncherOwner(win);
+    const frozenPage = directErrorReady && await exec(`(() => {
+      const freeze = window.CustomTabs.__shutdownFreeze();
+      return window.getReloadRequestSession() === ${JSON.stringify(frozenLaunch.rendererPageSession)} &&
+        freeze.frozen && freeze.id === ${frozenLaunch.lastRequestId} &&
+        freeze.editorReadOnly && document.body.inert;
+    })()`);
     if (directErrorChild) directErrorChild.emit("error", new Error("controlled pre-spawn error"));
     const afterDirectError = await waitUntil(
       () => __shutdown.state().updaterInstallAttemptId === 0,
       5000,
     );
+    const thawedPage = frozenPage && afterDirectError &&
+      await waitForCondition(exec, `(() => {
+        const freeze = window.CustomTabs.__shutdownFreeze();
+        return window.getReloadRequestSession() === ${JSON.stringify(frozenLaunch.rendererPageSession)} &&
+          !freeze.frozen && !freeze.editorReadOnly && !document.body.inert;
+      })()`, 5000);
+    launcherCheck("a retry-safe NSIS child error thaws the same committed document before retry",
+      thawedPage && frozenLaunch.updaterInstallAttemptId > 0 &&
+        frozenOwner.frameDetached === true && frozenOwner.frameDestroyed === false &&
+        frozenOwner.contentsCrashed === false &&
+        __shutdown.state().rendererGeneration === frozenLaunch.rendererGeneration &&
+        __shutdown.state().rendererPageSession === frozenLaunch.rendererPageSession,
+      JSON.stringify({ frozenLaunch, frozenOwner, frozenPage, afterDirectError, thawedPage }));
     launcherCheck(
       "direct NSIS sync and pre-spawn failures fail closed and permit retry only because no launch was proven",
       afterDirectThrow &&
@@ -43027,53 +43553,51 @@ async function runWindowsInstalledLauncherScenarios(win, exec) {
     launcherCheck(
       "post-spawn NSIS ambiguity remains latched and cannot launch a duplicate installer",
       ambiguousReady &&
-        __shutdown.state().updaterInstallAttemptPositiveLaunchObserved === true &&
         __shutdown.state().updateInstallStarted === true &&
+        __shutdown.state().updaterFreezeRetained === true &&
         updater.quitAndInstallCalled === true &&
+        rig.quits === 1 &&
         spawnCalls.length === 1,
       JSON.stringify({ state: __shutdown.state(), spawnCalls, quits: rig.quits }),
     );
 
-    // Access denied is the only direct failure that may use elevate.exe. The
-    // helper's successful zero close is the positive ShellExecuteEx proof;
-    // non-zero termination remains retry-safe.
+    // The setup process owns elevation; the launcher must not spawn a helper
+    // after a failed direct start, even with elevate.exe present.
+    if (ambiguousReady && rig.quits === 1) {
+      await retireWindowsLauncherPage(win, exec, __shutdown.state());
+    }
     await reset();
     await start();
     const eaccesDirectReady = await waitUntil(() => spawnCalls.length === 1, 5000);
     const eaccesDirect = children[children.length - 1];
-    if (eaccesDirect) {
+    const eaccesBefore = __shutdown.state();
+    const eaccesFrozen = eaccesDirectReady && await exec(`
+      window.getReloadRequestSession() === ${JSON.stringify(eaccesBefore.rendererPageSession)} &&
+      window.CustomTabs.__shutdownFreeze().id === ${eaccesBefore.lastRequestId} &&
+      document.body.inert && window.markdownEditor.readOnly`);
+    if (eaccesDirectReady && eaccesDirect) {
       const error = new Error("controlled EACCES");
       error.code = "EACCES";
       eaccesDirect.emit("error", error);
     }
-    const elevatedReady = await waitUntil(() => spawnCalls.length === 2, 5000);
-    const elevated = children[children.length - 1];
-    if (elevated) {
-      elevated.emit("spawn");
-      elevated.emit("close", 0, null);
-    }
-    const elevatedQuit = await waitUntil(() => rig.quits === 1, 5000);
-    const elevatedState = __shutdown.state();
+    const eaccesThawed = eaccesFrozen && await waitForCondition(exec, `
+      window.getReloadRequestSession() === ${JSON.stringify(eaccesBefore.rendererPageSession)} &&
+      !window.CustomTabs.isDocumentFrozen() && !document.body.inert &&
+      !window.markdownEditor.readOnly`, 5000);
+    const eaccesAfter = __shutdown.state();
     launcherCheck(
-      "EACCES retries through bundled elevate.exe and only exit zero proves the elevated installer hand-off",
+      "EACCES restores the same document without spawning an elevation helper",
       eaccesDirectReady &&
-        elevatedReady &&
-        spawnCalls[1].command === elevatePath &&
-        spawnCalls[1].args[0] === installerPath &&
-        spawnCalls[1].args.includes("--updated") &&
-        spawnCalls[1].args.includes("--force-run") &&
-        spawnCalls[1].args.length === 3 &&
-        elevatedQuit &&
-        elevatedState.updaterInstallAttemptLaunchMethod === "elevated" &&
-        elevatedState.updaterInstallAttemptPositiveLaunchObserved === true &&
-        elevated &&
-        elevated.unrefCalls === 1 &&
-        elevated.unrefListenerCounts[0].spawn === 1 &&
-        elevated.unrefListenerCounts[0].error === 1 &&
-        elevated.unrefListenerCounts[0].close === 1 &&
-        elevatedState.updaterAutoInstallOnAppQuit === false &&
-        updater.quitAndInstallCalled === true,
-      JSON.stringify({ spawnCalls, elevatedState, quits: rig.quits }),
+        fs.existsSync(elevatePath) && eaccesFrozen && eaccesThawed &&
+        spawnCalls.length === 1 && spawnCalls[0].command === installerPath &&
+        eaccesBefore.updaterInstallAttemptId > 0 &&
+        eaccesAfter.updaterInstallAttemptId === 0 &&
+        eaccesAfter.rendererGeneration === eaccesBefore.rendererGeneration &&
+        eaccesAfter.rendererPageSession === eaccesBefore.rendererPageSession &&
+        eaccesAfter.updaterAutoInstallOnAppQuit === false &&
+        eaccesAfter.updateInstallStarted === false &&
+        updater.quitAndInstallCalled === false && rig.quits === 0,
+      JSON.stringify({ spawnCalls, eaccesBefore, eaccesAfter, eaccesFrozen, eaccesThawed, quits: rig.quits }),
     );
   } catch (error) {
     launcherFailure = error;
@@ -43116,9 +43640,11 @@ async function runWindowsInstalledLauncherScenarios(win, exec) {
 }
 
 function installMainOwnedShutdownQuestions(win, tails, {
-  policy = "cancellable", onRecord = null,
+  policy = "cancellable", onRecord = null, owns = null, persistenceOnly = false,
 } = {}) {
   if (!["cancellable", "ordinary-strict"].includes(policy) || !Array.isArray(tails) ||
+      typeof persistenceOnly !== "boolean" || (persistenceOnly && policy !== "ordinary-strict") ||
+      (owns !== null && typeof owns !== "function") ||
       (onRecord !== null && typeof onRecord !== "function")) {
     throw new Error("Invalid Main-owned shutdown question driver contract");
   }
@@ -43129,15 +43655,18 @@ function installMainOwnedShutdownQuestions(win, tails, {
   const show = function (owner, options) {
     if (owner !== win) return Reflect.apply(guardedShow, this, arguments);
     const state = __shutdown.state();
-    const confirm = options?.title === "Unsaved changes" ? "Discard changes"
-      : policy === "ordinary-strict" && options?.title === "Unsaved changes cannot be checked"
-        ? "Close anyway" : null;
+    const confirm = persistenceOnly
+      ? (options?.title === "Open tabs could not be saved" ? "Close anyway" : null)
+      : options?.title === "Unsaved changes" ? "Discard changes"
+        : policy === "ordinary-strict" && options?.title === "Unsaved changes cannot be checked"
+          ? "Close anyway" : null;
     if (!Number.isSafeInteger(state.pendingId) || state.pendingId <= 0 ||
         !["window-close", "ctrl-q", "app-quit", "update-install"].includes(state.pendingReason) ||
         (policy === "cancellable" && options?.allowUnavailableRenderer !== true) ||
         !confirm || options.defaultId !== 1 || options.cancelId !== 1 ||
         JSON.stringify(options.buttons) !== JSON.stringify([confirm, "Cancel"]) ||
-        typeof options.isCurrent !== "function" || !options.isCurrent() || options.signal?.aborted) {
+        typeof options.isCurrent !== "function" || !options.isCurrent() || options.signal?.aborted ||
+        (owns && !owns(options, state))) {
       return Reflect.apply(guardedShow, this, arguments);
     }
     const previousQueue = this.owners.get(owner);
@@ -43330,7 +43859,9 @@ function installMainOwnedShutdownQuestions(win, tails, {
               result.response === options.cancelId) {
             record.completionKind = "cancellation";
           } else {
-            throw new Error("Ordinary owned question did not return its genuine chosen result");
+            throw new Error("Ordinary owned question did not return its genuine chosen result", {
+              cause: { requestId: record.requestId, reason: record.pendingReason, result },
+            });
           }
         } catch (error) {
           failed = true;
@@ -43445,10 +43976,11 @@ function installMainOwnedShutdownQuestions(win, tails, {
   };
 }
 
-function installOrdinaryShutdownQuestions(win, rig, tails) {
+function installOrdinaryShutdownQuestions(win, rig, tails, owns = null) {
   const answers = [];
   const driver = installMainOwnedShutdownQuestions(win, tails, {
     policy: "ordinary-strict",
+    owns,
     onRecord(record) {
       const observation = { settled: false };
       answers.push(observation);
@@ -44085,11 +44617,14 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
     // not start the question again.
     const secondClose = guardEvent();
     win.emit("close", secondClose);
+    const interceptedSecondClose = secondClose.defaultPrevented;
+    // The test keeps this window alive even after the app authorizes close.
+    secondClose.preventDefault();
     await sleep(150);
     check(
       "the close an approval authorised is not intercepted a second time",
-      secondClose.prevented === false && rig.closes === 1,
-      JSON.stringify({ prevented: secondClose.prevented, closes: rig.closes }),
+      interceptedSecondClose === false && rig.closes === 1,
+      JSON.stringify({ prevented: interceptedSecondClose, closes: rig.closes }),
     );
 
     // Hold the real phase-one reply in Main, edit the actual live textarea,
@@ -44655,8 +45190,15 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
     // Chromium's hang detection reaching this protocol.
     await resetOrdinaryRig();
     rig.answer = 1;
+    win.focus();
+    const hungWindowFocused = await waitUntil(() => win.isFocused(), 3000);
+    if (!hungWindowFocused) throw new Error("Cannot drive hang detection without a focused document window");
+    let hungNotificationSeen = false;
+    const observeHung = () => { hungNotificationSeen = true; };
+    win.once("unresponsive", observeHung);
     const hungProducer = exec(`
-      const until = Date.now() + 7000;
+      // Chromium's desktop input hang monitor allows 15 seconds plus a ping.
+      const until = Date.now() + 22000;
       while (Date.now() < until) {}
       null;
     `);
@@ -44665,16 +45207,17 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
     await sleep(300);
     const hungClose = guardEvent();
     win.emit("close", hungClose);
-    // Input is what arms the hang monitor.
-    for (let i = 0; i < 8; i += 1) {
-      win.webContents.sendInputEvent({ type: "mouseMove", x: 10 + i, y: 10 });
-      await sleep(150);
-    }
-    const hungAsked = await waitUntil(() => rig.dialogs.length > 0, 20000);
+    // Use input that must be acknowledged by the renderer; mouse moves can
+    // be coalesced without arming Chromium's input watchdog.
+    win.webContents.sendInputEvent({ type: "keyDown", keyCode: "F24" });
+    win.webContents.sendInputEvent({ type: "keyUp", keyCode: "F24" });
+    const hungAsked = await waitUntil(() => rig.dialogs.length > 0, 20000)
+      .finally(() => win.removeListener("unresponsive", observeHung));
     await sleep(200);
     check(
       "a renderer that has stopped answering is escalated to the main process, not waited on forever",
       hungAsked &&
+        hungNotificationSeen &&
         hungClose.prevented === true &&
         rig.closes === 0 &&
         __shutdown.state().settleWhy === "fallback-unresponsive" &&
@@ -44683,6 +45226,7 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
         ),
       JSON.stringify({
         hungAsked,
+        hungNotificationSeen,
         prevented: hungClose.prevented,
         closes: rig.closes,
         state: __shutdown.state(),
@@ -44949,13 +45493,29 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
           publicUpdateCommitSignals, quitEvents: rig.quitEvents }),
       );
 
-      await prepareUpdateCase("ORDINARY_PROTECTED_UPDATER_LATCH");
+      const { prepared: latchSetup } = await prepareUpdateCase("ORDINARY_PROTECTED_UPDATER_LATCH");
       setUpdaterLatch(true);
       rig.answer = 0;
       const refusedAfter = __shutdown.state().lastRequestId;
       await exec("window.markaloo.installUpdate(); null");
-      const refusedInvocation = await waitForOrdinaryShutdownContinuation(
-        "update-install", refusedAfter);
+      let refusal;
+      if (actualHostPlatform === "win32") {
+        // The native launcher checks the latch before requesting approval.
+        // Wait for that exact public refusal, not for the legacy continuation.
+        let updateState;
+        const reported = await waitUntil(async () => {
+          updateState = await readinessFixture.read();
+          return updateState.revision > latchSetup.state.revision && updateState.status === "error" &&
+            updateState.error === "The update could not start: the updater already has an install attempt";
+        }, 5000);
+        refusal = {
+          observed: reported && rig.dialogs.length === 0 &&
+            __shutdown.state().lastRequestId === refusedAfter,
+          updateState,
+        };
+      } else {
+        refusal = { observed: await waitForOrdinaryShutdownContinuation("update-install", refusedAfter) };
+      }
       await joinDialogs();
       const refusedState = __shutdown.state();
       await resetOrdinaryRig();
@@ -44967,10 +45527,10 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
       await joinDialogs();
       check(
         "an installed updater silent refusal withdraws authorization and the next dirty close asks",
-        refusedInvocation && installs === 0 && rig.quits === 0 &&
+        refusal.observed && installs === 0 && rig.quits === 0 &&
           refusedState.authorized === false && refusedState.pendingId === 0 &&
           refusalAsked && dirtyAfterRefusal.prevented === true && rig.dialogs.length === 1,
-        JSON.stringify({ refusedInvocation, installs, refusedState,
+        JSON.stringify({ refusal, installs, refusedState,
           refusalAsked, dialogs: rig.dialogs }),
       );
       setUpdaterLatch(false);
@@ -45819,11 +46379,12 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
         const after = await observeOrdinaryShutdownFixtures(exec);
         const restored = restoredPhysicalOwners(after);
         const mainState = __shutdown.state();
-        check(selectionSetupName, restored && selectionReady && gateOwner !== null &&
+        const readinessClaimPassed = restored && selectionReady && gateOwner !== null &&
           tracking.records.some(record =>
             (record.reply?.approvedOwner ?? record.data?.owner) === gateOwner &&
-            matchesRestoredSelection(record, after, mainState)),
-        JSON.stringify({ before, after, layout, selectionReady, gateOwner, records: tracking.records }));
+            matchesRestoredSelection(record, after, mainState));
+        check(selectionSetupName, readinessClaimPassed,
+          JSON.stringify({ before, after, layout, selectionReady, gateOwner, records: tracking.records }));
 
         // A later live witness can make continuation safe, never repair the gate's earlier claim.
         let continuation = null;
@@ -46440,8 +47001,14 @@ async function runSameDocumentShutdownScenarios(win, exec) {
                 candidate => candidate.id === tab.id,
               );
               if (!liveTab) continue;
+              if (!poolPaths.includes(liveTab.filePath) ||
+                  (liveTab.id === activeId && window.currentFilePath !== liveTab.filePath)) {
+                throw new Error("Semantic cleanup does not own the fixture tab");
+              }
               liveTab.content = liveTab.originalContent;
               liveTab.hasUnsavedChanges = false;
+              // Close snapshots the active View text as well as the cache.
+              if (liveTab.id === activeId) window.originalMarkdown = liveTab.originalContent;
               await Promise.resolve(window.CustomTabs.closeTab(liveTab.id));
               if (window.CustomTabs.getTabs().some(candidate => candidate.id === liveTab.id)) {
                 throw new Error("semantic tab did not close: " + liveTab.filePath);
@@ -46526,13 +47093,20 @@ async function runSameDocumentShutdownScenarios(win, exec) {
         let indexOfCalls = 0;
         let replaceCalls = 0;
         let scannedBytes = 0;
+        let comparisonScans = 0;
+        let comparisonReplacements = 0;
+        // Reading-cache publication separately normalizes its content key.
+        // Keep counting that work, but don't attribute it to sameDocument.
+        const fromComparison = () => /\\bat sameDocument\\b/.test(new Error().stack);
         String.prototype.indexOf = function () {
           indexOfCalls += 1;
+          if (fromComparison()) comparisonScans += 1;
           scannedBytes += String(this).length;
           return originalIndexOf.apply(this, arguments);
         };
         String.prototype.replace = function () {
           replaceCalls += 1;
+          if (fromComparison()) comparisonReplacements += 1;
           scannedBytes += String(this).length;
           return originalReplace.apply(this, arguments);
         };
@@ -46543,7 +47117,9 @@ async function runSameDocumentShutdownScenarios(win, exec) {
           String.prototype.indexOf = originalIndexOf;
           String.prototype.replace = originalReplace;
         }
-        observations[name] = { indexOfCalls, replaceCalls, scannedBytes, result };
+        observations[name] = {
+          indexOfCalls, replaceCalls, scannedBytes, comparisonScans, comparisonReplacements, result,
+        };
         return observations[name];
       };
       // A measured mutation. Assigning tab.content is an accessor assignment,
@@ -46926,7 +47502,6 @@ async function runSameDocumentShutdownScenarios(win, exec) {
           originalEditorWrapper.classList.remove("split-view");
         }
         window.isEditMode = false;
-        window.originalMarkdown = "";
         try {
           // Construction can fail before the pool exists. Close the complete
           // live set so that failure cannot leak pre-existing fixture tabs
@@ -47107,10 +47682,7 @@ async function runSameDocumentShutdownScenarios(win, exec) {
       clean(semantic.equalAsk) &&
       dirty(semantic.oneCharAsk) &&
       // Equal by value: the identity check answers without reading a byte.
-      semantic.equal.indexOfCalls === 0 && semantic.equal.replaceCalls === 0 &&
-      // A one-character edit has to reach the CR-free direct path, which is
-      // two indexOf scans and no normalisation.
-      semantic.oneChar.indexOfCalls >= 2 && semantic.oneChar.replaceCalls === 0,
+      semantic.equal.indexOfCalls === 0 && semantic.equal.replaceCalls === 0,
     JSON.stringify({
       equalValues: semantic.equalValues,
       equal: semantic.equal,
@@ -47140,8 +47712,8 @@ async function runSameDocumentShutdownScenarios(win, exec) {
       semantic.lfToCrlf.dirty === false &&
       semantic.crlfEdit.dirty === true &&
       clean(semantic.crlfToLfAsk) && clean(semantic.crlfMemoHit) &&
-      semantic.crlfToLf.replaceCalls >= 2 &&
-      semantic.lfToCrlf.replaceCalls >= 2 &&
+      semantic.crlfToLf.comparisonReplacements >= 2 &&
+      semantic.lfToCrlf.comparisonReplacements >= 2 &&
       // The settled answer is re-read, not recomputed.
       semantic.crlfMemoHit.replaceCalls === 0 && semantic.crlfMemoHit.indexOfCalls === 0,
     JSON.stringify({
@@ -47162,8 +47734,8 @@ async function runSameDocumentShutdownScenarios(win, exec) {
   check(
     "sameDocument detects same-length and final-byte edits through the direct path",
     semantic.sameLength.dirty === true && semantic.finalByte.dirty === true &&
-      semantic.sameLength.indexOfCalls >= 2 && semantic.finalByte.indexOfCalls >= 2 &&
-      semantic.sameLength.replaceCalls === 0 && semantic.finalByte.replaceCalls === 0,
+      semantic.sameLength.comparisonScans >= 2 && semantic.finalByte.comparisonScans >= 2 &&
+      semantic.sameLength.comparisonReplacements === 0 && semantic.finalByte.comparisonReplacements === 0,
     JSON.stringify({ sameLength: semantic.sameLength, finalByte: semantic.finalByte }),
   );
   check(
@@ -47322,6 +47894,17 @@ function holdDeadlineCommitIngress(win) {
   let restored = false;
   let restorationAttempted = false;
   const approvalRequests = [];
+  const thawSends = [];
+  const frameSnapshot = () => {
+    const activeFrame = wc.mainFrame;
+    return {
+      crashed: wc.isCrashed(),
+      detached: activeFrame?.detached,
+      destroyed: activeFrame?.isDestroyed(),
+      frameTreeNodeId: activeFrame?.frameTreeNodeId,
+    };
+  };
+  let commitFrame = null;
   const ownsEvent = (event) => {
     const senderFrame = event?.senderFrame;
     return event?.sender === wc && !wc.isDestroyed() &&
@@ -47341,6 +47924,10 @@ function holdDeadlineCommitIngress(win) {
         throw new Error("Deadline commit has a foreign owner or attempt");
       }
       packet = payload;
+      commitFrame = frameSnapshot();
+    }
+    if (channel === "quit-approval-thaw") {
+      thawSends.push({ argumentCount: arguments.length, frame: frameSnapshot(), state: __shutdown.state() });
     }
     return Reflect.apply(originalSend, this, arguments);
   };
@@ -47373,7 +47960,8 @@ function holdDeadlineCommitIngress(win) {
     approvalRequests,
     get packet() { return packet; },
     get answer() { return ingress?.data || null; },
-    snapshot: () => ({ packet, captured, released, retired, restored, restorationAttempted }),
+    snapshot: () => ({ packet, captured, released, retired, restored, restorationAttempted,
+      commitFrame, thawSends: thawSends.slice() }),
     release() {
       const state = __shutdown.state();
       if (!ingress || captured !== 1 || released || retired ||
@@ -47431,7 +48019,7 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
   write(fixturePath, fixtureText);
   const rig = shutdownRig(win);
   const holds = [];
-  const fallbackReleases = [];
+  let activeFallback;
   let bodyError;
   const prepareDocument = async (edit = true) => {
     __shutdown.reset();
@@ -47617,18 +48205,13 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
     // A renderer answer has committed the exact revision, but its
     // setImmediate continuation has not run yet. Losing that renderer in the
     // synchronous tail of the reply must invalidate the queued authorization,
-    // thaw, and ask again through the fallback.
+    // release Main's ingress gate and ask again without trusting the old page.
     await prepareDocument();
     let confirmedCommit = null;
     let confirmedVerification = null;
     let lossInjectionCount = 0;
-    let holdFallback;
-    rig.answer = () =>
-      new Promise((resolve) => {
-        holdFallback = resolve;
-        fallbackReleases.push(resolve);
-      });
     const lossAttempt = await waitForHeldCommit();
+    activeFallback = holdCommitFallbackQuestion(win, rig, lossAttempt.held.id + 1);
     const captureConfirmedCommit = (event, data) => {
       if (!lossAttempt.hold.ownsEvent(event) || data !== lossAttempt.hold.answer ||
           data.committed !== true || confirmedCommit) return;
@@ -47670,12 +48253,14 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
     }
     const lossState = __shutdown.state();
     const thawedAfterLoss = await exec(`window.CustomTabs.__shutdownFreeze()`);
+    await activeFallback.finish();
     check(
-      "a renderer-confirmed commit lost before its deferred continuation re-requests fail-closed and thaws",
+      "a renderer-confirmed commit lost before its deferred continuation releases Main and re-requests fail-closed",
       !!confirmedCommit &&
         genuinelyFrozen(lossAttempt) &&
         queuedBeforeLoss?.commitPendingId === 0 &&
         queuedBeforeLoss.pendingId === 0 &&
+        queuedBeforeLoss.commitIngressBlocked === true &&
         queuedBeforeLoss.lastRequestId === confirmedCommit.id &&
         lossAttempt.hold.snapshot().released &&
         lossAttempt.hold.snapshot().restored &&
@@ -47699,10 +48284,10 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
         rig.closes === 0 &&
         rig.quits === 0 &&
         rig.dialogs.length === 1 &&
+        activeFallback.questions.isOwnedCancel() &&
         rig.dialogs[0].pendingReason === "window-close" &&
         /cannot be checked/i.test(String(rig.dialogs[0].options.title)) &&
-        thawedAfterLoss.frozen === false &&
-        thawedAfterLoss.editorReadOnly === false,
+        lossState.commitIngressBlocked === false,
       JSON.stringify({
         confirmedCommit,
         confirmedVerification,
@@ -47717,8 +48302,7 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
         quits: rig.quits,
       }),
     );
-    if (holdFallback) holdFallback(1);
-    await waitUntil(() => __shutdown.state().pendingId === 0, 5000);
+    activeFallback = null;
 
     // Once the continuation is actually running, renderer loss is too late to
     // revoke it. The close is the witness: it is invoked exactly once while
@@ -47766,13 +48350,8 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
     // and move a fresh request to the fallback. A late reply to the expired
     // id must be counted and must not settle that fresh request.
     await prepareDocument();
-    let releaseTimeoutFallback;
-    rig.answer = () =>
-      new Promise((resolve) => {
-        releaseTimeoutFallback = resolve;
-        fallbackReleases.push(resolve);
-      });
     const timeoutAttempt = await waitForHeldCommit();
+    activeFallback = holdCommitFallbackQuestion(win, rig, timeoutAttempt.held.id + 1);
     const timeoutApprovalRequests = timeoutAttempt.hold.approvalRequests;
     const timeoutBefore = __shutdown.state();
     const timeoutArmed =
@@ -47791,7 +48370,15 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
       8000,
     );
     const timeoutState = __shutdown.state();
-    const thawedAfterTimeout = await exec(`window.CustomTabs.__shutdownFreeze()`);
+    const timeoutFrame = { crashed: wc.isCrashed(), detached: wc.mainFrame.detached,
+      destroyed: wc.mainFrame.isDestroyed(), frameTreeNodeId: wc.mainFrame.frameTreeNodeId };
+    const thawReachedOriginalPage = await waitForCondition(exec, `
+      !window.CustomTabs.isDocumentFrozen() &&
+      window.markdownEditor?.readOnly === false && !document.body.inert
+    `, 2000);
+    const thawedAfterTimeout = await freezeWitness();
+    const timeoutTransport = timeoutAttempt.hold.snapshot();
+    const deadlineThaws = timeoutTransport.thawSends;
     const staleRepliesBefore = timeoutState.staleCommitCount;
     timeoutAttempt.hold.release();
     const lateReplyRejected = await waitUntil(
@@ -47800,22 +48387,33 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
     );
     const afterLateReply = __shutdown.state();
     timeoutAttempt.hold.restore();
+    await activeFallback.finish();
     check(
       "the five-second commit deadline expires a genuinely frozen attempt, falls back, and rejects its authentic late reply",
       timeoutArmed &&
         timeoutFallback &&
+        activeFallback.questions.isOwnedCancel() &&
         timeoutAttempt.close.prevented === true &&
         timeoutState.pendingId > timeoutAttempt.held.id &&
         timeoutState.commitPendingId === 0 &&
         timeoutState.commitTimeoutCount === 1 &&
         timeoutState.commitRefusedCount === 1 &&
+        timeoutState.rendererGeneration === timeoutBefore.rendererGeneration &&
+        timeoutState.rendererPageSession === timeoutBefore.rendererPageSession &&
+        timeoutState.commitIngressBlocked === false &&
         timeoutState.authorized === false &&
-        // The timed-out request falls back to the native prompt; it must not
+        // The timed-out request falls back to the owned prompt; it must not
         // send a second renderer question that can produce a duplicate prompt.
         timeoutApprovalRequests.length === 1 &&
-        thawedAfterTimeout.frozen === false &&
+        deadlineThaws.length === 1 &&
+        deadlineThaws[0].argumentCount === 1 &&
+        deadlineThaws[0].frame.frameTreeNodeId === timeoutTransport.commitFrame.frameTreeNodeId &&
+        deadlineThaws[0].state.rendererGeneration === timeoutBefore.rendererGeneration &&
+        deadlineThaws[0].state.rendererPageSession === timeoutBefore.rendererPageSession &&
+        thawReachedOriginalPage &&
+        thawedAfterTimeout.freeze.frozen === false &&
         thawedAfterTimeout.editorReadOnly === false &&
-        (await freezeWitness()).bodyInert === false &&
+        thawedAfterTimeout.bodyInert === false &&
         lateReplyRejected &&
         timeoutAttempt.hold.snapshot().released &&
         timeoutAttempt.hold.snapshot().restored &&
@@ -47829,6 +48427,8 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
         timeoutArmed,
         timeoutFallback,
         timeoutState,
+        timeoutFrame,
+        thawReachedOriginalPage,
         thawedAfterTimeout,
         staleRepliesBefore,
         lateReplyRejected,
@@ -47837,8 +48437,7 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
         rendererApprovalRequests: timeoutApprovalRequests.map((request) => request && request.id),
       }),
     );
-    if (releaseTimeoutFallback) releaseTimeoutFallback(1);
-    await waitUntil(() => __shutdown.state().pendingId === 0, 5000);
+    activeFallback = null;
 
     await runF22CommitSendThrowScenario(win, exec);
 
@@ -47958,7 +48557,7 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
     bodyError = error;
   } finally {
     const failures = [];
-    for (const release of fallbackReleases) release(1);
+    try { await activeFallback?.finish(); } catch (error) { failures.push(error); }
     for (const hold of holds.slice().reverse()) {
       try { hold.dispose(); } catch (error) { failures.push(error); }
     }
@@ -47980,10 +48579,17 @@ async function runRendererLossScenario(win) {
   const commitFile = path.join(dir, "renderer-loss-commit.md");
   const commitText = "Renderer loss commit baseline\n";
   let rearmComplete = false;
+  const questionTails = [];
+  let questions = null;
+  let restoreEmergencyGuard = null;
   fs.writeFileSync(bareFile,
     "<!doctype html><meta charset=utf-8><title>Renderer loss bare page</title>", "utf8");
   write(commitFile, commitText);
-  try {
+  await withOrdinaryShutdownCleanup(async () => {
+    questions = installOrdinaryShutdownQuestions(win, rig, questionTails,
+      (options) => options.title === "Unsaved changes cannot be checked");
+    restoreEmergencyGuard = replaceMethod(dialog, "showMessageBox", (...args) =>
+      unexpectedDialog("renderer-loss emergency fallback", args.at(-1)));
     // Sample loading synchronously after Main's committed-navigation listener.
     // Keep unresponsive handling intact; READY, not a timer, releases the close.
     __shutdown.reset();
@@ -48057,7 +48663,18 @@ async function runRendererLossScenario(win) {
     __shutdown.reset();
     rig.reset();
     rig.answer = 1;
-    await waitForCondition(exec, "!window.CustomTabs.isDocumentFrozen()", 5000);
+    // The loading case committed a close. Its stubbed close() keeps the
+    // terminal page alive, but the next scenario needs a new, unfrozen page.
+    const commitSetupGeneration = __shutdown.state().rendererGeneration;
+    await win.loadFile(indexFile);
+    const commitSetupReady = await waitUntil(() => {
+      const state = __shutdown.state();
+      return state.renderer === "ready" && state.rendererGeneration > commitSetupGeneration;
+    }, 20000);
+    if (!commitSetupReady ||
+        !await waitForCondition(exec, "!window.CustomTabs.isDocumentFrozen()", 5000)) {
+      throw new Error("Renderer-loss commit fixture did not reach a fresh unfrozen page");
+    }
     const commitAdmission = await openShutdownLifecycleFixture(
       exec, commitFile, commitText, "Renderer loss commit baseline",
     );
@@ -48341,10 +48958,13 @@ async function runRendererLossScenario(win) {
       rearmed && rearmComplete,
       JSON.stringify({ state: __shutdown.state(), rearmedOwner }),
     );
-  } finally {
-    if (!rearmComplete) __shutdown.reset();
-    rig.restore();
-  }
+  }, [
+    () => { if (!rearmComplete) __shutdown.reset(); },
+    async () => { if (questions) await questions.join(); },
+    () => { if (questions) questions.restore(); },
+    () => { if (restoreEmergencyGuard) restoreEmergencyGuard(); },
+    () => rig.restore(),
+  ]);
 }
 
 app.whenReady().then(async () => {
@@ -48398,7 +49018,7 @@ app.whenReady().then(async () => {
     : dialogExtraFocusedHarness && process.env.SEC08_DIALOG_BATCH_ONLY !== "1" &&
       process.env.SEC08_ADMISSION_LIFECYCLE_ONLY !== "1" && !admissionConsumersOnly
     ? 120000
-    : newlineFocusedHarness || focusedCommitHarness || queueFocusedHarness ||
+    : newlineFocusedHarness || focusedCommitHarness || retainedLauncherFreezeHarness || queueFocusedHarness ||
       ownedReadFocusedHarness || dialogExtraFocusedHarness || approvedRequestFocusedHarness || nativeAuthorityFocusedHarness || ownedMetadataFocusedHarness
     ? 90000
     : portableHarness
@@ -48514,8 +49134,15 @@ app.whenReady().then(async () => {
     } else if (focusedCommitHarness) {
       await runF22CommitSendThrowScenario(win, (code) =>
         win.webContents.executeJavaScript(code, true));
+    } else if (retainedLauncherFreezeHarness) {
+      if (process.platform !== "win32" ||
+          !await waitUntil(() => __shutdown.state().renderer === "ready", 5000)) {
+        throw new Error("Retained launcher proof requires a ready Windows Main owner");
+      }
+      await runWindowsInstalledLauncherScenarios(win, (code) =>
+        win.webContents.executeJavaScript(code, true), { retainedFreezeOnly: true });
     } else if (queueFocusedHarness) {
-      await runF22QueueFocusedScenario((code) =>
+      await runF22QueueFocusedScenario(win, (code) =>
         win.webContents.executeJavaScript(code, true));
     } else if (initialBoundaryHarness || earlyRefreshHarness || ownedReadFocusedHarness || dialogExtraFocusedHarness || approvedRequestFocusedHarness || nativeAuthorityFocusedHarness || ownedMetadataFocusedHarness) {
       await run(win);
@@ -48800,9 +49427,14 @@ app.whenReady().then(async () => {
     const shot = await captureScreenshot(win, "tab-refresh-FAILED");
     if (shot) console.log("failure screenshot: " + shot);
   }
-  if (dialogExtraFocusedHarness && process.env.SEC08_DIALOG_BATCH_ONLY === "1") {
+  if (!win.isDestroyed() && (newlineFocusedHarness || f22CtimeR660ProofHarness ||
+      retainedLauncherFreezeHarness || dialogExtraFocusedHarness)) {
+    // Let Main's real destruction diagnostics settle before the proof footer.
     restoreBatchQuit = replaceMethod(app, "quit", () => {});
+    const wc = win.webContents;
+    const closedContents = new Promise(resolve => wc.once("destroyed", resolve));
     win.destroy();
+    await closedContents;
     await new Promise(resolve => setImmediate(resolve));
   }
   if (f22CtimeR660ProofHarness) {

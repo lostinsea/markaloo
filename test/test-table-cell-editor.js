@@ -4901,7 +4901,10 @@ if (movementOnly) {
     .finally(() => { process.exitCode = summary(); });
 } else if (sourceOnly) {
   const sourceProduct = hashes();
-  sourceTests().catch(error => check("cell source suite completed", false, error.stack))
+  sourceTests().then(
+    () => check("cell source suite completed", true),
+    error => check("cell source suite completed", false, error.stack),
+  )
     .finally(() => {
       process.exitCode = summary();
       const evidence = path.resolve(ROOT, process.env.MARKALOO_CELL_EVIDENCE || path.join("screenshots", "table-cell-editor"));
@@ -8460,7 +8463,7 @@ require("./test-userdata-isolation");
     async function placeTable(label, fixture, { text, linesBelow = 1, expected, columns = 1, dataRows = 0,
       populated = true, caretOnTarget = false, save = false, keyboard = false, insertionAt, scrolled = false,
       pendingPreview = false, padding = false, stale = false, below = false, selected = false, bottomPadding,
-      moveX = 0, cancelOnly = false, evidence, undoAfterSave = false }) {
+      moveX = 0, cancelOnly = false, evidence, undoAfterSave = false, lateRefusal = false }) {
       const previous = await state(), previousSaves = saves.length;
       let diskExpected = fixture.body;
       if (bottomPadding) {
@@ -8575,7 +8578,7 @@ require("./test-userdata-isolation");
               original !== target && witness.restored === original &&
               await exec(`markdownEditor.selectionStart===${original}&&markdownEditor.selectionEnd===${original}`),
             { opening, witness, original, target });
-        } else if (expected) {
+        } else if (expected || lateRefusal) {
           check("Insert table opens dimensions at the target caret: " + label,
             opening.open && opening.setup && opening.trustedModal && opening.offset === offset,
             bottomPadding ? { ...opening, bottom, witness, x, y } : opening);
@@ -8603,6 +8606,21 @@ require("./test-userdata-isolation");
               populated && dataRows && row === dataRows && column === columns - 1 ? "Last value" :
               row ? "" : `Header ${column + 1}`));
           const readDraft = () => exec("tableCellSession.rows.map(row=>row.cells.map(cell=>cell.engine.readSource()))");
+          const readDraftSurface = () => exec(`(() => {
+            const inputs = [...tableCellGrid.querySelectorAll('[data-table-cell]')];
+            return {
+              cells: inputs.map(input => input.innerHTML),
+              mounted: inputs.length > 0 && inputs.every(input => input.isConnected &&
+                tableCellGrid.contains(input) && tableCellDialog.contains(input)),
+              visible: !tableCellGrid.hidden && !tableCellGrid.inert &&
+                getComputedStyle(tableCellGrid).display !== "none" &&
+                inputs.length > 0 && inputs.every(input =>
+                  input.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+                  input.getClientRects().length > 0 &&
+                  input.getBoundingClientRect().width > 0 &&
+                  input.getBoundingClientRect().height > 0),
+            };
+          })()`);
           const serialized = await readDraft();
           check("Insert grid serializes edited values and empty untouched body cells: " + label,
             JSON.stringify(serialized) === JSON.stringify(draft), serialized);
@@ -8610,6 +8628,8 @@ require("./test-userdata-isolation");
           const rows = [...serialized];
           rows.splice(1, 0, Array(columns).fill("---"));
           const markdown = rows.map(row => "| " + row.join(" | ") + " |").join(previous.exact.includes("\r\n") ? "\r\n" : "\n");
+          const retainedSurface = lateRefusal ? await readDraftSurface() : null;
+          if (lateRefusal) await exec("window.CustomTabs.captureDialogContext();true");
           const completion = await update(), after = await state();
           check("Insert table applies at the clicked boundary: " + label,
             expected ? !completion.open && !completion.error && after.exact === expected(markdown) &&
@@ -8618,7 +8638,14 @@ require("./test-userdata-isolation");
                 MarkalooTableCells.normalise(${JSON.stringify(previous.exact)}).length`) : completion.open && !completion.applied &&
               after.exact === previous.exact && after.undo === previous.undo,
             { completion, source: after.exact, offset: opening.offset });
-          if (completion.open) {
+          if (lateRefusal) {
+            check("A late refusal retains the actual draft for correction: " + label,
+              completion.open && completion.sessionPresent && !completion.applied && !completion.submitting &&
+              completion.error.includes("The document changed") &&
+              JSON.stringify(await readDraftSurface()) === JSON.stringify(retainedSurface) &&
+              retainedSurface?.mounted === true && retainedSurface.visible === true &&
+              retainedSurface.cells.length === serialized.flat().length, completion);
+          } else if (completion.open) {
             check("A late refusal retains the actual draft for correction: " + label,
               JSON.stringify(await readDraft()) === JSON.stringify(serialized));
           } else if (save && expected) {
@@ -8665,6 +8692,9 @@ require("./test-userdata-isolation");
     const lead = "# Placement\r\n\r\n";
     await placeTable("blank EOF", await fresh("insert-eof", lead + "Alpha\r\n"), {
       text: "Alpha", expected: table => lead + "Alpha\r\n\r\n" + table,
+    });
+    await placeTable("stale draft after a valid click", await fresh("insert-late-refusal", lead + "Alpha\r\n"), {
+      text: "Alpha", lateRefusal: true,
     });
     const beforeHeading = "\uFEFF" + lead + "Alpha\r\n\r\n";
     await placeTable("blank before heading", await fresh("insert-before-heading", beforeHeading + "# Beta\n"), {

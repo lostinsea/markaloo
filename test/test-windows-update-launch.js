@@ -31,6 +31,8 @@ function fixture({ autoRun = true, throwOnSpawn = false, current = true, pending
   child.unrefs = 0;
   child.unref = () => { child.unrefs++; };
   const calls = { spawn: [], quits: 0, authorized: 0, revoked: 0, thaw: 0, errors: [] };
+  const contents = {};
+  const releases = [];
   const updater = {
     quitAndInstallCalled: false, installerPath: __filename,
     downloadedUpdateHelper: { downloadedFileInfo: { isAdminRightsRequired: false } },
@@ -42,6 +44,8 @@ function fixture({ autoRun = true, throwOnSpawn = false, current = true, pending
     fs, path, log() {}, SHUTDOWN_CONTINUATION_PENDING: pendingResult,
     activeUpdaterInstallAttempt: null, pendingUpdaterInstallCommit: null,
     updateInstallStarted: false,
+    shutdownOwnerWindow: () => ({ webContents: contents }),
+    approvalRendererGeneration: 1, approvalRendererPageSession: "launch-test",
     startupContext: {
       isUpdatePauseCurrent: value => current && value === pause,
       hasPendingRequests: () => pending,
@@ -70,13 +74,13 @@ function fixture({ autoRun = true, throwOnSpawn = false, current = true, pending
     replayAbsorbedUserShutdownAfterUpdaterCancel() {},
     cancelUpdateOriginShutdownState() {},
     holdStartupClosing() {},
-    releaseShutdownFreeze: () => { calls.thaw++; },
+    releaseShutdownFreeze: options => { calls.thaw++; releases.push(options); },
     revokeShutdownAuthorization: () => { calls.revoked++; },
     grantShutdownAuthorization: () => { calls.authorized++; },
     quitApprovedUpdateApp: () => { calls.quits++; },
   });
   vm.runInContext(launchSource, context, { filename: "main-windows-launch.vm.js" });
-  return { calls, child, updater, context, pause, pendingResult,
+  return { calls, child, contents, releases, updater, context, pause, pendingResult,
     launch: () => context.performWindowsInstalledUpdate(updater, pause) };
 }
 
@@ -136,6 +140,19 @@ check("Windows synchronous and pre-spawn errors remain visible and retry-safe wi
     assert.equal(h.calls.thaw, 1);
     assert.deepEqual(h.calls.errors, ["The update installer could not be started. You can try again."]);
   }
+});
+check("Windows pre-spawn failure forwards the approving document captured before launch", () => {
+  const h = fixture();
+  assert.equal(h.launch(), h.pendingResult);
+  h.context.approvalRendererGeneration = 2;
+  h.context.approvalRendererPageSession = "replacement";
+  h.context.shutdownOwnerWindow = () => ({ webContents: {} });
+  h.child.emit("error", new Error("controlled pre-spawn error"));
+  assert.equal(h.releases.length, 1);
+  const document = h.releases[0]?.installedLaunchDocument;
+  assert.equal(document?.contents, h.contents);
+  assert.equal(document?.generation, 1);
+  assert.equal(document?.pageSession, "launch-test");
 });
 check("Windows ambiguous pre-spawn close keeps the freeze and duplicate latch", () => {
   const h = fixture();

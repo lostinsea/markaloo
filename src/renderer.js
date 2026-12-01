@@ -1070,6 +1070,9 @@ const notesList = document.getElementById('notesList');
 const notesSearchToggle = document.getElementById('notesSearchToggle');
 const notesSearchBar = document.getElementById('notesSearchBar');
 const notesSearchInput = document.getElementById('notesSearchInput');
+// Restoring the Notes drawer can dismiss its menu before event wiring runs.
+const notesPanelContextMenu = document.getElementById('notesPanelContextMenu');
+let notesPanelContextNoteId = null;
 const refreshBtn = document.getElementById('refreshBtn');
 const exportPdfBtn = document.getElementById('exportPdf');
 const toggleEditBtn = document.getElementById('toggleEdit');
@@ -2033,6 +2036,18 @@ return async function changeCurrentDocumentEditor(open) {
   if (!mayMutateRendererDocument('toggle-edit-mode-after-await')) return;
   if (!isCurrent()) return;
   if (isEditMode && hasUnsavedChanges) {
+    // Let consent name the text already in the editor, not the older cache
+    // that a pending preview would otherwise replace while the question is open.
+    try {
+      if (!window.CustomTabs.reconcileEditorContentForExit(tab)) {
+        console.error('Cannot reconcile editor content for exit confirmation');
+        showNotification('The document could not be checked. Please try again.', 5000);
+        return;
+      }
+    } catch (error) {
+      console.error('Cannot reconcile editor content for exit confirmation:', error);
+      return;
+    }
     const consent = await confirmUnsavedAction(i18n('confirm.unsavedExit'), 'Discard and leave edit mode');
     if (!consent.approved || !consent.isCurrent() || !isCurrent() ||
         hasPendingSaveFor(currentFilePath)) {
@@ -2060,6 +2075,26 @@ return async function changeCurrentDocumentEditor(open) {
   const modeIntent = readingViewport.beginIntent();
   if (!isCurrent() || !readingViewport.isIntentCurrent(modeIntent)) return;
   hideDocumentContextMenus();
+  const baseline = discardOnExit ? editSessionBaseline : null;
+  if (discardOnExit) {
+    if (!exitConsent.isCurrent() || !isCurrent() || hasPendingSaveFor(currentFilePath) ||
+        !readingViewport.isIntentCurrent(modeIntent)) return;
+    const failureKey = fileTrackingPathKey(currentFilePath);
+    const restored = baseline && window.CustomTabs.restoreEditorBaseline(
+      tab, baseline, failedSaves.get(failureKey) === baseline);
+    if (!restored) {
+      console.error('Cannot restore the edit-session baseline for this document');
+      showNotification('The document could not be restored. The editor was kept open.', 5000);
+      return;
+    }
+    if (restored.clearedSaveFailure) clearFailedSave(failureKey);
+    // Keep Undo from resurrecting the discarded editor session.
+    historyRestore(baseline.history);
+    originalMarkdown = baseline.document;
+    setDocumentDirtyState(baseline.dirty);
+    markdownEditor.value = originalMarkdown;
+    exactTypingSource = baseline.exactDocument ?? originalMarkdown;
+  }
   const modeRevision = ++editorModeRevision;
   setEditorPresentation(open);
   const modePermit = measureModeCharacter && readingViewport.capturePermit();
@@ -2105,9 +2140,9 @@ return async function changeCurrentDocumentEditor(open) {
     // Capture the baseline BEFORE the flag is zeroed, so a discard restores the
     // dirty state the document actually had when the session started rather
     // than unconditionally declaring it clean.
-    captureEditSessionBaseline(true);
     if (markdownEditor.value !== originalMarkdown.replace(/\r\n?/g, '\n')) markdownEditor.value = originalMarkdown;
     exactTypingSource = window.CustomTabs.snapshotExactEditorContent();
+    captureEditSessionBaseline(true, exactTypingSource);
     const previewReady = editorScroll.enter(!!editBookmark);
     const entryCurrent = () => modeCurrent() && readingViewport.isIntentCurrent(modeIntent);
     let targetGeneration = captureGeneration;
@@ -2161,35 +2196,8 @@ return async function changeCurrentDocumentEditor(open) {
     cancelEditorDeferredWork();
 
     if (discardOnExit) {
-      // Restore the document, the history and the dirty flag to the baseline
-      // captured when the session started, then repaint, so the editor buffer,
-      // the tab record, the dirty indicator and what is on screen all agree.
-      // Restoring the history matters as much as the text: without it one
-      // Ctrl+Z hands the discarded content straight back, with no indicator.
-      // Scroll is preserved for the reason historyUndo preserves it - a full
-      // re-render otherwise throws the reader back to the top of the document.
-      const baseline = editSessionBaseline;
-      if (baseline) {
-        historyRestore(baseline.history);
-        originalMarkdown = baseline.document;
-        setDocumentDirtyState(baseline.dirty);
-      } else {
-        setDocumentDirtyState(false);
-      }
-      markdownEditor.value = originalMarkdown;
-      exactTypingSource = originalMarkdown;
-      // The tab record holds its own copy, and switchToTab seeds
-      // `originalMarkdown` from it. Leaving the discarded text there would let
-      // the next tab switch replay it.
-      const activeTab = window.CustomTabs && window.CustomTabs.getActiveTab
-        ? window.CustomTabs.getActiveTab()
-        : null;
-      if (activeTab && window.CustomTabs.updateTabContent) {
-        window.CustomTabs.updateTabContent(
-          originalMarkdown,
-          activeTab.originalContent !== originalMarkdown,
-        );
-      }
+      // Repaint the restored checkpoint without throwing the reader back to
+      // the top of the document.
       modeReading = createModeReadingHandoff(capturedPosition, modeIntent, modeCurrent, true);
       const viewport = { preservePosition: true, modeReading };
       const rendered = renderMarkdown(originalMarkdown, null, viewport);
@@ -2497,9 +2505,7 @@ function scrollerScale(scroller) {
   if (!scroller) return 1;
   const local = scroller.offsetHeight;
   if (!local) return 1;
-  const raw = scroller.getBoundingClientRect().height / local;
-  if (!(raw > 0)) return 1;
-  return snapScrollerScale(raw, local);
+  return snapScrollerScale(scroller.getBoundingClientRect().height, local);
 }
 
 // THE DIVISOR IS INTEGER-ROUNDED AND THE NUMERATOR IS NOT, so the raw ratio is
@@ -2518,29 +2524,18 @@ function scrollerScale(scroller) {
 // 1/20. But snapping unconditionally would be a guess: it would silently
 // mangle any future scale that is genuinely not on that grid. Snap only when
 // the quantised value lies inside the measurement's OWN uncertainty, which is
-// derivable rather than chosen: local = round(L), so
-// |raw - true| ~= raw * 0.5 / L ~= raw * 0.5 / local.
-// MEASURED, all four cases snap exactly with 1.5-3x of margin to spare:
-//   normal any%  raw 1.000331  err 3.31e-4  noise 4.97e-4  -> 1.00
-//   split  130%  raw 1.299785  err 2.15e-4  noise 8.39e-4  -> 1.30
-//   split  200%  raw 1.998677  err 1.32e-3  noise 1.98e-3  -> 2.00
-//   split  400%  raw 3.997355  err 2.65e-3  noise 7.93e-3  -> 4.00
-// Extracted as its own function so a unit oracle can exist without a fixture
-// that reaches the layout (the R202/R416 precedent): renderer.js is a classic
-// script, so a top-level declaration is reachable as window.snapScrollerScale.
-function snapScrollerScale(raw, local) {
-  const snapped = Math.round(raw * 20) / 20;
-  const noise = (0.5 / local) * raw;
-  // THE DEGENERATE CASE, closed because it is unguarded rather than because it
-  // is reachable. `noise` is the propagated bound of an integer-rounded
-  // divisor, so it grows as the divisor shrinks: at local <= 20 it reaches
-  // 0.025, half the 1/20 grid, and the snap becomes UNCONDITIONAL - it would
-  // move the ratio by up to a full grid step on evidence that cannot support
-  // it. A scroller that short is not a reading pane (the real one measures
-  // ~1000px), so returning the raw ratio there costs nothing and removes a
-  // threshold nothing has forced the suite to justify.
+// derivable rather than chosen: the candidate must put the unrounded local
+// height within half a pixel of offsetHeight. Compare in viewport twentieths
+// to keep the inclusive boundary exact for fractional grid steps too.
+// At 200%, 763 viewport px and 382 rounded local px are exactly on that
+// boundary; using the underestimated raw ratio for the bound rejected 2.
+function snapScrollerScale(height, local) {
+  const raw = height / local;
+  if (!(raw > 0)) return 1;
+  // A tiny pane's rounding uncertainty can exceed half a grid step.
   if (!(local > 20)) return raw;
-  return Math.abs(snapped - raw) <= noise ? snapped : raw;
+  const tick = Math.round(raw * 20);
+  return Math.abs(height * 20 - tick * local) <= tick / 2 ? tick / 20 : raw;
 }
 
 // Scroll a rendered element into view.
@@ -3415,8 +3410,35 @@ let hasUnsavedChanges = false;
 // custom-tabs faithfully restores, finds the guards disarmed and the next
 // Refresh discards the note. The mirror image is just as bad: the global stays
 // set and clean tab B starts claiming unsaved changes it does not have.
-const failedSaves = new Set();
+// A checkpoint value is a definitive denial in that edit session. Null is
+// an uncertain failure and can only be cleared by a later disk adoption or Save.
+const failedSaves = new Map();
+const failedSaveOwners = new Map();
 const reloadConflicts = new Set();
+
+function clearFailedSave(key) {
+  if (!key) return false;
+  const removed = failedSaves.delete(key);
+  failedSaveOwners.delete(key);
+  return removed;
+}
+
+function retireFailedSaveForClosedTab(tab) {
+  const key = tab && fileTrackingPathKey(tab.filePath);
+  if (!key || !failedSaves.has(key)) return false;
+  const checkpoint = failedSaves.get(key);
+  const baseline = tab && window.CustomTabs.getDocumentEditorState(tab.id)?.baseline;
+  const owner = tab && window.CustomTabs.getDocumentIdentityForTab(
+    tab.id, tab.filePath, window.getReloadRequestSession());
+  const ownerKey = owner && saveDocumentIdentityKey(owner);
+  const matchesOwner = !!ownerKey && failedSaveOwners.get(key) === ownerKey;
+  const matchesCheckpoint = checkpoint !== null && checkpoint === baseline;
+  if (!matchesCheckpoint && !matchesOwner) return false;
+  clearFailedSave(key);
+  return true;
+}
+window.retireFailedSaveForClosedTab = retireFailedSaveForClosedTab;
+
 // Deletions the main process has delivered to this page and this page has
 // consumed. A delivery is replayed until its owner acknowledges consuming it,
 // so the consumed set is what keeps a replay from warning twice about one
@@ -5891,7 +5913,7 @@ window.captureDocumentEditor = captureDocumentEditor;
 window.clearDocumentEditor = clearDocumentEditor;
 window.hideDocumentContextMenus = hideDocumentContextMenus;
 
-function captureEditSessionBaseline(force) {
+function captureEditSessionBaseline(force, exactDocument = originalMarkdown) {
   // Coming back to a document mid-session must NOT overwrite the baseline that
   // document already has - that baseline is the only surviving copy of its
   // pre-session content.
@@ -5899,12 +5921,13 @@ function captureEditSessionBaseline(force) {
   editSessionBaseline = Object.freeze({
     history: historySnapshot(),
     document: originalMarkdown,
+    exactDocument,
     dirty: hasUnsavedChanges,
   });
 }
 // Called by custom-tabs.js when the active document changes while edit mode
 // stays on, so a discard restores THIS tab and never the previous tab's text.
-window.rebaseEditSession = () => captureEditSessionBaseline(false);
+window.rebaseEditSession = content => captureEditSessionBaseline(false, content);
 
 toggleEditBtn.addEventListener('click', () => changeCurrentDocumentEditor(true));
 openEditorBtn.addEventListener('click', () => changeCurrentDocumentEditor(true));
@@ -6289,7 +6312,9 @@ function settleUndeliveredSave(entry, error) {
   pendingSaves.delete(entry.requestId);
   if (entry.settled) return false;
   entry.settled = true;
-  failedSaves.add(fileTrackingPathKey(entry.path));
+  const stateKey = fileTrackingPathKey(entry.path);
+  failedSaves.set(stateKey, null);
+  failedSaveOwners.set(stateKey, entry.identityKey);
   publishPendingSaveStatusChange({ settlement: true });
   entry.resolve(false);
   releaseSaveOrderingState(entry.identityKey);
@@ -6471,6 +6496,8 @@ function saveMarkdownFile() {
     identityKey,
     sequence,
     editorHistory: historyForEditorState(captureDocumentEditor()),
+    failureCheckpoint: isEditMode && !hasPendingSaveForDocument(identityKey)
+      ? editSessionBaseline : null,
     resolve: null,
     settled: false,
   };
@@ -6791,6 +6818,9 @@ function settleSaveResult(data, consume = true) {
       !conflictAfterRequest,
     conflict: data.conflict === true || conflictAfterRequest,
     deleted: data.deleted === true,
+    failureCheckpoint: mayMutate && data.success === false &&
+      data.conflict !== true && data.deleted !== true && data.failurePhase === 'pre-write'
+      ? entry.failureCheckpoint : null,
     error:
       conflictAfterRequest
         ? 'The document became conflicted during Save. Its in-memory copy was kept; review before saving.'
@@ -6840,7 +6870,7 @@ function applyRendererSaveResultDecision(decision) {
     saveDocumentIdentityKey(currentIdentity) === decision.identityKey;
 
   if (decision.success) {
-    failedSaves.delete(stateKey);
+    clearFailedSave(stateKey);
     reloadConflicts.delete(stateKey);
     if (!isForCurrent) return true;
     if (isEditMode) {
@@ -6879,7 +6909,16 @@ function applyRendererSaveResultDecision(decision) {
     console.log('File saved successfully');
   } else {
     if (!decision.deleted) {
-      failedSaves.add(stateKey);
+      const checkpoint = decision.failureCheckpoint &&
+        decision.failureCheckpoint === (isForCurrent ? editSessionBaseline
+          : tabs.getDocumentEditorState(decision.identity.tabId)?.baseline)
+        ? decision.failureCheckpoint : null;
+      // Another failure without this proof may have written bytes; a denied
+      // retry cannot turn that earlier outcome into a safe Discard.
+      failedSaves.set(stateKey,
+        checkpoint && (!failedSaves.has(stateKey) || failedSaves.get(stateKey) === checkpoint)
+          ? checkpoint : null);
+      failedSaveOwners.set(stateKey, decision.identityKey);
       if (decision.conflict) reloadConflicts.add(stateKey);
     }
     if (!isForCurrent) {
@@ -11659,7 +11698,8 @@ function beginFileOpen(data, options = {}) {
     dirty: hasUnsavedChanges,
     renderedContent: _lastRenderedContent,
     history: historySnapshot(),
-    failures: new Set(failedSaves),
+    failures: new Map(failedSaves),
+    failureOwners: new Map(failedSaveOwners),
     conflicts: new Set(reloadConflicts),
     editBaseline: editSessionBaseline,
     trackingActive: isFileTrackingActive,
@@ -11760,7 +11800,7 @@ function beginFileOpen(data, options = {}) {
     // to the path: a failure for another tab must survive.
     if (options.clearFailedSave !== false && openedPath) {
       const openedStateKey = fileTrackingPathKey(openedPath);
-      if (openedStateKey) failedSaves.delete(openedStateKey);
+      if (openedStateKey) clearFailedSave(openedStateKey);
       if (options.adoptPathIdentity === true && openedStateKey) {
         reloadConflicts.delete(openedStateKey);
       }
@@ -11811,7 +11851,9 @@ function beginFileOpen(data, options = {}) {
     markdownEditor.scrollTop = prior.editor.scrollTop;
     markdownEditor.scrollLeft = prior.editor.scrollLeft;
     failedSaves.clear();
-    for (const key of prior.failures) failedSaves.add(key);
+    for (const [key, checkpoint] of prior.failures) failedSaves.set(key, checkpoint);
+    failedSaveOwners.clear();
+    for (const [key, ownerKey] of prior.failureOwners) failedSaveOwners.set(key, ownerKey);
     reloadConflicts.clear();
     for (const key of prior.conflicts) reloadConflicts.add(key);
     editSessionBaseline = prior.editBaseline;
@@ -12700,7 +12742,7 @@ documentEvents.on('file-reload-result', async (event, data) => {
       // The document was just re-read from disk, so whatever the last write
       // did or failed to do is no longer what is on screen - for this path.
       if (currentFilePath) {
-        failedSaves.delete(acceptedStateKey);
+        clearFailedSave(acceptedStateKey);
       }
       if (!isEditMode) {
         setDocumentDirtyState(unresolvedEvidence || trackingConflict);
@@ -17181,11 +17223,8 @@ ctxCopyPath.addEventListener('click', async () => {
 // Notes Panel Context Menu
 // ============================================
 
-const notesPanelContextMenu = document.getElementById('notesPanelContextMenu');
 const ctxNotesPanelEdit = document.getElementById('ctxNotesPanelEdit');
 const ctxNotesPanelDelete = document.getElementById('ctxNotesPanelDelete');
-
-let notesPanelContextNoteId = null;
 
 function showNotesPanelContextMenu(x, y, noteId, item, noteEl) {
   notesPanelContextNoteId = noteId;

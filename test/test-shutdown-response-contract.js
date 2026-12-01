@@ -5,9 +5,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-function run(report = (name, ok, detail) => {
-  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : "  -> " + detail}`);
-}) {
+function printResult(name, ok, detail, prefix = "") {
+  console.log(`${prefix}${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : "  -> " + detail}`);
+}
+
+function collect() {
   const context = vm.createContext({}, { microtaskMode: "afterEvaluate" });
   vm.runInContext(`
     globalThis.window = globalThis;
@@ -282,15 +284,30 @@ function run(report = (name, ok, detail) => {
       fixture.pendingScans === fixture.terminalScans && fixture.errors.length === 2);
   `, context, { timeout: 1000 });
   const results = vm.runInContext("fixture.results", context);
+  if (results.length !== 14) {
+    throw new Error("Shutdown production-code contract did not complete");
+  }
+  return results;
+}
+
+function run(report = printResult) {
+  const results = collect();
   for (const result of results) report(result.name, result.ok, result.detail);
-  if (results.length !== 14 || results.some(result => !result.ok)) {
-    throw new Error("Shutdown production-code contract failed or did not complete");
+  if (results.some(result => !result.ok)) {
+    throw new Error("Shutdown production-code contract failed");
   }
   return results.length;
 }
 
 module.exports = { run };
 if (require.main === module) {
-  try { run(); }
+  try {
+    const prefix = process.argv.includes("--companion") ? "[companion stdout] " : "";
+    const results = collect();
+    for (const result of results) printResult(result.name, result.ok, result.detail, prefix);
+    const passed = results.filter(result => result.ok).length;
+    console.log(`${prefix}=== ${passed}/${results.length} passed ===`);
+    if (passed !== results.length) process.exitCode = 1;
+  }
   catch (error) { console.error(error); process.exitCode = 1; }
 }

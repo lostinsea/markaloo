@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 if (process.isMainFrame &&
     process.argv.includes("--markaloo-test-pdf-restore")) {
   const phases = new Set([
+    "open-fixture-before-begin", "open-fixture-begin", "open-fixture-end",
     "reload-start", "reload-helper-enter", "reload-helper-exit",
     "reload-source-positive", "reload-release", "rollback-throw", "rollback-replay",
   ]);

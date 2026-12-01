@@ -25,8 +25,9 @@ test("installer keeps the stock non-killing check without an unconditional migra
   assert.equal((check.match(/\$\{If\} \$R0 != 603/g) || []).length, 2);
   assert.equal((check.match(/SetErrorLevel 2/g) || []).length, 2);
   assert.equal((check.match(/^\s+Quit$/gm) || []).length, 2);
+  // The supported scope hook has separate stock-wiring checks in test-windows-update-launch.
   assert.doesNotMatch(include,
-    /KILL_PROCESS|KillProcess|taskkill|Stop-Process|legacy-install\.nsh|InstallBridge|customInstall|customFinish/);
+    /KILL_PROCESS|KillProcess|taskkill|Stop-Process|legacy-install\.nsh|InstallBridge|customInstall(?!Mode\b)|customFinish/);
   const init = /!macro customInit\b([\s\S]*?)!macroend/.exec(include)?.[1] || "";
   assert.doesNotMatch(init, /MessageBox|Exec|BeforeInstallCleanup/);
   assert.doesNotMatch(include, /Folia removal was skipped|will still copy retained settings/);

@@ -10,6 +10,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { isDeepStrictEqual } = require("node:util");
 
 const artifact = path.join(__dirname, "test-tab-refresh.js");
 const source = fs.readFileSync(artifact, "utf8").replace(/\r\n/g, "\n");
@@ -57,15 +58,20 @@ function sourceContracts() {
     "New Beta is admitted through the original chooser/Main path");
   const savedHistory = actors.indexOf(
     'await saveDefaultSaveDocument(fileA, "# Alpha\\n\\nS7_OLD_UNDO_POINT\\n")');
+  const historyEditor = actors.indexOf("const undoBaselineEditor = await openDefaultSaveEditor()");
   const betaAdmission = actors.indexOf("const tabBAdmission");
-  check(savedHistory >= 0 && betaAdmission >= 0 && savedHistory < betaAdmission,
-  "Older-history Undo is genuinely saved before Beta admission");
+  const historyEditorExit = actors.indexOf("await exitCleanDefaultSaveEditor()", savedHistory);
+  check(historyEditor >= 0 && historyEditor < savedHistory && savedHistory < historyEditorExit &&
+  historyEditorExit < betaAdmission,
+  "Older-history Undo is genuinely saved in edit mode before Beta admission");
   check(actors.includes('await editDefaultSaveDocument("# Beta\\n\\nS8B_ON_B\\n", "S8B_ON_B")') &&
     actors.includes("secondTabArrival.editMode === false"),
   "Beta's own closed editor is explicitly opened before typing");
   check(actors.includes("scenario8bDiscardPermission = {") &&
-    actors.includes('content: "# Alpha\\n\\nS8B_ON_A\\n"') &&
-    actors.includes("owner: s8bDirtyA.owner"),
+    actors.includes('const s8bEdit = "# Alpha\\n\\nS8B_ON_A\\n"') &&
+    actors.includes('defaultSaveInput(s8bCachedA, s8bEdit, "S8B_ON_A")') &&
+    actors.includes("content: s8bEdit,") &&
+    actors.includes("owner: s8bCachedA.owner"),
   "Exactly the retained Alpha edit has a named future-close permission");
   check(actors.includes("const bgVersionFields = [\"dev\", \"ino\", \"size\", \"mtimeMs\", \"ctimeMs\"]") &&
     actors.includes("const bgVersionIdentityFields = [\"dev\", \"ino\", \"size\", \"mtimeMs\"]") &&
@@ -227,7 +233,7 @@ async function windowsAdmissionRejectionContracts() {
   const mainPath = path.resolve(__dirname, "..", "src", "main.js");
   const main = fs.readFileSync(path.join(producerRoot, "main.js"), "utf8").replace(/\r\n/g, "\n");
   const witness = between(source, "async function expectWindowsAdmissionRejection(",
-    "\nasync function runWindowsInstalledLauncherScenarios(");
+    "\nasync function retireWindowsLauncherPage(");
   const replacement = between(source, "function replaceMethod(", "\n// A stand-in for");
   const polling = between(source, "async function waitUntil(", "\n// Replaces a method");
   const installEvent = between(source, "function portableInstallEvent(win) {",
@@ -1105,12 +1111,124 @@ async function windowsAdmissionRejectionContracts() {
 function installedLauncherDiagnosticContracts() {
   let actor = between(source, "async function runWindowsInstalledLauncherScenarios(",
     "\nfunction installMainOwnedShutdownQuestions(");
+  const detachedReset = between(actor,
+    "  const reset = async ({ recoverDetachedOwner = null } = {}) => {",
+    "  const start = () => {");
+  check(require("node:crypto").createHash("sha256").update(detachedReset).digest("hex") ===
+      "795651b9b2eaae72e7e3dd803d4de2ba9db75ed4757afdad848b5f977a12ef29",
+    "Detached retained reset pins the complete guard and fresh-owner checks before normalization");
+  check(detachedReset.includes("recoverDetachedOwner?.rendererGeneration === before.rendererGeneration") &&
+      detachedReset.includes("recoverDetachedOwner?.rendererPageSession === before.rendererPageSession") &&
+      detachedReset.includes("owner.framePresent && owner.frameDestroyed === false && owner.frameDetached === true") &&
+      detachedReset.includes("before.shutdownPendingContinuationCount === 0") &&
+      detachedReset.includes("before.updaterInstallAttemptId === 0 && before.updaterFreezeRetained === false") &&
+      detachedReset.includes("window.getReloadRequestSession() ===") &&
+      detachedReset.includes("window.CustomTabs.getTabs().length === 0") &&
+      detachedReset.includes("window.getPendingSaveStatus().count === 0") &&
+      detachedReset.includes("!window.CustomTabs.isDocumentFrozen()") &&
+      detachedReset.includes("!document.body.inert && !window.markdownEditor.readOnly"),
+    "Detached retained reset requires its exact owned terminal frame and a fresh empty renderer");
+  check((actor.match(/recoverDetachedOwner:/g) || []).length === 1 &&
+      (actor.match(/reset\(\{ recoverDetachedOwner: retained \}\)/g) || []).length === 1,
+    "Only retained Close cleanup can authorize detached launcher replacement");
+  actor = actor.replace(detachedReset, `  const reset = async () => {
+    launcherDiagnostic?.beforeReset();
+    __shutdown.reset();
+    rig.reset();
+    spawnCalls.length = 0;
+    nextSpawn = [];
+    setLatch(false);
+    if (!await waitForCondition(exec, \`(() => {
+      const value = !window.CustomTabs.isDocumentFrozen();
+      try { window.__installedLauncherDiagnostic?.poll(value); } catch {}
+      return value;
+    })()\`, 8000)) {
+      launcherDiagnostic?.note("owner-availability-on-thaw-timeout", observeWindowsLauncherOwner(win));
+      throw new Error("Windows launcher fixture did not thaw before its next candidate");
+    }
+    const prepared = await updaterFixture.prepare();
+    launcherDiagnostic?.prepared(prepared);
+  };
+`);
+  const retainedCleanup = between(actor,
+    "    const retainedReset = retainedFreezeOnly\n",
+    "    if (retainedFreezeOnly) return;");
+  check(require("node:crypto").createHash("sha256").update(retainedCleanup).digest("hex") ===
+      "cc95ec4eea95e908b149233fdba7bc95af865cae449d5d4c0fa43d5b8840b8aa",
+    "Retained cleanup pins the focused R607 and full-run recovery branches before normalization");
+  check(retainedCleanup.includes("retainedReset.replacedDetachedOwner.before.rendererGeneration === retained.rendererGeneration") &&
+      retainedCleanup.includes("retainedReset.replacedDetachedOwner.before.rendererPageSession === retained.rendererPageSession") &&
+      retainedCleanup.includes("retainedReset.replacedDetachedOwner.after.rendererPageSession === released.rendererPageSession") &&
+      retainedCleanup.includes('released.rendererPageSession !== retained.rendererPageSession') &&
+      retainedCleanup.includes("released.rendererPageSession === retained.rendererPageSession"),
+    "Retained cleanup distinguishes an exact fresh owner from the original same-page restoration");
+  actor = actor.replace(retainedCleanup, `    const retainedReset = await reset({ recoverDetachedOwner: retained });
+    const released = __shutdown.state();
+    if (retainedReset.replacedDetachedOwner) {
+      launcherCheck("retained launcher fixture retires its detached attempt before establishing the fresh exact page",
+        released.updaterInstallAttemptId === 0 && released.pendingId === 0 &&
+          released.commitPendingId === 0 && !released.authorized &&
+          retainedReset.replacedDetachedOwner.before.rendererGeneration === retained.rendererGeneration &&
+          retainedReset.replacedDetachedOwner.before.rendererPageSession === retained.rendererPageSession &&
+          retainedReset.replacedDetachedOwner.after.rendererPageSession === released.rendererPageSession &&
+          released.rendererPageSession !== retained.rendererPageSession &&
+          await exec(\`window.CustomTabs.getTabs().length === 0 &&
+            !window.CustomTabs.isDocumentFrozen() && !document.body.inert && !window.markdownEditor.readOnly\`));
+    } else {
+      launcherCheck("retained launcher fixture retires its attempt and restores the same page",
+        released.updaterInstallAttemptId === 0 && released.pendingId === 0 &&
+          released.commitPendingId === 0 && !released.authorized &&
+          released.rendererPageSession === retained.rendererPageSession &&
+          await exec(\`!window.CustomTabs.isDocumentFrozen() && !document.body.inert && !window.markdownEditor.readOnly\`));
+    }
+`).replace(`    const retainedReset = retainedFreezeOnly
+      ? await reset()
+      : await reset({ recoverDetachedOwner: retained });`,
+    `    await reset();`).replace(`    const retainedReset = await reset({ recoverDetachedOwner: retained });`,
+    `    await reset();`).replace(`    if (retainedReset.replacedDetachedOwner) {
+      launcherCheck("retained launcher fixture retires its detached attempt before establishing the fresh exact page",
+        released.updaterInstallAttemptId === 0 && released.pendingId === 0 &&
+          released.commitPendingId === 0 && !released.authorized &&
+          retainedReset.replacedDetachedOwner.before.rendererGeneration === retained.rendererGeneration &&
+          retainedReset.replacedDetachedOwner.before.rendererPageSession === retained.rendererPageSession &&
+          retainedReset.replacedDetachedOwner.after.rendererPageSession === released.rendererPageSession &&
+          released.rendererPageSession !== retained.rendererPageSession &&
+          await exec(\`window.CustomTabs.getTabs().length === 0 &&
+            !window.CustomTabs.isDocumentFrozen() && !document.body.inert && !window.markdownEditor.readOnly\`));
+    } else {
+      launcherCheck("retained launcher fixture retires its attempt and restores the same page",
+        released.updaterInstallAttemptId === 0 && released.pendingId === 0 &&
+          released.commitPendingId === 0 && !released.authorized &&
+          released.rendererPageSession === retained.rendererPageSession &&
+          await exec(\`!window.CustomTabs.isDocumentFrozen() && !document.body.inert && !window.markdownEditor.readOnly\`));
+    }
+`, `    launcherCheck("retained launcher fixture retires its attempt and restores the same page",
+      released.updaterInstallAttemptId === 0 && released.pendingId === 0 &&
+        released.commitPendingId === 0 && !released.authorized &&
+        released.rendererPageSession === retained.rendererPageSession &&
+        await exec(\`!window.CustomTabs.isDocumentFrozen() && !document.body.inert && !window.markdownEditor.readOnly\`));
+`);
   const admissionEffects = '    const admissionEffects = () => ({\n' +
     '      children: children.length, spawns: spawnCalls.length, quits: rig.quits,\n' +
     '      closes: rig.closes, quitEvents: rig.quitEvents.length, dialogs: rig.dialogs.length,\n' +
     '    });\n';
   check(actor.includes(admissionEffects), "Admission effect capture has its narrow reviewed shape");
   actor = actor.replace(admissionEffects, "");
+  const retirement = '    if (directQuit && directAfterSpawn.updaterInstallAttemptLaunchPhase === "quitting-after-installer-start") {\n' +
+    '      await retireWindowsLauncherPage(win, exec, directAfterSpawn);\n    }\n';
+  check(actor.includes(retirement), "Only a positively completed direct launcher retires its page");
+  actor = actor.replace(retirement, "");
+  const ambiguousRetirement = '    if (ambiguousReady && rig.quits === 1) {\n' +
+    '      await retireWindowsLauncherPage(win, exec, __shutdown.state());\n    }\n';
+  check(actor.includes(ambiguousRetirement), "Post-spawn ambiguity retires only a terminal fixture page");
+  actor = actor.replace(ambiguousRetirement, "");
+  const freezeWitness = between(actor, "    const frozenLaunch = __shutdown.state();",
+    "\n    if (directErrorChild)");
+  const thawWitness = between(actor, "    const thawedPage = frozenPage && afterDirectError &&",
+    '\n    launcherCheck(\n      "direct NSIS sync and pre-spawn');
+  check(freezeWitness.includes("freeze.id ===") && thawWitness.includes("!document.body.inert"),
+    "Retry-safe failure witnesses the exact document before the next install");
+  actor = actor.replace(freezeWitness + "\n", "").replace(thawWitness + "\n", "");
   for (const [label, reason] of [
     ["Directory", "custom NSIS install directories are unsupported by the verified launcher"],
     ["Package", "NSIS web-installer packages are unsupported by the verified launcher"],
@@ -1158,8 +1276,8 @@ function installedLauncherDiagnosticContracts() {
   remove("    let rendererDiagnostic =", "    for (const restore of [");
   remove('    try {\n      console.log("WINDOWS_LAUNCHER_DIAGNOSTIC ', "    if (failures.length) {");
   check(require("node:crypto").createHash("sha256").update(actor).digest("hex") ===
-    "2cebd463896d1c507fa2ef36476041ce49437b8ba4f768e06791a40e75162642",
-  "Outside passive diagnostics and the two reviewed admission waits the original Windows actor, assertions, metadata order, deadlines and cleanup are byte-equivalent");
+    "78ded120d334e66225bab52b2c4a0549d9f7856ba02c4c720a16c60f590f6323",
+  "Passive diagnostics, admission waits and terminal page retirement preserve the reviewed Windows actor");
   const helper = between(source, "  const createLauncherDiagnostic = () => {",
     "  const observeLauncherRenderer = token => {");
   const rendererHelper = between(source, "  const observeLauncherRenderer = token => {",
@@ -1918,12 +2036,16 @@ async function loadHelpers(fixture, mutateAtChoice = () => {}, mutateBeforeInput
     defaultMainOwns: async () => fixture.control.query.known === true &&
       fixture.control.query.unresolved === false,
     fs: { readFileSync: () => fixture.control.saved },
-    waitForCondition: async (_exec, script) =>
-      vm.runInContext(script, fixture.context, { timeout: 1000 }),
+    isDeepStrictEqual,
+    waitForCondition: async (_exec, script) => {
+      fixture.control.flushPreview?.();
+      return vm.runInContext(script, fixture.context, { timeout: 1000 });
+    },
   };
   return vm.runInNewContext(`(async () => {
     ${helpers}
-    return { discardDefaultSaveEdit, readDefaultSaveDocument, editDefaultSaveDocument };
+    return { discardDefaultSaveEdit, readDefaultSaveDocument, openDefaultSaveEditor,
+      defaultSaveInput, editDefaultSaveDocument };
   })()`, host, { timeout: 1000 });
 }
 
@@ -1941,7 +2063,7 @@ function installReadingViewportFixture(page, context) {
   return owner;
 }
 
-function installOrdinaryInput(fixture, transformSource = value => value) {
+function installOrdinaryInput(fixture, transformSource = value => value, deferPreview = false) {
   const { page, control, context } = fixture;
   Object.assign(control.state, { saveFailure: false, content: control.tab.content,
     foldedLive: control.tab.content });
@@ -1962,11 +2084,15 @@ function installOrdinaryInput(fixture, transformSource = value => value) {
   page.markdownEditor.addEventListener = (name, callback) => {
     assert.equal(name, "input"); listeners.push(callback);
   };
-  page.markdownEditor.dispatchEvent = () => {
-    for (const listener of listeners) listener();
+  const flushPreview = () => {
     for (const [id, callback] of [...timers]) {
       timers.delete(id); callback();
     }
+  };
+  if (deferPreview) control.flushPreview = flushPreview;
+  page.markdownEditor.dispatchEvent = () => {
+    for (const listener of listeners) listener();
+    if (!deferPreview) flushPreview();
   };
   Object.assign(page, {
     Event,
@@ -1988,7 +2114,16 @@ function installOrdinaryInput(fixture, transformSource = value => value) {
     hasPendingSaveFor: () => false, saveFailedFor: () => false, reloadConflictFor: () => false,
     frozenForShutdown: () => false, normaliseDocumentPath: value => ({ spelling: value.toLowerCase() }),
     assertFileTrackingOwnership: () => { throw new Error("Unexpected tracking resume"); },
-    renderMarkdown: content => { page.viewer.textContent = content; },
+    renderMarkdown: content => {
+      if (deferPreview) {
+        // Model the Preview boundary separately from the real input listener.
+        // Native Tabs proves actual source admission, not this VM double.
+        control.tab.content = control.state.content = control.state.foldedLive = content;
+        control.state.dirty = content !== control.tab.originalContent;
+        control.state.mutationRevision++;
+      }
+      page.viewer.textContent = content;
+    },
   });
   vm.runInContext(fs.readFileSync(path.join(producerRoot, "context-menu-utils.js"), "utf8"), context);
   page.hideContextMenuHelper = page.MarkalooContextMenu.hideContextMenu;
@@ -2265,6 +2400,7 @@ async function subscriptionContracts() {
     mine.content = mine.originalContent = page.originalMarkdown = control.saved = "OLD";
     mine.hasUnsavedChanges = control.state.dirty = page.hasUnsavedChanges = false;
     page.markdownEditor.value = "OLD";
+    page.viewer.textContent = "OLD";
     const other = { id: 22, filePath: "C:\\fixture\\alpha.md", content: "ALPHA" };
     let active = mine, count = 0, revision = 8, callback, unsubscribed = 0, saves = 0;
     page.__defaultSaveQuestions = { questions: [] };
@@ -2284,15 +2420,14 @@ async function subscriptionContracts() {
     page.markaloo.onSaveMarkdownResult = listener => {
       callback = listener; return () => { unsubscribed++; };
     };
-    installOrdinaryInput(fixture);
+    installOrdinaryInput(fixture, undefined, true);
     const api = await loadHelpers(fixture);
-    await api.editDefaultSaveDocument("# Beta\n\nS9C_TYPED\n", "S9C_TYPED");
-    const bgPreSaveDocument = await api.readDefaultSaveDocument();
+    const bgPreSaveDocument = await api.openDefaultSaveEditor();
     assert.equal(bgPreSaveDocument.tab.content, "OLD");
     assert.equal(bgPreSaveDocument.tab.dirty, false);
     const body = vm.runInNewContext(template, {
       saveTabB: 21, fileB: mine.filePath, bgSavedContent: "# Beta\n\nS9C_TYPED\n",
-      bgPreSaveDocument, saveIdentityFields: identityFields,
+      bgPreSaveDocument, saveIdentityFields: identityFields, defaultSaveInput: api.defaultSaveInput,
     });
     return { fixture, mine, other, body, callback: value => callback(value),
       unsubscribed: () => unsubscribed, saves: () => saves };
@@ -2380,7 +2515,7 @@ async function discardHistoryContracts() {
     c.viewer = { textContent: c.originalMarkdown };
     Object.defineProperty(c.window, "originalMarkdown", { get: () => c.originalMarkdown });
     c.markdownEditor.dispatchEvent = event => f.emit(event.type);
-    vm.runInContext(between(renderer, "function captureEditSessionBaseline(force)",
+    vm.runInContext(between(renderer, "function captureEditSessionBaseline(",
       "\n// Called by custom-tabs.js"), c);
     c.toggleEditBtn = { click: () => {
       c.isEditMode = true;
@@ -2392,9 +2527,8 @@ async function discardHistoryContracts() {
   };
   const actualOpenPrimer = context => {
     // The history fixture primes exact editor content, not scroll or paint.
-    const snapshot = "\n    exactTypingSource = window.CustomTabs.snapshotExactEditorContent();";
-    const primer = between(renderer, "\n    captureEditSessionBaseline(true);\n", snapshot);
-    vm.runInContext(primer + snapshot, context);
+    vm.runInContext(between(renderer, "\n    if (markdownEditor.value !== originalMarkdown.replace(",
+      "\n    const previewReady = editorScroll.enter("), context);
   };
   const execute = async (f, body) => {
     let settled = false;
@@ -2442,8 +2576,9 @@ async function discardHistoryContracts() {
   check(!!rejected.error && /actual TYPED source and preview/.test(rejected.error.message) &&
     unpainted.context.markdownEditor.value === "# Alpha\n\nS7_TYPED\n",
   "S7 refuses missing TYPED preview before any Undo or Redo can conceal the failed setup");
-  actual.run("{" + between(renderer, "      const baseline = editSessionBaseline;",
-    "      // The tab record holds its own copy") + "}");
+  actual.run("{ const baseline = editSessionBaseline;\n" +
+    between(renderer, "    // Keep Undo from resurrecting the discarded editor session.",
+      "\n  }\n  const modeRevision") + "}");
   actual.context.isEditMode = false;
   actual.context.renderMarkdown(actual.context.originalMarkdown);
   await actual.finishRenders();
@@ -2851,13 +2986,14 @@ async function liveEditorContract() {
   fixture.page.markdownEditor.value = fixture.control.saved;
   fixture.page.hasUnsavedChanges = false;
   fixture.page.viewer.textContent = "SAVED";
-  installOrdinaryInput(fixture);
+  installOrdinaryInput(fixture, undefined, true);
   const api = await loadHelpers(fixture);
   await api.editDefaultSaveDocument(fixture.control.typed, "TYPED");
   check(fixture.page.markdownEditor.value === fixture.control.typed &&
     fixture.page.hasUnsavedChanges && fixture.page.viewer.textContent.includes("TYPED") &&
-    fixture.control.tab.content === fixture.control.saved,
-  "Actual edit wait accepts the painted dirty live editor before a genuine cache fold");
+    fixture.control.tab.content === fixture.control.typed &&
+    fixture.control.tab.originalContent === fixture.control.saved && fixture.control.state.dirty,
+  "Actual edit wait accepts the painted live source and retains the independent saved baseline");
   const changes = [
     ["owner", f => { f.control.owner.documentRef += "changed"; }],
     ["path", f => { f.page.currentFilePath += ".changed"; }],
@@ -2878,7 +3014,7 @@ async function liveEditorContract() {
       control.tab.content = control.saved; control.tab.hasUnsavedChanges = false;
       control.state.dirty = false;
       page.markdownEditor.value = control.saved; page.hasUnsavedChanges = false;
-      installOrdinaryInput(f);
+      installOrdinaryInput(f, undefined, true);
       let dispatched = 0;
       const dispatch = page.markdownEditor.dispatchEvent;
       page.markdownEditor.dispatchEvent = event => {
@@ -2886,10 +3022,22 @@ async function liveEditorContract() {
         if (phase === "after input") mutate(f);
       };
       const api = await loadHelpers(f, () => {}, phase === "before input" ? mutate : () => {});
-      await assert.rejects(api.editDefaultSaveDocument(control.typed, "TYPED"));
+      await assert.rejects(api.editDefaultSaveDocument(control.typed, "TYPED"),
+        /Save fixture (?:changed before|did not establish|edit did not reach|edit lost)/);
       check(dispatched === (phase === "before input" ? 0 : 1),
         "Actual edit helper refuses changed " + label + " " + phase);
     }
+    const noAdmission = fixture.page.renderMarkdown;
+    fixture.page.renderMarkdown = content => { fixture.page.viewer.textContent = content; };
+    fixture.page.markdownEditor.value = fixture.control.saved;
+    fixture.control.tab.content = fixture.control.state.content =
+      fixture.control.state.foldedLive = fixture.control.saved;
+    fixture.control.state.dirty = fixture.page.hasUnsavedChanges = false;
+    fixture.page.viewer.textContent = "SAVED";
+    await assert.rejects(api.editDefaultSaveDocument(fixture.control.typed, "TYPED"),
+      /Save fixture edit did not reach its actual preview/);
+    fixture.page.renderMarkdown = noAdmission;
+    check(true, "Paint without admission to the tab cache cannot satisfy the edit fixture");
   }
 }
 
@@ -2900,18 +3048,19 @@ async function liveConsentContract() {
   fixture.control.state.dirty = false;
   fixture.page.markdownEditor.value = fixture.control.saved;
   fixture.page.hasUnsavedChanges = false;
-  installOrdinaryInput(fixture);
+  fixture.page.viewer.textContent = "SAVED";
+  installOrdinaryInput(fixture, undefined, true);
   const api = await loadHelpers(fixture);
   await api.editDefaultSaveDocument(fixture.control.typed, "TYPED");
-  await api.discardDefaultSaveEdit(fixture.control.typed, "unfolded live editor", "SAVED");
+  await api.discardDefaultSaveEdit(fixture.control.typed, "live editor", "SAVED");
   check(fixture.control.exits === 1 && fixture.control.approved === 1 &&
     fixture.page.originalMarkdown === fixture.control.saved &&
     fixture.page.markdownEditor.value === fixture.control.saved,
-  "Owned consent checks live dirty bytes without requiring an eager cache fold");
+  "Owned consent checks live dirty bytes and restores the independent saved baseline");
 }
 
 async function switchPermissionContracts() {
-  const body = between(source, '  const s8bCachedA = await editDefaultSaveDocument(',
+  const body = between(source, "  const s8bCachedA = await openDefaultSaveEditor();",
     "  const secondTabArrival = await readDefaultSaveDocument();");
   const run = async fold => {
     const fixture = pageFixture(), { control, page, context } = fixture;
@@ -2920,12 +3069,13 @@ async function switchPermissionContracts() {
     control.tab.hasUnsavedChanges = false; control.state.dirty = false;
     page.markdownEditor.value = page.originalMarkdown = control.saved;
     page.hasUnsavedChanges = false;
+    page.viewer.textContent = "SAVED";
     const beta = { id: 22, filePath: "C:\\fixture\\beta.md", content: "BETA",
       originalContent: "BETA", hasUnsavedChanges: false };
     let active = control.tab;
     page.CustomTabs.getTabs = () => [control.tab, beta];
     page.CustomTabs.getActiveTab = () => active;
-    installOrdinaryInput(fixture);
+    installOrdinaryInput(fixture, undefined, true);
     const api = await loadHelpers(fixture);
     const outcome = await vm.runInNewContext(`(async () => {
       ${body}
@@ -2936,8 +3086,9 @@ async function switchPermissionContracts() {
       defaultMainOwns: async () => true,
       exec: async script => clone(await vm.runInContext(script, context)),
       check: (_name, condition) => assert.ok(condition),
-      switchToTabAndWait: async id => {
+      switchToTabAndWait: async (id, beforeSwitch) => {
         assert.equal(id, 22);
+        const witness = clone(vm.runInContext(beforeSwitch, context));
         assert.equal(control.tab.content, control.saved, "Input must not eagerly mirror the cache");
         if (fold) {
           control.tab.content = page.markdownEditor.value;
@@ -2946,13 +3097,14 @@ async function switchPermissionContracts() {
         active = beta; page.currentFilePath = beta.filePath;
         page.isEditMode = false; page.hasUnsavedChanges = false;
         page.originalMarkdown = page.markdownEditor.value = beta.content;
+        return witness;
       },
     });
     return outcome;
   };
   const folded = await run(true);
   check(folded.s8bCachedA.tab.content === "# Alpha\n\nSAVED\n" &&
-    folded.s8bDirtyA.tab.content === folded.s8bCachedA.tab.content &&
+    folded.s8bDirtyA.cache === folded.s8bCachedA.tab.content &&
     folded.s8bDirtyA.editor === "# Alpha\n\nS8B_ON_A\n" &&
     folded.permission.content === folded.s8bDirtyA.editor &&
     folded.s8bFoldedA.tab.content === folded.permission.content &&
@@ -3385,8 +3537,16 @@ function replacementNativeFixture(options = {}) {
     tabId: 7, documentGeneration: 9, pathKey: filePath, documentRef: "a".repeat(64) };
   let owner = { ...originalOwner }, currentBody = body;
   const pending = deferred(), calls = [], records = [];
+  const selectionRecords = [];
   const control = { confirms: 0, cancels: 0, restores: 0, nativeCalls: 0,
-    initialReads: 0, originalWork: null, request: null, adoptionRestores: 0 };
+    initialReads: 0, originalWork: null, request: null };
+  const replacementSelection = ownedFrame => ({
+    ownedFrame, replies: 1, data: { filePath,
+      adoption: { sourceFilePath: filePath, ownerFilePath: filePath } },
+    reply: { accepted: true }, owner: { ...owner },
+    deletionBefore: { count: 1, idTombstoneCount: 1 },
+    deletionAfter: { count: 0, idTombstoneCount: 0 },
+  });
   const elements = {
     reloadDocumentDialog: { open: false, matches() { return this.open; } },
     reloadDocumentTitle: { textContent: "Reload document?" },
@@ -3419,16 +3579,7 @@ function replacementNativeFixture(options = {}) {
     markaloo: Object.freeze({}),
     document,
   };
-  if (options.holdAdoption) {
-    page.__f22ReplacementAdoptionProbe = {
-      held: [], enabled: true, restored: false,
-      restore() {
-        control.adoptionRestores++;
-        this.enabled = false;
-        this.restored = true;
-      },
-    };
-  }
+  if (options.observeAdoption) selectionRecords.push(replacementSelection(true));
   page.window = page;
   const context = vm.createContext(page);
   const reload = () => {
@@ -3449,11 +3600,10 @@ function replacementNativeFixture(options = {}) {
     control.originalWork = work.then(approved => {
       if (approved) {
         currentBody = page.originalMarkdown = replacementBody;
-        const probe = page.__f22ReplacementAdoptionProbe;
-        if (probe?.enabled) {
-          for (const channel of ["start-file-watching", "set-active-file"]) {
-            probe.held.push({ channel, payload: { filePath, adoptDeletion: true } });
-          }
+        if (options.observeAdoption) {
+          owner = { ...owner, documentGeneration: owner.documentGeneration + 1,
+            selectionGeneration: 2 };
+          selectionRecords.push(replacementSelection(false), replacementSelection(true));
         }
       }
       return approved;
@@ -3482,7 +3632,7 @@ function replacementNativeFixture(options = {}) {
         return answer;
       }, path);
   return { observe, exec, reload, control, page, elements, body, filePath, calls,
-    originalConfirm, pending, currentBody: () => currentBody };
+    originalConfirm, pending, selectionRecords, currentBody: () => currentBody };
 }
 
 async function replacementNativeBoundaryContracts() {
@@ -3557,15 +3707,16 @@ async function replacementNativeBoundaryContracts() {
   "Actual explicit-replacement caller answers the original native consent then joins its unchanged reload and cleanup");
   const secondCallerFixture = replacementNativeFixture({
     body: "F22_DELETED_REPLACEMENT_OLD\r\n",
-    replacementBody: "F22_DELETED_REPLACEMENT_NEW\r\n", holdAdoption: true,
+    replacementBody: "F22_DELETED_REPLACEMENT_NEW\r\n", observeAdoption: true,
   });
-  const secondCallerSource = between(source, "  let replacementReloaded = false;",
+  const secondCallerSource = between(source, "  const replacementSelectionStart =",
     "  const replacementBefore = await deletionTabSnapshot(replacementDeletedA.id);");
   let adoptionWaits = 0;
-  const secondCaller = await vm.compileFunction("return (async () => {\n" + secondCallerSource +
-    "\nreturn { replacementReloaded, replacementCurrentOwner, replacementAdoption, replacementDialog };\n})();",
+  const secondCaller = await vm.compileFunction("return (async () => {\nlet observedAdoption = null;\n" + secondCallerSource +
+    "\nreturn { replacementReloaded, replacementCurrentOwner, replacementAdoption, replacementDialog, observedAdoption };\n})();",
     ["observeReplacementDialog", "replacementDeletedFile", "replacementDeletedA", "exec",
-      "waitForCondition", "consoleAttribution", "replacementHeldIdentity"])(
+      "waitForCondition", "consoleAttribution", "replacementHeldIdentity", "deletionSelectionProbe",
+      "witnessActiveOwner"])(
       secondCallerFixture.observe, secondCallerFixture.filePath, { id: 7 }, secondCallerFixture.exec,
       async (_exec, predicate) => {
         adoptionWaits++;
@@ -3574,7 +3725,12 @@ async function replacementNativeBoundaryContracts() {
           await turn();
         }
         return false;
-      }, null, { deliveryId: "held-old-owner" });
+      }, null, { deliveryId: "held-old-owner" }, { records: secondCallerFixture.selectionRecords },
+      async (filePath, tabId) => {
+        assert.equal(filePath, secondCallerFixture.filePath);
+        assert.equal(tabId, 7);
+        return { selected: true, owner: secondCallerFixture.page.CustomTabs.getActiveDocumentIdentity() };
+      });
   const secondJoined = await secondCallerFixture.control.originalWork;
   check(adoptionWaits === 1 && secondJoined === true &&
     secondCaller.replacementReloaded === true &&
@@ -3586,12 +3742,13 @@ async function replacementNativeBoundaryContracts() {
     secondCallerFixture.control.restores === 1 &&
     secondCallerFixture.page.CustomTabs.confirmDocumentReplacement === secondCallerFixture.originalConfirm &&
     secondCallerFixture.currentBody() === "F22_DELETED_REPLACEMENT_NEW\r\n" &&
-    secondCaller.replacementAdoption.held.map(record => record.channel).join(",") ===
-      "start-file-watching,set-active-file" &&
-    secondCaller.replacementAdoption.held.every(record => record.payload.adoptDeletion === true) &&
-    secondCallerFixture.control.adoptionRestores === 1 &&
-    secondCallerFixture.page.__f22ReplacementAdoptionProbe.restored === true,
-  "Actual second replacement-owner caller confirms before its unchanged adoption wait, joins original completion, and preserves held-adoption cleanup");
+    secondCaller.observedAdoption === null &&
+    secondCaller.replacementAdoption.length === 1 &&
+    secondCallerFixture.selectionRecords.length === 3 &&
+    secondCaller.replacementAdoption[0] === secondCallerFixture.selectionRecords.at(-1) &&
+    secondCaller.replacementAdoption[0].owner.documentGeneration ===
+      secondCaller.replacementCurrentOwner.documentGeneration,
+  "Actual second replacement-owner caller joins native consent, keeps only its new owned selection, and disarms adoption observation");
 }
 
 async function ordinarySuffixBoundaryContracts() {
@@ -3606,7 +3763,7 @@ async function ordinarySuffixBoundaryContracts() {
       return refusal || { matches: true, pathKey: owner.pathKey, diskVersion: { ...live } };
     } }) };
   const diskHelper = between(source, "    const f22DiskVersion = (filePath) => {",
-    "    // A result is THIS request's result");
+    "\n  `;\n  const observeFoldedSave");
   const diskVersion = vm.compileFunction(diskHelper + "\nreturn f22DiskVersion;",
     ["window", "f22ActiveOwner"])(page, () => ({ ...owner }));
   const first = diskVersion("alpha.md");
@@ -3647,7 +3804,7 @@ async function ordinarySuffixBoundaryContracts() {
     getReloadRequestDiagnostics: () => ({ pending: 0 }),
     getPendingSaveStatus: () => ({ count: 0, pending: false, paths: [] }),
     getReloadRequestSession: () => owner.pageSession,
-    __f22OrderedSaveProbe: { alerts: [], controls: [], notifications: [],
+    __f22OrderedSaveProbe: { alerts: [], notifications: [],
       saveSettlementEvents: [], saveResultObservations: [] },
     document: { getElementById: () => null },
     saveFailedFor: () => 0,
@@ -3655,23 +3812,30 @@ async function ordinarySuffixBoundaryContracts() {
   orderedPage.window = orderedPage;
   const orderedContext = vm.createContext(orderedPage);
   let physical = "FIRST\r\n", reads = 0;
+  const orderedControls = [];
   const orderedSnapshot = vm.compileFunction(orderedSource + "\nreturn orderedSnapshot;",
-    ["fs", "orderedSaveFile", "orderedSaveTab", "exec"])({
+    ["fs", "orderedSaveFile", "orderedSaveTab", "exec", "orderedControls"])({
       readFileSync(filePath, encoding) {
         assert.equal(filePath, "ordered.md"); assert.equal(encoding, "utf8");
         reads++; return physical;
       },
-    }, "ordered.md", tab, async script => vm.runInContext(script, orderedContext));
+    }, "ordered.md", tab, async script => vm.runInContext(script, orderedContext), orderedControls);
   const firstOrdered = await orderedSnapshot();
   physical = "SECOND\r\n";
+  const control = { channel: "set-active-file", payload: { filePath: "ordered.md", owner } };
+  orderedControls.push(control);
   const secondOrdered = await orderedSnapshot();
+  orderedControls.length = 0;
   check(reads === 2 && firstOrdered.disk === "FIRST\r\n" && secondOrdered.disk === "SECOND\r\n" &&
     firstOrdered.content === "EDITOR" && secondOrdered.original === "BASE" &&
-    firstOrdered.documentState.dirty && orderedPage.fs === undefined,
-  "Actual ordered Save snapshot reads exact fresh physical bytes in the host and retains independent renderer state");
+    firstOrdered.documentState.dirty && orderedPage.fs === undefined &&
+    firstOrdered.controlCount === 0 && firstOrdered.controls.length === 0 &&
+    secondOrdered.controlCount === 1 && secondOrdered.controls.length === 1 &&
+    secondOrdered.controls[0] === control,
+  "Actual ordered Save snapshot reads fresh physical bytes and a stable native control ledger apart from renderer state");
 
   const companionSource = between(source, "  const frozenDeletedA = await createActiveTab(",
-    "  const frozenAInitial = ");
+    "  const cursorBefore = __shutdown.state();");
   let selectedGeneration = 0;
   const trace = [];
   const companion = await vm.compileFunction("return (async () => {\n" + companionSource +
@@ -5779,7 +5943,9 @@ async function generationFinalizerContracts() {
     const trackingFailure = new Error("GENERATION_TRACKING_RESTORE_FAILURE");
     const rigFailure = new Error("GENERATION_RIG_RESTORE_FAILURE");
     const finalizerFailure = new Error("GENERATION_CHOOSER_FAILURE");
+    const layoutFailure = new Error("GENERATION_LAYOUT_WRITE_FAILURE");
     let active = null, pageSession = "generation-page-3", resetCalls = 0, admissions = 0;
+    let layoutAttempts = 0;
     const frame = { isDestroyed: () => false, parent: null, frameTreeNodeId: 7 };
     const wc = { mainFrame: frame, isDestroyed: () => false,
       send: channel => trace.push(channel === "COMMIT" ? "commit" : "thaw") };
@@ -5860,7 +6026,15 @@ async function generationFinalizerContracts() {
     const page = { window: {
       getReloadRequestSession: () => pageSession,
       CustomTabs: { getActiveTab: () => active, getTabs: () => active ? [active] : [],
-        getDocumentIdentityForTab: () => active.identity },
+        getDocumentIdentityForTab: () => active.identity,
+        settleSessionLayout: async () => {
+          trace.push("layout-" + ++layoutAttempts);
+          if (options.layoutFailure) throw layoutFailure;
+          if (options.layoutNeverSettles || layoutAttempts === 1) {
+            throw new Error("The open tabs are still awaiting document restore");
+          }
+          return 1;
+        } },
       queryDocumentDeletionState: (_filePath, identity) => ({
         known: owners.get(identity.documentRef) === identity && baselines.has(identity.documentRef),
         unresolved: false,
@@ -5905,7 +6079,8 @@ async function generationFinalizerContracts() {
         documentSessionState: () => ({ entries: Array.from(persisted.values()) }),
       },
       openShutdownLifecycleFixture: open,
-      waitUntil: async predicate => predicate(),
+      boundedDialogWork: work => work,
+      waitUntil: async predicate => await predicate() || predicate(),
       check: (name, success, detail) => assertions.push({ name, success, detail }),
       work: async () => {
         try {
@@ -5918,17 +6093,25 @@ async function generationFinalizerContracts() {
     try { await vm.runInContext("(async () => {\ntry { await work();\n" + actualFinalizer + "\n})()", context); }
     catch (failure) { error = failure; }
     return { trace, assertions, error, bodyObserved, bodyFailure, trackingFailure, rigFailure,
-      finalizerFailure, initial, resetCalls, deliveries, chooserErrors, owners, baselines, persisted };
+      finalizerFailure, layoutFailure, initial, resetCalls, deliveries, chooserErrors, owners, baselines, persisted };
   };
   const good = await run();
   check(good.initial.live && good.initial.closes === 1 && good.initial.blocked &&
     !good.initial.authorized && !good.error && good.chooserErrors.length === 0,
   "Actual commit fence survives a stubbed close and authorization revocation in a live window until finalizer reset");
-  check(good.resetCalls === 2 && good.trace.indexOf("reset-1") < good.trace.indexOf("chooser") &&
+  check(good.trace.includes("layout-1") && good.trace.includes("layout-2") &&
+    good.trace.indexOf("layout-2") < good.trace.indexOf("reset-1") &&
+    good.resetCalls === 2 && good.trace.indexOf("reset-1") < good.trace.indexOf("chooser") &&
     good.trace.indexOf("admission") < good.trace.indexOf("reset-2") &&
     good.trace.indexOf("reset-2") < good.trace.indexOf("reload") &&
     good.assertions.length === 3 && good.assertions.every(assertion => assertion.success),
-  "Actual finalizer prep reset precedes the genuine chooser source; measured reset still erases only baseline before reload re-admission");
+  "Actual finalizer waits for startup restore before prep reset and the genuine chooser; measured reset still erases only baseline before reload re-admission");
+  const pendingLayout = await run({ layoutNeverSettles: true });
+  const failedLayout = await run({ layoutFailure: true });
+  check(pendingLayout.error?.errors?.[0]?.message === "Generation reset initial document restore did not settle" &&
+    failedLayout.error?.errors?.[0] === failedLayout.layoutFailure &&
+    [pendingLayout, failedLayout].every(result => result.resetCalls === 0 && !result.trace.includes("chooser")),
+  "The generation finalizer refuses to reset or open when startup restore stays pending or layout persistence fails");
   check(good.trace.filter(value => value === "schedule-empty-startup").length === 2 &&
     good.trace.indexOf("reset-1") < good.trace.indexOf("schedule-empty-startup") &&
     good.trace.indexOf("schedule-empty-startup") < good.trace.indexOf("chooser") &&
@@ -5980,6 +6163,49 @@ async function generationFinalizerContracts() {
       primitive.assertions.length === 3 && primitive.assertions.every(assertion => assertion.success),
     "Generation finalization retains a thrown falsy " + typeof bodyValue + " body value rather than treating it as success");
   }
+}
+
+async function rendererLossCommitSetupContracts() {
+  const setup = between(source, "    const commitSetupGeneration =",
+    "\n    const commitAdmission = await openShutdownLifecycleFixture(");
+  const fixture = async ({ navigate = true, frozen = false } = {}) => {
+    const indexFile = "C:\\fixture\\src\\index.html";
+    let generation = 7;
+    let pendingLoad = false;
+    const trace = [];
+    const context = {
+      indexFile,
+      __shutdown: { state: () => ({ renderer: "ready", rendererGeneration: generation }) },
+      win: { async loadFile(file) {
+        assert.equal(file, indexFile);
+        trace.push("load");
+        pendingLoad = true;
+        await Promise.resolve();
+        pendingLoad = false;
+        if (navigate) generation++;
+      } },
+      waitUntil: predicate => { trace.push("ready"); return predicate(); },
+      exec: async script => {
+        trace.push("freeze");
+        assert.equal(script, "!window.CustomTabs.isDocumentFrozen()");
+        assert.equal(pendingLoad, false);
+        return !frozen;
+      },
+      waitForCondition: (exec, script) => exec(script),
+    };
+    let error = null;
+    try { await vm.runInNewContext(`(async () => { ${setup} })()`, context); }
+    catch (failure) { error = failure; }
+    return { trace, error };
+  };
+  const fresh = await fixture();
+  const old = await fixture({ navigate: false });
+  const frozen = await fixture({ frozen: true });
+  check(!fresh.error && fresh.trace.join(",") === "load,ready,freeze" &&
+    old.error?.message === "Renderer-loss commit fixture did not reach a fresh unfrozen page" &&
+    old.trace.join(",") === "load,ready" &&
+    frozen.error?.message === old.error.message,
+  "The renderer-loss commit fixture joins a fresh ready page and refuses the old generation or a frozen page");
 }
 
 async function generationNavigationSetupContracts() {
@@ -7217,7 +7443,7 @@ async function generationOwnedQuestionContracts() {
     reloadRecoveryBoundaryContracts, shutdownAggregateDiagnosticContracts,
     popupCaptureDiagnosticContracts, reloadJourneyBoundaryContracts, shutdownRestoreOrderingContracts,
     ackContinuationDiagnosticContracts, terminalAggregateDiagnosticContracts, shutdownAdmissionDiagnosticContracts,
-    installedQuestionSnapshotContracts, generationFinalizerContracts,
+    installedQuestionSnapshotContracts, generationFinalizerContracts, rendererLossCommitSetupContracts,
     generationNavigationSetupContracts, generationOwnedQuestionContracts]) {
     try { await run(); }
     catch (error) {

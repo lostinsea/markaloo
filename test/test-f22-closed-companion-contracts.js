@@ -59,7 +59,7 @@ async function check(name, run) {
   console.log("PASS " + name);
 }
 
-function setupCaller(state, failAt = null) {
+function setupCaller(state, failAt = null, observeAcknowledgements = true) {
   const events = [], primary = deferred(), companion = deferred();
   const primaryEntered = deferred(), companionEntered = deferred();
   const directory = "C:\\fixture";
@@ -69,6 +69,7 @@ function setupCaller(state, failAt = null) {
   const admittedB = { id: 11, filePath: bFile, content: "F22_DELETED_CLOSED_B_BASE\r\n" };
   const context = {
     dir: directory, path, exec: state.exec, deletedA: { id: "A" },
+    mainDeletionAckProbe: observeAcknowledgements ? {} : null,
     closeOwnedFixtureTabs: async (...args) => {
       events.push("retire");
       const result = await state.close(...args);
@@ -213,6 +214,11 @@ function deletedFixture(options = {}) {
   document.body.append(refresh); document.activeElement = refresh;
   const originalShow = Dialog.prototype.showModal;
   const win = new EventTarget();
+  win.readingViewport = { retireTab(tab) {
+    assert.equal(tab, state.a);
+    assert(tabs.includes(tab), "The closing tab is still attached when its viewport retires");
+  } };
+  win.retireFailedSaveForClosedTab = () => true;
   win.markdownEditor = { value: bytes.replace(/\r\n/g, "\n") };
   win.originalMarkdown = bytes; win.currentFilePath = aPath;
   win.getReloadRequestSession = () => "PAGE";
@@ -311,10 +317,10 @@ function deletedFixture(options = {}) {
     closedDeletedFile: aPath, closedDeletedBFile: bPath, closedDeletedBBytes: bBytes,
     closedEnvelopeHeld: true, heldClosedDeliveries: [{ prerequisite: "controlled producer port" }],
     closedHeldIdentity: { prerequisite: "controlled identity port" },
-    ready: { rendererPageSession: "PAGE", rendererGeneration: 1 },
+    deletionReady: { rendererPageSession: "PAGE", rendererGeneration: 1 },
     __shutdown: {
       state: () => ({ renderer: "ready", pendingId: 0,
-        rendererPageSession: "PAGE", rendererGeneration: 1 }),
+        rendererPageSession: state.mainPageSession ?? "PAGE", rendererGeneration: 1 }),
       documentAdmissionIsCurrent: ref => admitted.has(ref),
       documentSessionState: () => ({
         owners: mainOwners.filter(owner => admitted.has(owner.documentRef)),
@@ -368,6 +374,12 @@ async function main() {
     assert.equal(result.closedDeletedA.id, caller.admittedA.id);
     assert.equal(result.closedDeletedB.id, caller.admittedB.id);
     assert.deepEqual(plain(result.closedSetupRetirement.remaining).map(tab => tab.id), ["B", "C"]);
+  });
+  await check("unavailable ACK observation still retires the adopted predecessor", async () => {
+    const state = fixture(), caller = setupCaller(state, null, false);
+    assert.equal(await caller.run(), undefined);
+    assert.deepEqual(caller.events, ["retire", "retired"]);
+    assert.equal(state.liveRefs.has("REF_A"), false);
   });
   for (const [label, fault] of [
     ["dirty", { dirty: ["A"] }], ["deleted", { deleted: true }],
@@ -478,6 +490,7 @@ async function main() {
     ["frozen page", s => { s.frozen = true; }],
     ["pending navigation", s => { s.navigation = 1; }],
     ["missing Main admission", s => { s.admitted.delete("REF_10"); }],
+    ["changed Main page session", s => { s.mainPageSession = "REPLACEMENT"; }],
   ]) {
     await check("deleted close refuses " + label + " before presentation", async () => {
       const state = deletedFixture({ beforeStart: change });

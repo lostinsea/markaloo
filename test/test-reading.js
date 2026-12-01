@@ -229,16 +229,19 @@ if (!isElectron) {
         const value = await exec(`(async()=>{
           const t=viewer.querySelectorAll('table')[${index}],h=t.tHead,s=getViewerScroller();
           window.__readingHeader=h;s.scrollTop=0;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-          const top=(h.getBoundingClientRect().top-s.getBoundingClientRect().top)/scrollerScale(s);
+          const rectHeight=s.getBoundingClientRect().height,scale=scrollerScale(s);
+          const top=(h.getBoundingClientRect().top-s.getBoundingClientRect().top)/scale;
           s.scrollTop=top+200;await new Promise(r=>setTimeout(r,150));
           const a=h.getBoundingClientRect(),b=s.getBoundingClientRect(),cells=[...h.rows[0].cells],row=t.tBodies[0].rows[0];
+          const reached=s.scrollTop,animationTime=h.getAnimations()[0]?.currentTime;
           const pinned=Math.abs(a.top-b.top)<2;
           const aligned=cells.every((c,i)=>Math.abs(c.getBoundingClientRect().left-row.cells[i].getBoundingClientRect().left)<1);
           s.scrollTop+=(t.getBoundingClientRect().bottom-b.top-a.height*.5)/scrollerScale(s);
           await new Promise(r=>setTimeout(r,150));
           const end=h.getBoundingClientRect(),bottom=t.getBoundingClientRect().bottom;
           return {split:${split},zoom:${zoom},index:${index},pinned,aligned,original:h===window.__readingHeader,
-            end:Math.abs(end.bottom-bottom)<2,delta:a.top-b.top,endDelta:end.bottom-bottom};
+            end:Math.abs(end.bottom-bottom)<2,delta:a.top-b.top,endDelta:end.bottom-bottom,
+            scale,rectHeight,offsetHeight:s.offsetHeight,effectiveZoom:s.currentCSSZoom,top,reached,animationTime};
         })()`);
         cases.push(value);
       }
@@ -293,6 +296,20 @@ if (!isElectron) {
     const measurements = [];
     for (const [split, zoom] of [[false, 100], [true, 200]]) {
       await setView(split, zoom);
+      await settle();
+      // Scrolling tables under the pointer left by the wheel check can show
+      // column controls. Park it outside the document for scroll-only counts.
+      const pointer = await exec(`(() => {
+        const rect = document.getElementById('toggleTocBtn').getBoundingClientRect();
+        return {x:Math.round(rect.left+rect.width/2),y:Math.round(rect.top+rect.height/2)};
+      })()`);
+      win.webContents.sendInputEvent({ type: "mouseMove", ...pointer });
+      await wait("pointer parked outside document and table handles hidden", `(
+        document.getElementById('toggleTocBtn').matches(':hover') &&
+        !viewer.matches(':hover') &&
+        [...viewer.querySelectorAll('.table-column-controls .table-column-handle')].every(handle =>
+          !handle.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+      )`);
       await settle();
       const work = await exec(`(async()=>{
       const s=getViewerScroller(),original=Element.prototype.getBoundingClientRect,query=Element.prototype.querySelectorAll,raf=window.requestAnimationFrame;
@@ -953,6 +970,12 @@ if (!isElectron) {
     const expected = ["invalid", "missing", "unreadable"].includes(phase) ? "toc" :
       phase === "freshClosed" ? "closed" : phase;
     const state = await exec(panelState);
+    if (phase === "notes") {
+      state.restoreWarning = await exec("window.__panelRestoreWarning");
+      const initial = await exec("window.__panelInitialPreference");
+      check("notes before-render setup captures the exact original preference",
+        initial?.captured === true && initial.value === "notes", initial);
+    }
     checkToolbar(phase + " restart", state);
     check(`${phase} restores actual drawer visibility across process exit`, state.toc === (expected === "toc") && state.notes === (expected === "notes"), state);
     check(`${phase} restore preserves hidden drawer accessibility`, state.inertToc === (expected !== "toc") && state.inertNotes === (expected !== "notes"), state);
@@ -978,6 +1001,8 @@ if (!isElectron) {
     }
     if (phase === "toc") await exec("document.getElementById('toggleNotes').click();true");
     if (phase === "notes") {
+      check("notes startup restores without a preference warning", state.restoreWarning === null, state.restoreWarning);
+      await capture("saved-notes-restart");
       await exec("document.getElementById('closeNotes').click();true");
       const outgoing = await exec(panelState);
       check("notes close persists the closed preference before quitting",
@@ -996,7 +1021,7 @@ if (!isElectron) {
     }
   }
   app.whenReady().then(async () => {
-    if (["closed", "invalid", "missing", "unreadable"].includes(phase)) {
+    if (["notes", "closed", "invalid", "missing", "unreadable"].includes(phase)) {
       const { pathToFileURL } = require("url");
       const indexPath = path.join(root, "src", "index.html");
       const indexUrl = pathToFileURL(indexPath).href;
@@ -1007,7 +1032,16 @@ if (!isElectron) {
           window.__panelInitialPreference.value=panelGet.call(localStorage,'readingSidePanel');
           window.__panelInitialPreference.captured=true;
         }catch(error){window.__panelInitialPreference.error=String(error)}
-        if(${JSON.stringify(phase)}==='unreadable'){
+        if(${JSON.stringify(phase)}==='notes'){
+          window.__panelRestoreWarning=null;
+          console.warn=function(...args){
+            if(args[0]==='Could not restore reading panel preference:'){
+              const error=args[1];
+              window.__panelRestoreWarning={name:error?.name,message:error?.message,stack:error?.stack};
+            }
+            return panelWarn.apply(this,args);
+          };
+        }else if(${JSON.stringify(phase)}==='unreadable'){
           window.__panelReadRefusal={reads:0,warned:false};
           Storage.prototype.getItem=function(key){
             if(this===localStorage&&key==='readingSidePanel'&&window.__panelReadRefusal.reads===0){

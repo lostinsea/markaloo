@@ -1333,13 +1333,15 @@ if (typeof electron === "string") {
     check("About uses frozen production preload without Node or raw IPC",
       await exec("Object.isFrozen(window.markaloo)&&typeof require==='undefined'&&typeof window.markaloo.invoke==='undefined'"));
     await openAbout();
+    const fileMenuOrder = await exec(`(() => {
+      const menu=document.getElementById('fileMenu'),children=[...menu.children],
+        ids=children.map(e=>e===retryStartupOpensButton?'retry-retained-opens':
+          e.id||(e.classList.contains('tools-menu-separator')?'separator':e.dataset.i18n));
+      return {ids,aboutCount:document.querySelectorAll('#aboutMenuItem').length};
+    })()`);
     check("About is isolated immediately above History after All Notes and Export",
-      await exec(`(() => {
-        const menu=document.getElementById('fileMenu'),children=[...menu.children],
-          ids=children.map(e=>e.id||(e.classList.contains('tools-menu-separator')?'separator':e.dataset.i18n));
-        return ids.join('|')==='openFile|toggleIndex|toggleEdit|toggleNotes|separator|export|exportPdf|separator|aboutMenuItem|separator|history|fileMenuRecent'&&
-          document.querySelectorAll('#aboutMenuItem').length===1;
-      })()`));
+      fileMenuOrder.ids.join('|')==='openFile|toggleIndex|toggleEdit|toggleNotes|separator|export|exportPdf|separator|aboutMenuItem|separator|history|fileMenuRecent|retry-retained-opens'&&
+        fileMenuOrder.aboutCount===1, fileMenuOrder);
     check("About displays Main runtime version rather than package version",
       await exec(`document.getElementById('aboutVersion').textContent===${JSON.stringify("Version " + runtimeVersion)}`));
     check("About status and update actions follow Check for updates",

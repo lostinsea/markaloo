@@ -200,7 +200,8 @@ const ORACLE = `(() => {
   const active=[...indexList.querySelectorAll('.index-item.active')];
   return {expected:expected?.id||null,active:active[0]?.dataset.headerId||null,
     count:active.length,current:active[0]?.getAttribute('aria-current'),top:s.scrollTop,
-    max:s.scrollHeight-s.clientHeight,focus:document.activeElement?.id};
+    max:s.scrollHeight-s.clientHeight,focus:document.activeElement?.id,scale,
+    rectHeight:s.getBoundingClientRect().height,offsetHeight:s.offsetHeight,effectiveZoom:s.currentCSSZoom};
 })()`;
 async function oracle() { await settle(); return exec(ORACLE); }
 const matches = value => value.expected === value.active && value.count === (value.expected ? 1 : 0) &&
@@ -472,12 +473,14 @@ async function run() {
       await setView(split, zoom);
       for (const id of ["multi-outline","parent","nested-child","deep-section","deeper-section","deepest-section",
         "skipped-levels","skipped-child","return-to-child","parent","deepest-section","nested-child"]) {
-        await exec(`(() => {
+        const request = await exec(`(() => {
           const h=viewer.querySelector('#'+${JSON.stringify(id)}),s=getViewerScroller();
-          s.scrollTop+=(h.getBoundingClientRect().top-s.getBoundingClientRect().top)/scrollerScale(s)-18;
-          return true;
+          const before=s.scrollTop,delta=h.getBoundingClientRect().top-s.getBoundingClientRect().top;
+          const requested=before+delta/scrollerScale(s)-18;
+          s.scrollTop=requested;
+          return {before,delta,requested,accepted:s.scrollTop};
         })()`);
-        nestedCases.push({split,zoom,id,...await oracle()});
+        nestedCases.push({split,zoom,id,request,...await oracle()});
       }
       const gap = await exec(`(() => {
         const h=viewer.querySelector('#deepest-section'),s=getViewerScroller();

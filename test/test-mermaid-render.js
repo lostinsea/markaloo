@@ -2469,10 +2469,28 @@ async function run(win) {
         const fullRenders = renderGeneration - genBefore;
         // Admit only this exact synchronous prelude, not an arbitrary prefix
         // that could await before the counter becomes observable.
+        const prelude = [
+          'function renderMarkdown(content, forceMode = null, viewport = null) {',
+          'let resolveInitial, rejectInitial;',
+          'const initial = new Promise((resolve, reject) => {',
+          'resolveInitial = resolve;',
+          'rejectInitial = reject;',
+          '});',
+          'initial.catch(() => {});',
+          'let generation, rendered;',
+          'try {',
+          'readingViewport.invalidate();',
+          'const viewportPermit = readingViewport.capturePermit();',
+          'if (viewport) viewport.permit = viewportPermit;',
+          'hideDocumentContextMenus(true);',
+          'tableColumnSizing.reset();',
+          'tableCellSession?.sizing?.refresh();',
+          'generation = ++renderGeneration;',
+        ];
+        const renderLines = String(window.renderMarkdown).split('\\n').map(line => line.trim())
+          .filter(line => line && !line.startsWith('//'));
         const observableIsSynchronous =
-          /^async function renderMarkdown\\(content, forceMode = null\\) \\{\\s*hideDocumentContextMenus\\(true\\);\\s*tableColumnSizing\\.reset\\(\\);\\s*tableCellSession\\?\\.sizing\\?\\.refresh\\(\\);\\s*const generation = \\+\\+renderGeneration;/.test(
-            String(window.renderMarkdown)
-          );
+          prelude.every((line, index) => line === renderLines[index]);
         const good = [...document.querySelectorAll('#viewer .mermaid')]
           .find(b => /MixedGood/.test(b.innerHTML));
         const shape = good && good.querySelector('g.node rect, g.node path, g.node polygon');

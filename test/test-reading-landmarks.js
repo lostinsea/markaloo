@@ -2489,9 +2489,13 @@ function producerFixture({ tables = false, markdown = null, beforeImages = null,
     vm.runInContext(producerDeclaration(renderer, name), s);
   for (const name of ["collapseAll", "expandAll"])
     vm.runInContext(producerDeclaration(collapse, name), s);
-  const delegated = renderer.slice(renderer.indexOf("viewer.addEventListener('click', (e) => {", renderer.indexOf("function makeHeadersCollapsible(")),
+  const delegated = renderer.slice(renderer.indexOf("let headingMouseGesture = null;"),
     renderer.indexOf("// Auto-expand collapsed sections when navigating via TOC"));
-  assert.ok(delegated.startsWith("viewer.addEventListener"), "actual delegated producer exists");
+  assert.ok(delegated.includes("viewer.addEventListener('click'"), "actual delegated producer exists");
+  s.window.addEventListener = (type, callback) => {
+    assert.equal(type, "blur");
+    assert.equal(typeof callback, "function");
+  };
   vm.runInContext(delegated, s);
   const rendered = f.render(markdown || "# Title\n\nSurviving text.\n\n## Section\n\nSection text.\n" +
     (tables ? "\n| One | Two |\n| --- | --- |\n| alpha | beta |\n" : ""));

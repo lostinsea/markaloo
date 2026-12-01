@@ -18,7 +18,7 @@ require("./test-userdata-isolation");
 const { startErrorSentinel, proveSentinelAlive } = require("./test-visual-utils");
 fs.mkdirSync(evidence, { recursive: true });
 const files = ["alpha", "beta"].map(name => path.join(directory, name + ".md"));
-const productFiles = ["src/main.js", "src/renderer.js", "src/custom-tabs.js",
+const productFiles = ["src/main.js", "src/main-preload.js", "src/renderer.js", "src/custom-tabs.js",
   "src/editor-scroll.js", "src/index.html", "src/custom-styles.css"];
 const hashes = () => Object.fromEntries(productFiles.map(file => [file,
   crypto.createHash("sha256").update(fs.readFileSync(path.resolve(__dirname, "..", file))).digest("hex")]));
@@ -37,7 +37,7 @@ const nativeScenarios = ["mode:text", "mode:code", "mode:table", "discard:code",
     "fallback:unavailable", "pending:render", "pending:owner"] : [])
   .map(name => ({ name, status: "NOT RUN", reason: "Shared editor setup has not completed" }));
 let scenario = "shared editor sequence", finalChecksAttempted = false, nativeUnsafe = false, sentinelReport = null;
-if (proof && !["toolbar", "modes", "mode-gate", "sessions", "baseline", "admission", "deferred", "visible-save", "save", "reload", "clean-exit", "reopen-exit", "lastclose", "commands", "noop"].includes(proof)) {
+if (proof && !["toolbar", "modes", "mode-gate", "sessions", "baseline", "admission", "deferred", "visible-save", "save", "reload", "discard-history", "discard-reload", "discard-save-failure", "discard-save-result-race", "clean-exit", "reopen-exit", "lastclose", "commands", "noop"].includes(proof)) {
   console.error("Unsupported document-editor proof route: " + proof);
   app.exit(2);
 }
@@ -187,9 +187,12 @@ async function settle() {
   await exec("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))");
 }
 async function open(index) {
-  chosen = files[index];
+  return openFixture(files[index], index ? "Beta" : "Alpha");
+}
+async function openFixture(file, heading) {
+  chosen = file;
   await exec("document.getElementById('openFile').click();true");
-  await wait("document " + index, `currentFilePath===${JSON.stringify(chosen)}&&viewer.querySelector('h1')?.textContent===${JSON.stringify(index ? "Beta" : "Alpha")}&&!loadingScreen.classList.contains('active')`);
+  await wait("document " + heading, `currentFilePath===${JSON.stringify(file)}&&viewer.querySelector('h1')?.textContent===${JSON.stringify(heading)}&&!loadingScreen.classList.contains('active')`);
   await settle();
   return exec("window.CustomTabs.getActiveTabId()");
 }
@@ -215,9 +218,319 @@ async function choice(id) {
   await exec(`document.querySelector('#appMessageDialog [data-dialog-choice="${id}"]').click();true`);
   await settle();
 }
+const exitQuestionOpen = "document.getElementById('appMessageDialog')?.open&&document.getElementById('appMessageTitle').textContent==='Discard unsaved changes?'";
 async function exitQuestion() {
   await exec("document.getElementById('exitEditBtn').click();true");
-  await wait("explicit editor exit question", "document.getElementById('appMessageDialog')?.open&&document.getElementById('appMessageTitle').textContent==='Discard unsaved changes?'");
+  await wait("explicit editor exit question", exitQuestionOpen);
+}
+async function discardProofExit(tab, file) {
+  const owner = await exec("currentSaveDocumentIdentity()");
+  if (!owner?.documentRef || owner.tabId !== tab) throw new Error("Discard proof has no exact selected document");
+  const sameOwner = `currentFilePath===${JSON.stringify(file)}&&
+    JSON.stringify(currentSaveDocumentIdentity())===${JSON.stringify(JSON.stringify(owner))}`;
+  const mainOwns = () => exec(`(() => {
+    const result = window.markaloo.queryDocumentDeletionState(${JSON.stringify({ ...owner, filePath: file })});
+    return result?.known===true&&result.unresolved===false;
+  })()`);
+  if (!await exec(sameOwner) || !await mainOwns()) throw new Error("Discard proof document is not owned by Main");
+  await exitQuestion();
+  const asked = await exec(`${sameOwner}&&editorExitOperation?.tab===window.CustomTabs.getActiveTab()&&
+    document.querySelector('#appMessageDialog [data-dialog-choice="proceed"]')?.textContent==='Discard and leave edit mode'`);
+  if (!asked) throw new Error("Discard proof has no owning Exit operation and affirmative choice");
+  await choice("proceed");
+  // The outcome belongs in assertions, not in the prerequisite for reading them.
+  await wait("owned Exit operation settles",
+    "editorExitOperation===null&&!document.getElementById('appMessageDialog')?.open&&!readingRenderCompletion");
+  if (!await exec(sameOwner) || !await mainOwns()) throw new Error("Discard proof lost its selected document");
+  const closed = await exec("!isEditMode&&!contentWrapper.classList.contains('split-view')");
+  check("approved Exit closes the owning editor", closed);
+  return closed;
+}
+const proofHistory = () => exec(`(() => {
+  const {undo,redo}=historySnapshot(), source=entry=>typeof entry==='string'?entry:entry.source;
+  return {undo:undo.map(source),redo:redo.map(source)};
+})()`);
+const proofHistoryMatches = (history, undo, redo) =>
+  JSON.stringify(history) === JSON.stringify({ undo, redo });
+const textareaSpelling = text => text.replace(/\r\n?/g, "\n");
+const cleanProofStores = text => exec(`(() => {
+  const tab=window.CustomTabs.getActiveTab(), source=${JSON.stringify(text)};
+  return !hasUnsavedChanges&&tab?.hasUnsavedChanges===false&&
+    originalMarkdown===source&&markdownEditor.value===${JSON.stringify(textareaSpelling(text))}&&
+    tab.content===source&&tab.originalContent===source;
+})()`);
+async function proofUndoTo(older) {
+  await exec("document.getElementById('openEditorBtn').click();true");
+  await wait("new editor for Undo", "isEditMode&&!readingRenderCompletion");
+  await exec("undoButton.click();true");
+  await wait("Undo settles", "!undoRedoRendering&&!readingRenderCompletion");
+  return exec(`isEditMode&&markdownEditor.value===${JSON.stringify(older)}&&
+    viewer.textContent.includes('Pre-session Undo witness')`);
+}
+async function runDiscardHistoryProof(alpha) {
+  const saved = bodies[0], older = saved + "\n\nPre-session Undo witness.\n";
+  const early = saved + "\n\nUnsaved witness early.\n", typed = saved + "\n\nUnsaved witness typed.\n";
+  check("Discard history starts with the exact clean saved document",
+    fs.readFileSync(files[0], "utf8") === saved && await cleanProofStores(saved) &&
+    await exec("!isEditMode&&!viewer.textContent.includes('Unsaved witness')"));
+  await exec(`historyPush(${JSON.stringify(older)});toggleEditBtn.click();true`);
+  await wait("editor opens for Discard history", "isEditMode&&!readingRenderCompletion");
+  await input(early, 0, 0);
+  await input(typed, 0, 0);
+  for (const [command, text, marker] of [
+    ["undoButton", early, "Unsaved witness early"],
+    ["undoButton", saved, "Alpha paragraph 59"],
+    ["redoButton", early, "Unsaved witness early"],
+  ]) {
+    await exec(`${command}.click();true`);
+    await wait(`${command} moves the live history`,
+      `markdownEditor.value===${JSON.stringify(text)}&&viewer.textContent.includes(${JSON.stringify(marker)})&&
+        !undoRedoRendering&&!readingRenderCompletion`);
+  }
+  check("Discard history fixture moves two input groups onto distinct Undo and Redo stacks",
+    proofHistoryMatches(await proofHistory(), [older, saved], [typed]) &&
+    await exec("isEditMode&&hasUnsavedChanges&&!viewer.textContent.includes('Unsaved witness typed')"));
+  const closed = await discardProofExit(alpha, files[0]);
+  check("approved Discard restores the exact saved editor and tab stores", await cleanProofStores(saved));
+  check("approved Discard repaints the saved preview without either edit",
+    await exec("viewer.textContent.includes('Alpha paragraph 59')&&!viewer.textContent.includes('Unsaved witness')"));
+  const restoredHistory = proofHistoryMatches(await proofHistory(), [older], []);
+  if (closed) {
+    const undoReachedOlder = await proofUndoTo(older);
+    check("approved Discard removes session history and Undo reaches the pre-session point",
+      restoredHistory && undoReachedOlder, { restoredHistory, undoReachedOlder });
+  } else console.log("BLOCKED: Undo probe requires the editor to have closed");
+  check("Discard and Undo do not write the saved fixture", fs.readFileSync(files[0], "utf8") === saved);
+}
+async function runDiscardReloadProof(alpha, beta) {
+  const before = bodies[0], replacement = before + "\n\nExplicit reload witness.\n";
+  await exec("toggleEditBtn.click();true");
+  await wait("clean editor before explicit Reload", "isEditMode&&!readingRenderCompletion");
+  check("explicit Reload starts with the selected clean pre-reload editor",
+    await cleanProofStores(before) && fs.readFileSync(files[0], "utf8") === before &&
+    await exec("!viewer.textContent.includes('Explicit reload witness')"));
+  const otherUnchanged = () => exec(`(() => {
+    const tabs=window.CustomTabs,tab=tabs.getTabs().find(tab=>tab.id===${beta});
+    return tab?.content===${JSON.stringify(bodies[1])}&&tab.originalContent===tab.content&&
+      tab.hasUnsavedChanges===false&&tabs.getActiveTabId()===${alpha};
+  })()`);
+  try {
+    await exec(`(() => {
+      const observed=window.__discardReloadProof={replies:[],sequence:window.getReloadRequestDiagnostics().sequence+1};
+      observed.stop=window.markaloo.onFileReloadResult(data=>{
+        if(data?.path===${JSON.stringify(files[0])}&&data.reloadRequest?.sequence===observed.sequence)
+          observed.replies.push(data);
+      });
+    })()`);
+    fs.writeFileSync(files[0], replacement);
+    if (!await exec("window.reloadCurrentFile()===true")) throw new Error("Explicit Reload was not dispatched");
+    await wait("explicit Reload adopts new bytes for the same open editor", `(() => {
+      const replies=window.__discardReloadProof.replies, reply=replies[0], tab=window.CustomTabs.getActiveTab();
+      return replies.length===1&&reply.success===true&&reply.reloadRequest.tabId===${alpha}&&
+        reply.content===${JSON.stringify(replacement)}&&currentFilePath===${JSON.stringify(files[0])}&&
+        tab.id===${alpha}&&isEditMode&&markdownEditor.value===reply.content&&
+        tab.content===reply.content&&tab.originalContent===reply.content&&
+        document.getElementById('notificationMessage').textContent===i18n('notif.fileReloaded')&&
+        viewer.textContent.includes('Explicit reload witness')&&!readingRenderCompletion;
+    })()`);
+    check("explicit Reload admits new clean bytes in the open editor and leaves Beta alone",
+      await cleanProofStores(replacement) && await otherUnchanged());
+  } finally {
+    await exec("window.__discardReloadProof?.stop?.();delete window.__discardReloadProof;true");
+  }
+  await input(replacement + "\nUnsaved witness after Reload.\n", 0, 0);
+  await discardProofExit(alpha, files[0]);
+  check("discard after explicit Reload restores the exact reloaded checkpoint",
+    await cleanProofStores(replacement) &&
+    await exec("!isEditMode&&viewer.textContent.includes('Explicit reload witness')&&!viewer.textContent.includes('Unsaved witness')"));
+  check("explicit Reload and Discard leave both files and the other tab intact",
+    await otherUnchanged() && fs.readFileSync(files[0], "utf8") === replacement &&
+    fs.readFileSync(files[1], "utf8") === bodies[1]);
+}
+async function runDiscardSaveFailure(beta, mixed = false) {
+  const saved = mixed ? "# Save failure\n\nA\rB\n\nC\n\nD\r\n\r\nE" : "# Save failure\n\nSaved checkpoint.\n";
+  const draft = mixed ? saved.slice(0, -1) + "F Unsaved witness." : saved.replace("Saved", "Newer") + "\nUnsaved witness.\n";
+  const newer = draft + "Newer input during consent.\n";
+  const refreshed = saved + "\nExternal refresh witness.\n";
+  const writeLength = mixed ? saved.length : 22;
+  const state = () => exec(`(() => {
+    const tab=window.CustomTabs.getActiveTab();
+    return { edit:isEditMode, dirty:hasUnsavedChanges, tabDirty:tab.hasUnsavedChanges,
+      failed:saveFailedFor(currentFilePath), tracking:isFileTrackingActive,
+      source:originalMarkdown, value:markdownEditor.value, cached:tab.content, saved:tab.originalContent };
+  })()`);
+  const modal = "document.getElementById('appMessageDialog')?.open";
+  const errorTitle = "document.getElementById('appMessageTitle')?.textContent==='File could not be saved'";
+  for (const partial of [false, true]) {
+    const lane = (mixed ? "late mixed " : "") + (partial ? "partial write" : "denied open");
+    const file = path.join(directory, `discard-${mixed ? "mixed-" : ""}${partial ? "partial" : "denied"}.md`);
+    fs.writeFileSync(file, saved);
+    const tab = await openFixture(file, "Save failure");
+    await exec("toggleEditBtn.click();true");
+    await wait("eligible editor before " + lane, "isEditMode&&!readingRenderCompletion");
+    if (!await cleanProofStores(saved)) throw new Error("Unclean starting checkpoint: " + lane);
+    await input(textareaSpelling(draft), 0, 0);
+    if (mixed && (await state()).cached !== draft) throw new Error("Mixed Save draft has no exact cached spelling");
+
+    const realOpen = fs.promises.open, realWrite = fs.writeSync;
+    const fault = `controlled Save ${lane}`;
+    let attempts = 0, fd, written = 0;
+    const held = mixed || !partial;
+    let markEntered, releaseOpen;
+    const entered = new Promise(resolve => { markEntered = resolve; });
+    const openGate = new Promise(resolve => { releaseOpen = resolve; });
+    const denial = () => Object.assign(new Error(fault), { code: "EACCES" });
+    await exec(`(() => {
+      const observed=window.__saveDiscardResult={ results:[], deletion:null };
+      observed.stop=window.markaloo.onSaveMarkdownResult(data=>{
+        if(data?.path===${JSON.stringify(file)}&&data.saveRequest?.tabId===${tab}) observed.results.push(data);
+      });
+    })()`);
+    await sentinel.mute(fault);
+    let report, packet, lateEdit;
+    try {
+      fs.promises.open = async function (...args) {
+        if (args[0] !== file || args[1] !== "r+") return realOpen.apply(this, args);
+        attempts++;
+        if (held) {
+          markEntered(true);
+          await openGate;
+        }
+        if (!partial) throw denial();
+        const handle = await realOpen.apply(this, args);
+        fd = handle.fd;
+        return handle;
+      };
+      fs.writeSync = function (...args) {
+        if (args[0] !== fd) return realWrite.apply(this, args);
+        written = realWrite.call(this, fd, args[1], 0, writeLength, 0);
+        throw denial();
+      };
+      await exec("saveButton.click();true");
+      if (held) {
+        if (!await Promise.race([entered, sleep(5000).then(() => false)])) {
+          throw new Error("Save never reached the held open");
+        }
+        if (!mixed) await select(beta, "Beta");
+        if (!await exec(`hasPendingSaveFor(${JSON.stringify(file)})&&
+          window.__saveDiscardResult.results.length===0`)) {
+          throw new Error("The Save did not remain pending before " + lane);
+        }
+        if (mixed) {
+          const live = textareaSpelling(draft);
+          const from = live.indexOf("B\n");
+          if (from < 0) throw new Error("Mixed Save draft has no Delete target");
+          win.focus();
+          await exec(`(() => {
+            markdownEditor.focus();
+            markdownEditor.setSelectionRange(${from},${from + 2});
+            markdownEditor.addEventListener('input', event => queueMicrotask(() => {
+              window.__saveDiscardResult.deletion={trusted:event.isTrusted,type:event.inputType,
+                live:markdownEditor.value,cached:window.CustomTabs.getActiveTab()?.content,generation:renderGeneration};
+            }), {once:true});
+          })()`);
+          win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Delete" });
+          win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Delete" });
+          await wait("trusted late deletion while Save is held", "window.__saveDiscardResult.deletion");
+          lateEdit = await exec("window.__saveDiscardResult.deletion");
+          if (!lateEdit.trusted || lateEdit.type !== "deleteContentForward" ||
+              lateEdit.live !== live.slice(0, from) + live.slice(from + 2) ||
+              lateEdit.cached !== draft.replace("A\rB\n\nC", "A\r\nC") ||
+              fs.readFileSync(file, "utf8") !== saved) {
+            throw new Error("Mixed Save race did not establish exact live/cache/disk bytes: " + JSON.stringify(lateEdit));
+          }
+          await wait("mixed Preview attempts alignment while Save is still held",
+            `renderGeneration>${lateEdit.generation}&&previewDebounceTimer===null&&!readingRenderCompletion&&
+              hasPendingSaveFor(${JSON.stringify(file)})&&window.__saveDiscardResult.results.length===0&&
+              markdownEditor.value===${JSON.stringify(lateEdit.live)}&&
+              window.CustomTabs.getActiveTab()?.id===${tab}&&
+              window.CustomTabs.getActiveTab()?.content===${JSON.stringify(lateEdit.cached)}`);
+        }
+        releaseOpen();
+      }
+      const failureUi = partial || mixed ? `${modal}&&${errorTitle}`
+        : `!${modal}&&window.CustomTabs.getActiveTabId()===${beta}&&
+          document.getElementById('notificationMessage').textContent.includes(${JSON.stringify(fault)})`;
+      await wait("actual Save failure for " + lane,
+        `${failureUi}&&!hasPendingSaveFor(${JSON.stringify(file)})&&window.__saveDiscardResult.results.length===1`);
+      packet = await exec("window.__saveDiscardResult.results[0]");
+      await sentinel.drain();
+      report = sentinel.currentMute();
+    } finally {
+      releaseOpen();
+      fs.promises.open = realOpen;
+      fs.writeSync = realWrite;
+      await sentinel.unmute();
+      await exec("window.__saveDiscardResult.stop();delete window.__saveDiscardResult;true");
+    }
+    if (!mixed && !partial) await select(tab, "Save failure");
+    else if (!await exec(`window.CustomTabs.getActiveTabId()===${tab}`)) {
+      throw new Error("Save failure lost its active owner");
+    }
+    const disk = fs.readFileSync(file, "utf8"), failed = await state();
+    const expectedDisk = partial ? draft.slice(0, writeLength) + saved.slice(writeLength) : saved;
+    const errors = report?.suppressed ?? [];
+    check(mixed ? `${lane} settles without rewriting the newer live text or exact cache`
+      : partial ? "real partial write Save reaches its correlated failure before Discard"
+      : "real denied open Save settles in the background without writing",
+      attempts === 1 && written === (partial ? writeLength : 0) && disk === expectedDisk &&
+      (!partial || disk !== saved) && packet.success === false && packet.error === fault &&
+      (partial ? !Object.hasOwn(packet, "failurePhase") : packet.failurePhase === "pre-write") &&
+      failed.dirty && failed.tabDirty && failed.failed && !failed.tracking &&
+      Array.isArray(report?.suppressed) && errors.length === (mixed ? 2 : partial ? 1 : 0) &&
+      (!(partial || mixed) || errors.some(hit => hit.kind === "console-error" && hit.detail.includes(fault))) &&
+      (!mixed || failed.value === lateEdit.live && failed.cached === lateEdit.cached &&
+        errors.some(hit => hit.kind === "console-error" &&
+          /^Error completing markdown render:.*Mixed-newline line identity is ambiguous/.test(hit.detail))),
+      { attempts, written, packet, disk, failed, report });
+    if (partial || mixed) {
+      await exec("document.querySelector('#appMessageDialog [data-dialog-choice]').click();true");
+      await wait("Save error acknowledged", `!${modal}`);
+    }
+    if (!partial && !mixed) {
+      await exitQuestion();
+      await exec(`markdownEditor.value=${JSON.stringify(newer)};
+        markdownEditor.dispatchEvent(new Event('input',{bubbles:true}));true`);
+      await choice("proceed");
+      await wait("stale Discard operation settles", "editorExitOperation===null");
+      const refused = await state();
+      check("newer input invalidates denied Save Discard consent without clearing failure",
+        refused.edit && refused.value === newer && refused.failed && refused.tabDirty &&
+        fs.readFileSync(file, "utf8") === saved, refused);
+    }
+    await discardProofExit(tab, file);
+    const restored = await state();
+    check(mixed ? `${lane} Discard restores the exact checkpoint with the intended Save protection`
+      : partial ? "Discard retains the possible partial write protection"
+      : "Discard clears only the denied Save while restoring exact cache and file",
+      !restored.edit && !restored.dirty && restored.source === saved && restored.value === textareaSpelling(saved) &&
+      restored.cached === saved && restored.saved === saved && fs.readFileSync(file, "utf8") === expectedDisk &&
+      restored.failed === partial && restored.tabDirty === partial && restored.tracking === !partial, restored);
+    if (!partial) await capture(mixed ? "discard-mixed-denied-save-restored" : "discard-denied-save-restored");
+
+    await select(beta, "Beta");
+    if (!partial) fs.writeFileSync(file, refreshed);
+    await select(tab, "Save failure");
+    const reselected = await state();
+    check(mixed ? `${lane} retains the intended implicit refresh decision after Discard`
+      : partial ? "possible partial write still blocks implicit tab refresh"
+      : "after denied Save Discard the tab adopts newer disk bytes on reselection",
+      reselected.source === (partial ? saved : refreshed) &&
+      reselected.saved === reselected.source && reselected.failed === partial &&
+      await exec(`viewer.textContent.includes('External refresh witness.')===${!partial}`), reselected);
+
+    await exec(`window.CustomTabs.closeTab(${tab});true`);
+    const tabExists = `window.CustomTabs.getTabs().some(tab=>tab.id===${tab})`;
+    await wait("close or retained warning after " + lane, `!${tabExists}||${modal}`);
+    const repeatedWarning = await exec(`${tabExists}&&${modal}&&
+      document.getElementById('appMessageTitle').textContent==='Close without saving?'`);
+    check(mixed ? `${lane} retains the intended Close decision after Discard`
+      : partial ? "possible partial write still requires a close warning"
+      : "after denied Save Discard Close needs no second warning",
+      partial ? repeatedWarning : !await exec(tabExists), { repeatedWarning });
+    if (repeatedWarning) await choice("proceed");
+    await wait("disposable Save failure fixture closes", `!${tabExists}&&!${modal}`);
+  }
 }
 async function capture(name) {
   fs.writeFileSync(path.join(evidence, name + ".png"), (await win.webContents.capturePage()).toPNG());
@@ -1342,6 +1655,15 @@ async function run() {
   if (proof === "commands") return finish();
   const alpha = await open(0), beta = await open(1);
   await select(alpha, "Alpha");
+  if (proof === "discard-save-failure" || proof === "discard-save-result-race") {
+    await runDiscardSaveFailure(beta, proof === "discard-save-result-race");
+    return finish();
+  }
+  if (proof === "discard-history" || proof === "discard-reload") {
+    if (proof === "discard-history") await runDiscardHistoryProof(alpha);
+    else await runDiscardReloadProof(alpha, beta);
+    return finish();
+  }
   check("new documents begin in reading mode through the isolated production preload",
     await exec("!isEditMode&&!contentWrapper.classList.contains('split-view')&&window.require===undefined"));
   const toolbar = await exec("!!document.getElementById('openEditorBtn')");
@@ -1376,10 +1698,13 @@ async function run() {
   await wait("normal toolbar layout", `Math.abs(innerWidth-${win.getContentSize()[0]})<=1`);
   await settle();
   if (proof === "toolbar") return finish();
+  const olderAlpha = bodies[0] + "\n\nPre-session Undo witness.\n";
+  if (proof === "baseline") await exec(`historyPush(${JSON.stringify(olderAlpha)});true`);
   await exec("document.getElementById('toggleEdit').click();true");
   await wait("Alpha editor", "isEditMode&&contentWrapper.classList.contains('split-view')");
   const alphaText = bodies[0] + "\n\nUnsaved witness Alpha.\n";
   await input(alphaText, 12, 29);
+  if (proof === "baseline") await input(alphaText + "\nUnsaved witness later Alpha.\n", 12, 29);
   let alphaState = await snapshot();
   await exec("document.getElementById('toggleEdit').click();true");
   await settle();
@@ -1427,13 +1752,25 @@ async function run() {
     await exec("!refreshBtn.disabled&&!openEditorBtn.disabled"), refusal);
   if (proof === "admission") return finish();
   if (proof === "baseline") {
-    await exitQuestion();
-    await choice("proceed");
-    await wait("baseline discard renders", `!isEditMode&&currentReloadSnapshot()===${JSON.stringify(bodies[0])}`);
+    check("Alpha returns with both its pre-session and in-session Undo points",
+      proofHistoryMatches(await proofHistory(), [olderAlpha, bodies[0], alphaText], []) &&
+      await exec("isEditMode&&hasUnsavedChanges&&viewer.textContent.includes('Unsaved witness later Alpha')"));
+    const closed = await discardProofExit(alpha, files[0]);
     check("discard restores the owning document's clean flag rather than the other tab's dirty flag",
       await exec("!hasUnsavedChanges"));
-    check("undo cannot resurrect edits discarded after returning to their owning document",
-      await exec(`!historySnapshot().undo.concat(historySnapshot().redo).some(entry=>(typeof entry==='string'?entry:entry.source)===${JSON.stringify(alphaText)})`));
+    const restoredHistory = proofHistoryMatches(await proofHistory(), [olderAlpha], []);
+    const alphaRestored = await exec(`!isEditMode&&currentReloadSnapshot()===${JSON.stringify(bodies[0])}&&
+      markdownEditor.value===${JSON.stringify(bodies[0])}&&!viewer.textContent.includes('Unsaved witness')`);
+    check("Alpha discard restores its original source and preview before Undo", alphaRestored);
+    if (closed) {
+      const undoReachedOlder = await proofUndoTo(olderAlpha);
+      check("undo cannot resurrect edits discarded after returning to their owning document",
+        restoredHistory && undoReachedOlder, { restoredHistory, undoReachedOlder });
+    } else console.log("BLOCKED: Undo probe requires the editor to have closed");
+    await select(beta, "Beta");
+    check("Alpha discard and Undo leave Beta's draft and both files intact",
+      JSON.stringify(await snapshot()) === JSON.stringify(betaState) &&
+      files.every((file, index) => fs.readFileSync(file, "utf8") === bodies[index]));
     return finish();
   }
   await capture("alpha-editor-restored");
@@ -1717,6 +2054,11 @@ async function run() {
         entry.reason = String(error?.stack || error);
       }
     }
+    if (!nativeUnsafe) {
+      const failureBeta = await open(1);
+      await runDiscardSaveFailure(failureBeta);
+      await runDiscardSaveFailure(failureBeta, true);
+    }
   }
   await finish();
 }
@@ -1733,20 +2075,23 @@ app.whenReady().then(async () => {
   }
   if (!finalChecksAttempted) await finish();
   const nativeComplete = nativeScenarios.every(entry => entry.status === "PASS" || entry.status === "FAIL");
-  const complete = modeGate ? nativeComplete : !!proof || (results.length === 198 && nativeComplete);
+  const requiredFullCount = 219;
+  const complete = modeGate ? nativeComplete
+    : proof === "discard-save-result-race" ? results.length === 13
+    : !!proof || (results.length === requiredFullCount && nativeComplete);
   const passed = complete && failures.length === 0 && results.every(result => result.ok) &&
     (!modeGate || nativeScenarios.every(entry => entry.status === "PASS"));
   fs.writeFileSync(path.join(evidence, "receipt.json"), JSON.stringify({
     product, platform: process.platform, arch: process.arch, versions: process.versions, proof, results,
-    failures, nativeScenarios, nativeObservations, sentinelReport, complete, passed, requiredFullCount: 198,
+    failures, nativeScenarios, nativeObservations, sentinelReport, complete, passed, requiredFullCount,
   }, null, 2));
   // Keep the process alive until destruction diagnostics precede the terminal footer.
   const keepalive = new BrowserWindow({ show: false,
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } });
   await new Promise(resolve => { win.webContents.once("destroyed", resolve); win.destroy(); });
   await new Promise(resolve => setImmediate(resolve));
-  console.log(`=== ${results.filter(result => result.ok).length}/${results.length} passed ===`);
   if (!passed) console.log("Document editor OVERALL FAIL: exceptions, failed assertions or blocked/missing required coverage remain.");
+  console.log(`=== ${results.filter(result => result.ok).length}/${results.length} passed ===`);
   app.exit(passed ? 0 : 1);
 });
 setTimeout(() => { console.error("Document editor watchdog expired"); app.exit(2); }, 90000);

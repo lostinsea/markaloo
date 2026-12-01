@@ -154,10 +154,28 @@ async function main() {
   vm.runInContext(`
     window.initialIndexOf = String.prototype.indexOf;
     window.initialReplace = String.prototype.replace;
+    function sameDocument(left, right) {
+      return left.indexOf('absent') === right.indexOf('absent');
+    }
+    function normaliseNewlines(text) {
+      return text.replace('f', 'f');
+    }
+    function installReadingCache(text) {
+      sameDocument(text, text);
+      normaliseNewlines(text);
+    }
+    function splitNewlineSpellings(text) {
+      return normaliseNewlines(text);
+    }
+    function restoreNewlineSpelling(text) {
+      return splitNewlineSpellings(text);
+    }
     window.CustomTabs.switchToTab = () => {
       const text = window.markdownEditor.value;
       for (let i = 0; i < 5; i++) text.indexOf('absent');
       text.replace('f', 'f');
+      installReadingCache(text);
+      restoreNewlineSpelling(text);
       return new Promise(resolve => { window.finishSwitch = resolve; });
     };
   `, context);
@@ -176,13 +194,19 @@ async function main() {
     "String.prototype.indexOf === window.initialIndexOf && String.prototype.replace === window.initialReplace", context));
   vm.runInContext("'later'.indexOf('a'); 'later'.replace('a', 'b'); window.finishSwitch()", context);
   const evidence = await measurement;
-  check("simulated scan keeps the exact synchronous 5/1/6x budget",
-    evidence.indexOfCalls === 5 && evidence.replaceCalls === 1 &&
-    evidence.scannedBytes === 6 * original.length && evidence.switchStarted === true);
-  check("native scan oracle keeps its exact required counts",
-    source.includes("activeEditorFoldEvidence.indexOfCalls === 5") &&
-    source.includes("activeEditorFoldEvidence.replaceCalls === 1") &&
-    source.includes("6 * activeEditorFoldOriginal.length"));
+  check("simulated scan separates fold, reading reconciliation, and mixed spelling",
+    evidence.fold.indexOfCalls === 5 && evidence.fold.replaceCalls === 1 &&
+    evidence.fold.scannedBytes === 6 * original.length &&
+    evidence.reading.indexOfCalls === 2 && evidence.reading.replaceCalls === 1 &&
+    evidence.reading.scannedBytes === 3 * original.length &&
+    evidence.mixedSpelling.indexOfCalls === 0 && evidence.mixedSpelling.replaceCalls === 1 &&
+    evidence.mixedSpelling.scannedBytes === original.length && evidence.switchStarted === true);
+  check("native scan oracle requires both independent counts",
+    ["fold.indexOfCalls === 5", "fold.replaceCalls === 1",
+      "fold.scannedBytes === 6 * activeEditorFoldOriginal.length",
+      "reading.indexOfCalls === 2", "reading.replaceCalls === 1",
+      "reading.scannedBytes === 3 * activeEditorFoldOriginal.length"]
+      .every(assertion => source.includes("activeEditorFoldEvidence." + assertion)));
 
   const identity = { pageSession: "page", rendererGeneration: 3, tabId: tab.id,
     documentGeneration: 4, pathKey: tab.filePath, documentRef: "fold-ref" };

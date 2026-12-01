@@ -35,11 +35,12 @@ if (negative) {
 
 function fixture() {
   const ipcMain = new EventEmitter();
-  const frame = { parent: null, frameTreeNodeId: 31, isDestroyed: () => false };
+  const frame = { parent: null, frameTreeNodeId: 31, isDestroyed: () => false, detached: true };
   const sends = [];
   const wc = {
     mainFrame: frame,
     isDestroyed: () => false,
+    isCrashed: () => false,
     send(...args) { sends.push({ receiver: this, args }); },
   };
   let state = {
@@ -96,6 +97,20 @@ const cases = [
       assert.equal(f.sends[1].args[1], f.request);
       assert.equal(f.hold.approvalRequests[0], f.request);
       assert.equal(f.hold.answer, null);
+    } finally { f.hold.dispose(); f.restored(); }
+  }],
+  ["the actual hold records a detached commit frame and preserves a payload-free thaw", () => {
+    const f = fixture();
+    try {
+      f.arm();
+      f.wc.send("quit-approval-thaw");
+      const { commitFrame, thawSends } = f.hold.snapshot();
+      assert.equal(commitFrame.detached, true);
+      assert.equal(commitFrame.crashed, false);
+      assert.equal(thawSends.length, 1);
+      assert.equal(thawSends[0].argumentCount, 1);
+      assert.equal(thawSends[0].frame.frameTreeNodeId, commitFrame.frameTreeNodeId);
+      assert.deepEqual(f.sends[2].args, ["quit-approval-thaw"]);
     } finally { f.hold.dispose(); f.restored(); }
   }],
   ["release retains the original event, payload, extra argument and emitter receiver", () => {

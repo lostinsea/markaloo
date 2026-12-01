@@ -13,7 +13,7 @@ const output = message => console.log((companion ? "[companion stdout] " : "") +
 const sourcePath = path.join(__dirname, "test-document-editor.js");
 const script = new vm.Script(fs.readFileSync(sourcePath, "utf8"), { filename: sourcePath });
 const workspace = fs.mkdtempSync(path.join(__dirname, "editor-fixture-controls-"));
-const productFiles = ["src/main.js", "src/renderer.js", "src/custom-tabs.js",
+const productFiles = ["src/main.js", "src/main-preload.js", "src/renderer.js", "src/custom-tabs.js",
   "src/editor-scroll.js", "src/index.html", "src/custom-styles.css"];
 const protectedImports = ["electron", "./test-userdata-isolation", "./test-visual-utils", "../src/main.js"];
 const cases = [];
