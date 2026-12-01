@@ -271,10 +271,16 @@ function collectFinderRequests(app, enqueue) {
 }
 
 function verifiedDirectory(directory) {
-  const stat = fs.lstatSync(directory);
-  if (!stat.isDirectory() || stat.isSymbolicLink() ||
-      path.relative(directory, fs.realpathSync.native(directory)) !== "") {
-    refuse("ERR_STARTUP_DIRECTORY", "The startup directory is redirected");
+  const absolute = path.resolve(directory);
+  const { root } = path.parse(absolute);
+  const parts = path.relative(root, absolute).split(path.sep).filter(Boolean);
+  let current = root;
+  for (const part of parts) {
+    current = path.join(current, part);
+    const stat = fs.lstatSync(current);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      refuse("ERR_STARTUP_DIRECTORY", "The startup directory is redirected");
+    }
   }
 }
 
