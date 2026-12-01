@@ -24645,7 +24645,7 @@ const REVERTS = [
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
       from:
         '{\n' +
-        '  "suite": "f3814d6b2d8c08c444a6ac1608a06366c421f7d16dec69fbf580148ff5ec504f",\n' +
+        '  "suite": "70fc0f55e49a9cc7109d1f3fe472fab8b55492dd90ac8db98630b53edec785f3",\n' +
         '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
@@ -24656,7 +24656,7 @@ const REVERTS = [
         '}\n',
       to:
         '{\n' +
-        '  "suite": "42faaaf4b4e808462dbd2ff173825f48e9ebda07d762a6e117cc2305ce22c4ec",\n' +
+        '  "suite": "a15eb5e96fc1ba8efe52031c69de997c37d944b1e9b65d087b10e1d3b9eeb902",\n' +
         '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
