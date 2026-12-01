@@ -145,10 +145,15 @@ function boundedTimeout(value) {
 }
 
 function verifyRecordRoot(root) {
-  const stat = fs.lstatSync(root);
-  requireCondition(stat.isDirectory() && !stat.isSymbolicLink() &&
-    path.relative(root, fs.realpathSync.native(root)) === "",
-  "ERR_ADMISSION_METADATA", "The owner-record directory is redirected");
+  const { root: volume } = path.parse(root);
+  const parts = path.relative(volume, root).split(path.sep).filter(Boolean);
+  let current = volume;
+  for (const part of parts) {
+    current = path.join(current, part);
+    const stat = fs.lstatSync(current);
+    requireCondition(stat.isDirectory() && !stat.isSymbolicLink(),
+      "ERR_ADMISSION_METADATA", "The owner-record directory is redirected");
+  }
 }
 
 function readOwnerRecord(paths) {
