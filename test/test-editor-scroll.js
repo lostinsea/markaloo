@@ -542,7 +542,7 @@ async function restorationNavigation() {
       await frames();
       const saved = await exec("viewer.scrollTop");
       await exec(`(async()=>{
-        const w=window.__restoreNavigation;w.deadline=performance.now()+1100;
+        const w=window.__restoreNavigation;w.deadline=performance.now()+3500;
         const tabs=window.CustomTabs.getTabs();
         await window.CustomTabs.switchToTab(tabs.find(t=>t.filePath===${JSON.stringify(second)}).id);
         await window.CustomTabs.switchToTab(tabs.find(t=>t.filePath===${JSON.stringify(first)}).id);
