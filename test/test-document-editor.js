@@ -1046,11 +1046,17 @@ async function runNativeReadingModePositionCases() {
       kind === "text" ? captured.location.text.runKind === "text" :
         captured.location.text.runKind === kind && captured.location.text.alignment.nested.some(owner => owner.kind === kind), captured);
     const text = captured.location.text;
-    const { reference, geometry } = await nativeExec("locate:" + kind, `(() => {
-      ${rangeProbe}
-      const reference=fixtureReference(${JSON.stringify(text)},${JSON.stringify(kind)});
-      return {reference,geometry:rangeProbe(reference)};
-    })()`);
+    let reference, geometry;
+    const geometryDeadline = Date.now() + 4000;
+    do {
+      ({ reference, geometry } = await nativeExec("locate:" + kind, `(() => {
+        ${rangeProbe}
+        const reference=fixtureReference(${JSON.stringify(text)},${JSON.stringify(kind)});
+        return {reference,geometry:rangeProbe(reference)};
+      })()`));
+      if (geometry.exposed) break;
+      await sleep(25);
+    } while (Date.now() < geometryDeadline);
     need("native " + kind + " setup exposes its independently located DOM fragment", geometry.exposed, geometry);
     if (kind === "table") need("native table setup reads a body cell rather than a fixed header", geometry.bodyCell, geometry);
     return { reference, geometry, captured };
