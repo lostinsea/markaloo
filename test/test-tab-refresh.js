@@ -7584,16 +7584,16 @@ async function runCompanionSettlementScenarios() {
   } catch (error) {
     preserveDetail = null;
   }
-  const registeredPreserved = PRESERVED_COMPANION_DIRS.includes(preserveScratch);
+  const preservedIndex = PRESERVED_COMPANION_DIRS.findIndex(
+    candidate => sameCanonicalPath(candidate, preserveScratch),
+  );
+  const registeredPreserved = preservedIndex >= 0;
   const treeStillThere = fs.existsSync(preserveScratch);
   // Restored before anything else runs: leaving this in the list would make the
   // real finalizer preserve the whole run, which is the opposite of this
   // block's job. The tree is this block's to remove, and it removes it.
   if (registeredPreserved) {
-    PRESERVED_COMPANION_DIRS.splice(
-      PRESERVED_COMPANION_DIRS.indexOf(preserveScratch),
-      1,
-    );
+    PRESERVED_COMPANION_DIRS.splice(preservedIndex, 1);
   }
   fs.rmSync(preserveScratch, { recursive: true, force: true, maxRetries: 5 });
   check(
