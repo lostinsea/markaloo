@@ -33,6 +33,7 @@ dialog.showMessageBoxSync = (...args) => {
   return options.cancelId ?? options.buttons.length - 1;
 };
 require("../src/main.js");
+const { OwnedDialogs } = require("../src/owned-dialogs");
 const { startErrorSentinel, proveSentinelAlive } = require("./test-visual-utils");
 const results = [];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -137,6 +138,14 @@ async function ownedQuestion() {
 async function ownedChoice(target, id) {
   const senderId = target.webContents.id;
   let evidence = null;
+  let settlement = null;
+  const originalFinish = OwnedDialogs.prototype.finish;
+  OwnedDialogs.prototype.finish = function (request, response, failed, cause) {
+    if (!settlement && !request?.done && request?.window === target) {
+      settlement = { response, failed, cause };
+    }
+    return originalFinish.call(this, request, response, failed, cause);
+  };
   const response = (event, data) => {
     if (event.sender?.id === senderId) {
       evidence = { channel: "response", ...data };
@@ -155,15 +164,18 @@ async function ownedChoice(target, id) {
       .catch(() => false);
     await wait("owned dialog choice reaches Main", () => evidence !== null);
     if (evidence.channel !== "response" ||
-        evidence.response !== Number(id) || evidence.cause !== "choice") {
+        evidence.response !== Number(id) || evidence.cause !== "choice" ||
+        !settlement || settlement.response !== Number(id) ||
+        settlement.failed !== false || settlement.cause !== "choice") {
       throw new Error("owned dialog did not receive the requested choice: " +
-        JSON.stringify(evidence));
+        JSON.stringify({ evidence, settlement }));
     }
     await wait("answered owned dialog closes", () =>
       target.isDestroyed() || target.webContents.isDestroyed());
   } finally {
     ipcMain.removeListener("owned-dialog-response", response);
     ipcMain.removeListener("owned-dialog-failed", failed);
+    OwnedDialogs.prototype.finish = originalFinish;
   }
 }
 async function captureRootMatrix(kind, show, close) {
