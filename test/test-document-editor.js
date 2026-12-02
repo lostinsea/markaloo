@@ -929,7 +929,15 @@ async function runNativeReadingModePositionCases() {
       const top=bounds.top+element.clientTop*scale,bottom=top+element.clientHeight*scale;
       return rect.width>0&&rect.height>0&&rect.left<right&&rect.right>left&&rect.top<bottom&&rect.bottom>top;
     })&&rect.left<innerWidth&&rect.right>0&&rect.top<innerHeight&&rect.bottom>0;
+    const insets=[outer,...(inner?[inner]:[])].map(element=>{
+      const bounds=element.getBoundingClientRect(),scale=scrollerScale(element);
+      const left=bounds.left+element.clientLeft*scale,right=left+element.clientWidth*scale;
+      const top=bounds.top+element.clientTop*scale,bottom=top+element.clientHeight*scale;
+      return {left:(rect.left-left)/scale,right:(right-rect.right)/scale,
+        top:(rect.top-top)/scale,bottom:(bottom-rect.bottom)/scale};
+    });
     return {outerTop:top(outer),innerTop:inner?top(inner):null,exposed,
+      interior:insets.every(inset=>Object.values(inset).every(value=>value>=16)),
       bodyCell:!!range.startContainer.parentElement.closest('td'),
       innerLeft:inner?.scrollLeft??null,innerScroll:inner?.scrollTop??null,
       wrapperLeft:contentWrapper.scrollLeft,previewLeft:viewer.scrollLeft,
@@ -1039,7 +1047,7 @@ async function runNativeReadingModePositionCases() {
       throw error;
     }
   };
-  const capturePoint = async (kind, { proseRow = 12, placement = null } = {}) => {
+  const capturePoint = async (kind, { proseRow = 12, placement = null, interior = false } = {}) => {
     let captured, reference, geometry, locationError;
     const geometryDeadline = Date.now() + 4000;
     while (true) {
@@ -1063,10 +1071,10 @@ async function runNativeReadingModePositionCases() {
       } else {
         reference = geometry = locationError = null;
       }
-      if (owns && !locationError && geometry.exposed) break;
+      if (owns && !locationError && geometry.exposed && (!interior || geometry.interior)) break;
       if (Date.now() >= geometryDeadline) break;
       await sleep(25);
-      if (placement) placement = await position(kind, proseRow);
+      if (placement) placement = await position(kind, proseRow, interior);
     }
     if (placement) provePosition(kind, placement);
     need("native " + kind + " setup captures actual displayed text", captured.status === "captured", captured);
@@ -1074,13 +1082,13 @@ async function runNativeReadingModePositionCases() {
       captured.status === "captured" && (kind === "text" ? captured.location.text.runKind === "text" :
         captured.location.text.runKind === kind && captured.location.text.alignment.nested.some(owner => owner.kind === kind)), captured);
     need("native " + kind + " setup exposes its independently located DOM fragment",
-      !locationError && geometry?.exposed, { geometry, locationError });
+      !locationError && geometry?.exposed && (!interior || geometry.interior), { geometry, locationError });
     if (kind === "table") need("native table setup reads a body cell rather than a fixed header", geometry.bodyCell, geometry);
     return { reference, geometry, captured };
   };
   const probe = reference => nativeExec("probe:" + reference.kind,
     `(() => {${rangeProbe};return rangeProbe(${JSON.stringify(reference)});})()`);
-  const position = async (kind, proseRow = 12) => {
+  const position = async (kind, proseRow = 12, interior = false) => {
     const setup = await nativeExec("position:" + kind, `(() => {
       const outer=getViewerScroller();
       const target=${kind === "text"
@@ -1089,7 +1097,7 @@ async function runNativeReadingModePositionCases() {
         : kind === "code" ? "viewer.querySelector('pre')" : "viewer.querySelector('.table-container')"};
       if(!target)throw new Error('Native mode fixture target is missing');
       outer.scrollTop+=(target.getBoundingClientRect().top-outer.getBoundingClientRect().top)/scrollerScale(outer)-outer.clientTop;
-      if(${JSON.stringify(kind)}==='text')outer.scrollTop+=40;
+      if(${JSON.stringify(kind)}==='text')outer.scrollTop+=${interior ? -16 : 40};
       else if(${JSON.stringify(kind)}==='code'){
         ${positionNativeCodeFixture.toString()}
         positionNativeCodeFixture(target,outer);
@@ -1109,7 +1117,21 @@ async function runNativeReadingModePositionCases() {
       Math.abs(setup.targetTop) <= 1, setup);
   };
   const samePoint = async (label, before) => {
-    const after = await probe(before.reference), close = (a, b) => Math.abs(a - b) <= 1;
+    const close = (a, b) => Math.abs(a - b) <= 1;
+    const visible = after => after.exposed &&
+      close(after.outerTop, before.geometry.outerTop) &&
+      (after.innerTop === null || close(after.innerTop, before.geometry.innerTop));
+    const horizontal = after =>
+      close(after.wrapperLeft, before.geometry.wrapperLeft) &&
+      close(after.previewLeft, before.geometry.previewLeft) &&
+      (after.innerLeft === null || close(after.innerLeft, before.geometry.innerLeft));
+    const deadline = Date.now() + 4000;
+    let after;
+    do {
+      after = await probe(before.reference);
+      if (visible(after) && horizontal(after)) break;
+      await sleep(25);
+    } while (Date.now() < deadline);
     check(label + " preserves the same visible native text fragment", after.exposed &&
       close(after.outerTop, before.geometry.outerTop) &&
       (after.innerTop === null || close(after.innerTop, before.geometry.innerTop)), { before: before.geometry, after });
@@ -1160,8 +1182,8 @@ async function runNativeReadingModePositionCases() {
     })()`);
     await ready(baseline);
     await focusReader();
-    const placement = await position("text", 8);
-    historyOrigin = await capturePoint("text", { proseRow: 8, placement });
+    const placement = await position("text", 8, true);
+    historyOrigin = await capturePoint("text", { proseRow: 8, placement, interior: true });
     await exec("viewer.querySelector('a[href=\"#mode-code\"]').click();true");
     await wait("native fixture seeds a real reading jump", "window.readingHistoryControls.availability().back");
   };

@@ -1068,7 +1068,10 @@ const REGISTERED_TEMP_DIRS = new Set();
  * exit path it takes. Drop-in for fs.mkdtempSync(path.join(os.tmpdir(), p)).
  */
 function tempDir(prefix) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const tempRoot = fs.realpathSync.native(os.tmpdir());
+  const dir = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(tempRoot, prefix)),
+  );
   REGISTERED_TEMP_DIRS.add(dir);
   return dir;
 }

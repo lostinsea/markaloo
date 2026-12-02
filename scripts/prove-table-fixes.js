@@ -2063,10 +2063,14 @@ const READING_LOCATION_REVERTS = [
   {
     id: "R1539", what: "hold an Edit publication observer open across native completion",
     file: RENDERER, suite: "test:reading-mode",
-    from: "const postWrite = current() ? resolveTarget() : null;\n      closeProof();\n" +
-      "      let completion;\n      try {\n" +
+    from:
+      "const writtenGeometry = fragmentGeometry(receipt.range, target);\n" +
+      "      const writtenScrollports = scrollportGeometry(receipt);\n" +
+      "      closeProof();\n      let completion;\n      try {\n" +
       "        completion = await Promise.prototype.then.call(request, result => result);",
-    to: "const postWrite = current() ? resolveTarget() : null;\n" +
+    to:
+      "const writtenGeometry = fragmentGeometry(receipt.range, target);\n" +
+      "      const writtenScrollports = scrollportGeometry(receipt);\n" +
       "      let completion;\n      try {\n" +
       "        completion = await Promise.prototype.then.call(request, result => { closeProof(); return result; });",
     expect: [/^Edit entry leaves no publication proof observing while native completion is pending$/],
@@ -24645,7 +24649,7 @@ const REVERTS = [
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
       from:
         '{\n' +
-        '  "suite": "70fc0f55e49a9cc7109d1f3fe472fab8b55492dd90ac8db98630b53edec785f3",\n' +
+        '  "suite": "cb15a4a6613ec3cef10dd53e8bd2673d3b0bb9ad4fa6898875fedc1368ee95c6",\n' +
         '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
@@ -24656,7 +24660,7 @@ const REVERTS = [
         '}\n',
       to:
         '{\n' +
-        '  "suite": "a15eb5e96fc1ba8efe52031c69de997c37d944b1e9b65d087b10e1d3b9eeb902",\n' +
+        '  "suite": "5a619b72e1259749e743619b56203dae7c2ab4087c5df0ac651c8ee5c9ad07d1",\n' +
         '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +

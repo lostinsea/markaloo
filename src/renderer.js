@@ -1890,9 +1890,38 @@ async function restoreReadingLocation(location, intent, preserveHorizontal = fal
   };
   const resolveTarget = () => editorScroll.resolveVisibleText(
     location.text, scroller, readingPresentationContext(), correspondence, exactEntry, proof);
+  const fragmentGeometry = (range, target) => {
+    const rects = [...range.getClientRects()], bounds = target.getBoundingClientRect();
+    const scale = scrollerScale(target);
+    if (rects.length !== 1 || ![bounds.left, bounds.top, target.clientLeft, target.clientTop,
+        target.clientWidth, target.clientHeight, scale].every(Number.isFinite) || !(scale > 0)) return null;
+    return {
+      left: (rects[0].left - bounds.left) / scale - target.clientLeft,
+      top: (rects[0].top - bounds.top) / scale - target.clientTop,
+      right: (rects[0].right - bounds.left) / scale - target.clientLeft,
+      bottom: (rects[0].bottom - bounds.top) / scale - target.clientTop,
+      width: target.clientWidth, height: target.clientHeight,
+    };
+  };
+  const scrollportGeometry = receipt => {
+    const outerBounds = scroller.getBoundingClientRect(), outerScale = scrollerScale(scroller);
+    if (!(outerScale > 0)) return null;
+    return [scroller, ...receipt.nested.map(entry => entry.scroller)].map(box => {
+      const bounds = box.getBoundingClientRect(), scale = scrollerScale(box);
+      return {
+        left: (bounds.left - outerBounds.left) / outerScale,
+        top: (bounds.top - outerBounds.top) / outerScale,
+        right: (bounds.right - outerBounds.left) / outerScale,
+        bottom: (bounds.bottom - outerBounds.top) / outerScale,
+        clientLeft: box.clientLeft, clientTop: box.clientTop,
+        width: box.clientWidth, height: box.clientHeight, scale,
+      };
+    });
+  };
   try {
     openProof();
     let traveled = false;
+    const restoredWrites = [];
     for (let index = 0; index <= location.horizontal.nested.length; index++) {
       if (!current() || getViewerScroller() !== scroller) return refused('superseded');
       const resolved = resolveTarget();
@@ -1921,8 +1950,8 @@ async function restoreReadingLocation(location, intent, preserveHorizontal = fal
         console.error('Reading position could not be restored:', error);
         return refused('native-request-failed');
       }
-      // Keep post-write geometry, not an observer or a root proof, across the native wait.
-      const postWrite = current() ? resolveTarget() : null;
+      const writtenGeometry = fragmentGeometry(receipt.range, target);
+      const writtenScrollports = scrollportGeometry(receipt);
       closeProof();
       let completion;
       try {
@@ -1931,9 +1960,29 @@ async function restoreReadingLocation(location, intent, preserveHorizontal = fal
         return refused('native-promise-unavailable-or-rejected');
       }
       if (!current() || target.scrollTop !== after[0] || target.scrollLeft !== after[1]) return refused('superseded');
+      restoredWrites.push({ target, top: after[0], left: after[1] });
       if (!completion || completion.interrupted !== false) return refused('native-interrupted-or-malformed');
       openProof();
-      if (postWrite?.status !== 'resolved' || !editorScroll.isTextLocationCurrent(postWrite.receipt, proof) || !current()) {
+      const postWrite = current() ? resolveTarget() : null;
+      const postReceipt = postWrite?.receipt, postInner = postReceipt?.nested[index];
+      const postTarget = postInner?.scroller || scroller;
+      const postTop = postInner ? postInner.top : location.text.alignment.top;
+      const postGeometry = postReceipt && fragmentGeometry(postReceipt.range, postTarget);
+      const postScrollports = postReceipt && scrollportGeometry(postReceipt);
+      const atWrittenGeometry = writtenGeometry && postGeometry &&
+        Object.keys(writtenGeometry).every(key =>
+          Math.abs(writtenGeometry[key] - postGeometry[key]) <= 1);
+      const sameScrollports = writtenScrollports && postScrollports &&
+        writtenScrollports.length === postScrollports.length &&
+        writtenScrollports.every((written, index) =>
+          Object.keys(written).every(key => key === 'scale'
+            ? Math.abs(written[key] - postScrollports[index][key]) <= 0.000001
+            : Math.abs(written[key] - postScrollports[index][key]) <= 1));
+      const atRestoredTop = postGeometry && Math.abs(postGeometry.top - postTop) <= 1;
+      const writesCurrent = restoredWrites.every(write =>
+        write.target.scrollTop === write.top && write.target.scrollLeft === write.left);
+      if (postWrite?.status !== 'resolved' || !editorScroll.isTextLocationCurrent(postWrite.receipt, proof) ||
+          !atWrittenGeometry || !sameScrollports || !atRestoredTop || !writesCurrent || !current()) {
         lastReadingRestoreFailure = Object.freeze({ phase: 'post-write-completion', index,
           resolutionStatus: postWrite?.status ?? null });
         return refused('target-geometry-changed');

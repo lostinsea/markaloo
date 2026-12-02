@@ -34,7 +34,7 @@ function integration(text = "A sufficiently long ordinary reading paragraph.",
   const tab = { id: 1, content: text, originalContent: text }, events = [], writes = [];
   const normalize = value => value.replace(/\r\n?/g, "\n");
   let admittedText = normalize(text), admittedKey = 1;
-  let intent = {}, permit = {}, currentTab = tab, layoutShift = 0;
+  let intent = {}, permit = {}, currentTab = tab, layoutShift = 0, layoutShiftX = 0;
   const viewport = {
     beginIntent() { intent = {}; permit = {}; return intent; },
     beginChange() { return { intent: this.beginIntent(), permit }; },
@@ -93,7 +93,7 @@ function integration(text = "A sufficiently long ordinary reading paragraph.",
   function geometry(rendered) {
     for (const node of walk(f.preview)) node.geometry = from => {
       const owner = node.parentElement.closest("pre");
-      return [f.rect(20 + from * 8 - outer().scrollLeft - (owner?.scrollLeft || 0),
+      return [f.rect(20 + layoutShiftX + from * 8 - outer().scrollLeft - (owner?.scrollLeft || 0),
         10 + layoutShift - outer().scrollTop - (owner?.scrollTop || 0))];
     };
     for (const pre of f.preview.querySelectorAll("pre")) {
@@ -137,6 +137,7 @@ function integration(text = "A sufficiently long ordinary reading paragraph.",
   }
   const api = { f, s, tab, events, writes, viewport, publish, frames, nativeCompletion: null,
     shift(value) { layoutShift = value; },
+    shiftX(value) { layoutShiftX = value; },
     replaceTab() { currentTab = { ...tab }; viewport.invalidate(); },
     capture() { return s.window.readingLocationAdapter.capture(); },
     restore(location, ticket = viewport.beginIntent()) { return s.window.readingLocationAdapter.restore(location, ticket); },
@@ -812,6 +813,37 @@ test("native completion cannot replace a moved target with a newly valid receipt
   assert.equal(result.status, "unrecordable");
   assert.equal(result.reason, "target-geometry-changed");
 });
+test("native completion accepts a rebuilt receipt at the same restored geometry", async () => {
+  const a = integration(), saved = a.capture().location;
+  const originalResolve = a.s.editorScroll.resolveVisibleText;
+  const originalCurrent = a.s.editorScroll.isTextLocationCurrent;
+  let release, staleReceipt;
+  a.s.editorScroll.resolveVisibleText = (...args) => {
+    const resolved = originalResolve(...args);
+    if (resolved.receipt) staleReceipt = resolved.receipt;
+    return resolved;
+  };
+  a.nativeCompletion = () => new Promise(resolve => { release = resolve; });
+  const restoring = a.restore(saved);
+  await new Promise(setImmediate);
+  const replaced = staleReceipt;
+  a.s.editorScroll.isTextLocationCurrent = receipt =>
+    receipt !== replaced && originalCurrent(receipt);
+  release({ interrupted: false });
+  assert.equal((await restoring).status, "completed");
+});
+test("native completion cannot replace a horizontally moved target", async () => {
+  const a = integration(), saved = a.capture().location;
+  let release;
+  a.nativeCompletion = () => new Promise(resolve => { release = resolve; });
+  const restoring = a.restore(saved);
+  await new Promise(setImmediate);
+  a.shiftX(40);
+  release({ interrupted: false });
+  const result = await restoring;
+  assert.equal(result.status, "unrecordable");
+  assert.equal(result.reason, "target-geometry-changed");
+});
 for (const [phase, failAt] of [["pre-write", 1], ["post-write-completion", 2], ["final", 3]]) {
   test("restore diagnostics retain the existing failed guard without reevaluation: " + phase, async () => {
     const a = integration(), saved = a.capture().location;
@@ -856,6 +888,35 @@ test("outer completion checks previously restored inner offsets too", async () =
   await new Promise(setImmediate);
   assert.equal(typeof release, "function", "the outer request follows actual inner completion");
   pre.scrollLeft = 1;
+  release({ interrupted: false });
+  assert.equal((await restoring).reason, "target-geometry-changed");
+  assert.equal(a.s.window.getEditorScrollDiagnostics().lastReadingRestoreFailure.index, 1);
+});
+test("outer completion checks the previously restored inner clip too", async () => {
+  const a = integration("```\ncode\n```"), pre = a.f.preview.querySelectorAll("pre")[0];
+  const saved = a.capture().location;
+  let release;
+  a.nativeCompletion = () => a.writes.length === 1 ? Promise.resolve({ interrupted: false }) :
+    new Promise(resolve => { release = resolve; });
+  const restoring = a.restore(saved);
+  await new Promise(setImmediate);
+  assert.equal(typeof release, "function", "the outer request follows actual inner completion");
+  Object.defineProperty(pre, "clientHeight", { configurable: true, value: 50 });
+  release({ interrupted: false });
+  assert.equal((await restoring).reason, "target-geometry-changed");
+  assert.equal(a.s.window.getEditorScrollDiagnostics().lastReadingRestoreFailure.index, 1);
+});
+test("outer completion checks the previously restored inner clip origin too", async () => {
+  const a = integration("```\ncode\n```"), pre = a.f.preview.querySelectorAll("pre")[0];
+  const saved = a.capture().location;
+  let release;
+  a.nativeCompletion = () => a.writes.length === 1 ? Promise.resolve({ interrupted: false }) :
+    new Promise(resolve => { release = resolve; });
+  const restoring = a.restore(saved);
+  await new Promise(setImmediate);
+  assert.equal(typeof release, "function", "the outer request follows actual inner completion");
+  Object.defineProperty(pre, "clientLeft", { configurable: true, value: 2 });
+  Object.defineProperty(pre, "clientTop", { configurable: true, value: 3 });
   release({ interrupted: false });
   assert.equal((await restoring).reason, "target-geometry-changed");
   assert.equal(a.s.window.getEditorScrollDiagnostics().lastReadingRestoreFailure.index, 1);

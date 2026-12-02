@@ -9833,22 +9833,51 @@ async function runBrowserIsolationControls(win, exec, dir, controlId, openNative
   check("SEC-08 browser isolation trusted http-prefix markdown filename opens a genuinely admitted native tab",
     prefixOpened && prefixId !== id && await exec(`!!window.CustomTabs.getDocumentDescriptor()?.ref &&
       window.currentFilePath === ${JSON.stringify(path.join(dir, "httpd.md"))}`));
-  const relativeNativePath = path.join(dir, "relative-native-event.md");
+  const relativeNativePath = path.join(process.cwd(),
+    ".context-viewport-evidence", "browser-isolation-controls-r1",
+    `relative-native-${process.pid}.md`);
   write(relativeNativePath, "# Relative native event\n\nBROWSER_RELATIVE_NATIVE_EVENT\n");
   const relativeSpelling = path.relative(process.cwd(), relativeNativePath);
   let nativeEventPrevented = false;
-  app.emit("open-file", { preventDefault() { nativeEventPrevented = true; } }, relativeSpelling);
-  const relativeEventPainted = await waitForCondition(exec,
-    "document.getElementById('viewer').textContent.includes('BROWSER_RELATIVE_NATIVE_EVENT')", 5000);
-  const relativeEvent = await exec(`({
-    id: window.CustomTabs.getActiveTabId(), current: window.currentFilePath,
-    descriptor: window.CustomTabs.getDocumentDescriptor(),
-  })`);
+  let relativeDelivery = null;
+  const originalRelativeSend = win.webContents.send;
+  const restoreRelativeDelivery = replaceMethod(win.webContents, "send",
+    function (channel, data) {
+      if (channel === "file-opened" &&
+          data?.content?.includes("BROWSER_RELATIVE_NATIVE_EVENT")) {
+        relativeDelivery = data;
+      }
+      return originalRelativeSend.apply(this, arguments);
+    });
+  let relativeEventPainted = false;
+  let relativeEvent = null;
+  try {
+    app.emit("open-file", { preventDefault() { nativeEventPrevented = true; } }, relativeSpelling);
+    relativeEventPainted = await waitForCondition(exec,
+      "document.getElementById('viewer').textContent.includes('BROWSER_RELATIVE_NATIVE_EVENT')", 5000);
+    relativeEvent = await exec(`({
+      id: window.CustomTabs.getActiveTabId(), current: window.currentFilePath,
+      descriptor: window.CustomTabs.getDocumentDescriptor(),
+      owner: window.CustomTabs.getDocumentIdentityForTab(
+        window.CustomTabs.getActiveTabId(), window.currentFilePath, window.getReloadRequestSession()),
+    })`);
+  } finally {
+    restoreRelativeDelivery();
+  }
   check("SEC-08 browser isolation relative native open-file event paints an absolute admitted path without page path repair",
-    nativeEventPrevented && !path.isAbsolute(relativeSpelling) && relativeEventPainted &&
+    nativeEventPrevented && !path.isAbsolute(relativeSpelling) &&
+      relativeEventPainted && relativeDelivery?.path === relativeNativePath &&
+      relativeDelivery.document?.logicalPath === relativeNativePath &&
+      relativeDelivery.document?.readTarget === relativeNativePath &&
       relativeEvent.current === relativeNativePath &&
-      relativeEvent.descriptor?.logicalPath === relativeNativePath,
-    JSON.stringify(relativeEvent));
+      relativeEvent.descriptor?.ref === relativeDelivery.document?.ref &&
+      relativeEvent.descriptor?.entryId === relativeDelivery.document?.entryId &&
+      relativeEvent.descriptor?.logicalPath === relativeDelivery.document?.logicalPath &&
+      relativeEvent.descriptor?.readTarget === relativeDelivery.document?.readTarget &&
+      relativeEvent.owner?.tabId === relativeEvent.id &&
+      relativeEvent.owner?.documentRef === relativeEvent.descriptor?.ref &&
+      relativeEvent.owner?.pathKey === relativeEvent.descriptor?.pathKey,
+    JSON.stringify({ relativeSpelling, delivery: relativeDelivery, state: relativeEvent }));
   const droppedPath = path.join(dir, "browser-trusted-drop.md");
   const refusedDropPath = path.join(dir, "browser-refused-drop.exe");
   write(droppedPath, "# Trusted native drop\n\nBROWSER_TRUSTED_DROP\n");

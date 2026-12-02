@@ -869,7 +869,9 @@ app.whenReady().then(async () => {
       fsx.existsSync(madeDir) &&
         REGISTERED_TEMP_DIRS.has(madeDir) &&
         pathx.basename(madeDir).startsWith("mdv-selfcheck-") &&
-        pathx.resolve(pathx.dirname(madeDir)) === pathx.resolve(osx.tmpdir()),
+        fsx.realpathSync.native(madeDir) === madeDir &&
+        fsx.realpathSync.native(pathx.dirname(madeDir)) ===
+          fsx.realpathSync.native(osx.tmpdir()),
       `dir=${madeDir} exists=${fsx.existsSync(madeDir)} registered=${REGISTERED_TEMP_DIRS.has(madeDir)}`,
     );
 

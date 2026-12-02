@@ -18,7 +18,12 @@ process.on("unhandledRejection", fatal);
 process.stdout.on("error", fatal);
 process.stderr.on("error", fatal);
 if (!process.versions.electron) {
-  const directory = fs.mkdtempSync(path.join(process.env.MARKALOO_SAVED_CELL_OUTPUT || os.tmpdir(), "saved-cell-"));
+  const outputRoot = fs.realpathSync.native(
+    process.env.MARKALOO_SAVED_CELL_OUTPUT || os.tmpdir(),
+  );
+  const directory = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(outputRoot, "saved-cell-")),
+  );
   const stdout = fs.openSync(path.join(directory, "stdout.log"), "wx");
   const stderr = fs.openSync(path.join(directory, "stderr.log"), "wx");
   const env = { ...process.env, MARKALOO_SAVED_CELL_RUN: directory };
@@ -562,7 +567,10 @@ async function run() {
     if (!result.ok) throw new Error(result.stack);
     return result.value;
   };
-  await win.loadFile(page);
+  const pageUrl = pathToFileURL(page).href;
+  await win.loadURL(pageUrl);
+  const fixtureReady = await execute("!!window.fixture");
+  if (!fixtureReady) throw new Error("Saved-cell fixture did not assemble before its readiness boundary");
   await execute("console.error('saved-cell-sentinel')");
   check("saved cell console sentinel is alive",errors.includes("saved-cell-sentinel"),errors.slice());
   errors.length = 0;
