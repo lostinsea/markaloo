@@ -12,7 +12,7 @@ const originalTmpdir = os.tmpdir;
 os.tmpdir = () => isolation;
 require("./test-userdata-isolation");
 os.tmpdir = originalTmpdir;
-const { app, BrowserWindow, dialog } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain } = require("electron");
 fs.mkdirSync(path.join(batch, "crash-dumps"), { recursive: true });
 fs.mkdirSync(path.join(batch, "logs"), { recursive: true });
 app.setPath("crashDumps", path.join(batch, "crash-dumps"));
@@ -40,6 +40,15 @@ let win;
 let keepalive;
 const messages = [];
 const exec = code => win.webContents.executeJavaScript(code);
+async function boundedPageExecute(target, code, timeoutMs = 500) {
+  if (target.isDestroyed() || target.webContents.isDestroyed()) {
+    throw new Error("target window was destroyed");
+  }
+  return Promise.race([
+    target.webContents.executeJavaScript(code),
+    sleep(timeoutMs).then(() => { throw new Error("bounded page probe timed out"); }),
+  ]);
+}
 function check(name, ok, detail) {
   results.push({ name, ok: !!ok });
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : "  -> " + JSON.stringify(detail)}`);
@@ -107,16 +116,55 @@ async function accessibleDialogs(selector) {
 async function ownedQuestion() {
   let target;
   await wait("Main-owned themed question", async () => {
-    target = BrowserWindow.getAllWindows().find(candidate =>
-      !candidate.isDestroyed() && candidate.webContents.getURL().includes("owned-dialog.html"));
-    return target && target.webContents.executeJavaScript(
-      "document.getElementById('appMessageDialog')?.open===true");
+    for (const candidate of BrowserWindow.getAllWindows().reverse()) {
+      if (candidate.isDestroyed() || candidate.webContents.isDestroyed() ||
+          !candidate.webContents.getURL().includes("owned-dialog.html")) continue;
+      try {
+        const open = await boundedPageExecute(candidate,
+          "document.getElementById('appMessageDialog')?.open===true");
+        if (open) {
+          target = candidate;
+          return true;
+        }
+      } catch {
+        // A disposed candidate cannot answer; keep looking for its replacement.
+      }
+    }
+    return false;
   });
   return target;
 }
 async function ownedChoice(target, id) {
-  await target.webContents.executeJavaScript(
-    `document.querySelector('[data-dialog-choice="${id}"]').click();true`);
+  const senderId = target.webContents.id;
+  let evidence = null;
+  const response = (event, data) => {
+    if (event.sender?.id === senderId) {
+      evidence = { channel: "response", ...data };
+    }
+  };
+  const failed = (event, data) => {
+    if (event.sender?.id === senderId) {
+      evidence = { channel: "failed", ...data };
+    }
+  };
+  ipcMain.on("owned-dialog-response", response);
+  ipcMain.on("owned-dialog-failed", failed);
+  try {
+    await boundedPageExecute(target,
+      `document.querySelector('[data-dialog-choice="${id}"]').click();true`)
+      .catch(() => false);
+    await wait("owned dialog choice reaches Main", () => evidence !== null);
+    if (evidence.channel !== "response" ||
+        evidence.response !== Number(id) || evidence.cause !== "choice") {
+      throw new Error("owned dialog did not receive the requested choice: " +
+        JSON.stringify(evidence));
+    }
+    await wait("answered owned dialog closes", () =>
+      target.isDestroyed() || target.webContents.isDestroyed());
+  } finally {
+    ipcMain.removeListener("owned-dialog-response", response);
+    ipcMain.removeListener("owned-dialog-failed", failed);
+  }
 }
 async function captureRootMatrix(kind, show, close) {
   for (const scheme of ["clarity", "abyss"]) {
@@ -679,10 +727,12 @@ app.whenReady().then(async () => {
     console.log("DIALOG_NATIVE_MESSAGES " + JSON.stringify(nativeMessages));
     console.log("DIALOG_WINDOWS " + JSON.stringify(await Promise.all(
       BrowserWindow.getAllWindows().map(async target => ({
-        url: target.webContents.getURL(),
-        args: target.webContents.getLastWebPreferences().additionalArguments,
-        state: !target.webContents.getURL() ? { ready: "unloaded" } :
-          await target.webContents.executeJavaScript(`({
+        url: target.isDestroyed() || target.webContents.isDestroyed() ? "destroyed" : target.webContents.getURL(),
+        args: target.isDestroyed() || target.webContents.isDestroyed() ? [] :
+          target.webContents.getLastWebPreferences().additionalArguments,
+        state: target.isDestroyed() || target.webContents.isDestroyed() ||
+          !target.webContents.getURL() ? { ready: "unloaded" } :
+          await boundedPageExecute(target, `({
           ready:document.readyState,title:document.title,
           image:document.getElementById('the-img')?.naturalWidth,
           text:document.body?.innerText.slice(0,150)
