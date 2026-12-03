@@ -87,8 +87,13 @@ fs.mkdirSync(evidence, { recursive: true });
 const baseline = process.argv.includes("--baseline");
 const perfOnly = process.argv.includes("--perf");
 const proof = process.env.MARKALOO_SCROLL_PROOF;
-if (proof && !["core", "blocks", "input", "layout", "edits", "cost", "transitions", "save", "rich", "html", "mapping", "bounds", "empty", "mirror"].includes(proof)) {
+const modeProof = proof === "tall-table" || proof === "tall-diagram";
+if (proof && !modeProof && !["core", "blocks", "input", "layout", "edits", "cost", "transitions", "save", "rich", "html", "mapping", "bounds", "empty", "mirror"].includes(proof)) {
   console.error("Unsupported editor-scroll proof route: " + proof);
+  app.exit(2);
+}
+if (modeProof && (baseline || perfOnly)) {
+  console.error(`The ${proof} proof cannot run with --baseline or --perf.`);
   app.exit(2);
 }
 const coreProof = proof === "core";
@@ -475,17 +480,260 @@ async function nativeWheel(side, deltaY, selector = null, record = null) {
       !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey, observed);
   }
 }
-async function nativeClick(selector) {
+async function nativeClick(selector, sendMouse) {
   const point = await exec(`(() => {
     const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect();
     const x=Math.round(r.left+r.width/2),y=Math.round(r.top+r.height/2);
     if(!el.contains(document.elementFromPoint(x,y)))throw new Error('Navigation control is not exposed');
     return {x,y};
   })()`);
+  if (sendMouse) {
+    await sendMouse("mouseMoved", point);
+    await sendMouse("mousePressed", { ...point, button: "left", clickCount: 1 });
+    await sendMouse("mouseReleased", { ...point, button: "left", clickCount: 1 });
+    return;
+  }
   win.focus();
   win.webContents.focus();
   win.webContents.sendInputEvent({ type: "mouseDown", ...point, button: "left", clickCount: 1 });
   win.webContents.sendInputEvent({ type: "mouseUp", ...point, button: "left", clickCount: 1 });
+}
+async function tallTableMode() {
+  const content = [
+    ...Array.from({ length: 18 }, (_, i) => `Prelude ${i}. ` + "The table is farther down the document. ".repeat(5)),
+    "# Dependency tracker",
+    "| Task | Status | Description | Owner |\n| --- | --- | --- | --- |\n" +
+      Array.from({ length: 80 }, (_, i) =>
+        `| DEP-${i} | ${i % 3 === 0 ? "Waiting for review" : "In progress"} | ` +
+        `Check dependencies and record the next step. | Team ${i % 8} |`).join("\n"),
+    "# After the tracker",
+    ...Array.from({ length: 8 }, (_, i) => `Tail ${i}. ` + "Reading continues after the table. ".repeat(5)),
+  ].join("\n\n");
+  const initialSize = win.getSize();
+  const initialEditorWidth = await exec("editorPanel.style.width");
+  const debuggerClient = win.webContents.debugger;
+  const sendMouse = (type, options) => debuggerClient.sendCommand("Input.dispatchMouseEvent", { type, ...options });
+  const uiReady = "getEditorScrollDiagnostics().ready&&!getEditorScrollDiagnostics().pendingGeometry";
+  const state = () => exec(`(() => {
+    const table=viewer.querySelector('table'), scroller=getViewerScroller(), port=scroller.getBoundingClientRect();
+    const bounds=table.getBoundingClientRect(), head=table.tHead.getBoundingClientRect();
+    const bookmark=captureViewBookmark(true,true).location;
+    return { top:scroller.scrollTop, raw:markdownEditor.scrollTop, rawHeight:markdownEditor.clientHeight,
+      fills:bounds.top<port.top&&bounds.bottom>port.bottom,
+      pinned:head.bottom>port.top&&tableHeaderTracking.isPinned(table.tHead),
+      horizontalOnly:table.parentElement.clientHeight===table.parentElement.scrollHeight,
+      cell:bookmark?.value.runKind==='table'?bookmark.value.start:null,
+      inset:bookmark?.insetPixels, size:[bounds.width,bounds.height,head.height,port.width],
+      classes:table.className, columns:[...table.rows[0].cells].map(cell=>cell.getBoundingClientRect().width),
+      wrapper:[table.parentElement.clientWidth,table.parentElement.scrollWidth],
+      controls:table.parentElement.querySelector('.table-column-controls')?.getBoundingClientRect().width,
+      anchor:getComputedStyle(scroller).overflowAnchor };
+  })()`);
+  const clickMode = async edit => {
+    await nativeClick(edit ? "#openEditorBtn" : "#exitEditBtn", sendMouse);
+    await wait(edit ? "trusted Edit and Split geometry" : "trusted Exit and Reader", edit ?
+      `isEditMode&&(${uiReady})` : "!isEditMode&&!loadingScreen.classList.contains('active')");
+    await frames();
+  };
+  debuggerClient.attach("1.3");
+  try {
+    for (const width of [1200, 1580]) {
+      try {
+        win.setSize(width, 800);
+        const file = path.join(directory, `tall-table-${width}.md`);
+        const heading = `Table mode history ${width}`;
+        fs.writeFileSync(file, `# ${heading}\n\n${content}`);
+        await open(file, heading);
+        await wait("owned tall table publication", `currentFilePath===${JSON.stringify(file)}&&
+          readingDisplay?.finalized&&readingDisplay.tab===window.CustomTabs.getActiveTab()`);
+        await exec("setIndexVisible(true);applyEditorSplitRatio(.4);zoomLevel=100;updateZoom({persist:false});true");
+        await settle();
+        await exec(`(() => {
+          const s=getViewerScroller(),table=viewer.querySelector('table'),port=s.getBoundingClientRect();
+          s.scrollTop+=table.tBodies[0].rows[22].getBoundingClientRect().top-port.top-100;
+          return true;
+        })()`);
+        await frames();
+        const point = await exec(`(() => {
+          const s=getViewerScroller(),table=viewer.querySelector('table'),port=s.getBoundingClientRect();
+          const r=table.getBoundingClientRect(),x=Math.round((Math.min(r.right,port.right)+Math.max(r.left,port.left))/2),
+            y=Math.round(port.top+210);
+          if(!table.contains(document.elementFromPoint(x,y)))throw new Error('Wheel does not hit the dependency table');
+          return {x,y,top:s.scrollTop};
+        })()`);
+        await sendMouse("mouseMoved", { x: point.x, y: point.y });
+        await wait("table column controls from the real hover", "!!viewer.querySelector('.table-column-controls')");
+        await sendMouse("mouseWheel", { x: point.x, y: point.y, deltaX: 0, deltaY: 125 });
+        await wait("native wheel travels inside the table", `getViewerScroller().scrollTop>${point.top + 10}`);
+        await settle();
+        const before = await state();
+        const setup = before.fills && before.pinned && before.horizontalOnly &&
+          Number.isInteger(before.cell) && Number.isFinite(before.inset) && before.top > 100 &&
+          Math.abs(before.controls - before.size[0]) <= 1;
+        check(`tall table ${width} fills Reader with a pinned header and source-backed body`, setup, before);
+        if (!setup) throw new Error("Edit, Exit and history not run: table prerequisites failed");
+
+        await clickMode(true);
+        const split = await state();
+        const rawInset = await exec(`(() => {
+          const mirror=[...document.body.children].find(el=>el.inert&&el.getAttribute('aria-hidden')==='true'&&
+            el.textContent===markdownEditor.value+'\\u200b');
+          if(!mirror)return null;
+          const walker=document.createTreeWalker(mirror,NodeFilter.SHOW_TEXT);
+          let offset=${before.cell};
+          for(let node=walker.nextNode();node;node=walker.nextNode()){
+            if(offset>=node.length){offset-=node.length;continue;}
+            const range=document.createRange();
+            range.setStart(node,offset);range.setEnd(node,offset+1);
+            return range.getBoundingClientRect().top-mirror.getBoundingClientRect().top-markdownEditor.scrollTop;
+          }
+          return null;
+        })()`);
+        const paired = split.cell === before.cell && split.top > 100 && split.raw > 0 &&
+          Number.isFinite(rawInset) && Math.abs(rawInset) <= 1 && split.rawHeight > 0;
+        check(`tall table ${width} trusted Edit keeps the same body cell in Preview and Raw`, paired, {before,split,rawInset});
+        await settle();
+        const idle = await state();
+        check(`tall table ${width} Split has no passive browser-anchor jump`,
+          split.anchor === "none" && idle.top === split.top && idle.raw === split.raw, {split,idle});
+        check(`tall table ${width} settled Split keeps the same cell and inset`,
+          idle.cell === split.cell && Math.abs(idle.inset - split.inset) <= 1, {split,idle});
+        await clickMode(false);
+        const returned = await state();
+        check(`tall table ${width} trusted Exit restores the same Reader cell and inset`,
+          returned.cell === before.cell && Math.abs(returned.top - before.top) <= 1 &&
+          Math.abs(returned.inset - before.inset) <= 1, {before,returned});
+        if (!paired || returned.cell !== before.cell) throw new Error("History not run: paired table position did not survive the round trip");
+
+        await clickMode(true);
+        const departure = await exec(`({ capture:window.readingLocationAdapter.capture(),
+          available:window.readingHistoryControls.availability() })`);
+        await nativeClick("#indexList .index-item", sendMouse);
+        await wait("TOC moves away from the table", "viewer.scrollTop<120");
+        await settle();
+        const history = await exec(`({back:!document.getElementById('readingBackBtn').disabled,
+          forward:!document.getElementById('readingForwardBtn').disabled, top:viewer.scrollTop})`);
+        check(`tall table ${width} first Split TOC jump records a Back stop`,
+          !departure.available.back && !departure.available.forward &&
+          departure.capture.status === "captured" && departure.capture.location.text.runKind === "table" &&
+          history.top < 120 && history.back && !history.forward, {departure,history});
+      } catch (error) {
+        check(`tall table ${width} scenario reaches completion`, false, String(error.stack || error));
+      }
+      if (await exec("isEditMode")) await clickMode(false);
+      if (await exec("isEditMode||hasUnsavedChanges||!!readingRenderCompletion"))
+        throw new Error("Tall table reset failed; remaining cases not run");
+    }
+  } finally {
+    debuggerClient.detach();
+    win.setSize(...initialSize);
+    await exec(`editorPanel.style.width=${JSON.stringify(initialEditorWidth)};true`);
+  }
+}
+async function tallDiagramMode() {
+  const initialSize = win.getSize();
+  const initialEditorWidth = await exec("editorPanel.style.width");
+  const file = path.join(directory, "tall-documentation-pipeline.md");
+  const diagram = fs.readFileSync(path.join(__dirname, "fixtures", "mode-documentation-pipeline.md"), "utf8")
+    .replace(/\r\n/g, "\n");
+  const paragraphs = label => Array.from({ length: 60 }, (_, i) =>
+    `${label} ${i}: Review the workflow before recording the next decision.\n\n`).join("");
+  const source = `# Tall diagram mode position\n\n${paragraphs("Prelude")}${diagram}\n\n${paragraphs("Follow-up")}`;
+  const heading = "Diagram: End-to-end documentation pipeline";
+  const fence = source.indexOf("```mermaid", source.indexOf(heading));
+  const opener = source.slice(fence, source.indexOf("\n", source.indexOf("A([Request received])", fence)));
+  fs.writeFileSync(file, source);
+  const debuggerClient = win.webContents.debugger;
+  const sendMouse = (type, options) => debuggerClient.sendCommand("Input.dispatchMouseEvent", { type, ...options });
+  const state = fraction => exec(`(() => {
+    const svg=window.__modeDiagram,s=getViewerScroller(),port=s.getBoundingClientRect();
+    const r=svg.getBoundingClientRect(),top=port.top+s.clientTop*scrollerScale(s);
+    const location=captureViewBookmark(true,true).location;
+    return { top:s.scrollTop, raw:markdownEditor.scrollTop, generation:renderGeneration,
+      sameSvg:svg.isConnected&&viewer.contains(svg), fills:r.top<top&&r.bottom>port.bottom,
+      fence:location?.value.kind==='diagram'?location.value.start:null,
+      fraction:(top+1-r.top)/r.height, inset:r.top+${fraction ?? 0}*r.height-top,
+      history:window.readingHistoryControls.availability(),
+      labels:[...svg.querySelectorAll('g.node')].filter(n=>{
+        const nRect=n.getBoundingClientRect();return nRect.bottom>top&&nRect.top<port.bottom;
+      }).map(n=>n.textContent.trim()) };
+  })()`);
+  const clickMode = async edit => {
+    await nativeClick(edit ? "#openEditorBtn" : "#exitEditBtn", sendMouse);
+    await wait(edit ? "trusted Edit and Split geometry" : "trusted Exit and Reader", edit ?
+      `isEditMode&&getEditorScrollDiagnostics().ready&&!getEditorScrollDiagnostics().pendingGeometry` :
+      "!isEditMode&&!loadingScreen.classList.contains('active')");
+    await frames();
+  };
+  debuggerClient.attach("1.3");
+  try {
+    win.setSize(1380, 800);
+    await open(file, "Tall diagram mode position");
+    await wait("admitted pipeline diagram", `currentFilePath===${JSON.stringify(file)}&&
+      readingDisplay?.finalized&&readingDisplay.tab===window.CustomTabs.getActiveTab()&&!!viewer.querySelector('.mermaid svg')`);
+    await exec("setIndexVisible(true);applyEditorSplitRatio(.4);zoomLevel=100;updateZoom({persist:false});true");
+    await settle();
+    const point = await exec(`(() => {
+      const heading=[...viewer.querySelectorAll('h2,h3')].find(el=>el.textContent===${JSON.stringify(heading)});
+      const svg=window.__modeDiagram=heading.nextElementSibling.querySelector('.mermaid svg'),s=getViewerScroller();
+      const label=[...svg.querySelectorAll('g.node')].find(n=>n.textContent.trim()==='Create a case record');
+      const port=s.getBoundingClientRect();
+      s.scrollTop+=label.getBoundingClientRect().bottom-port.top-80;
+      const r=svg.getBoundingClientRect(),x=Math.round((Math.min(r.right,port.right)+Math.max(r.left,port.left))/2),
+        y=Math.round(port.top+160);
+      if(!svg.contains(document.elementFromPoint(x,y)))throw new Error('Wheel does not hit the pipeline artwork');
+      return {x,y,top:s.scrollTop};
+    })()`);
+    await sendMouse("mouseWheel", { x: point.x, y: point.y, deltaX: 0, deltaY: 105 });
+    await wait("trusted wheel travels inside the pipeline", `getViewerScroller().scrollTop>${point.top + 10}`);
+    await settle();
+    const before = await state();
+    const setup = before.fills && before.fence === fence && before.top > 100 &&
+      before.fraction > 0 && before.fraction < 1 && before.labels.includes("Kind of request") &&
+      !before.history.back && !before.history.forward;
+    check("tall Mermaid fills Reader at an admitted interior point", setup, before);
+    if (!setup) throw new Error("Edit and Exit not run: diagram prerequisites failed");
+    await capture("tall-diagram-reader");
+
+    await clickMode(true);
+    const split = await state(before.fraction);
+    await installOracle();
+    const rawInset = await exec(`__scrollOracle.sourceTop(${JSON.stringify(opener)})-markdownEditor.scrollTop`);
+    check("tall Mermaid trusted Edit keeps the artwork point and Raw fence",
+      split.sameSvg && split.fence === fence && split.generation === before.generation &&
+      Math.abs(split.inset - 1) <= 2 && split.raw > 100 && Math.abs(rawInset) <= 2, {before,split,rawInset});
+    await capture("tall-diagram-split");
+    const idle = await state(before.fraction);
+    check("tall Mermaid Split has no late position jump",
+      idle.top === split.top && idle.raw === split.raw && Math.abs(idle.inset - split.inset) <= 1, {split,idle});
+
+    const splitWheel = await exec(`(() => {
+      const r=window.__modeDiagram.getBoundingClientRect(),port=viewer.getBoundingClientRect();
+      const x=Math.round((Math.min(r.right,port.right)+Math.max(r.left,port.left))/2),y=Math.round(port.top+160);
+      if(!window.__modeDiagram.contains(document.elementFromPoint(x,y)))throw new Error('Wheel does not hit Split artwork');
+      return {x,y};
+    })()`);
+    await sendMouse("mouseWheel", { ...splitWheel, deltaX: 0, deltaY: 95 });
+    await wait("trusted Split wheel reaches a new diagram point", `viewer.scrollTop>${idle.top + 10}`);
+    await settle();
+    const departure = await state();
+    const moved = departure.fence === fence && departure.fraction > idle.fraction && departure.fraction < 1;
+    check("tall Mermaid Split scroll reaches a different point in the same diagram", moved, {idle,departure});
+    if (!moved) throw new Error("Exit not run: Split did not reach a new diagram point");
+    await clickMode(false);
+    const returned = await state(departure.fraction);
+    await capture("tall-diagram-returned");
+    const settled = await state(departure.fraction);
+    check("tall Mermaid trusted Exit keeps the live point without a late jump or history stop",
+      returned.sameSvg && returned.generation === before.generation && returned.fence === fence &&
+      Math.abs(returned.inset - 1) <= 2 && settled.top === returned.top &&
+      Math.abs(settled.inset - returned.inset) <= 1 && !settled.history.back && !settled.history.forward,
+      {before,departure,returned,settled});
+  } finally {
+    debuggerClient.detach();
+    await exec(`delete window.__modeDiagram;editorPanel.style.width=${JSON.stringify(initialEditorWidth)};true`);
+    win.setSize(...initialSize);
+  }
 }
 async function restorationNavigation() {
   await exec(`(() => {
@@ -1083,7 +1331,7 @@ async function run() {
     check("first-text startup binds owned storage and the exact worktree renderer",
       startup);
     if (!startup) throw new Error("First-text startup prerequisites failed; controls not run");
-  } else {
+  } else if (!modeProof) {
   for (let i = 0; !proof && i < 6; i++) {
     const openMs = await open(i % 2 ? plain : first, i % 2 ? null : "Scroll correspondence");
     const splitMs = await mode(true);
@@ -1105,7 +1353,7 @@ async function run() {
   await capture("preview-middle-section");
   }
   if (!baseline && !perfOnly && !coreProof) {
-    if (!firstTextOnly) await wait("published scroll geometry", "getEditorScrollDiagnostics().ready");
+    if (!firstTextOnly && !modeProof) await wait("published scroll geometry", "getEditorScrollDiagnostics().ready");
     if (scenario("mirror")) await mirrorRetention();
     if (scenario("empty")) {
       const vm = require("vm");
@@ -2121,8 +2369,14 @@ async function run() {
       await mode(true);
     }
   }
+  if (!baseline && !perfOnly && !coreProof && scenario("tall-table")) {
+    await tallTableMode();
+  }
+  if (!baseline && !perfOnly && !coreProof && scenario("tall-diagram")) {
+    await tallDiagramMode();
+  }
   const requiredScenarios = baseline || perfOnly || coreProof ? [] :
-    proof ? [proof] : ["blocks", "input", "layout", "edits", "cost", "transitions", "save", "rich", "html", "mapping", "bounds", "empty", "mirror"];
+    proof ? [proof] : ["blocks", "input", "layout", "edits", "cost", "transitions", "save", "rich", "html", "mapping", "bounds", "empty", "mirror", "tall-table", "tall-diagram"];
   receipt.scenarios = [...executedScenarios];
   check("all required scrolling scenarios were executed",
     requiredScenarios.every(name => executedScenarios.has(name)), { requiredScenarios, executed: receipt.scenarios });

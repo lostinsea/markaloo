@@ -8464,15 +8464,19 @@ require("./test-userdata-isolation");
     async function placeTable(label, fixture, { text, linesBelow = 1, expected, columns = 1, dataRows = 0,
       populated = true, caretOnTarget = false, save = false, keyboard = false, insertionAt, scrolled = false,
       pendingPreview = false, padding = false, stale = false, below = false, selected = false, bottomPadding,
-      moveX = 0, cancelOnly = false, evidence, undoAfterSave = false, lateRefusal = false }) {
+      moveX = 0, cancelOnly = false, evidence, undoAfterSave = false, lateRefusal = false, visibleWarning = false }) {
       const previous = await state(), previousSaves = saves.length;
       let diskExpected = fixture.body;
       if (bottomPadding) {
         await wait("previous table placement notice expires normally",
           "getComputedStyle(document.getElementById('notificationToast')).opacity==='0'", 8300);
       }
-      const { x, y, original, target, hit, bounds, bottom } = await page(async (
-        text, linesBelow, caretOnTarget, padding, below, selected, bottomPadding, moveX) => {
+      if (visibleWarning) {
+        await wait("the table placement warning is visible before retrying",
+          "notificationToast.classList.contains('show')&&Number(getComputedStyle(notificationToast).opacity)>0");
+      }
+      const { x, y, original, target, hit, bounds, bottom, warning } = await page(async (
+        text, linesBelow, caretOnTarget, padding, below, selected, bottomPadding, moveX, visibleWarning) => {
         const source = markdownEditor.value, anchor = source.lastIndexOf(text);
         if (anchor < 0) throw new Error("Missing editor text above the expected insertion point");
         let target = anchor;
@@ -8507,6 +8511,17 @@ require("./test-userdata-isolation");
           if (bottomPadding === "end") target = source.length;
         }
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const element = document.elementFromPoint(x, y);
+        const hit = element === markdownEditor && document.elementFromPoint(x + moveX, y) === markdownEditor;
+        const bounds = [element?.id, markdownEditor.scrollTop, rect.toJSON()];
+        const toast = document.getElementById("notificationToast");
+        const warningVisible = () => toast.classList.contains("show") && Number(getComputedStyle(toast).opacity) > 0;
+        const toastRect = toast.getBoundingClientRect();
+        const warning = visibleWarning && {
+          overlaps: x >= toastRect.left && x < toastRect.right && y >= toastRect.top && y < toastRect.bottom,
+          blocked: toast.contains(element), visible: warningVisible(),
+        };
+        if (warning?.blocked) return { x, y, original, target, bottom, hit, bounds, warning };
         window.__insertWitness = null;
         const pointerEvents = [], observer = new AbortController();
         if (moveX) for (const type of ["pointerdown", "pointermove", "pointerup"]) {
@@ -8518,13 +8533,16 @@ require("./test-userdata-isolation");
           observer.abort();
           window.__insertWitness = { trusted: event.isTrusted, button: event.button, caret: markdownEditor.selectionStart,
             end: markdownEditor.selectionEnd, previewCurrent: editorScroll.isCurrentSource(markdownEditor.value),
-            x: event.clientX, y: event.clientY, pointerEvents };
+            x: event.clientX, y: event.clientY, pointerEvents, warningVisible: visibleWarning && warningVisible() };
         }, { capture: true, once: true });
-        const element = document.elementFromPoint(x, y);
-        return { x, y, original, target, bottom,
-          hit: element === markdownEditor && document.elementFromPoint(x + moveX, y) === markdownEditor,
-          bounds: [element?.id, markdownEditor.scrollTop, markdownEditor.getBoundingClientRect().toJSON()] };
-      }, text, linesBelow, caretOnTarget, padding, below, selected, bottomPadding ?? null, moveX);
+        return { x, y, original, target, bottom, hit, bounds, warning };
+      }, text, linesBelow, caretOnTarget, padding, below, selected, bottomPadding ?? null, moveX, visibleWarning);
+      if (warning?.blocked) {
+        check("a visible table warning lets a trusted retry reach the editor and place the table", false, { warning, bounds });
+        await wait("the blocking warning retires before the independent moved click",
+          "!notificationToast.classList.contains('show')&&getComputedStyle(notificationToast).pointerEvents==='none'", 8300);
+        return;
+      }
       if (bottomPadding) {
         check("Insert probes bottom padding after a wrapped line at the intended scroll position: " + label,
           bottom.inPadding && bottom.wrapped && bottom.outside === null &&
@@ -8632,6 +8650,12 @@ require("./test-userdata-isolation");
           const retainedSurface = lateRefusal ? await readDraftSurface() : null;
           if (lateRefusal) await exec("window.CustomTabs.captureDialogContext();true");
           const completion = await update(), after = await state();
+          if (visibleWarning) {
+            check("a visible table warning lets a trusted retry reach the editor and place the table",
+              warning.visible && warning.overlaps && witness.trusted && witness.warningVisible &&
+                opening.open && opening.offset === offset && !completion.open && !completion.error &&
+                after.exact === expected(markdown), { warning, witness, opening, completion });
+          }
           check("Insert table applies at the clicked boundary: " + label,
             expected ? !completion.open && !completion.error && after.exact === expected(markdown) &&
               after.undo === previous.undo + 1 && await exec(`markdownEditor.selectionStart===${offset}+
@@ -8881,7 +8905,7 @@ require("./test-userdata-isolation");
     });
     await addBlankLines("End.", 1);
     const eof = { text: "End.", caretOnTarget: true, expected: table => typed + "\n" + table };
-    await placeTable("stationary right-click on the same visible EOF blank", gaps, eof);
+    await placeTable("stationary right-click on the same visible EOF blank", gaps, { ...eof, visibleWarning: true });
     await placeTable("two-pixel right-button movement on a visible EOF blank", gaps, { ...eof, moveX: 2 });
     const nativeClick = async point => {
       win.webContents.sendInputEvent({ type: "mouseMove", ...point });

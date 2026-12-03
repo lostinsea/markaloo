@@ -1390,9 +1390,7 @@ async function run(win) {
   await waitFor(exec, "the diagram to be drawn", `viewer.querySelectorAll('.mermaid svg').length === 1`);
   await waitFor(exec, "the maximize button to wrap it", `viewer.querySelectorAll('.mermaid-container').length === 1`);
 
-  // The mode is chosen by the app, not forced: detectRenderMode() always
-  // returns 'full' for a document containing a mermaid fence, so forcing
-  // 'light-format' here would test a state the app can never reach.
+  // Non-editor renders still take the Mermaid-aware path.
   const mermaidMode = await exec(`detectRenderMode(${JSON.stringify(MERMAID_DOC)}, ${JSON.stringify(MERMAID_DOC2)})`);
   check("a mermaid document is still routed through the full render path", mermaidMode === "full", mermaidMode);
 
@@ -1426,6 +1424,207 @@ async function run(win) {
   check("the drawn diagram element is reused rather than replaced", mermaidState.containerSurvived && mermaidState.mermaidSurvived, JSON.stringify(mermaidState));
   check("the diagram is still drawn, with its own labels, after the re-render", mermaidState.drawn === 1 && /PatchA/.test(mermaidState.labels) && /PatchB/.test(mermaidState.labels), JSON.stringify(mermaidState));
   check("the diagram did not collect a second maximize button or an error card", mermaidState.maxBtns === 1 && mermaidState.errorCards === 0, JSON.stringify(mermaidState));
+
+  const firstFence = "```mermaid\ngraph LR\n  PatchA --> PatchB\n```";
+  const secondFence = "```mermaid\ngraph LR\n  PatchC --> PatchD\n```";
+  const previewDoc = [
+    "# Diagram edit preview", "", "Mutable paragraph.", "",
+    ...Array.from({ length: 38 }, (_, i) => `Unchanged paragraph ${i}.\n`),
+    firstFence, "", secondFence, "",
+  ].join("\n");
+  await admitTestDocument(win, path.join(dir, "diagram-edit-preview.md"), previewDoc);
+  await waitFor(exec, "owned diagram preview document",
+    `viewer.querySelector('h1')?.textContent === 'Diagram edit preview' && readingDisplay?.finalized &&
+      readingRenderCompletion === null && viewer.querySelectorAll('.mermaid svg').length === 2`);
+  await exec(`if (!isEditMode) toggleEditBtn.click();true`);
+  await waitFor(exec, "settled diagram preview in Split",
+    `isEditMode && markdownEditor.value === ${JSON.stringify(previewDoc)} && readingRenderCompletion === null`);
+  const previewLeg = async (before, after, changeTheme = false) => exec(`
+    (async () => {
+      const initial = {};
+      await renderMarkdown(${JSON.stringify(before)}, 'full', initial);
+      await initial.completion;
+      const selectors = '.mermaid-container, .mermaid, .mermaid > svg, .mermaid-maximize-btn';
+      const identities = [...viewer.querySelectorAll(selectors)];
+      const paragraph = text => [...viewer.querySelectorAll('p')].find(p => p.textContent === text);
+      const unchanged = paragraph('Unchanged paragraph 12.');
+      const edited = paragraph('Mutable paragraph.');
+      const ownsSource = !!readingPresentationContext() && readingDisplay.finalized &&
+        readingDisplay.generation === renderGeneration && readingRenderCompletion === null &&
+        readingDisplay.source.original === ${JSON.stringify(before)};
+      const liveFrame = !!viewer.querySelector('iframe');
+      const initialImage = viewer.querySelector('img')?.getAttribute('src');
+      viewer.scrollTop = 500;
+      const scrollTop = viewer.scrollTop;
+      const inset = unchanged.getBoundingClientRect().top - viewer.getBoundingClientRect().top;
+      let full = 0, light = 0;
+      const realFull = renderMarkdownFull, realLight = renderLightFormat;
+      const realDraw = runMermaidAtDocumentScale, dark = mermaidDesiredDark;
+      let theme, releaseTheme, themeParked = false;
+      renderMarkdownFull = (...args) => { full++; return realFull(...args); };
+      renderLightFormat = (...args) => { light++; return realLight(...args); };
+      const viewport = { editorPreview: true };
+      try {
+        if (${changeTheme}) {
+          viewer.scrollTop = viewer.scrollHeight;
+          let parked;
+          const entered = new Promise(resolve => { parked = () => resolve(null); });
+          runMermaidAtDocumentScale = async (...args) => {
+            runMermaidAtDocumentScale = realDraw;
+            await new Promise(resolve => { releaseTheme = resolve; parked(); });
+            return realDraw(...args);
+          };
+          theme = applyMermaidTheme(!dark);
+          let setupTimer;
+          const setupFailure = await Promise.race([
+            entered,
+            theme.then(() => 'Theme redraw completed before reaching the hook',
+              error => String(error?.stack || error)),
+            new Promise(resolve => {
+              setupTimer = setTimeout(() => resolve('Timed out waiting for the theme redraw hook'), 5000);
+            }),
+          ]).finally(() => clearTimeout(setupTimer));
+          if (setupFailure) return { themeParked, setupFailure };
+          themeParked = mermaidSvgCache.size === 0;
+        }
+        const done = renderMarkdown(${JSON.stringify(after)}, null, viewport);
+        const overlayShown = loadingScreen.classList.contains('active');
+        releaseTheme?.();
+        await done;
+        await viewport.completion;
+        if (theme) { await theme; await whenMermaidSettled(); }
+        const next = [...viewer.querySelectorAll(selectors)];
+        return {
+          ready: identities.length === 8 && scrollTop > 0 && !!edited,
+          ownsSource, liveFrame, initialImage, finalImage: viewer.querySelector('img')?.getAttribute('src'),
+          full, light, overlayShown, overlayCleared: !loadingScreen.classList.contains('active'),
+          sameDiagrams: next.length === identities.length && next.every((node, i) => node === identities[i]),
+          changed: !edited.isConnected && !!paragraph('Updated paragraph.'),
+          retained: unchanged === paragraph('Unchanged paragraph 12.'),
+          position: viewer.scrollTop === scrollTop &&
+            Math.abs(unchanged.getBoundingClientRect().top - viewer.getBoundingClientRect().top - inset) <= 1,
+          drawn: viewer.querySelectorAll('.mermaid svg').length,
+          themeParked, currentThemeDrawn: [...viewer.querySelectorAll('.mermaid')].every(pre =>
+            mermaidSvgCache.has(pre.dataset.mermaidSrc) && renderedBookmarkSvgs.get(pre) === pre.firstElementChild),
+        };
+      } finally {
+        renderMarkdownFull = realFull;
+        renderLightFormat = realLight;
+        runMermaidAtDocumentScale = realDraw;
+        if (theme) { releaseTheme?.(); await applyMermaidTheme(dark); await whenMermaidSettled(); }
+      }
+    })()
+  `);
+  const proseEdit = await previewLeg(previewDoc, previewDoc.replace("Mutable paragraph.", "Updated paragraph."));
+  check("Mermaid editor preview starts with drawn diagrams and nonzero scroll", proseEdit.ready, JSON.stringify(proseEdit));
+  check("ordinary editor text uses light-format without showing the loading screen",
+    proseEdit.light === 1 && proseEdit.full === 0 && !proseEdit.overlayShown && proseEdit.overlayCleared,
+    JSON.stringify(proseEdit));
+  check("ordinary editor text preserves the exact Mermaid wrappers, SVGs and controls",
+    proseEdit.ready && proseEdit.sameDiagrams, JSON.stringify(proseEdit));
+  check("ordinary editor text replaces the changed block and keeps the preview position",
+    proseEdit.ready && proseEdit.changed && proseEdit.retained && proseEdit.position, JSON.stringify(proseEdit));
+  for (const [label, next, drawn] of [
+    ["body", previewDoc.replace("PatchA", "PatchNew"), 2],
+    ["body whitespace", previewDoc.replace("PatchA --> PatchB\n```", "PatchA --> PatchB  \n```"), 2],
+    ["order", previewDoc.replace(`${firstFence}\n\n${secondFence}`, `${secondFence}\n\n${firstFence}`), 2],
+    ["count", previewDoc.replace(firstFence, ""), 1],
+    ["ownership", previewDoc.replace(secondFence, `<div>\n\n${secondFence}\n\n</div>`), 2],
+    ["ownership inside stripped HTML", previewDoc.replace(firstFence, `<form>\n${firstFence}\n</form>`), 2],
+  ]) {
+    const state = await previewLeg(previewDoc, next);
+    check(`Mermaid editor preview uses full render when fence ${label} changes`,
+      next !== previewDoc && state.ready && state.full === 1 && state.overlayShown &&
+        state.overlayCleared && state.drawn === drawn, JSON.stringify(state));
+  }
+  const duringTheme = await previewLeg(previewDoc, previewDoc.replace("Mutable paragraph.", "Updated paragraph."), true);
+  check("Mermaid editor preview uses full render when a theme redraw is pending",
+    duringTheme.themeParked && duringTheme.ready && duringTheme.light === 0 && duringTheme.full === 1 && duringTheme.overlayShown &&
+      duringTheme.overlayCleared && duringTheme.drawn === 2 && duringTheme.currentThemeDrawn, JSON.stringify(duringTheme));
+  async function openPreviewLeg(name, before, after) {
+    await exec("if (isEditMode) exitEditBtn.click();true");
+    await waitFor(exec, "previous editor preview returned to View", "!isEditMode && readingRenderCompletion === null");
+    await admitTestDocument(win, path.join(dir, name), before);
+    await waitFor(exec, "media preview fixture owns its exact source",
+      `readingDisplay?.source.original === ${JSON.stringify(before)} &&
+        readingDisplay.finalized && readingRenderCompletion === null`);
+    await exec("toggleEditBtn.click();true");
+    await waitFor(exec, "media preview fixture entered Split",
+      `isEditMode && markdownEditor.value === ${JSON.stringify(before)} && readingRenderCompletion === null`);
+    return previewLeg(before, after);
+  }
+  const withFrame = previewDoc.replace("Mutable paragraph.", "Mutable paragraph.\n\n<iframe></iframe>\n");
+  const iframeEdit = await openPreviewLeg("live-frame-preview.md", withFrame,
+    withFrame.replace("Mutable paragraph.", "Updated paragraph."));
+  check("a live iframe sends Mermaid editor preview straight to full render without a light parse",
+    iframeEdit.ready && iframeEdit.ownsSource && iframeEdit.liveFrame && iframeEdit.light === 0 && iframeEdit.full === 1 &&
+      iframeEdit.overlayShown && iframeEdit.changed && iframeEdit.drawn === 2, JSON.stringify(iframeEdit));
+  const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+  for (const name of ["preview-before.png", "preview-after.png", "preview(v1)-before.png", "preview(v1)-after.png"]) {
+    fs.writeFileSync(path.join(dir, name), Buffer.from(pixel, "base64"));
+  }
+  for (const [label, prefix, alt, fixture] of [
+    ["changed inline image targets", "preview", "pixel", "simple"],
+    ["ambiguous inline image targets", "preview(v1)", "pixel", "parenthesized"],
+    ["unrecognized inline image targets", "preview(v1)", "pixel [v1]", "nested-alt"],
+    ["inline image targets with a link in the label", "preview", "pixel [v1](caption.md)", "linked-alt"],
+    ["inline image targets with a code span in the label", "preview", "pixel `](caption.md)`", "code-alt"],
+  ]) {
+    const oldTarget = prefix + "-before.png", newTarget = prefix + "-after.png";
+    const withImage = previewDoc.replace("Mutable paragraph.", `Mutable paragraph.\n\n![${alt}](${oldTarget})`);
+    const imageEdit = await openPreviewLeg(`${fixture}-image-target.md`, withImage, withImage.replace(oldTarget, newTarget));
+    check(`${label} send Mermaid editor preview straight to full render without a light parse`,
+      imageEdit.ready && imageEdit.ownsSource && imageEdit.initialImage?.endsWith(oldTarget) &&
+        imageEdit.finalImage?.endsWith(newTarget) && imageEdit.light === 0 && imageEdit.full === 1 &&
+        imageEdit.overlayShown && imageEdit.drawn === 2, JSON.stringify(imageEdit));
+  }
+  await exec("if (isEditMode) exitEditBtn.click();true");
+  await waitFor(exec, "diagram preview returned to View", "!isEditMode && readingRenderCompletion === null");
+
+  const crlfPreview = previewDoc.replace(/\n/g, "\r\n");
+  await admitTestDocument(win, path.join(dir, "diagram-edit-preview-crlf.md"), crlfPreview);
+  await waitFor(exec, "CRLF diagram source rendered",
+    `readingDisplay?.source.original === ${JSON.stringify(crlfPreview)} &&
+      readingDisplay.finalized && readingRenderCompletion === null && viewer.querySelectorAll('.mermaid svg').length === 2`);
+  await exec(`toggleEditBtn.click();true`);
+  await waitFor(exec, "CRLF diagram source editor settled",
+    `isEditMode && markdownEditor.value === ${JSON.stringify(previewDoc)} && readingRenderCompletion === null`);
+  const inputBaseline = await exec(`(() => {
+    window.__diagramEditorPreview = { full: 0, svg: [...viewer.querySelectorAll('.mermaid svg')],
+      render: renderMarkdownFull, generation: renderGeneration };
+    renderMarkdownFull = (...args) => { __diagramEditorPreview.full++; return __diagramEditorPreview.render(...args); };
+    return readingDisplay.source.original === ${JSON.stringify(crlfPreview)} &&
+      markdownEditor.value !== readingDisplay.source.original && __diagramEditorPreview.svg.length === 2;
+  })()`);
+  const inputLegs = [];
+  try {
+    for (const [previous, next] of [["Mutable", "Revised"], ["Revised", "Mutable"]]) {
+      await exec(`(() => {
+        markdownEditor.focus({preventScroll: true});
+        const offset = markdownEditor.value.indexOf(${JSON.stringify(previous + " paragraph.")});
+        if (offset < 0) throw new Error('Missing CRLF edit target');
+        markdownEditor.setSelectionRange(offset, offset + ${previous.length});
+      })()`);
+      await win.webContents.insertText(next);
+      await waitFor(exec, `the real CRLF editor input to publish ${next}`,
+        `renderGeneration > __diagramEditorPreview.generation && readingRenderCompletion === null &&
+          [...viewer.querySelectorAll('p')].some(p => p.textContent === ${JSON.stringify(next + " paragraph.")})`);
+      inputLegs.push(await exec(`(() => {
+        const p = __diagramEditorPreview;
+        p.generation = renderGeneration;
+        const exact = ${JSON.stringify(crlfPreview.replace("Mutable paragraph.", next + " paragraph."))};
+        const nextSvg = [...viewer.querySelectorAll('.mermaid svg')];
+        return p.full === 0 && nextSvg.length === p.svg.length && nextSvg.every((svg, i) => svg === p.svg[i]) &&
+          readingDisplay?.finalized && readingDisplay.source.original === exact;
+      })()`));
+    }
+  } finally {
+    await exec("renderMarkdownFull = __diagramEditorPreview.render;delete window.__diagramEditorPreview;true");
+  }
+  check("two real CRLF editor inputs preserve the exact Mermaid fences and retain the same drawings",
+    inputBaseline && inputLegs.length === 2 && inputLegs.every(Boolean), JSON.stringify({ inputBaseline, inputLegs }));
+  await exec("exitEditBtn.click();true");
+  await waitFor(exec, "the CRLF editor returned to View", "!isEditMode && readingRenderCompletion === null");
 
   // ---------------------------------------------------------------------
   // 9. A .collapsible-section the DOCUMENT author wrote is not eaten.

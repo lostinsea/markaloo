@@ -1154,6 +1154,10 @@ body {
   display: flex;
 }
 
+.content-wrapper.split-view[data-paired-table-scroll] > #viewer {
+  overflow-anchor: none;
+}
+
 .content-wrapper.split-view #viewer {
   max-width: none;
   /* `width: 50%` here plus `width: 50%` on the editor panel totalled the whole
@@ -1182,7 +1186,7 @@ body {
 .editor-panel {
   display: none;
   flex-direction: column;
-  width: 50%;
+  width: 40%;
   /* The splitter drags this width, so it must not be flex-adjusted afterwards. */
   flex: 0 0 auto;
   background: var(--bg-secondary);
@@ -1667,6 +1671,27 @@ body[data-theme] .editor-toolbar-separator { color: var(--text-secondary); }
 .welcome h1 {
   margin-bottom: 10px;
   font-size: 30px;
+}
+
+body > .container > .main-content > .content-wrapper > #viewer[data-welcome] > .welcome > h1 {
+  position: relative;
+  isolation: isolate;
+  padding-block-start: 78px;
+}
+
+body > .container > .main-content > .content-wrapper > #viewer[data-welcome] > .welcome > h1::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 3cm;
+  height: 3cm;
+  background: url("../assets/app-icon.png") center / contain no-repeat;
+  opacity: 0.4;
+  mask-image: linear-gradient(black 42%, transparent 92%);
+  pointer-events: none;
+  z-index: -1;
 }
 
 .welcome > p {
@@ -2593,7 +2618,7 @@ body > .container > .main-content > .content-wrapper > #indexPanel {
 .notification-toast.show {
   opacity: 1;
   transform: translateY(0);
-  pointer-events: auto;
+  pointer-events: none;
 }
 
 .notification-content {

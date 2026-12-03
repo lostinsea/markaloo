@@ -8,6 +8,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
   const attribute = 'data-markaloo-scroll';
   let committed = null, owner = null, anchors = [], frame = 0, dirty = false;
   let deferPassiveSync = false;
+  let previewAnchorHost = null;
   let mirror = null, mirrorText = null, mirrorKey = null, mirrorOffsets = null, observing = false;
   let sourceMarkers = [];
   const scrollPoints = { editor: [], preview: [] };
@@ -1836,9 +1837,9 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
   }
   function viewBookmarkDiagram(element, scroller, saved = null, artwork = null) {
     // The renderer-owned breakout wrapper can translate horizontally, never vertically.
-    const exactScrollZoom = !!(saved && artwork);
-    if (exactScrollZoom && scroller !== preview) return null;
-    const layout = readingLayout(element, scroller, null, new Map(), null, false, element, exactScrollZoom);
+    const restoringArtwork = !!(saved && artwork);
+    const exactScrollZoom = restoringArtwork && scroller === preview;
+    const layout = readingLayout(element, scroller, null, new Map(), null, false, element, restoringArtwork);
     if (!layout || layout.hidden) return null;
     const { clip, nested } = layout;
     const fragment = (artwork || element).getBoundingClientRect();
@@ -1863,7 +1864,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     }
     if (!saved && !readingIntersects(fragment, clip)) return null;
     // Center the witness within the first two viewport pixels of the visible
-    // slice. The saved fraction is of the outer block, not of its SVG pixels.
+    // slice. Mode switches use SVG artwork; Reader history uses the wrapper.
     const begin = Math.max(fragment.top, clip.top), end = Math.min(fragment.bottom, clip.bottom);
     const fraction = saved ? saved.fraction : (begin + Math.min(1, (end - begin) / 2) - fragment.top) / fragment.height;
     const [, , , , portTop, , , layoutZoom] = layout.chain.find(row => row[0] === scroller);
@@ -2441,7 +2442,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     return { start, end };
   }
 
-  function positionEditEntry(source, offset, current, movePreview) {
+  function positionEditEntry(source, offset, current, movePreview, tablePlacement = false) {
     const ready = () => usable() && committed === source && editor.isConnected &&
       editor.value === source.source && current();
     if (!ready() || !Number.isSafeInteger(offset) || offset < 0 || offset >= source.source.length ||
@@ -2452,7 +2453,14 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     // Do not feed this paired placement back into the interpolated scroll map.
     lastEditor = editor.scrollTop;
     lastPreview = preview.scrollTop;
-    return top + lineHeight > lastEditor && top < lastEditor + editor.clientHeight;
+    const placed = top + lineHeight > lastEditor && top < lastEditor + editor.clientHeight;
+    if (placed && tablePlacement) {
+      // Keep stale browser anchoring out of the verified placement without
+      // changing the Preview subtree sealed by the reading-history proof.
+      previewAnchorHost = preview.parentElement;
+      previewAnchorHost.setAttribute('data-paired-table-scroll', '');
+    }
+    return placed;
   }
 
   function rebuild() {
@@ -2637,6 +2645,11 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     stats.callbacks.push(performance.now() - start);
     if (stats.callbacks.length > 256) stats.callbacks.shift();
   }
+  function resumePassiveSync() {
+    deferPassiveSync = false;
+    previewAnchorHost?.removeAttribute('data-paired-table-scroll');
+    previewAnchorHost = null;
+  }
   function claim(side) {
     pendingNestedWheel = null;
     if (!active() || frozen()) return;
@@ -2645,7 +2658,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       cancelAnimationFrame(frame);
       frame = 0;
     }
-    deferPassiveSync = false;
+    resumePassiveSync();
     owner = side;
     if (side === 'editor') {
       window.dispatchEvent(new Event('editor-scroll-intent'));
@@ -2718,7 +2731,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     commit(source, { textPending = false } = {}) {
       pendingNestedWheel = null;
       if (committed?.selection !== source.selection) {
-        deferPassiveSync = false;
+        resumePassiveSync();
         owner = 'preview';
       }
       committed = source;
@@ -2736,7 +2749,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       pendingSource = true;
       committed = null;
       clearGeometry();
-      deferPassiveSync = false;
+      resumePassiveSync();
       owner = null;
       if (frame) cancelAnimationFrame(frame);
       frame = 0;
@@ -2744,6 +2757,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     enter(deferSync = false) {
       pendingNestedWheel = null;
       // Layout can move either pane after entry without any input to drive sync.
+      resumePassiveSync();
       deferPassiveSync = deferSync;
       owner = deferSync ? null : 'preview';
       lastEditor = lastPreview = 0;
@@ -2753,7 +2767,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     },
     positionEditEntry,
     leave() {
-      deferPassiveSync = false;
+      resumePassiveSync();
       owner = null;
       clearGeometry();
       resize.disconnect();

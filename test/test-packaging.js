@@ -5287,10 +5287,9 @@ async function main() {
   // ==========================================================================
   // THE SHIPPED VERSION TABLE
   // ==========================================================================
-  // README.md ships inside the installer through extraResources and the in-app
-  // welcome button opens it, so the `## Technology` table is a statement the
-  // PRODUCT makes about which versions of its dependencies the reader is
-  // running. Measured before this oracle existed: FIVE of the six versioned
+  // README.md ships inside the installer through extraResources, so the
+  // `## Technology` table is a product claim about the dependency versions
+  // the reader is running. Measured before this oracle existed: FIVE of the six versioned
   // rows were stale, three of them by a whole minor. Nothing had ever compared
   // them against anything, so the table was written once and then drifted
   // through every dependency bump - the same disease as the four false
@@ -5481,10 +5480,9 @@ async function main() {
     const VENDOR = /omnicore/i;
 
     // README.md is a SHIPPED, USER-FACING surface, not just repository prose:
-    // it goes into the installer via extraResources and is what the in-app
-    // welcome button opens. It was also the single largest remaining piece of
-    // vendor branding - it described the vendor's product, by name, to anyone
-    // who opened it - which both independent licence reviews rated blocking,
+    // it goes into the installer via extraResources. It was also the largest
+    // piece of vendor branding: it described the vendor's product by name,
+    // which both independent licence reviews rated blocking,
     // on the grounds that shipping it misrepresents who publishes the app.
     //
     // The vendor's name is still allowed in ONE place, and deliberately so:
@@ -5766,6 +5764,10 @@ async function main() {
         const resources = (pkg.build.extraResources || []).map(resource =>
           typeof resource === "string" ? { from: resource, to: resource } : resource);
         const documents = resources.filter(resource => /\.md$/i.test(resource.from));
+        check("the Markaloo User Guide ships as a standalone offline extra-resource",
+          documents.some(resource => resource.from === "docs/USER-GUIDE.md" &&
+            resource.to === "docs/USER-GUIDE.md") &&
+            /^# Markaloo User Guide\r?$/m.test(read("docs/USER-GUIDE.md")));
         check("the packaged markdown link oracle includes the project guide",
           documents.some(resource => resource.from === "docs/PROJECT-CHANGE-LIST.md"));
         const missing = documents.flatMap(resource => missingDocumentLinks(

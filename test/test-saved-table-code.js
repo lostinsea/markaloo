@@ -337,7 +337,7 @@ async function renderMarkdown(content, _mode, viewport = {}) {
       "\n  // Sanitize last, once everything") + "\nreturn sanitizeHtml(html);\n}",
   "function lightPreprocess(content, scrollSource) {\n" +
     section("  // Both render paths protect complete raw cells before any text transforms.",
-      "\n  if (generation !== renderGeneration) return;\n\n  patchViewerDOM") + "\nreturn html;\n}",
+      "\n  if (generation !== renderGeneration) return;\n\n  if (patchViewerDOM") + "\nreturn html;\n}",
   section("function skipPastCodeBlock(", "\n// Save file"),
   section("let nextTableSizingId = 0;", "\nconst tableColumnSizing = createTableColumnSizing("),
   section("const TableCellMode = ", "\n// Delete Mermaid"),

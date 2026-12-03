@@ -28,6 +28,10 @@ function createFixture() {
   const templates = [...html.matchAll(/class="mermaid-tpl-btn"\s+data-tpl="([^"]+)"/g)].map(match => match[1]);
   const slides = [...html.matchAll(/class="welcome-slide(?: active)?"/g)].map(match => /\bactive\b/.test(match[0]));
   const dots = [...html.matchAll(/class="welcome-dot(?: active)?"/g)].map(match => /\bactive\b/.test(match[0]));
+  const welcome = html.match(/<div\b[^>]*\bid="viewer"[^>]*>\s*<div class="welcome">([\s\S]*?)<div id="notesPanel"/)?.[1];
+  const welcomeIds = ["welcomeHelpBtn", "welcomeSlidesTrack", "welcomeDots", "welcomeVersion"];
+  assert(welcome && welcomeIds.every(id => welcome.includes(`id="${id}"`)),
+    "the actual viewer must contain the built-in Welcome controls");
   assert(noteColors.length > 0 && templates.length > 0 && slides.length > 0 && slides.length === dots.length,
     "actual HTML selector facts must exist");
   const version = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
@@ -48,6 +52,7 @@ function createFixture() {
     };
     const __node = id => {
       const classes = new Set();
+      const attributes = new Set();
       let text = '';
       return { id, tagName: id === 'markdownEditor' ? 'TEXTAREA' : 'DIV',
         value: '', innerHTML: '', style: {
@@ -78,6 +83,9 @@ function createFixture() {
         removeEventListener() {},
         contains(node) { return node === this || this.children.some(child => child.contains(node)); },
         querySelector(selector) {
+          if (id === 'viewer' && selector === ':scope > .welcome') return __welcome;
+          if (id === 'welcome' && selector.startsWith('#') && __welcomeIds.includes(selector.slice(1)))
+            return __nodes.get(selector.slice(1));
           if (id === 'reloadDocumentDialog' && selector.startsWith('#reloadDocument') &&
               __nodes.has(selector.slice(1))) return __nodes.get(selector.slice(1));
           if (id === 'reloadDocumentDialog' && selector === '.note-dialog-footer') return __footer;
@@ -90,13 +98,24 @@ function createFixture() {
           return __fail(id + '.querySelectorAll')(selector);
         },
         getBoundingClientRect: () => ({ top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 }),
-        getAttribute: () => null, setAttribute() {}, removeAttribute() {},
+        getAttribute: name => attributes.has(name) ? '' : null, setAttribute() {}, removeAttribute() {},
+        toggleAttribute(name, enabled) {
+          if (id !== 'viewer' || name !== 'data-welcome' || typeof enabled !== 'boolean')
+            return __fail(id + '.toggleAttribute')(name, enabled);
+          if (enabled) attributes.add(name); else attributes.delete(name);
+          return enabled;
+        },
         appendChild: __fail(id + '.appendChild'),
         focus: __fail(id + '.focus'), blur: __fail(id + '.blur'),
         setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
       };
     };
     const __nodes = new Map(${JSON.stringify(ids)}.map(id => [id, __node(id)]));
+    const __welcomeIds = ${JSON.stringify(welcomeIds)};
+    const __welcome = __node('welcome');
+    __welcome.parentElement = __nodes.get('viewer');
+    __welcome.parentElement.children.push(__welcome);
+    __welcome.children.push(...__welcomeIds.map(id => __nodes.get(id)));
     const __fileMenu = __nodes.get('fileMenu');
     let __retryStartupOpensButton;
     __fileMenu.appendChild = function (child) {

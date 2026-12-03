@@ -310,6 +310,10 @@
         "to": "README.md"
       },
       {
+        "from": "docs/USER-GUIDE.md",
+        "to": "docs/USER-GUIDE.md"
+      },
+      {
         "from": "docs/PROJECT-CHANGE-LIST.md",
         "to": "docs/PROJECT-CHANGE-LIST.md"
       },

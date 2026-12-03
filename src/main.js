@@ -2856,9 +2856,9 @@ ipcMain.handle("cancel-native-document-ticket", (event, data) => {
   return true;
 });
 
-ipcMain.handle("open-admitted-readme", (event) => {
+ipcMain.handle("open-admitted-help", (event) => {
   if (!isApprovalSender(event) || approvalRendererState !== "ready") return false;
-  openFile(getReadmePath(), {
+  openFile(getHelpPath(), {
     sender: event.sender, rendererGeneration: approvalRendererGeneration,
     provenance: "native-open",
   });
@@ -14366,17 +14366,13 @@ ipcMain.handle("get-version", () => app.getVersion());
 // outright, so no process in this app now makes an outbound request carrying
 // document content.
 
-// Return app root path so renderer can construct paths like README.md
+// Return app root path for bundled resources.
 ipcMain.handle("get-app-path", () => app.getAppPath());
 
-// Return README.md path — works in dev (next to main.js) and packaged (extraResources)
-function getReadmePath() {
-  if (app.isPackaged) {
-    return path.join(process.resourcesPath, "README.md");
-  }
-  return path.join(__dirname, "..", "README.md");
+function getHelpPath() {
+  const root = app.isPackaged ? process.resourcesPath : path.join(__dirname, "..");
+  return path.join(root, "docs", "USER-GUIDE.md");
 }
-ipcMain.handle("get-readme-path", getReadmePath);
 
 // IPC handlers for update actions
 ipcMain.on("check-for-updates", event => {

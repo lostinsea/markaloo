@@ -2476,7 +2476,7 @@ function producerFixture({ tables = false, markdown = null, beforeImages = null,
     readingPseudoRecords: new WeakMap(), readingCollapsibleSections: new WeakMap(),
     collapsedHeaders: new Map(), currentFilePath: "producer.md", tableBreakoutCoalesceTimer: null,
     CSS: { escape: value => value }, clearTimeout() {}, noteViewerMutation() { mutations++; },
-    tableColumnSizing: { isDragging: () => false }, markShortColumns() {},
+    tableColumnSizing: { isDragging: () => false, refresh() {} }, markShortColumns() {},
     // The branch and widths are fixture inputs, not measured browser results.
     publishBreakoutBudget: () => ({ splitView: true, available: 100, zoomFactor: 1 }),
   });

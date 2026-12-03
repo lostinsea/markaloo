@@ -19408,28 +19408,28 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
     restoreShell();
     stopDirectoryObservation?.();
   }
-  await clearFixtureTabs("packaged readme setup");
+  await clearFixtureTabs("packaged User Guide setup");
   const resources = path.join(quotaDir, "packaged-resources");
-  fs.mkdirSync(resources);
-  const packagedReadme = path.join(resources, "README.md");
-  fs.writeFileSync(packagedReadme, "# Packaged resource readme\n\nPACKAGED_README_CONTROL\n");
+  fs.mkdirSync(path.join(resources, "docs"), { recursive: true });
+  const packagedHelp = path.join(resources, "docs", "USER-GUIDE.md");
+  fs.writeFileSync(packagedHelp, "# Packaged User Guide\n\nPACKAGED_HELP_CONTROL\n");
   const packagedDescriptor = Object.getOwnPropertyDescriptor(app, "isPackaged");
   const resourcesDescriptor = Object.getOwnPropertyDescriptor(process, "resourcesPath");
   try {
     Object.defineProperty(app, "isPackaged", { configurable: true, value: true });
     Object.defineProperty(process, "resourcesPath", { configurable: true, value: resources });
-    const requested = await exec("window.markaloo.openReadme()");
-    check("SEC-08 packaged README setup uses a real extra-resource outside the excluded app archive",
-      app.isPackaged && process.resourcesPath === resources && fs.existsSync(packagedReadme) &&
+    const requested = await exec("window.markaloo.openHelp()");
+    check("SEC-08 packaged User Guide setup uses a real extra-resource outside the excluded app archive",
+      app.isPackaged && process.resourcesPath === resources && fs.existsSync(packagedHelp) &&
         requested === true);
     const landed = await waitForCondition(exec,
-      `window.currentFilePath === ${JSON.stringify(packagedReadme)} &&
-        document.getElementById('viewer').textContent.includes('PACKAGED_README_CONTROL')`, 8000);
-    const readme = await capture();
-    check("SEC-08 packaged README opens the actual extra-resource with a main-issued document reference",
-      landed && readme.document?.logicalPath === packagedReadme &&
-        readme.document?.readTarget === fs.realpathSync.native(packagedReadme),
-      JSON.stringify(readme));
+      `window.currentFilePath === ${JSON.stringify(packagedHelp)} &&
+        document.getElementById('viewer').textContent.includes('PACKAGED_HELP_CONTROL')`, 8000);
+    const help = await capture();
+    check("SEC-08 packaged User Guide opens the actual extra-resource with a main-issued document reference",
+      landed && help.document?.logicalPath === packagedHelp &&
+        help.document?.readTarget === fs.realpathSync.native(packagedHelp),
+      JSON.stringify(help));
   } finally {
     if (packagedDescriptor) Object.defineProperty(app, "isPackaged", packagedDescriptor);
     else delete app.isPackaged;
@@ -19877,7 +19877,7 @@ async function run(win) {
     "readOwnedTabDiskSnapshot", "checkOwnedTabDiskSnapshot", "refreshOwnedTabDiskSnapshot", "readDialogExtra",
     "restoreSession", "saveSessionLayout", "readOpenTicketSnapshot",
     "reportStartupDocumentOpen", "retryRetainedStartupOpens",
-    "acceptDocumentOpenTicket", "cancelDocumentOpenTicket", "openReadme",
+    "acceptDocumentOpenTicket", "cancelDocumentOpenTicket", "openHelp",
     "saveMarkdown", "requestReload", "acknowledgeSaveResult",
     "onFileOpened", "onFileOpenResult", "onFileReloadResult",
     "onSaveMarkdownResult", "onFileChangedExternally",

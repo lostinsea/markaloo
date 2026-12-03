@@ -1066,9 +1066,9 @@ const api = Object.freeze({
     if (typeof result !== "boolean") throw new TypeError("Invalid startup retry response");
     return result;
   },
-  async openReadme() {
-    const result = await ipcRenderer.invoke("open-admitted-readme");
-    if (typeof result !== "boolean") throw new TypeError("Invalid README open response");
+  async openHelp() {
+    const result = await ipcRenderer.invoke("open-admitted-help");
+    if (typeof result !== "boolean") throw new TypeError("Invalid User Guide open response");
     return result;
   },
   async restoreSession() {

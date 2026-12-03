@@ -31,7 +31,7 @@ function mainFunction(name) {
 }
 
 const laneSource = between(MAIN, "const MAX_SESSION_DOCUMENTS = 512;",
-  'ipcMain.handle("open-admitted-readme"');
+  'ipcMain.handle("open-admitted-help"');
 const retrySource = between(MAIN, 'ipcMain.handle("retry-retained-startup-opens"',
   "\n// ============================================");
 const loadSource = between(MAIN, "  attachShutdownGuards(mainWindow);",

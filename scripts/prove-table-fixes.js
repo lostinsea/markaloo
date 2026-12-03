@@ -331,6 +331,10 @@ const VIRTUAL_SUITES = Object.freeze({
     npmScript: "test:editor-scroll",
     environment: Object.freeze({ MARKALOO_SCROLL_PROOF: "transitions" }),
   }),
+  "test:editor-scroll-tall-table": Object.freeze({
+    npmScript: "test:editor-scroll",
+    environment: Object.freeze({ MARKALOO_SCROLL_PROOF: "tall-table" }),
+  }),
   "test:editor-scroll-save": Object.freeze({
     npmScript: "test:editor-scroll",
     environment: Object.freeze({ MARKALOO_SCROLL_PROOF: "save" }),
@@ -2975,10 +2979,143 @@ const READING_LOCATION_REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
+    id: "MODE-TALL-TABLE-BOOKMARK", what: "drop the source-backed position when a tall table fills the viewport",
+    file: RENDERER, suite: "test:reading-mode-mermaid",
+    from: "  const tableBookmark = !editBookmark && (open\n" +
+      "    ? !pendingPresentation || readingViewport.isPermitCurrent(beforePendingEdit)\n" +
+      "    : !discardOnExit && previewDebounceTimer === null) && captureModeTableBookmark(capturedText, tab, open);",
+    to: "  const tableBookmark = null;",
+    expect: [/^Mermaid layout: tall table keeps the same body cell on Edit$/,
+      /^Mermaid layout: tall table keeps the same body cell on Exit$/,
+      /^Mermaid layout: tall table keeps the same cell below a taller pinned header$/,
+      /^Mermaid layout: tall table keeps the last row visible past the header pin limit$/,
+      /^Mermaid layout: tall table keeps the body on (?:Edit|Exit) instead of a captured pinned header$/],
+    mustPass: [/^Mermaid layout: first Edit restores the same prose atom after mixed diagrams$/,
+      /^Mermaid layout: tall table refuses a vertically scrolling wrapper on Exit$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 6,
+  },
+  {
+    id: "MODE-TALL-TABLE-BODY-PRIORITY", what: "treat a pinned header as the reading position during a mode change",
+    file: RENDERER, suite: "test:reading-mode-mermaid",
+    from: "  if (captured.status === 'captured' && (!header || !tableHeaderTracking.isPinned(header))) return null;",
+    to: "  if (captured.status === 'captured') return null;",
+    expect: [/^Mermaid layout: tall table keeps the body on (?:Edit|Exit) instead of a captured pinned header$/],
+    mustPass: [/^Mermaid layout: tall table keeps the same body cell on Edit$/,
+      /^Mermaid layout: tall table refuses a vertically scrolling wrapper on Exit$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "MODE-TALL-TABLE-SINGLE-RESTORE", what: "restore the pinned header again after placing the visible body",
+    file: RENDERER, suite: "test:reading-mode-mermaid",
+    from: "    if (!modeBookmark) await restoreModePosition();",
+    to: "    await restoreModePosition();",
+    expect: [/^Mermaid layout: tall table keeps the body on Exit instead of a captured pinned header$/],
+    mustPass: [/^Mermaid layout: tall table keeps the body on Edit instead of a captured pinned header$/,
+      /^Mermaid layout: tall table keeps the same body cell on Exit$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "MODE-TALL-TABLE-BROWSER-ANCHOR", what: "let the browser move Split independently after paired table placement",
+    file: EDITOR_SCROLL, suite: "test:reading-mode-mermaid",
+    from: "      previewAnchorHost.setAttribute('data-paired-table-scroll', '');\n",
+    to: "",
+    expect: [/^Mermaid layout: tall table keeps the body on Edit instead of a captured pinned header$/],
+    mustPass: [/^Mermaid layout: tall table keeps the body on Exit instead of a captured pinned header$/,
+      /^Mermaid layout: first Edit inside the second identical fence$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "MODE-TALL-TABLE-HISTORY-SEAL", what: "invalidate Split reading history by changing the sealed Preview style",
+    file: EDITOR_SCROLL, suite: "test:reading-mode-mermaid",
+    from: "      previewAnchorHost.setAttribute('data-paired-table-scroll', '');\n",
+    to: "      previewAnchorHost.setAttribute('data-paired-table-scroll', '');\n" +
+      "      preview.style.overflowAnchor = 'none';\n",
+    expect: [/^Mermaid layout: tall table keeps the body on Edit instead of a captured pinned header$/],
+    mustPass: [/^Mermaid layout: tall table keeps the body on Exit instead of a captured pinned header$/,
+      /^Mermaid layout: first Edit inside the second identical fence$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "MODE-TALL-TABLE-SPLIT-FIT", what: "measure Split fit against table controls that still have Reader width",
+    file: RENDERER, suite: "test:editor-scroll-tall-table",
+    from: "    tableColumnSizing.refresh();\n    const cramped = visible.map(container => {",
+    to: "    const cramped = visible.map(container => {",
+    expect: [/^tall table 1200 settled Split keeps the same cell and inset$/,
+      /^tall table 1200 trusted Exit restores the same Reader cell and inset$/,
+      /^tall table 1200 scenario reaches completion$/],
+    mustPass: [/^tall table 1200 trusted Edit keeps the same body cell in Preview and Raw$/,
+      /^tall table 1200 Split has no passive browser-anchor jump$/,
+      /^tall table 1580 first Split TOC jump records a Back stop$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 3,
+  },
+  {
+    id: "MODE-TALL-TABLE-PIN", what: "keep the old header translation while the table reflows across modes",
+    file: RENDERER, suite: "test:reading-mode-mermaid",
+    from: "  if (tableBookmark) tableHeaderTracking.resetForModeChange();\n",
+    to: "",
+    expect: [/^Mermaid layout: tall table keeps the same body cell on Exit$/,
+      /^Mermaid layout: tall table keeps the body on Exit instead of a captured pinned header$/],
+    mustPass: [/^Mermaid layout: tall table keeps the same body cell on Edit$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "MODE-TALL-TABLE-HANDLES", what: "measure the table wrapper before its column handles match the new layout",
+    file: RENDERER, suite: "test:reading-mode-mermaid",
+    from: "    tableColumnSizing.refresh();\n    if (!admitted()) return false;",
+    to: "    if (!admitted()) return false;",
+    expect: [/^Mermaid layout: tall table keeps the same body cell on Exit$/,
+      /^Mermaid layout: tall table keeps the body on Exit instead of a captured pinned header$/],
+    mustPass: [/^Mermaid layout: tall table keeps the same body cell on Edit$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "MODE-TALL-TABLE-HEADER-CLEARANCE", what: "keep the old inset even when the pinned header covers the cell",
+    file: RENDERER, suite: "test:reading-mode-mermaid",
+    from: "    if (inner && arrived && arrived.visibleClip.top > arrived.clip.top &&\n" +
+      "        arrived.fragment.bottom <= arrived.visibleClip.top) {",
+    to: "    if (false) {",
+    expect: [/^Mermaid layout: tall table keeps the same cell below a taller pinned header$/,
+      /^Mermaid layout: tall table keeps the last row visible past the header pin limit$/],
+    mustPass: [/^Mermaid layout: tall table keeps the same body cell on Edit$/,
+      /^Mermaid layout: tall table keeps the same body cell on Exit$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "MODE-TALL-TABLE-PIN-LIMIT", what: "treat the capped header as stationary during clearance",
+    file: RENDERER, suite: "test:reading-mode-mermaid",
+    from: "      const clearance = pinOverrun + (arrived.visibleClip.top - arrived.fragment.top) / scale + 1;",
+    to: "      const clearance = (arrived.visibleClip.top - arrived.fragment.top) / scale + 1;",
+    expect: [/^Mermaid layout: tall table keeps the last row visible past the header pin limit$/],
+    mustPass: [/^Mermaid layout: tall table keeps the same cell below a taller pinned header$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "MODE-DIAGRAM-EXIT", what: "ignore the live Split diagram position on clean Exit",
+    file: RENDERER, suite: "test:reading-mode-mermaid",
+    from: "  const diagramExitBookmark = !open && !tableBookmark && !discardOnExit && previewDebounceTimer === null\n" +
+      "    ? captureModeDiagramBookmark(capturedPosition, tab, false) : null;",
+    to: "  const diagramExitBookmark = null;",
+    expect: [/^Mermaid layout: clean Exit keeps the live Split point inside a diagram$/,
+      /^Mermaid layout: clean Exit refuses to certify an inexact diagram inset$/],
+    mustPass: [/^Mermaid layout: first Edit inside the second identical fence$/,
+      /^Mermaid layout: tall table keeps the same body cell on Exit$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "MODE-DIAGRAM-EXIT-INSET", what: "accept a visible diagram point despite an incorrect inset on Exit",
+    file: RENDERER, suite: "test:reading-mode-mermaid",
+    from: "      if (!open && location.value.kind === 'diagram' &&\n" +
+      "          Math.abs(arrived.top * scale - location.insetPixels) > 1) return null;\n",
+    to: "",
+    expect: [/^Mermaid layout: clean Exit refuses to certify an inexact diagram inset$/],
+    mustPass: [/^Mermaid layout: clean Exit keeps the live Split point inside a diagram$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "R1528", what: "let first Edit ignore the locally proved Mermaid position",
     file: RENDERER, suite: "test:reading-mode-mermaid",
     from: "  const editBookmark = open && (!pendingPresentation || readingViewport.isPermitCurrent(beforePendingEdit))\n" +
-      "    ? captureEditEntryBookmark(capturedPosition, tab) : null;",
+      "    ? captureModeDiagramBookmark(capturedPosition, tab, true) : null;",
     to: "  const editBookmark = null;",
     expect: [/^Mermaid layout: first Edit restores the same prose atom after mixed diagrams$/,
       /^Mermaid layout: first Edit keeps prose below visible wrapper padding$/,
@@ -2999,7 +3136,11 @@ const READING_LOCATION_REVERTS = [
     file: EDITOR_SCROLL, suite: "test:reading-mode-mermaid",
     from: "    editor.scrollTop = top;\n    // Do not feed this paired placement",
     to: "    // Do not feed this paired placement",
-    expect: [/^Mermaid layout: first Edit restores the same prose atom after mixed diagrams$/,
+    expect: [/^Mermaid layout: tall table keeps the same body cell on Edit$/,
+      /^Mermaid layout: tall table keeps the same cell below a taller pinned header$/,
+      /^Mermaid layout: tall table keeps the last row visible past the header pin limit$/,
+      /^Mermaid layout: tall table keeps the body on Edit instead of a captured pinned header$/,
+      /^Mermaid layout: first Edit restores the same prose atom after mixed diagrams$/,
       /^Mermaid layout: first Edit keeps prose below visible wrapper padding$/,
       /^Mermaid layout: first Edit inside the tall sequence$/,
       /^Mermaid layout: first Edit inside the second identical fence$/,
@@ -3010,7 +3151,7 @@ const READING_LOCATION_REVERTS = [
     mustPass: [/^Mermaid layout: actual Edit entry restores the same Source point after clearing breakout$/,
       /^Mermaid layout: plain Edit entry restores without republishing$/,
       /^Mermaid layout: first Edit yields to newer input$/],
-    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 8,
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 12,
   },
   {
     id: "R1530", what: "let visible Mermaid wrapper padding hide offscreen artwork from the Edit scan",
@@ -3046,7 +3187,7 @@ const READING_LOCATION_REVERTS = [
   {
     id: "R1533", what: "use View scroll units in the zoomed Split Preview",
     file: RENDERER, suite: "test:reading-mode-mermaid",
-    from: "  const top = scroller.scrollTop + target.top - location.insetPixels / (target.scrollScale ?? scrollerScale(scroller));",
+    from: "  const top = scroller.scrollTop + target.top - location.insetPixels / scale;",
     to: "  const top = scroller.scrollTop + target.top - location.top;",
     expect: [/^Mermaid layout: first Edit preserves the visible diagram point across zoomed Split$/,
       /^Mermaid layout: cold 200% Edit uses the actual scroll scale for the second diagram$/],
@@ -3081,7 +3222,7 @@ const READING_LOCATION_REVERTS = [
   {
     id: "R1536", what: "mix exact scroll travel with a height-based inset in Split",
     file: RENDERER, suite: "test:reading-mode-mermaid",
-    from: "  const top = scroller.scrollTop + target.top - location.insetPixels / (target.scrollScale ?? scrollerScale(scroller));",
+    from: "  const top = scroller.scrollTop + target.top - location.insetPixels / scale;",
     to: "  const top = scroller.scrollTop + target.top - location.insetPixels / scrollerScale(scroller);",
     expect: [/^Mermaid layout: cold 200% Edit uses the actual scroll scale for the second diagram$/],
     mustPass: [/^Mermaid layout: first Edit preserves the visible diagram point across zoomed Split$/,
@@ -9018,8 +9159,8 @@ const REVERTS = [
     // scope pins intact and allow only this exact Main variant for the proof.
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",',
-      to: '  "main": "2915ebe704eea974d5d4d122d8bdf47ec64c9900e11c469d151ebe0aebcee3c7",',
+      from: '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",',
+      to: '  "main": "291f90953b2c6503f77e74778b5d8aa6a7fbbedde44f147241591f374018c906",',
     }],
     expect: [/^focused queue serialises two same-path Save operations$/],
     mustPass: [
@@ -9810,8 +9951,8 @@ const REVERTS = [
     ],
   },
   {
-    // README.md is not repository prose, it is a SHIPPED surface: extraResources
-    // puts it in the installer and the in-app welcome button opens it. Before
+    // README.md is not only repository prose: extraResources
+    // puts it in the installer. Before
     // the rewrite it described the upstream vendor's product by name, which
     // both independent licence reviews rated blocking. The rewrite is not
     // self-defending - prose has no compiler - so the pin is that the title is
@@ -9949,8 +10090,8 @@ const REVERTS = [
     expect: [/fetches no images over the network/],
   },
   {
-    // The README is offered from the app's welcome screen, so its links are
-    // product surface. They resolve against the DOCUMENT's directory, which
+    // The README ships with the app, so its links resolve against the
+    // DOCUMENT's directory, which
     // after installation is resources/ - containing only what extraResources
     // put there. Every one of these links works on GitHub, and the first draft
     // had 7 of 8 dangling in an install, so neither reading the file nor
@@ -13329,17 +13470,275 @@ const REVERTS = [
     ],
   },
   {
+    id: "R1557",
+    suite: "test:patch",
+    what: "force a Mermaid full redraw for every ordinary editor edit",
+    file: RENDERER,
+    from: "      ? editorPreviewMermaidCount(previous, content) : 0;",
+    to: "      ? 0 : 0;",
+    expect: [
+      /^ordinary editor text uses light-format without showing the loading screen$/,
+      /^ordinary editor text preserves the exact Mermaid wrappers, SVGs and controls$/,
+      /^two real CRLF editor inputs preserve the exact Mermaid fences and retain the same drawings$/,
+    ],
+    mustPass: [
+      /^Mermaid editor preview starts with drawn diagrams and nonzero scroll$/,
+      /^Mermaid editor preview uses full render when fence body changes$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 3,
+  },
+  {
+    id: "R1558",
+    suite: "test:patch",
+    what: "ignore exact Mermaid body changes that produce the same trimmed source",
+    file: RENDERER,
+    from: "    match[0] === before[i][0] && standalone(match, newContent) && standalone(before[i], oldContent))",
+    to: "    match[1].trim() === before[i][1].trim() && standalone(match, newContent) && standalone(before[i], oldContent))",
+    expect: [/^Mermaid editor preview uses full render when fence body whitespace changes$/],
+    mustPass: [
+      /^ordinary editor text uses light-format without showing the loading screen$/,
+      /^Mermaid editor preview uses full render when fence order changes$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1561",
+    suite: "test:patch",
+    what: "accept a partial set of verified top-level Mermaid owners",
+    file: RENDERER,
+    from: "  return seen.size === count;\n}\n\n// Patch viewer's top-level children",
+    to: "  return true;\n}\n\n// Patch viewer's top-level children",
+    expect: [/^Mermaid editor preview uses full render when fence ownership changes$/],
+    mustPass: [
+      /^ordinary editor text uses light-format without showing the loading screen$/,
+      /^Mermaid editor preview uses full render when fence order changes$/,
+      /^Mermaid editor preview uses full render when a theme redraw is pending$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1562",
+    suite: "test:patch",
+    what: "start a speculative Mermaid preview before the theme redraw has refreshed its SVG cache",
+    file: RENDERER,
+    from: "  if (Array.from(viewer.querySelectorAll('.mermaid')).some(pre =>\n    !mermaidSvgCache.has(pre.dataset.mermaidSrc))) return 0;\n",
+    to: "",
+    expect: [/^Mermaid editor preview uses full render when a theme redraw is pending$/],
+    mustPass: [
+      /^ordinary editor text uses light-format without showing the loading screen$/,
+      /^Mermaid editor preview uses full render when fence body changes$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1563",
+    suite: "test:patch",
+    what: "use the textarea's normalized newlines instead of exact editor input for Mermaid preview",
+    file: RENDERER,
+    from: "        renderMarkdown(exactTypingSource, null, { editorPreview: true });",
+    to: "        renderMarkdown(value, null, { editorPreview: true });",
+    expect: [/^two real CRLF editor inputs preserve the exact Mermaid fences and retain the same drawings$/],
+    mustPass: [
+      /^ordinary editor text uses light-format without showing the loading screen$/,
+      /^Mermaid editor preview uses full render when fence body whitespace changes$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1564",
+    suite: "test:patch",
+    what: "let sanitization hide a Mermaid fence's original HTML owner from the preview guard",
+    file: RENDERER,
+    from: "    rootMermaidFencesMatch(oldContent, before) && rootMermaidFencesMatch(newContent, after)\n",
+    to: "    true\n",
+    expect: [/^Mermaid editor preview uses full render when fence ownership inside stripped HTML changes$/],
+    mustPass: [
+      /^ordinary editor text uses light-format without showing the loading screen$/,
+      /^Mermaid editor preview uses full render when fence ownership changes$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1565",
+    suite: "test:patch",
+    what: "start a speculative Mermaid preview despite an existing live iframe",
+    file: RENDERER,
+    from: "  if (viewer.querySelector('iframe')) return 0;\n",
+    to: "",
+    expect: [/^a live iframe sends Mermaid editor preview straight to full render without a light parse$/],
+    mustPass: [
+      /^ordinary editor text uses light-format without showing the loading screen$/,
+      /^Mermaid editor preview uses full render when a theme redraw is pending$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1566",
+    suite: "test:patch",
+    what: "start a speculative Mermaid preview after changing an inline image target",
+    file: RENDERER,
+    from: "  if (oldImages.length !== newImages.length || oldImages.some((target, i) => target !== newImages[i])) return 0;",
+    to: "  void oldImages; void newImages;",
+    expect: [/^changed inline image targets send Mermaid editor preview straight to full render without a light parse$/],
+    mustPass: [
+      /^ordinary editor text uses light-format without showing the loading screen$/,
+      /^a live iframe sends Mermaid editor preview straight to full render without a light parse$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1567",
+    suite: "test:table-cells-click",
+    what: "let a visible passive warning intercept a valid editor retry",
+    file: CSS,
+    from: ".notification-toast.show {\n  opacity: 1;\n  transform: translateY(0);\n  pointer-events: none;",
+    to: ".notification-toast.show {\n  opacity: 1;\n  transform: translateY(0);\n  pointer-events: auto;",
+    expect: [/^a visible table warning lets a trusted retry reach the editor and place the table$/],
+    mustPass: [
+      /^Insert table warns before dimensions: larger right-button movement on a legal blank$/,
+      /^Insert table applies at the clicked boundary: two-pixel right-button movement on a visible EOF blank$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1568",
+    suite: "test:patch",
+    what: "treat truncated or missed inline image syntax as proof that URLs are unchanged",
+    file: RENDERER,
+    from: "  if ([oldContent, newContent].some(text => (text.match(/!\\[/g) || []).length !== newImages.length)) return 0;\n",
+    to: "",
+    expect: [
+      /^(ambiguous|unrecognized) inline image targets send Mermaid editor preview straight to full render without a light parse$/,
+      /^inline image targets with a (link|code span) in the label send Mermaid editor preview straight to full render without a light parse$/,
+    ],
+    mustPass: [
+      /^ordinary editor text uses light-format without showing the loading screen$/,
+      /^changed inline image targets send Mermaid editor preview straight to full render without a light parse$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 4,
+  },
+  {
+    id: "R1569",
+    suite: "test:theme",
+    what: "leave Welcome without Markaloo's local title underlay",
+    file: CSS,
+    from: '  background: url("../assets/app-icon.png") center / contain no-repeat;',
+    to: "  background: none;",
+    expect: [/^Welcome shows the local three-centimeter logo behind the readable title$/],
+    mustPass: [/^an open document cannot inherit the Welcome logo even with matching markup$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1570",
+    suite: "test:theme",
+    what: "leave Welcome branding enabled for matching markup in an open document",
+    file: RENDERER,
+    from: "  viewer.toggleAttribute('data-welcome', !currentFilePath);",
+    to: "",
+    expect: [/^an open document cannot inherit the Welcome logo even with matching markup$/],
+    mustPass: [/^Welcome shows the local three-centimeter logo behind the readable title$/,
+      /^author markup cannot impersonate the Welcome viewer shell$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1571",
+    suite: "test:theme",
+    what: "scope the Welcome underlay to an ID that authored markup can also use",
+    file: CSS,
+    from: "body > .container > .main-content > .content-wrapper > #viewer[data-welcome] > .welcome > h1::before {",
+    to: "#viewer[data-welcome] > .welcome > h1::before {",
+    expect: [/^author markup cannot impersonate the Welcome viewer shell$/],
+    mustPass: [/^Welcome shows the local three-centimeter logo behind the readable title$/,
+      /^an open document cannot inherit the Welcome logo even with matching markup$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1572",
+    suite: "test:theme",
+    what: "replace the original Welcome screen with a reduced stub on last-tab close",
+    file: RENDERER,
+    from: "  viewer.replaceChildren(welcomeScreen);",
+    to: '  viewer.innerHTML = \'<div class="welcome"><h1>Welcome to Markaloo</h1></div>\';',
+    expect: [
+      /^closing the User Guide restores the full startup Welcome$/,
+      /^the restored Welcome carousel is reset and still responds to clicks$/,
+    ],
+    mustPass: [
+      /^Welcome opens the bundled user guide with Markdown examples and the default outline$/,
+      /^closing the last tab clears the strip without moving the Welcome toolbar$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "R1573",
+    suite: "test:theme",
+    what: "hide the empty tab strip and spread Welcome's toolbar actions across the row",
+    file: TABS,
+    from: '      // The empty strip still reserves the space before the toolbar actions.\n      tabsElement.replaceChildren();',
+    to: '      tabsContainer.style.display = "none";\n      tabsElement.replaceChildren();',
+    expect: [/^closing the last tab clears the strip without moving the Welcome toolbar$/],
+    mustPass: [/^closing the User Guide restores the full startup Welcome$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1574",
+    suite: "test:packaging",
+    what: "omit the offline User Guide from the installer resources",
+    file: PKG,
+    from: '      {\n        "from": "docs/USER-GUIDE.md",\n        "to": "docs/USER-GUIDE.md"\n      },\n',
+    to: "",
+    expect: [/^the Markaloo User Guide ships as a standalone offline extra-resource$/],
+    mustPass: [/^the packaged markdown link oracle includes the project guide$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1575",
+    suite: "test:theme",
+    what: "leave the automatic outline open after returning to Welcome",
+    file: RENDERER,
+    from: "  resetWelcomeSlider?.();\n  restoreReadingPanelPreference();",
+    to: "  resetWelcomeSlider?.();",
+    expect: [/^closing the last tab clears the automatic outline on Welcome$/],
+    mustPass: [/^closing the last tab clears the strip without moving the Welcome toolbar$/,
+      /^the restored Welcome carousel is reset and still responds to clicks$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1576",
+    suite: "test:theme",
+    what: "leave document search active and old highlights on the retained Welcome",
+    file: RENDERER,
+    from: "  if (searchPanel.classList.contains('visible')) toggleSearchPanel();\n  else clearSearchHighlights();",
+    to: "",
+    expect: [/^closing the last tab clears search and highlights from the retained Welcome$/],
+    mustPass: [/^closing the User Guide restores the full startup Welcome$/,
+      /^closing the last tab clears the automatic outline on Welcome$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1577",
+    suite: "test:theme",
+    what: "resume the Welcome carousel at its stale slide after closing the document",
+    file: RENDERER,
+    from: "  resetWelcomeSlider?.();\n  restoreReadingPanelPreference();",
+    to: "  restoreReadingPanelPreference();",
+    expect: [/^the restored Welcome carousel is reset and still responds to clicks$/],
+    mustPass: [/^closing the User Guide restores the full startup Welcome$/,
+      /^closing the last tab clears search and highlights from the retained Welcome$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "R187",
     suite: "test:tables",
     // The change upstream ef81474 had to make once a 6px handle was inserted
-    // between the two panes, and the one that fails silently: `width: 50%` on
-    // each pane totals the whole row, so the handle pushes the viewer past the
+    // between the two panes, and the one that fails silently: a fixed 60%
+    // viewer plus the default 40% editor total the whole row, so the handle pushes the viewer past the
     // edge of .content-wrapper - which is `overflow: hidden`, so nothing is
     // reported and the right-hand 6px of the document is simply gone.
-    what: "size the split-view viewer at a fixed 50% so the splitter overflows the row",
+    what: "size the split-view viewer at a fixed 60% so the splitter overflows the row",
     file: CSS,
     from: "  flex: 1 1 0;",
-    to: "  width: 50%;",
+    to: "  width: 60%;",
     expect: [/inserting the splitter does not push the viewer out of the window/],
     // The splitter must still be there and still work, or this is proving that
     // split view was broken outright rather than that the sizing is wrong.
@@ -13373,14 +13772,14 @@ const REVERTS = [
     id: "R189",
     suite: "test:tables",
     // Without persistence the splitter is a per-session toy: every restart
-    // throws the reader's chosen split away and returns to 50/50.
+    // throws the reader's chosen split away and returns to the default.
     what: "forget the split ratio instead of remembering it",
     file: RENDERER,
     from: "    localStorage.setItem(SPLIT_RATIO_KEY, String(ratio));",
     to: "    void ratio;",
     expect: [
       /the split ratio is remembered/,
-      /double-clicking the splitter restores an even split, and remembers it/,
+      /double-clicking the splitter restores the 40 percent editor split, and remembers it/,
     ],
     // The drag and the double-click must still change the layout; only the
     // memory of it is removed.
@@ -13402,8 +13801,36 @@ const REVERTS = [
     expect: [/neither pane can be dragged away to nothing/],
     mustPass: [
       /dragging the splitter really resizes the editor pane/,
-      /double-clicking the splitter restores an even split, and remembers it/,
+      /double-clicking the splitter restores the 40 percent editor split, and remembers it/,
     ],
+  },
+  {
+    id: "R1559",
+    suite: "test:tables",
+    what: "open a fresh split with the old 50 percent editor width",
+    file: CSS,
+    from: ".editor-panel {\n  display: none;\n  flex-direction: column;\n  width: 40%;",
+    to: ".editor-panel {\n  display: none;\n  flex-direction: column;\n  width: 50%;",
+    expect: [/^a clean split gives the editor 40 percent and the preview the rest$/],
+    mustPass: [
+      /^double-clicking the splitter restores the 40 percent editor split, and remembers it$/,
+      /^a remembered ratio is in force the moment split view opens$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1560",
+    suite: "test:tables",
+    what: "reset the divider to the old 50 percent editor width",
+    file: RENDERER,
+    from: "const SPLITTER_DEFAULT_RATIO = 0.4;",
+    to: "const SPLITTER_DEFAULT_RATIO = 0.5;",
+    expect: [/^double-clicking the splitter restores the 40 percent editor split, and remembers it$/],
+    mustPass: [
+      /^a clean split gives the editor 40 percent and the preview the rest$/,
+      /^a remembered ratio is in force the moment split view opens$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
     id: "R191",
@@ -14233,8 +14660,8 @@ const REVERTS = [
   {
     id: "R218",
     suite: "test:packaging",
-    // The README is a SHIPPED surface (extraResources puts it in the installer
-    // and the in-app welcome button opens it), and it now describes a POLICY
+    // The README is a SHIPPED surface (extraResources puts it in the installer),
+    // and it describes a POLICY
     // rather than just a feature list: the document is read-only in view mode.
     // Prose describing a mechanism rots when the mechanism moves, and this one
     // rots dangerously - a reader told the document cannot change under a
@@ -19359,7 +19786,7 @@ const REVERTS = [
     id: "R407",
     // A SHIPPED CLAIM THAT NAMES THINGS BY LABEL GOES STALE SILENTLY. README.md
     // is not repository prose here - extraResources puts it inside the
-    // installer and the in-app welcome button opens it - so the Themes bullet
+    // installer - so the Themes bullet
     // is a claim the PRODUCT makes about itself, and this release IS the themes
     // feature. Renaming a scheme in the registry while the sentence stands
     // still is the likeliest way for it to become false, and it is exactly the
@@ -20488,7 +20915,7 @@ const REVERTS = [
           id: "R438",
           // THE FIFTH SITE, AND THE ONLY ONE OUTSIDE renderer.js. Closing the
           // last tab replaces the WHOLE viewer subtree with the welcome screen
-          // by assigning innerHTML, with no render involved, so renderGeneration
+          // without a Markdown render, so renderGeneration
           // does not move and a zoom anchor captured against the document being
           // closed would still look valid.
           //
@@ -21086,8 +21513,8 @@ const REVERTS = [
           what: "stop restoring the mermaid source attribute on the light-format path",
           file: RENDERER,
           from:
-            "  if (generation !== renderGeneration) return;\n\n  patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading);\n  restoreMermaidSourceAttributes();",
-          to: "  if (generation !== renderGeneration) return;\n\n  patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading);",
+            "  if (patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading, mermaidCount) === false) return false;\n  restoreMermaidSourceAttributes();",
+          to: "  if (patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading, mermaidCount) === false) return false;",
           suite: "test:security",
           expect: [
             /^N18 a flowchart arrow diagram still carries its source after render \(light-format\)$/,
@@ -24600,8 +25027,8 @@ const REVERTS = [
     to: "  if (!record || record.consumed || record.inFlight) return false;",
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",',
-      to: '  "main": "126cdec2090e55a423571c3e9854464a18988228410d64540d4589399435a506",',
+      from: '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",',
+      to: '  "main": "c5d5da49c74deb4416522870bae2b751382d288ab1ba5585a6d59cdb1e48f063",',
     }],
     expect: [
       /^F22 missing-file poll cannot send while the production retry callback owns attempt two$/,
@@ -24649,8 +25076,8 @@ const REVERTS = [
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
       from:
         '{\n' +
-        '  "suite": "cb15a4a6613ec3cef10dd53e8bd2673d3b0bb9ad4fa6898875fedc1368ee95c6",\n' +
-        '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",\n' +
+        '  "suite": "05ac184923a0307031ab694ba64104b6f26a1b4f55f3a8948c0f1d1edebfd2dd",\n' +
+        '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
         '  "closedRegistration": "0b1bc610dc956875a2bd47067a3ade856f8d43c8c23a029064d425350b04d606",\n' +
@@ -24660,8 +25087,8 @@ const REVERTS = [
         '}\n',
       to:
         '{\n' +
-        '  "suite": "5a619b72e1259749e743619b56203dae7c2ab4087c5df0ac651c8ee5c9ad07d1",\n' +
-        '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",\n' +
+        '  "suite": "134ec1917c3bfe563b7993bdf97dc27b2e9fef81e851d643ad6b1419364bb9da",\n' +
+        '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
         '  "closedRegistration": "0b1bc610dc956875a2bd47067a3ade856f8d43c8c23a029064d425350b04d606",\n' +
@@ -24706,8 +25133,8 @@ const REVERTS = [
       "    left.dev !== right.dev ||\n",
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",',
-      to: '  "main": "514dcfdb0df117e95cd84abe09444735f3ac96ec946f0e4381ff9d392c65a465",',
+      from: '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",',
+      to: '  "main": "3f45c0fe5bdd8e5ae22a0e68a84e4b93ab81ae97373b07e3361b15dfcaef0d21",',
     }],
     expect: [
       /^F22 ctime-only metadata drift preserves a real tab reselection with accepted main and renderer owners$/,
@@ -27117,14 +27544,19 @@ const REVERTS = [
         },
         {
           id: "R766",
-          what: "open packaged README inside the excluded app archive instead of its shipped extra-resource",
+          what: "open the packaged User Guide inside the excluded app archive instead of its shipped extra-resource",
           file: MAIN,
-          from: "  openFile(getReadmePath(), {",
-          to: '  openFile(path.join(__dirname, "..", "README.md"), {',
+          from: "  openFile(getHelpPath(), {",
+          to: '  openFile(path.join(__dirname, "..", "docs", "USER-GUIDE.md"), {',
+          also: [{
+            file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
+            from: '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",',
+            to: '  "main": "6d314d5fbe7cc63a3cb2c5dc592cfd0faabbd05efea52156922421007210b331",',
+          }],
           suite: "test:sec08-dialog-extra-evidence",
-          expect: [/^SEC-08 packaged README opens the actual extra-resource with a main-issued document reference$/],
+          expect: [/^SEC-08 packaged User Guide opens the actual extra-resource with a main-issued document reference$/],
           mustPass: [
-            /^SEC-08 packaged README setup uses a real extra-resource outside the excluded app archive$/,
+            /^SEC-08 packaged User Guide setup uses a real extra-resource outside the excluded app archive$/,
             /^SEC-08 executable-format directory links remain blocked before the directory allowance$/,
           ],
           requireMustPassAssertions: true, requireExactFailures: true,
@@ -29498,8 +29930,8 @@ const REVERTS = [
           to: "        ...record.descriptor, diskVersion: record.descriptor.diskVersion,\n",
           also: [{
             file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-            from: '  "main": "16e8b3272ba0a4b5d8c3d5ca2b28229d4664ce5cad4c4eeaa3b8b987c4fef486",',
-            to: '  "main": "56f423ef2f4719c1b92611c1ede255dd97348429c00971ed10dc8b5df6e73e4c",',
+            from: '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",',
+            to: '  "main": "b9d546e7464b8c9305b4400b476e1f1871f515e6819bea0cf2c731505c2cb54c",',
           }],
           suite: "test:sec08-tab-authority-create-evidence",
           expect: [
@@ -30055,8 +30487,8 @@ const REVERTS = [
         {
           id: "R932", what: "ignore the remembered left drawer at real process startup",
           file: RENDERER,
-          from: "  const savedPanel = localStorage.getItem(SIDE_PANEL_KEY);",
-          to: "  const savedPanel = (localStorage.getItem(SIDE_PANEL_KEY), 'closed');",
+          from: "    const savedPanel = localStorage.getItem(SIDE_PANEL_KEY);",
+          to: "    const savedPanel = (localStorage.getItem(SIDE_PANEL_KEY), 'closed');",
           suite: "test:reading-panels",
           expect: [/^fresh document defaults to visible TOC with real headings tracking and exclusive accessible panels$/,
             /^fresh launch with a document argument defaults to visible exclusive accessible TOC$/,
@@ -30278,8 +30710,8 @@ const REVERTS = [
         {
           id: "R950", what: "leave the split table wrapped as though the splitter had not reset",
           file: RENDERER,
-          from: "    storeEditorSplitRatio(applyEditorSplitRatio(0.5));\n    applyTableBreakout();",
-          to: "    storeEditorSplitRatio(applyEditorSplitRatio(0.5));",
+          from: "    storeEditorSplitRatio(applyEditorSplitRatio(SPLITTER_DEFAULT_RATIO));\n    applyTableBreakout();",
+          to: "    storeEditorSplitRatio(applyEditorSplitRatio(SPLITTER_DEFAULT_RATIO));",
           suite: "test:responsive",
           expect: [/^splitter reset recomputes table wrapping$/],
           mustPass: [
@@ -30912,8 +31344,8 @@ const REVERTS = [
         {
           id: "R1002", what: "close the default TOC when reading panel storage throws",
           file: RENDERER,
-          from: "  console.warn('Could not restore reading panel preference:', error);\n  defaultSidePanelPending = true;",
-          to: "  console.warn('Could not restore reading panel preference:', error);\n  defaultSidePanelPending = false;",
+          from: "    console.warn('Could not restore reading panel preference:', error);\n    defaultSidePanelPending = true;",
+          to: "    console.warn('Could not restore reading panel preference:', error);\n    defaultSidePanelPending = false;",
           suite: "test:reading-panels",
           expect: [/^unreadable restores actual drawer visibility across process exit$/,
             /^unreadable restore preserves hidden drawer accessibility$/],
@@ -31226,8 +31658,8 @@ const REVERTS = [
           from: "  cancelEditorDeferredWork();\n  editorModeRevision++;\n  tableCellSession?.sizing?.refresh();\n  editorScroll.reset();",
           to: "  editorModeRevision++;\n  tableCellSession?.sizing?.refresh();\n  editorScroll.reset();",
           also: [{
-            from: "    if (isEditMode && fileOpenSequence === sequence && editorModeRevision === revision) {\n      renderMarkdown(markdownEditor.value);",
-            to: "    if (isEditMode) {\n      renderMarkdown(markdownEditor.value);",
+            from: "    if (isEditMode && fileOpenSequence === sequence && editorModeRevision === revision) {",
+            to: "    if (isEditMode) {",
           }],
           suite: "test:document-editor-deferred",
           expect: [/^pending editor callbacks cannot re-render or change the newly selected document$/],
@@ -33174,12 +33606,13 @@ function proveCompanionTranscriptRoles() {
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
         "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +
-        "R1525,R1526,R1527,R1528,R1529,R1530,R1531,R1532,R1533,R1534,R1535,R1536," +
+        "R1525,R1526,R1527,MODE-TALL-TABLE-BOOKMARK,MODE-TALL-TABLE-BODY-PRIORITY,MODE-TALL-TABLE-SINGLE-RESTORE,MODE-TALL-TABLE-BROWSER-ANCHOR,MODE-TALL-TABLE-HISTORY-SEAL,MODE-TALL-TABLE-SPLIT-FIT,MODE-TALL-TABLE-PIN,MODE-TALL-TABLE-HANDLES,MODE-TALL-TABLE-HEADER-CLEARANCE,MODE-TALL-TABLE-PIN-LIMIT,MODE-DIAGRAM-EXIT,MODE-DIAGRAM-EXIT-INSET,R1528,R1529,R1530,R1531,R1532,R1533,R1534,R1535,R1536," +
         "R1499,R1500,R1501,R1490,R1491,R1492,R1493,R1494,R1495,R1477,R1478,R1479,R1480,R1397," +
         "R1329," +
         "R1223,R1224,R1225,R1226,R1227,R1228,R1229,R1230,R1231,R1232,R1233,R1234,R1235,R1236,R1237,R1238,R1239,R1240,R1241,R1242,R1243,R1244,R1245,R1246,R1247,R1248,R1249,R1250,R1251,R1252,R1253,R1254,R1255,R1548,R1549,R1256,R1257,R1258,R1259,R1260,R1261,R1262,R1263,R1264,R1265,R1266,R1267,R1268,R1269,R1270,R1271,R1272,R1273,R1274,R1275,R1276,R1277,R1278,R1279,R1280,R1281,R1282,R1283,R1284,R1285,R1286,R1287,R1288,R1289,R1290,R1291,R1292,R1293,R1294,R1295,R1296,R1297,R1298,R1222,R1216,R1217,R1218,R1219,R1220,R1221,R1215,R1212,R1213,R1214,R1199,R1198,R1197,R1196,R1195,R1524,R1194,R1193,R1190,R1191,R1192,R1189,R1185,R1186,R1187,R1188,R1169,R1170,R1171,R1172,R1173,R1174,R1175,R1176,R1177,R1178,R1179,R1181,R1182,R1183,R1184,R1164,R1165,R1166,R1167,R1168,R1160,R1161,R1162,R1163," +
         "R1146,R1136,R1137,R1138,R1139,R1140,R1141,R1116,R1117,R1118,R1119,R1120,R1121,R1122,R1123,R1124,R1125,R1115,R1111,R1112,R1113," +
-        "R68,R72,R88,R89,R91,R94,R101,R449,R451,R452,R454,R455,R456,R457,R458,R459,R460,R467,R469,R947,R504,R1521,R450,R185,R220," +
+        "R68,R72,R88,R89,R91,R94,R101,R449,R451,R452,R454,R455,R456,R457,R458,R459,R460,R467,R469,R947,R504,R1521,R450,R185," +
+        "R1557,R1558,R1561,R1562,R1563,R1564,R1565,R1566,R1567,R1568,R1569,R1570,R1571,R1572,R1573,R1574,R1575,R1576,R1577,R1559,R1560,R220," +
         "R319,R320,R434,R445,R530,R549,R596,R659,R685,R709,R710,R711,R712,R714,R715,R716,R717,R718,R719,R720,R721,R722,R723,R724,R725,R726,R727,R728,R729,R730,R731,R732,R735,R736,R737,R738,R739,R740,R741,R742,R743,R744,R745,R746,R747,R748,R749,R750,R751,R752,R753,R754,R755,R756,R759,R760,R820,R821,R831,R840,R841,R845,R849,R853,R856,R857,R858,R860,R871,R876,R877,R878,R879,R880,R881,R882,R883,R884,R885,R886,R887,R888,R889,R890,R891,R892,R893,R894,R895,R896,R897,R898,R899,R900,R901,R902,R903,R904,R905,R906,R907,R908,R909,R910,R911,R912,R913,R914,R915,R916,R917,R918,R919,R920,R921,R922,R923,R924,R925,R926,R927,R928,R929,R930,R931,R932,R933,R934,R935,R936,R937,R938,R939,R940,R941,R942,R943,R948,R949,R950,R951,R954,R955,R956,R957,R958,R959,R960,R961,R962,R963,R964,R965,R966,R967,R968,R969,R970,R971,R972,R973,R974,R975,R976,R977,R978,R979,R980,R981,R982,R983,R984,R1000,R1001,R1002,R1003,R1004,R1005,R1006,R1007,R1008,R1009,R1010,R1011,R1012,R1013,R1014,R1015,R1016,R1017,R1018,R1019,R1020,R1021,R1022,R1023,R1024,R1025,R1026,R1027,R1028,R1029,R1030,R1031,R1032,R1033,R1034,R1035,R1036,R1037,R1038,R1039,R1040,R1041,R1042,R1043,R1044,R1045,R1046,R1047,R1048,R1049,R1050,R1051,R1052,R1053";
   const toolbarAllowanceIsRecordScoped =
     REVERTS.filter((r) =>

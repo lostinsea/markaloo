@@ -77,9 +77,11 @@ function integration(text = "A sufficiently long ordinary reading paragraph.",
   const diagnosticsEnd = renderer.indexOf(";", diagnosticsStart);
   assert.ok(diagnosticsStart >= 0 && diagnosticsEnd > diagnosticsStart, "the actual diagnostic facade is present");
   vm.runInContext(renderer.slice(diagnosticsStart, diagnosticsEnd + 1), s);
-  const patch = declaration("patchViewerDOM"), patchEnd = patch.indexOf("  noteViewerMutation();");
+  const beginPatch = declaration("beginViewerPatch"), patchEnd = beginPatch.indexOf("  noteViewerMutation();");
   assert.ok(patchEnd > 0);
-  vm.runInContext(patchReal ? patch : patch.slice(0, patchEnd) + "\n}", s);
+  vm.runInContext(patchReal ? beginPatch + "\n" + declaration("patchViewerDOM") :
+    beginPatch.slice(0, patchEnd) + "\n}", s);
+  if (!patchReal) s.patchViewerDOM = (_html, ...args) => s.beginViewerPatch(...args);
   if (patchReal) {
     Object.assign(s, { noteViewerMutation() {}, flattenCollapsibleSections() {}, resyncSearchAfterRender() {},
       sanitizeHtml: html => html, _BLOCK_WRAPPER_CLASSES: ["mermaid-container"],
@@ -162,7 +164,8 @@ function installMode(a) {
     fileTrackingPathKey: value => value, failedSaves: new Map(),
     hasUnsavedChanges: false, pendingSaveFor: () => null, hasPendingSaveFor: () => false,
     confirmUnsavedAction: async () => ({ approved: true, isCurrent: () => true }), i18n: value => value,
-    hideDocumentContextMenus() {}, tableColumnSizing: { cancel() {} }, tableCellSession: null,
+    hideDocumentContextMenus() {}, tableColumnSizing: { cancel() {}, refresh() {} }, tableCellSession: null,
+    tableHeaderTracking: { isPinned: () => false, resetForModeChange() {}, syncModePosition: () => 0 },
     contentWrapper: f.body, refreshBtn: button(), toggleEditBtn: button(), openEditorBtn: button(),
     updateEditorHistoryControls() {}, applyTableBreakout() {},
     captureEditSessionBaseline(_force, exactDocument = s.originalMarkdown) {
@@ -518,6 +521,112 @@ test("View restores the exact table row and cell, at the saved distance", async 
   a.tab.content += "\nNew revision.";
   assert.equal((await a.restoreBookmark(stop.location)).reason, "stale-view-bookmark");
 });
+for (const [open, vertical, wraps, label] of [
+  [true, false, false, "keeps the same body cell on Edit"],
+  [false, false, false, "keeps the same body cell on Exit"],
+  [true, false, "taller", "keeps the same cell below a taller pinned header"],
+  [true, false, "capped", "keeps the last row visible past the header pin limit"],
+  [true, false, "captured header", "keeps the body on Edit instead of a captured pinned header"],
+  [false, false, "captured header", "keeps the body on Exit instead of a captured pinned header"],
+  [false, true, false, "refuses a vertically scrolling wrapper on Exit"],
+]) {
+  test(`Mermaid layout: tall table ${label}`, async () => {
+    const text = "An earlier block with unverified clipping.\n\n" +
+      "| Head | Other |\n| --- | --- |\n| Alpha | Beta |\n| Gamma | Delta |\n| Epsilon | Zeta |\n";
+    let table, header, wrapper, marker;
+    const a = integration(text, { splitScroll: true, beforePublish(f, s) {
+      table = f.preview.querySelector("table");
+      table.tHead = header = table.querySelector("thead");
+      wrapper = new Box("DIV");
+      table.replaceWith(wrapper);
+      wrapper.append(table);
+      Object.assign(s, { fixtureTable: table, fixtureWrapper: wrapper });
+      vm.runInContext("readingGeneratedContainers.set(fixtureTable, { wrapper: fixtureWrapper })", s);
+    } });
+    installMode(a);
+    const rawY = installRawGeometry(a, () => new Box("DIV"));
+    const { f, s } = a, scroller = () => s.getViewerScroller();
+    Object.defineProperty(f.preview.style, "overflowAnchor", {
+      set(value) { f.preview.setAttribute("style", "overflow-anchor: " + value); },
+    });
+    const base = () => s.isEditMode ? 150 : 100;
+    const top = () => base() - scroller().scrollTop;
+    const capped = wraps === "capped", atom = capped ? "Zeta" : "Delta";
+    const capturedHeader = wraps === "captured header";
+    const headerHeight = () => !s.isEditMode || !wraps || capturedHeader ? 20 : capped ? 90 : 44;
+    const travel = () => 180 - headerHeight();
+    let headerPinned = true, oldPin = true;
+    const pinned = () => headerPinned ? Math.min(travel(), Math.max(0, -top())) : 0;
+    s.tableHeaderTracking.isPinned = target => target === header && pinned() > 0;
+    s.tableHeaderTracking.resetForModeChange = () => { headerPinned = oldPin = false; };
+    s.tableHeaderTracking.syncModePosition = target => {
+      assert.equal(target, table);
+      headerPinned = true;
+      return Math.max(0, -top() - travel());
+    };
+    let controlsMatchLayout = false;
+    s.tableColumnSizing.refresh = () => { controlsMatchLayout = true; };
+    const earlier = f.preview.querySelector("p");
+    if (!capturedHeader) earlier.style.opacity = "0.5";
+    earlier.getBoundingClientRect = () => f.rect(0, 10 - scroller().scrollTop, 60, 16);
+    wrapper.style.overflowX = wrapper.style.overflowY = "auto";
+    wrapper.clientWidth = 100;
+    wrapper.scrollWidth = 160;
+    wrapper.clientHeight = 180;
+    Object.defineProperty(wrapper, "scrollHeight", {
+      get: () => vertical || (!open && !s.isEditMode && (oldPin || !controlsMatchLayout)) ? 250 : 180,
+    });
+    table.getBoundingClientRect = wrapper.getBoundingClientRect = () => f.rect(0, top(), 160, 180);
+    Object.defineProperty(header.style, "transform", { get: () => `matrix(1, 0, 0, 1, 0, ${pinned()})` });
+    header.getBoundingClientRect = () => f.rect(0, top() + pinned(), 160, headerHeight());
+    const rows = table.querySelectorAll("tr");
+    marker = walk(rows[capped ? 3 : 2].querySelectorAll("td")[1])[0];
+    for (const [row, tr] of rows.entries()) for (const [col, cell] of tr.children.entries()) {
+      for (const node of walk(cell)) node.geometry = i =>
+        [f.rect((col ? 20 : 110) + i * 8 - wrapper.scrollLeft,
+          top() + [pinned(), 25, s.isEditMode ? 66 : 51, capped ? 148 : 125][row])];
+    }
+    if (!open) await s.changeCurrentDocumentEditor(true);
+    if (vertical) wrapper.scrollTop = 3;
+    scroller().scrollTop = capped ? 223 : s.isEditMode ? 191 : 126;
+    const bookmark = vm.runInContext("captureViewBookmark(true, true)", s);
+    const whole = a.capture();
+    if (capturedHeader) {
+      assert.equal(whole.status, "captured", whole.reason);
+      assert.equal(whole.location.text.start, text.indexOf("Other"), "the whole-document capture picked the pinned header");
+    } else {
+      assert.equal(whole.status, "unavailable", "whole-document capture cannot verify the earlier layout");
+    }
+    assert.equal(bookmark.location?.value.start, text.indexOf(atom), bookmark.reason);
+    assert.equal(bookmark.location.nested[0].fixedTableY, !vertical);
+    assert.equal(marker.geometry(0)[0].top, 25, "the table body cell starts below its pinned header");
+    const eventsBefore = a.events.length;
+    await s.changeCurrentDocumentEditor(open);
+    assert.equal(s.isEditMode, open);
+    if (vertical) {
+      assert.equal(wrapper.scrollTop, 3, "the table's vertical scroll owner is undisturbed");
+      assert.equal(scroller().scrollTop, 0, "the table-only fallback does not move the document");
+      assert.ok(headerPinned && !controlsMatchLayout, "the table-only fallback was not entered");
+      return;
+    }
+    const placed = vm.runInContext("captureViewBookmark(true, true)", s);
+    assert.equal(placed.location?.value.start, text.indexOf(atom), "the same cell remains visible after pinning");
+    assert.equal(marker.geometry(0)[0].top, wraps && !capturedHeader ? headerHeight() + 1 : 25,
+      "keep the vertical inset unless the pinned header would cover the cell");
+    if (capturedHeader) assert.ok(!a.events.slice(eventsBefore).includes("preview-navigation-intent"),
+      "the ordinary whole-document restore is not started after choosing the table cell");
+    if (open) assert.equal(f.editor.scrollTop, rawY(text.indexOf(atom)), "Raw Source shows the same cell");
+    if (open && capturedHeader) {
+      assert.equal(f.body.getAttribute("data-paired-table-scroll"), "", "the settled pair defers browser anchoring");
+      const departure = a.capture();
+      assert.equal(departure.status, "captured", "a Split navigation can record the departure");
+      assert.equal(s.publishReadingPresentation(a.rendered.mapped), true, "the same document publishes again while anchoring is deferred");
+      s.editorScroll.previewNavigation();
+      assert.equal(f.body.getAttribute("data-paired-table-scroll"), null, "the next viewport owner gets normal anchoring");
+      assert.deepEqual(a.capture(), departure, "releasing the guard preserves the renewed reading publication");
+    }
+  });
+}
 test("View restores a deep highlighted code line and refuses a clamped horizontal return", async () => {
   const lines = Array.from({ length: 32 }, (_, index) => `const C${String(index + 1).padStart(2, "0")} = ${index + 1};`);
   const text = "```js\n" + lines.join("\n") + "\n```\n\nAfter the code.";
@@ -1243,7 +1352,6 @@ function directMermaidEditFixture({ afterPadding = false, splitScale = 1, splitL
   });
   installMode(a);
   const { f, s } = a;
-  f.body.append(f.editor);
   f.body.scrollHeight = 700; f.preview.scrollHeight = 580;
   const style = s.getComputedStyle;
   s.getComputedStyle = (node, pseudo) => ({
@@ -1257,6 +1365,20 @@ function directMermaidEditFixture({ afterPadding = false, splitScale = 1, splitL
     Object.defineProperty(f.preview, "offsetHeight", { get: () => s.isEditMode ? splitLayoutHeight : 400 });
     vm.runInContext(`${declaration("snapScrollerScale")}\n${declaration("scrollerScale")}`, s);
   }
+  const rawY = installRawGeometry(a);
+  vm.runInContext(declaration("publishReadingViewportInput"), s);
+  const paneEvent = (pane, type, fields) => {
+    const event = { type, target: pane, ...fields };
+    if (type === "wheel") s.publishReadingViewportInput(event);
+    for (const listener of pane.listeners.get(type) || []) listener(event);
+  };
+  const flushFrames = () => { while (a.frames.length) a.frames.shift()(); };
+  return { ...a, prose, flow, sequence, rawY, paneEvent, flushFrames };
+}
+
+function installRawGeometry({ f, tab }, createDiv) {
+  const text = tab.content;
+  f.body.append(f.editor);
   f.editor.style.lineHeight = "18px";
   const rawY = offset => {
     const lines = text.slice(0, offset).split("\n"), last = lines.pop();
@@ -1271,7 +1393,7 @@ function directMermaidEditFixture({ afterPadding = false, splitScale = 1, splitL
   f.doc.createDocumentFragment = () => new Box();
   f.doc.createElement = tag => {
     if (tag === "div") {
-      const div = create(tag), set = div.setAttribute;
+      const div = createDiv ? createDiv() : create(tag), set = div.setAttribute;
       div.setAttribute = function (name, value) {
         set.call(div, name, value);
         if (name === "aria-hidden" && value === "true") {
@@ -1302,14 +1424,7 @@ function directMermaidEditFixture({ afterPadding = false, splitScale = 1, splitL
   for (const node of [f.preview, f.editor, ...f.preview.querySelectorAll("*")]) {
     node.getClientRects = () => [node.getBoundingClientRect()];
   }
-  vm.runInContext(declaration("publishReadingViewportInput"), s);
-  const paneEvent = (pane, type, fields) => {
-    const event = { type, target: pane, ...fields };
-    if (type === "wheel") s.publishReadingViewportInput(event);
-    for (const listener of pane.listeners.get(type) || []) listener(event);
-  };
-  const flushFrames = () => { while (a.frames.length) a.frames.shift()(); };
-  return { ...a, prose, flow, sequence, rawY, paneEvent, flushFrames };
+  return rawY;
 }
 
 test("Mermaid layout: first Edit restores the same prose atom after mixed diagrams", async () => {
@@ -1370,6 +1485,45 @@ test("Mermaid layout: first Edit preserves the visible diagram point across zoom
   const after = svg.getBoundingClientRect();
   assert.ok(Math.abs(after.top + fraction * after.height - inset) <= 1, "the exact point stays at the same visible inset");
   assert.equal(f.editor.scrollTop, rawY(a.tab.content.lastIndexOf(flow)), "Raw shows the second fence at high zoom");
+});
+
+async function exitFromLiveDiagram(clamp) {
+  const a = directMermaidEditFixture(), { f, s } = a;
+  const svg = f.preview.querySelectorAll("svg").at(-1);
+  f.body.scrollTop = 423;
+  await s.changeCurrentDocumentEditor(true);
+  assert.ok(s.isEditMode, "Split is open");
+  // Exit follows the current Preview position, not the Reader position before Edit.
+  a.paneEvent(f.preview, "wheel", { isTrusted: true, deltaY: 10 });
+  f.preview.scrollTop = 282;
+  const view = svg.getBoundingClientRect(), fraction = (1 - view.top) / view.height;
+  assert.ok(fraction > 0 && fraction < 1, "the top of Split is inside the drawing");
+  f.body.scrollTop = 0;
+  const warnings = [];
+  s.console = { ...console, warn: (...args) => warnings.push(args.join(" ")) };
+  if (clamp) {
+    let offset = 0;
+    Object.defineProperty(f.body, "scrollTop", { get: () => offset, set: value => {
+      offset = Math.max(0, value - 20);
+    } });
+  }
+  await s.changeCurrentDocumentEditor(false);
+  const reader = svg.getBoundingClientRect();
+  assert.equal(s.isEditMode, false);
+  assert.equal(s.renderGeneration, 1, "clean Exit keeps the admitted source and drawing");
+  return { inset: reader.top + fraction * reader.height, warnings };
+}
+
+test("Mermaid layout: clean Exit keeps the live Split point inside a diagram", async () => {
+  const { inset, warnings } = await exitFromLiveDiagram(false);
+  assert.ok(Math.abs(inset - 1) <= 1, "Reader kept the current visible point");
+  assert.deepEqual(warnings, []);
+});
+
+test("Mermaid layout: clean Exit refuses to certify an inexact diagram inset", async () => {
+  const { inset, warnings } = await exitFromLiveDiagram(true);
+  assert.ok(Math.abs(inset - 21) <= 1, "the clamped drawing point stayed visible but moved 20 px");
+  assert.deepEqual(warnings, ["Reading position could not be preserved after leaving edit mode: unverified mode bookmark"]);
 });
 
 const scaleProbe = vm.runInNewContext(`${declaration("snapScrollerScale")}

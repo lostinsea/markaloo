@@ -2407,7 +2407,8 @@
     hideTabContextMenu();
 
     if (tabs.length === 0) {
-      tabsContainer.style.display = "none";
+      // The empty strip still reserves the space before the toolbar actions.
+      tabsElement.replaceChildren();
       return;
     }
 
@@ -3371,7 +3372,7 @@
             window.setUnsavedState(false);
           }
           dismissUpdatePrompt();
-          if (window.viewer) {
+          if (window.restoreWelcomeScreen) {
             // Replaces the WHOLE viewer subtree with the welcome screen. A zoom
             // anchor captured against the document being closed cannot describe
             // anything afterwards, so it is stood down. Guarded because this file
@@ -3380,12 +3381,7 @@
             if (window.noteViewerMutation) {
               window.noteViewerMutation();
             }
-            window.viewer.innerHTML = `
-              <div class="welcome">
-                <h1>Welcome to Markaloo</h1>
-                <p>Press <kbd>Ctrl+O</kbd> to open a markdown file</p>
-              </div>
-            `;
+            window.restoreWelcomeScreen();
           }
           if (window.updateFileInfo) {
             window.updateFileInfo(null);

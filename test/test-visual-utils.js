@@ -1223,6 +1223,7 @@ async function admitTestDocument(win, fixture, markdown, options = {}) {
   const { dialog } = require("electron");
   const heading = /^# (.+)$/m.exec(markdown)?.[1];
   if (!heading) throw new Error("An admitted visual fixture needs a distinct heading");
+  const headingSelector = options.headingSelector ?? "h1";
   fs.mkdirSync(path.dirname(fixture), { recursive: true });
   fs.writeFileSync(fixture, markdown);
   const chooser = dialog.showOpenDialog;
@@ -1233,7 +1234,7 @@ async function admitTestDocument(win, fixture, markdown, options = {}) {
     await win.webContents.executeJavaScript("document.getElementById('openFile').click();true");
     for (let attempt = 0; attempt < 160; attempt++) {
       if (await win.webContents.executeJavaScript(`currentFilePath===${JSON.stringify(fixture)}&&
-        viewer.querySelector('h1')?.textContent===${JSON.stringify(heading)}&&
+        viewer.querySelector(${JSON.stringify(headingSelector)})?.textContent===${JSON.stringify(heading)}&&
         !loadingScreen.classList.contains('active')`)) return;
       await new Promise(resolve => setTimeout(resolve, 50));
     }

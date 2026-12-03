@@ -769,13 +769,118 @@ app.whenReady().then(async () => {
       window.__markalooWelcomeHTML = w.outerHTML;
       return w.querySelectorAll('*').length;
     })()`);
+    const welcomeLogo = await exec(`(async () => {
+      const title = document.querySelector('#viewer > .welcome > h1');
+      if (!title) return null;
+      const logo = getComputedStyle(title, '::before');
+      const url = /^url\\("(.*)"\\)$/.exec(logo.backgroundImage)?.[1];
+      let loaded = false, decodeError;
+      if (url?.endsWith('/assets/app-icon.png')) {
+        const image = new Image();
+        image.src = url;
+        try { await image.decode(); loaded = image.naturalWidth > 0; }
+        catch (error) { decodeError = String(error); }
+      }
+      return {
+        loaded, decodeError, width: parseFloat(logo.width), height: parseFloat(logo.height),
+        title: title.textContent, opacity: getComputedStyle(title).opacity,
+        clickThrough: logo.pointerEvents === 'none', behind: Number(logo.zIndex) < 0,
+      };
+    })()`);
+    const logoSize = 3 * 96 / 2.54;
+    check("Welcome shows the local three-centimeter logo behind the readable title",
+      welcomeLogo?.loaded && /Markaloo/.test(welcomeLogo.title) && welcomeLogo.opacity === "1" &&
+        welcomeLogo.clickThrough && welcomeLogo.behind &&
+        Math.abs(welcomeLogo.width - logoSize) < 0.5 && Math.abs(welcomeLogo.height - logoSize) < 0.5,
+      JSON.stringify(welcomeLogo));
+    if (process.env.MARKALOO_CAPTURE_WELCOME === "1") {
+        const originalMode = await exec("document.body.classList.contains('dark-mode')") ? "dark" : "light";
+        try {
+          for (const mode of ["light", "dark"]) {
+            await exec(applyModeInPage(mode));
+            await waitFor(exec, `document.body.classList.contains('dark-mode') === ${mode === "dark"}`, `${mode} Welcome`);
+            if (!await captureScreenshot(win, `welcome-logo-${mode}`)) throw new Error(`Could not capture ${mode} Welcome`);
+          }
+        } finally {
+          await exec(applyModeInPage(originalMode));
+        }
+    }
+    await waitFor(exec, "!!document.getElementById('welcomeVersion')?.textContent", "Welcome version");
+    const welcomeLayout = () => exec(`(() => {
+        const welcome = viewer.querySelector(':scope > .welcome')?.cloneNode(true);
+        welcome?.querySelectorAll('.active').forEach(el => el.classList.remove('active'));
+        welcome?.querySelectorAll('.search-highlight').forEach(el => el.replaceWith(el.textContent));
+        return {
+          content: welcome?.outerHTML,
+          toolbar: ['.header-document-actions', '.header-app-actions', '#menuBtn'].map(selector => {
+            const box = document.querySelector(selector).getBoundingClientRect();
+            return [box.x, box.y, box.width, box.height];
+          }),
+          tabs: document.querySelectorAll('#tabs > .tab').length,
+          toc: toggleTocBtn.getAttribute('aria-pressed'),
+        };
+    })()`);
+    const coldWelcome = await welcomeLayout();
+    const helpFixture = path.join(__dirname, "..", "docs", "USER-GUIDE.md");
+    const carouselMoved = await exec(`(() => {
+      const dot = document.querySelectorAll('#welcomeDots .welcome-dot')[2];
+      dot.click();
+      toggleSearchPanel();
+      searchInput.value = 'Welcome';
+      searchInput.dispatchEvent(new Event('input'));
+      return dot.classList.contains('active');
+    })()`);
+    await waitFor(exec, "!!viewer.querySelector('.welcome h1 .search-highlight')", "highlight on the original Welcome");
+    await exec("document.getElementById('welcomeHelpBtn').click();true");
+    await waitFor(exec, `currentFilePath === ${JSON.stringify(helpFixture)} && readingDisplay?.finalized &&
+        viewer.querySelector(':scope > h1')?.textContent === 'Markaloo User Guide' &&
+        document.querySelectorAll('#tabs > .tab').length === 1`, "User Guide admitted from Welcome");
+    check("Welcome opens the bundled user guide with Markdown examples and the default outline",
+        await exec(`viewer.querySelectorAll('.mermaid svg').length === 1 &&
+          !!viewer.querySelector('table') && toggleTocBtn.getAttribute('aria-pressed') === 'true'`));
+    await exec("document.querySelector('#tabs .tab-close').click();true");
+    await waitFor(exec, "!currentFilePath && window.CustomTabs.getTabs().length === 0", "last User Guide tab closed");
+    const returnedWelcome = await welcomeLayout();
+    check("closing the User Guide restores the full startup Welcome",
+        !!coldWelcome.content && returnedWelcome.content === coldWelcome.content);
+    check("closing the last tab clears the automatic outline on Welcome",
+        coldWelcome.toc === "false" && returnedWelcome.toc === coldWelcome.toc,
+        JSON.stringify({ cold: coldWelcome.toc, returned: returnedWelcome.toc }));
+    check("closing the last tab clears the strip without moving the Welcome toolbar",
+        coldWelcome.tabs === 0 && returnedWelcome.tabs === 0 &&
+          JSON.stringify(returnedWelcome.toolbar) === JSON.stringify(coldWelcome.toolbar),
+        JSON.stringify({ cold: coldWelcome.toolbar, returned: returnedWelcome.toolbar, tabs: returnedWelcome.tabs }));
+    const searchCleared = await exec(`searchPanel.inert && !searchPanel.classList.contains('visible') &&
+        searchInput.value === '' && !viewer.querySelector('.search-highlight') && searchMatches.length === 0`);
+    check("closing the last tab clears search and highlights from the retained Welcome", searchCleared);
+    if (!searchCleared) await exec("if (searchPanel.classList.contains('visible')) toggleSearchPanel();true");
+    const carouselReset = await exec("!!viewer.querySelectorAll('.welcome-dot')[0]?.classList.contains('active')");
+    if (process.env.MARKALOO_CAPTURE_WELCOME === "1") {
+      await waitFor(exec, `indexPanel.getBoundingClientRect().right <= 0 &&
+        !viewer.querySelector('.welcome-slide.active').getAnimations().length`,
+        "Welcome drawer and slide transitions settled");
+      if (!await captureScreenshot(win, "welcome-logo-returned")) throw new Error("Could not capture returned Welcome");
+    }
+    if (carouselReset) {
+        await waitFor(exec, "!!viewer.querySelectorAll('.welcome-dot')[1]?.classList.contains('active')",
+          "restored Welcome carousel autoplay");
+    }
+    check("the restored Welcome carousel is reset and still responds to clicks",
+        carouselMoved && carouselReset && await exec(`(() => {
+          const dots = viewer.querySelectorAll('.welcome-dot');
+          if (dots.length !== 5) return false;
+          dots[2].click();
+          return dots[2].classList.contains('active') && viewer.querySelectorAll('.welcome-slide')[2].classList.contains('active');
+        })()`));
     const fixture = path.join(__dirname, "..", "tmp", "document-editor-theme.md");
     const allowance = { win, fixture, consumed: false };
     chooserAllowance = allowance;
     try {
       await admitTestDocument(win, fixture,
-        "# Theme context\n\nA disposable admitted document for menu and editor layout.\n",
-        { externallyManagedChooser: true });
+        '<div class="welcome"><h1>Author welcome</h1></div>\n\n' +
+          '<div id="viewer" data-welcome><div class="welcome"><h1>Nested author welcome</h1></div></div>\n\n' +
+          "# Theme context\n\nA disposable admitted document for menu and editor layout.\n",
+        { externallyManagedChooser: true, headingSelector: ":scope > h1" });
       check("theme fixture consumes exactly its scoped Main chooser", allowance.consumed);
       if (!allowance.consumed) throw new Error("Theme fixture bypassed its Main chooser");
     } finally {
@@ -783,8 +888,21 @@ app.whenReady().then(async () => {
     }
     check("theme admission reaches its actual fixture heading",
       await exec(`currentFilePath===${JSON.stringify(fixture)}&&
-        viewer.querySelector('h1')?.textContent==='Theme context'&&
+        viewer.querySelector(':scope > h1')?.textContent==='Theme context'&&
         !loadingScreen.classList.contains('active')`));
+    const authoredWelcome = await exec(`[
+      viewer.querySelector(':scope > .welcome > h1'),
+      viewer.querySelector(':scope [id="viewer"][data-welcome] > .welcome > h1'),
+    ].map(title => title && ({
+      text: title.textContent, background: getComputedStyle(title, '::before').backgroundImage,
+      padding: getComputedStyle(title).paddingBlockStart,
+    }))`);
+    check("an open document cannot inherit the Welcome logo even with matching markup",
+      authoredWelcome[0]?.text === "Author welcome" && authoredWelcome[0].background === "none" &&
+        authoredWelcome[0].padding === "0px", JSON.stringify(authoredWelcome[0]));
+    check("author markup cannot impersonate the Welcome viewer shell",
+      authoredWelcome[1]?.text === "Nested author welcome" && authoredWelcome[1].background === "none" &&
+        authoredWelcome[1].padding === "0px", JSON.stringify(authoredWelcome[1]));
     await checkContextMenuViewport(win, exec);
     await exec(`(async()=>{
       const answer=window.MarkalooDialogs.show({
@@ -9812,13 +9930,15 @@ app.whenReady().then(async () => {
       [".table-insert-preview table", ["width: 100%", "table-layout: fixed", "font-size: 12px", "border-collapse: collapse"]],
       [".table-insert-preview th, .table-insert-preview td", ["padding: 4px 8px", "text-align: left"]],
     ].flatMap(([selector, declarations]) => declarations.map(decl => `styles.css {${selector}} ${decl}`));
-    // Search must sit above pinned headers (07ce96a) without obscuring more of
-    // the reader than needed (ae3313e). These known layout changes are exact.
-    const searchLayout = new Map([
+    // Search sits above pinned headers, Preview gets more room on a clean
+    // split, and passive notices do not intercept clicks.
+    const layoutChanges = new Map([
       ["styles.css|.search-anchor|z-index|1", "20"],
       ["styles.css|.search-panel|padding|12px 20px", "6px 20px"],
+      ["styles.css|.editor-panel|width|50%", "40%"],
+      ["styles.css|.notification-toast.show|pointer-events|auto", "none"],
     ]);
-    const seenSearchLayout = new Set();
+    const seenLayoutChanges = new Set();
     for (const o of oldDecls) {
       if (o.prop.startsWith("--")) continue;
       if (/\[data-theme/.test(o.sel)) continue;
@@ -9838,9 +9958,9 @@ app.whenReady().then(async () => {
            (o.prop === "box-shadow" && o.val === "-2px 0 10px rgba(0, 0, 0, 0.1)" &&
              got === "2px 0 10px rgba(0, 0, 0, 0.1)"));
         const layoutKey = `${o.file}|${o.sel}|${o.prop}|${o.val}`;
-        const intentionalSearchLayout = searchLayout.get(layoutKey) === got;
-        if (intentionalSearchLayout) seenSearchLayout.add(layoutKey);
-        if (normCss(got) !== normCss(o.val) && !tocMirror && !intentionalSearchLayout)
+        const intentionalLayoutChange = layoutChanges.get(layoutKey) === got;
+        if (intentionalLayoutChange) seenLayoutChanges.add(layoutKey);
+        if (normCss(got) !== normCss(o.val) && !tocMirror && !intentionalLayoutChange)
           sameSelDrift.push(`{${o.sel}} ${o.prop}: was ${o.val}, now ${survivor.val} => ${got}`);
         continue;
       }
@@ -9875,10 +9995,10 @@ app.whenReady().then(async () => {
     console.log(`      10m measured: ${sameSelSeen} same-selector, ${deScopedSeen} de-scoped`);
     check(
       "10m: every baseline declaration that kept its selector still paints the baseline value",
-      sameSelDrift.length === 0 && sameSelSeen >= SAME_SEL_MIN && seenSearchLayout.size === searchLayout.size,
+      sameSelDrift.length === 0 && sameSelSeen >= SAME_SEL_MIN && seenLayoutChanges.size === layoutChanges.size,
       `${sameSelSeen} baseline declaration(s) re-resolved through the live cascade, ${sameSelDrift.length} drifted${
         sameSelDrift.length ? ": " + sameSelDrift.join(" | ") : ""
-      }; ${seenSearchLayout.size}/${searchLayout.size} exact recorded Search layout changes`,
+      }; ${seenLayoutChanges.size}/${layoutChanges.size} exact recorded layout changes`,
     );
     check(
       "10m: every dark override this work tokenised still paints the baseline value through its token",

@@ -2699,34 +2699,49 @@ async function run(win) {
   {
     const splitBounds = win.getBounds();
     await resizeWindow({ ...splitBounds, width: 1600, height: 1000 });
+    const storedRatio = (value) => {
+      const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer.js"), "utf8");
+      const first = source.indexOf("const SPLITTER_MIN_RATIO =");
+      const last = source.indexOf("if (editorSplitter) {", first);
+      if (first < 0 || last < first) throw new Error("Cannot locate splitter restore code");
+      const editorPanel = { style: {} };
+      require("node:vm").runInNewContext(source.slice(first, last), {
+        editorPanel, readingViewport: { invalidate() {} },
+        localStorage: { getItem: () => value, setItem() { throw new Error("Restore must not overwrite storage"); } },
+      });
+      return editorPanel.style.width;
+    };
+    check("split restore accepts a finite saved ratio but leaves the CSS default for missing or invalid values",
+      storedRatio("0.65") === "65.00%" &&
+        [null, "", "Infinity", "invalid"].every(value => storedRatio(value) === undefined));
     const s = JSON.parse(
       await exec(`
         (async () => {
           const sleep = (ms) => new Promise(r => setTimeout(r, ms));
           const res = {};
+          const wrap = document.querySelector('.content-wrapper');
+          const sp = document.getElementById('editorSplitter');
+          const ep = document.getElementById('editorPanel');
+          const vw = document.getElementById('viewer');
+          const inEdit = isEditMode;
+          if (!inEdit) toggleEditBtn.click();
+          await sleep(800);
+          const cleanWidth = wrap.getBoundingClientRect().width;
+          res.cleanEditor = ep.getBoundingClientRect().width / cleanWidth;
+          res.cleanPreview = (vw.getBoundingClientRect().width + sp.getBoundingClientRect().width) / cleanWidth;
+          res.cleanStore = localStorage.getItem('editorSplitRatio');
+          res.cleanWithoutOverride = ep.style.width === '';
           // Seed the ratio rather than inheriting whatever the last run left in
           // localStorage. Without this the "did the drag shrink the pane"
           // assertion depends on where a previous run happened to stop - the
           // same "geometric assertions pass or fail on history" defect this
           // suite already fixed for window bounds, and it produced a spurious
           // COLLATERAL verdict on R190 before it was fixed here.
-          // Seeded to 0.65, deliberately NOT 0.5: 0.5 is the value a
-          // double-click is supposed to STORE, so seeding 0.5 makes the
-          // "double-click remembers an even split" assertion pass on the seed
-          // alone. That is exactly how it went vacuous and turned R189 into a
-          // WRONG-GUARD - the guard was reading its own setup.
+          // Deliberately different from the reset value, so the persistence
+          // assertion cannot pass on the seed alone (R189).
           localStorage.setItem('editorSplitRatio', '0.65');
-          applyEditorSplitRatio(0.65);
-          if (!isEditMode) (isEditMode ? exitEditBtn : toggleEditBtn).click();
-          await sleep(800);
-          // Re-applied after the mode switch as well, so the seed cannot be
-          // undone by anything the transition does to the panel's width.
-          applyEditorSplitRatio(0.65);
+          restoreEditorSplitRatio();
           await sleep(80);
-          const wrap = document.querySelector('.content-wrapper');
-          const sp = document.getElementById('editorSplitter');
-          const ep = document.getElementById('editorPanel');
-          const vw = document.getElementById('viewer');
           const wr = wrap.getBoundingClientRect();
           const sum = () => {
             const a = ep.getBoundingClientRect(), b = sp.getBoundingClientRect(), c = vw.getBoundingClientRect();
@@ -2824,6 +2839,12 @@ async function run(win) {
       `),
     );
     check(
+      "a clean split gives the editor 40 percent and the preview the rest",
+      s.cleanStore === null && s.cleanWithoutOverride &&
+        Math.abs(s.cleanEditor - 0.4) < 0.005 && Math.abs(s.cleanPreview - 0.6) < 0.005,
+      JSON.stringify(s),
+    );
+    check(
       "the splitter is laid out in split view and nowhere else",
       s.splitterVisible === true && s.hiddenOutsideSplitView === true,
       JSON.stringify(s),
@@ -2884,13 +2905,9 @@ async function run(win) {
       JSON.stringify(s),
     );
     check(
-      "double-clicking the splitter restores an even split, and remembers it",
-      Math.abs(s.afterDblClick - 0.5) < 0.01 &&
-        s.storedAfterDblClick === "0.5" &&
-        // Vacuity guard: "0.5 is stored" means nothing unless something else
-        // was stored a moment earlier. Seeding 0.5 is what made this pass on
-        // its own setup and turned R189 into a WRONG-GUARD.
-        s.storedBeforeDblClick !== "0.5",
+      "double-clicking the splitter restores the 40 percent editor split, and remembers it",
+      Math.abs(s.afterDblClick - 0.4) < 0.01 &&
+        s.storedAfterDblClick === "0.4" && s.storedBeforeDblClick !== "0.4",
       JSON.stringify(s),
     );
 
@@ -2903,15 +2920,15 @@ async function run(win) {
         (async () => {
           const sleep = (ms) => new Promise(r => setTimeout(r, ms));
           localStorage.setItem('editorSplitRatio', '0.25');
-          applyEditorSplitRatio(0.25);
+          restoreEditorSplitRatio();
           if (!isEditMode) (isEditMode ? exitEditBtn : toggleEditBtn).click();
           await sleep(800);
           const wrap = document.querySelector('.content-wrapper').getBoundingClientRect();
           const ratio = document.getElementById('editorPanel').getBoundingClientRect().width / wrap.width;
           (isEditMode ? exitEditBtn : toggleEditBtn).click();
           await sleep(700);
-          localStorage.setItem('editorSplitRatio', '0.5');
-          applyEditorSplitRatio(0.5);
+          localStorage.removeItem('editorSplitRatio');
+          document.getElementById('editorPanel').style.removeProperty('width');
           return JSON.stringify({ ratio });
         })()
       `),

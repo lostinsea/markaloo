@@ -230,8 +230,8 @@ app.whenReady().then(async () => {
     fs.writeFileSync(path.join(evidence, "table-splitter-drag.png"),
       (await win.webContents.capturePage()).toPNG());
     check("splitter fixture crosses the wrapping threshold",
-      splitter.wide.pane > splitter.reset.pane + 150 &&
-        splitter.dragged.pane > splitter.reset.pane + 150 &&
+      splitter.wide.pane > splitter.reset.pane + 100 &&
+        splitter.dragged.pane > splitter.reset.pane + 100 &&
         !splitter.wide.overflow && splitter.reset.overflow &&
         !splitter.dragged.overflow, splitter);
     check("splitter reset recomputes table wrapping",

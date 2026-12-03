@@ -239,8 +239,25 @@ println!("{answer}");
   matching source line or that drawing's fence opener, including when two
   diagrams have identical code. For a point inside a drawing, Edit uses the
   Split pane's effective CSS zoom, not a rounded height estimate. Raw moves
-  only when Preview verifies that the same point is visible. This does not add
-  a Back/Forward stop.
+  only when Preview verifies that the same point is visible. With unchanged
+  source, Exit uses the current Split Preview point inside the drawing, not
+  the old Reader position. Neither mode change adds a Back/Forward stop.
+- With unchanged source, Edit and Exit can also keep the same visible table
+  cell when a tall table fills the viewport. The table wrapper must own only
+  horizontal scrolling; vertical placement follows the document, not the
+  row's old pixel offset inside the rewrapped table. Raw Source opens at the
+  matching cell's source on Edit. When the general reading location lands on
+  the pinned header, Edit and Exit instead use the visible body of that same
+  table. If the header wraps taller, the cell moves just below it.
+  Split defers browser scroll anchoring after this paired placement until
+  the next pane intent so a stale browser anchor cannot move Preview alone.
+  The guard lives on the pane wrapper, outside the Preview subtree that
+  reading history verifies before recording a departure.
+  Split refreshes the column handles before measuring table overflow so
+  their old Reader width cannot trigger a delayed rewrap and move the cell.
+  `npm run test:editor-scroll` checks at two window widths that wheel-scrolling
+  deep into a pinned table, then clicking Edit and Exit, keeps the same source
+  cell, and that the first Split TOC jump records a Back stop.
 - In the main document on Windows, trusted mouse buttons 3/4 request Back/Forward
   on press, not release. Both phases cancel the browser default there, including
   when app navigation is blocked or exhausted. Editable targets or focused
@@ -1552,6 +1569,34 @@ insertion paths, full-label geometry, compact decisions, bindings, stale
 adoption, scrolling in normal/split view and width-dependent layouts. Its
 roomy 100% and constrained/zoomed captures must be opened when checking visual
 changes; merely writing PNGs is not visual verification.
+
+### Welcome screen
+
+The no-document Welcome title uses the bundled Markaloo icon as a decorative
+3 cm underlay. The icon fades behind the title without dimming the text or
+intercepting clicks. It also appears when the last tab is closed.
+Closing the final tab restores the same Welcome controls and toolbar layout.
+**User Guide** opens the bundled [guide](USER-GUIDE.md) offline; it does not
+open the repository README.
+
+### Live editor preview and split
+
+The split opens with 40% for Raw Markdown and the remaining space for Preview
+after the divider. Dragging still remembers a 15–85% editor width; double-click
+resets it to 40%. Existing saved widths are kept.
+
+Debounced typing can update Preview without a loading overlay when the current
+document's Mermaid fences are unchanged. Markdown is still fully parsed and
+sanitized: the gain is in DOM reconciliation, not partial parsing. The preview
+reuses the existing drawn diagrams only when the actual patch matches their
+live fence-owned nodes in order. Changed fences or images, raw iframe content,
+and uncertain diagram ownership keep the full render path. Existing iframes,
+inline image target changes, image syntax that cannot be checked cheaply, and
+invalidated diagram caches bypass the light parse. The detached check still
+verifies what will actually be patched. Other render callers are unchanged.
+
+Passive status notifications remain visible without intercepting clicks, so a
+table placement warning does not block a retry in the narrower editor.
 
 ### Rendered table widths and wide Mermaid diagrams
 

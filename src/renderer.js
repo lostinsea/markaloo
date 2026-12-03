@@ -850,6 +850,8 @@ const UI_STRINGS = {
   'noHeaders': 'No headers found', 'unsaved': '● Unsaved',
   'editorPlaceholder': 'Start typing markdown...',
   'welcome.title': 'Welcome to Markaloo',
+  'welcome.help': 'User Guide',
+  'welcome.helpUnavailable': 'Could not open the Markaloo User Guide.',
   'welcome.subtitle': 'Press Ctrl+O to open a markdown file',
   'fileUpdated': 'File Updated',
   'fileModifiedExternally': 'This file has been modified externally',
@@ -1041,6 +1043,7 @@ let zoomLevel = readReadingZoom();
 // DOM ELEMENT REFERENCES
 // ============================================
 const viewer = document.getElementById('viewer');
+const welcomeScreen = viewer.querySelector(':scope > .welcome');
 const openFileBtn = document.getElementById('openFile');
 const zoomInBtn = document.getElementById('zoomIn');
 const zoomOutBtn = document.getElementById('zoomOut');
@@ -1563,9 +1566,9 @@ function refreshReadingPresentation() {
   if (readingDisplay?.finalized) publishReadingPresentation(readingDisplay.source);
 }
 
-function currentViewBookmarkDisplay() {
+function currentViewBookmarkDisplay(allowSplit = false) {
   const display = readingDisplay;
-  return !isEditMode && !frozenForShutdown() && display?.finalized &&
+  return (!isEditMode || allowSplit) && !frozenForShutdown() && display?.finalized &&
     display.generation === renderGeneration && display.selection === fileOpenSequence &&
     window.CustomTabs?.hasReadingSource(display.tab, display.source, display.key) ? display : null;
 }
@@ -1595,9 +1598,9 @@ function viewBookmarkFixedTableY({ scroller, kind, role }) {
     scroller.scrollHeight === scroller.clientHeight && scroller.scrollTop === 0;
 }
 
-function captureViewBookmark(editEntry = false) {
+function captureViewBookmark(editEntry = false, allowSplit = false) {
   const unavailable = reason => ({ status: 'unavailable', reason });
-  const display = currentViewBookmarkDisplay();
+  const display = currentViewBookmarkDisplay(allowSplit);
   if (!display) return unavailable('view-bookmarks-unbound');
   const scroller = getViewerScroller(), port = scroller.getBoundingClientRect(), zoom = scrollerScale(scroller);
   const top = port.top + scroller.clientTop * zoom, bottom = top + scroller.clientHeight * zoom;
@@ -1612,7 +1615,7 @@ function captureViewBookmark(editEntry = false) {
     const value = entry.kind === 'diagram'
       ? { kind: 'diagram', start: entry.start, end: entry.end, fraction: geometry.fraction }
       : { kind: 'text', ...geometry.value };
-    if (currentViewBookmarkDisplay() !== display || viewBookmarkEntries(display, value).length !== 1) {
+    if (currentViewBookmarkDisplay(allowSplit) !== display || viewBookmarkEntries(display, value).length !== 1) {
       return unavailable('stale-or-ambiguous-bookmark');
     }
     const nested = geometry.nested.map(owner => {
@@ -1759,12 +1762,14 @@ function readingLocationResult(result) {
 // Classic-script declarations are Window properties. Keep private mode authority
 // in this closure; only the real mode consumer and two-argument restore escape.
 window.changeCurrentDocumentEditor = (() => {
-function captureEditEntryBookmark(captured, tab) {
-  const display = currentViewBookmarkDisplay();
-  if (!display || display.tab !== tab || display.source.source !== originalMarkdown.replace(/\r\n?/g, '\n') ||
+function captureModeDiagramBookmark(captured, tab, open) {
+  const display = currentViewBookmarkDisplay(!open);
+  const source = open ? originalMarkdown.replace(/\r\n?/g, '\n') : markdownEditor.value;
+  if (!display || display.tab !== tab || display.source.source !== source ||
       !display.bookmarks.some(entry => entry.kind === 'diagram')) return null;
-  const { location } = captureViewBookmark(true);
-  if (!location || location.nested.length || currentViewBookmarkDisplay() !== display) return null;
+  const { location } = captureViewBookmark(true, !open);
+  if (!location || location.nested.length || currentViewBookmarkDisplay(!open) !== display ||
+      (!open && location.value.kind !== 'diagram')) return null;
   if (location.value.kind === 'text') {
     // Keep the existing mode path for other blocks and for text it can already prove.
     if (captured.status === 'captured' || location.value.blockKind !== 'P' ||
@@ -1773,36 +1778,93 @@ function captureEditEntryBookmark(captured, tab) {
   return { display, location };
 }
 
-function restoreEditEntryBookmark(bookmark, targetGeneration, modeCurrent) {
+function captureModeTableBookmark(captured, tab, open) {
+  const header = captured.status === 'captured' &&
+    captured.value.runKind === 'table' && captured.receipt.range.startContainer.parentElement.closest('thead');
+  // A pinned header can be the first visible text even deep inside its body.
+  // For a mode change, preserve the body line rather than the translated copy.
+  if (captured.status === 'captured' && (!header || !tableHeaderTracking.isPinned(header))) return null;
+  const display = currentViewBookmarkDisplay(!open);
+  const source = open ? originalMarkdown.replace(/\r\n?/g, '\n') : markdownEditor.value;
+  if (!display || display.tab !== tab || display.source.source !== source) return null;
+  const { location } = captureViewBookmark(true, !open);
+  if (location?.value.runKind !== 'table' || location.nested.length !== 1 ||
+      !location.nested[0].fixedTableY || currentViewBookmarkDisplay(!open) !== display) return null;
+  if (header) {
+    const [entry] = viewBookmarkEntries(display, location.value);
+    if (entry?.body.tHead !== header || captured.receipt.nested.length !== 1 ||
+        readingGeneratedContainers.get(entry.body)?.wrapper !== captured.receipt.nested[0].scroller) return null;
+  }
+  return { display, location };
+}
+
+function restoreModeBookmark(bookmark, targetGeneration, modeCurrent, open) {
   const { display: captured, location } = bookmark;
   const display = readingDisplay, scroller = getViewerScroller();
-  const admitted = () => isEditMode && !frozenForShutdown() && modeCurrent() &&
+  const admitted = () => isEditMode === open && !frozenForShutdown() && modeCurrent() &&
     getViewerScroller() === scroller && readingDisplay === display && display?.finalized &&
     display.tab === captured.tab && display.key === captured.key && display.selection === fileOpenSequence &&
     display.generation === targetGeneration && renderGeneration === targetGeneration &&
     display.source.source === captured.source.source && markdownEditor.value === captured.source.source &&
     window.CustomTabs.hasReadingSource(display.tab, display.source, display.key);
   if (!admitted()) return false;
+  if (location.nested.length) {
+    // The column handles are absolutely positioned at the table's old size until
+    // the next frame, where they can temporarily create a vertical scroll range.
+    tableColumnSizing.refresh();
+    if (!admitted()) return false;
+  }
   const permit = readingViewport.beginRequest(), revision = readingPresentationRevision;
   const current = () => admitted() && readingPresentationRevision === revision && readingViewport.isPermitCurrent(permit);
   const [entry, duplicate] = viewBookmarkEntries(display, location.value);
   if (!entry || duplicate || !current()) return false;
   const measure = () => viewBookmarkGeometry(display, entry, scroller, location.value, true);
   const target = measure();
-  if (!target || target.nested.length || !current()) return false;
+  if (!target || target.nested.length !== location.nested.length || !current()) return false;
+  const inner = target.nested[0], savedInner = location.nested[0];
+  // A horizontal-only table wrapper does not own the vertical position.
+  if (inner && (!viewBookmarkFixedTableY(inner) ||
+      ['start', 'end', 'kind', 'tag', 'role'].some(field => inner[field] !== savedInner[field]))) return false;
   // View scrolls outside the zoomed content; Split scrolls the zoomed Preview.
-  const top = scroller.scrollTop + target.top - location.insetPixels / (target.scrollScale ?? scrollerScale(scroller));
+  const scale = target.scrollScale ?? scrollerScale(scroller);
+  const top = scroller.scrollTop + target.top - location.insetPixels / scale;
   if (!Number.isFinite(top)) return false;
-  return editorScroll.positionEditEntry(display.source, location.value.start, current, () => {
-    scroller.scrollTop = top;
+  const movePreview = () => {
+    if (inner) inner.scroller.scrollLeft = savedInner.left;
     if (!current()) return false;
-    const arrived = measure();
-    if (!arrived || arrived.node !== target.node || arrived.first !== target.first || arrived.last !== target.last) return false;
+    scroller.scrollTop = top;
+    let pinOverrun = 0;
+    const verify = inset => {
+      if (!current()) return null;
+      if (inner) pinOverrun = tableHeaderTracking.syncModePosition(entry.body);
+      const arrived = current() && measure();
+      if (!arrived || arrived.node !== target.node || arrived.first !== target.first ||
+          arrived.last !== target.last) return null;
+      if (inner && (arrived.nested[0]?.scroller !== inner.scroller ||
+          !viewBookmarkFixedTableY(arrived.nested[0]) || Math.abs(arrived.top - inset) > 1)) return null;
+      if (!open && location.value.kind === 'diagram' &&
+          Math.abs(arrived.top * scale - location.insetPixels) > 1) return null;
+      return arrived;
+    };
+    const inset = location.insetPixels / scale;
+    let arrived = verify(inset);
+    if (inner && arrived && arrived.visibleClip.top > arrived.clip.top &&
+        arrived.fragment.bottom <= arrived.visibleClip.top) {
+      // Rewrapping can make the pinned header taller. Keep the same cell visible
+      // below it instead of accepting an exact inset hidden behind the header.
+      // Past the pin's travel limit, the header and cell move together first.
+      const clearance = pinOverrun + (arrived.visibleClip.top - arrived.fragment.top) / scale + 1;
+      if (!Number.isFinite(clearance) || !current()) return false;
+      scroller.scrollTop -= clearance;
+      arrived = verify(inset + clearance);
+    }
+    if (!arrived) return false;
     const { fragment, visibleClip = arrived.clip, point } = arrived;
     return fragment.right > visibleClip.left && fragment.left < visibleClip.right &&
       (point === undefined ? fragment.bottom > visibleClip.top && fragment.top < visibleClip.bottom :
         point >= visibleClip.top && point < visibleClip.bottom);
-  });
+  };
+  return open ? editorScroll.positionEditEntry(display.source, location.value.start, current, movePreview, !!inner) : movePreview();
 }
 
 function createModeReadingHandoff(captured, intent, isCurrent, restoreNestedHorizontal = false) {
@@ -2116,11 +2178,18 @@ return async function changeCurrentDocumentEditor(open) {
       !mayMutateRendererDocument('toggle-edit-mode-before-layout')) return;
   const captureGeneration = renderGeneration, captureRevision = readingPresentationRevision;
   let measureModeCharacter = null;
-  const capturedPosition = readingLocationResult(editorScroll.captureVisibleText(getViewerScroller(), measure => {
+  const capturedText = editorScroll.captureVisibleText(getViewerScroller(), measure => {
     measureModeCharacter = measure;
-  }, node => readingPseudoRecords.get(node)));
+  }, node => readingPseudoRecords.get(node));
+  const capturedPosition = readingLocationResult(capturedText);
   const editBookmark = open && (!pendingPresentation || readingViewport.isPermitCurrent(beforePendingEdit))
-    ? captureEditEntryBookmark(capturedPosition, tab) : null;
+    ? captureModeDiagramBookmark(capturedPosition, tab, true) : null;
+  const tableBookmark = !editBookmark && (open
+    ? !pendingPresentation || readingViewport.isPermitCurrent(beforePendingEdit)
+    : !discardOnExit && previewDebounceTimer === null) && captureModeTableBookmark(capturedText, tab, open);
+  const diagramExitBookmark = !open && !tableBookmark && !discardOnExit && previewDebounceTimer === null
+    ? captureModeDiagramBookmark(capturedPosition, tab, false) : null;
+  const modeBookmark = editBookmark || tableBookmark || diagramExitBookmark;
   const modeIntent = readingViewport.beginIntent();
   if (!isCurrent() || !readingViewport.isIntentCurrent(modeIntent)) return;
   hideDocumentContextMenus();
@@ -2145,6 +2214,7 @@ return async function changeCurrentDocumentEditor(open) {
     exactTypingSource = baseline.exactDocument ?? originalMarkdown;
   }
   const modeRevision = ++editorModeRevision;
+  if (tableBookmark) tableHeaderTracking.resetForModeChange();
   setEditorPresentation(open);
   const modePermit = measureModeCharacter && readingViewport.capturePermit();
   const modeCurrent = () => window.CustomTabs.getActiveTab() === tab &&
@@ -2157,7 +2227,7 @@ return async function changeCurrentDocumentEditor(open) {
     const current = () => modeCurrent() && isEditMode === open && !frozenForShutdown() &&
       renderGeneration === captureGeneration && readingPresentationRevision === captureRevision &&
       readingViewport.isIntentCurrent(modeIntent) && readingViewport.isPermitCurrent(modePermit);
-    if (!measure || capturedPosition.status === 'captured' || !current()) return;
+    if (!measure || modeBookmark || capturedPosition.status === 'captured' || !current()) return;
     const scroller = getViewerScroller();
     const delta = measure(scroller);
     if (!Number.isFinite(delta) || delta === 0) return;
@@ -2192,11 +2262,11 @@ return async function changeCurrentDocumentEditor(open) {
     if (markdownEditor.value !== originalMarkdown.replace(/\r\n?/g, '\n')) markdownEditor.value = originalMarkdown;
     exactTypingSource = window.CustomTabs.snapshotExactEditorContent();
     captureEditSessionBaseline(true, exactTypingSource);
-    const previewReady = editorScroll.enter(!!editBookmark);
+    const previewReady = editorScroll.enter(!!modeBookmark);
     const entryCurrent = () => modeCurrent() && readingViewport.isIntentCurrent(modeIntent);
     let targetGeneration = captureGeneration;
-    let targetPermit = editBookmark && readingViewport.capturePermit();
-    if (!editBookmark) restoreModeCharacter();
+    let targetPermit = modeBookmark && readingViewport.capturePermit();
+    restoreModeCharacter();
     if (!previewReady) {
       const viewport = { preservePosition: true };
       targetGeneration++;
@@ -2225,9 +2295,9 @@ return async function changeCurrentDocumentEditor(open) {
           hasPendingSaveFor(currentFilePath) ||
           reloadConflictFor(currentFilePath))
     );
-    if (editBookmark) {
+    if (modeBookmark) {
       if (entryCurrent() && readingViewport.isPermitCurrent(targetPermit) &&
-          !restoreEditEntryBookmark(editBookmark, targetGeneration, entryCurrent) && entryCurrent()) {
+          !restoreModeBookmark(modeBookmark, targetGeneration, entryCurrent, true) && entryCurrent()) {
         console.warn('Reading position could not be preserved after entering edit mode: unverified edit bookmark');
       }
     } else {
@@ -2241,6 +2311,12 @@ return async function changeCurrentDocumentEditor(open) {
     // split-view viewer must grow to match.
     applyTableBreakout();
     restoreModeCharacter();
+    if (modeBookmark) {
+      const exitCurrent = () => modeCurrent() && readingViewport.isIntentCurrent(modeIntent);
+      if (exitCurrent() && !restoreModeBookmark(modeBookmark, captureGeneration, exitCurrent, false) && exitCurrent()) {
+        console.warn('Reading position could not be preserved after leaving edit mode: unverified mode bookmark');
+      }
+    }
     const previewPending = previewDebounceTimer !== null;
     cancelEditorDeferredWork();
 
@@ -2275,7 +2351,7 @@ return async function changeCurrentDocumentEditor(open) {
       const initial = renderMarkdown(markdownEditor.value, null, viewport);
       await Promise.all([initial, viewport.completion]);
     }
-    await restoreModePosition();
+    if (!modeBookmark) await restoreModePosition();
     } finally {
       // Even a failed discard render has ended this edit session.
       if (modeCurrent() &&
@@ -3798,6 +3874,8 @@ function clearReloadConflict(filePath, { preserveCurrent = false } = {}) {
 // rather than deleted along with the bar it used to draw.
 function updateFileInfo(path) {
   currentFilePath = path || null;
+  // The rendered document can contain a .welcome element of its own.
+  viewer.toggleAttribute('data-welcome', !currentFilePath);
 }
 
 // Click-to-copy moved off the removed path display and onto the tab's
@@ -5572,16 +5650,17 @@ if (welcomeOpenBtn) {
   });
 }
 
-// Welcome screen "Read README.md" button
-const welcomeReadmeBtn = document.getElementById('welcomeReadmeBtn');
-if (welcomeReadmeBtn) {
-  welcomeReadmeBtn.addEventListener('click', async () => {
-    if (!mayMutateRendererDocument('welcome-open-readme')) return;
-    cancelPendingNavigation('superseded-by-welcome-readme');
+// Welcome screen User Guide button
+const welcomeHelpBtn = welcomeScreen?.querySelector('#welcomeHelpBtn');
+if (welcomeHelpBtn) {
+  welcomeHelpBtn.addEventListener('click', async () => {
+    if (!mayMutateRendererDocument('welcome-open-help')) return;
+    cancelPendingNavigation('superseded-by-welcome-help');
     try {
-      await window.markaloo.openReadme();
-    } catch (e) {
-      showNotification('README.md not found', 2000);
+      if (!await window.markaloo.openHelp()) showNotification(i18n('welcome.helpUnavailable'), 2000);
+    } catch (error) {
+      console.error('Could not request the bundled User Guide:', error);
+      showNotification(i18n('welcome.helpUnavailable'), 2000);
     }
   });
 }
@@ -5987,8 +6066,8 @@ exitEditBtn.addEventListener('click', () => {
 });
 
 // Editor/viewer splitter - drag to resize the two panes in split view, and
-// double-click to reset to an even split. The ratio is the editor panel's width
-// as a fraction of .content-wrapper, persisted so the choice survives a restart.
+// double-click to reset to 40% editor / 60% preview. The editor ratio is a
+// fraction of .content-wrapper, persisted so the choice survives a restart.
 //
 // Two deliberate departures from upstream ef81474:
 // 1. The ratio is taken against the container's FULL width, not against
@@ -6005,6 +6084,7 @@ exitEditBtn.addEventListener('click', () => {
 //    stops.
 const SPLITTER_MIN_RATIO = 0.15;
 const SPLITTER_MAX_RATIO = 0.85;
+const SPLITTER_DEFAULT_RATIO = 0.4;
 const SPLIT_RATIO_KEY = 'editorSplitRatio';
 
 function applyEditorSplitRatio(ratio) {
@@ -6022,7 +6102,7 @@ function storeEditorSplitRatio(ratio) {
   }
 }
 
-(function restoreEditorSplitRatio() {
+function restoreEditorSplitRatio() {
   let saved = NaN;
   try {
     saved = parseFloat(localStorage.getItem(SPLIT_RATIO_KEY));
@@ -6032,7 +6112,8 @@ function storeEditorSplitRatio(ratio) {
   // isFinite rather than !isNaN: a stored Infinity parses fine and would be
   // clamped to the maximum, silently pinning the editor to 85% for good.
   if (isFinite(saved)) applyEditorSplitRatio(saved);
-})();
+}
+restoreEditorSplitRatio();
 
 if (editorSplitter) {
   // pointerdown, NOT mousedown: a mousedown handler receives a MouseEvent,
@@ -6097,7 +6178,7 @@ if (editorSplitter) {
 
   editorSplitter.addEventListener('dblclick', () => {
     readingViewport.beginIntent();
-    storeEditorSplitRatio(applyEditorSplitRatio(0.5));
+    storeEditorSplitRatio(applyEditorSplitRatio(SPLITTER_DEFAULT_RATIO));
     applyTableBreakout();
   });
 }
@@ -6208,7 +6289,15 @@ markdownEditor.addEventListener('input', () => {
   previewDebounceTimer = setTimeout(() => {
     previewDebounceTimer = null;
     if (isEditMode && fileOpenSequence === sequence && editorModeRevision === revision) {
-      renderMarkdown(markdownEditor.value);
+      // The textarea normalizes newlines; the input history owns the exact
+      // spelling used to decide whether a Mermaid fence actually changed.
+      const value = markdownEditor.value;
+      if (/```mermaid/i.test(value) && typeof exactTypingSource === 'string' &&
+          sameReloadDocument(exactTypingSource, value)) {
+        renderMarkdown(exactTypingSource, null, { editorPreview: true });
+      } else {
+        renderMarkdown(value);
+      }
     }
   }, TIMING.previewDebounceDelay);
 });
@@ -7563,7 +7652,8 @@ const tocTracking = (() => {
   function reconcile() {
     if (membershipDirty) {
       membershipDirty = false;
-      const headers = [...viewer.querySelectorAll('h1, h2, h3, h4, h5, h6')];
+      const headers = welcomeScreen?.parentElement === viewer
+        ? [] : [...viewer.querySelectorAll('h1, h2, h3, h4, h5, h6')];
       if (headers.length !== tocEntries.length ||
           headers.some((header, i) => header !== tocEntries[i].header)) {
         buildTableOfContents(headers);
@@ -7813,6 +7903,20 @@ const tableHeaderTracking = (() => {
   schedule();
   return {
     invalidate,
+    isPinned(header) {
+      return active?.header === header && active.animation?.currentTime > 0;
+    },
+    resetForModeChange() {
+      // The old pin translation can inflate the wrapper's scroll extent after reflow.
+      resetActive();
+      dirty = true;
+      schedule();
+    },
+    syncModePosition(table) {
+      cancelAnimationFrame(frame);
+      flush();
+      return active?.table === table ? Math.max(0, scroller.scrollTop - active.top - active.travel) : 0;
+    },
     setResizing(value) {
       resizing = value;
       if (!value) invalidate();
@@ -8091,17 +8195,20 @@ notesPanel.addEventListener('keydown', event => {
   event.preventDefault();
   setSidePanel('closed');
 });
-try {
-  indexPanel.style.transition = notesPanel.style.transition = 'none';
-  const savedPanel = localStorage.getItem(SIDE_PANEL_KEY);
-  const hasSavedPanel = savedPanel === 'closed' || savedPanel === 'toc' || savedPanel === 'notes';
-  defaultSidePanelPending = !hasSavedPanel;
-  setSidePanel(hasSavedPanel ? savedPanel : 'closed', { restoring: true });
-} catch (error) {
-  console.warn('Could not restore reading panel preference:', error);
-  defaultSidePanelPending = true;
-  setSidePanel('closed', { restoring: true });
+function restoreReadingPanelPreference() {
+  try {
+    const savedPanel = localStorage.getItem(SIDE_PANEL_KEY);
+    const hasSavedPanel = savedPanel === 'closed' || savedPanel === 'toc' || savedPanel === 'notes';
+    defaultSidePanelPending = !hasSavedPanel;
+    setSidePanel(hasSavedPanel ? savedPanel : 'closed', { restoring: true });
+  } catch (error) {
+    console.warn('Could not restore reading panel preference:', error);
+    defaultSidePanelPending = true;
+    setSidePanel('closed', { restoring: true });
+  }
 }
+indexPanel.style.transition = notesPanel.style.transition = 'none';
+restoreReadingPanelPreference();
 requestAnimationFrame(() => requestAnimationFrame(() => {
   indexPanel.style.removeProperty('transition');
   notesPanel.style.removeProperty('transition');
@@ -8530,20 +8637,58 @@ viewer.addEventListener('wheel', (e) => {
 let renderGeneration = 0; // Stale render cancellation counter
 const mermaidSvgCache = new Map(); // Cache: mermaid source → rendered SVG innerHTML (cleared on theme change)
 
+function rootMermaidFencesMatch(content, fences) {
+  // Placeholder extraction and sanitization can erase an HTML block's
+  // ownership (for example a stripped form wrapping a fence).
+  if (!/<[!/?A-Za-z]/.test(content)) return true;
+  const rootFences = marked.lexer(normaliseReloadSnapshot(content).replace(/^\uFEFF/, ''))
+    .filter(token => token.type === 'code' && token.lang === 'mermaid');
+  return rootFences.length === fences.length && rootFences.every((token, i) =>
+    token.raw.trimEnd() === normaliseReloadSnapshot(fences[i][0]));
+}
+
+function inlineImageTargets(content, pattern = /!\[[^\]]*\]\(([^)]+)\)/g) {
+  return Array.from(content.matchAll(pattern), match => match[1]);
+}
+
+// Compare authored fence bytes, not the trimmed and emoji-expanded SVG cache
+// key. Matching slices only make an edit eligible for the detached DOM check.
+function editorPreviewMermaidCount(oldContent, newContent) {
+  if (!oldContent || /@@@html/i.test(oldContent) || /@@@html/i.test(newContent)) return 0;
+  if (viewer.querySelector('iframe')) return 0;
+  if (Array.from(viewer.querySelectorAll('.mermaid')).some(pre =>
+    !mermaidSvgCache.has(pre.dataset.mermaidSrc))) return 0;
+  const simpleImage = /!\[[^[\]\\`\r\n]*\]\(([^<>()\\\s\x00-\x1f]+)\)/g;
+  const oldImages = inlineImageTargets(oldContent, simpleImage), newImages = inlineImageTargets(newContent, simpleImage);
+  if (oldImages.length !== newImages.length || oldImages.some((target, i) => target !== newImages[i])) return 0;
+  // The scanner only certifies simple inline images. An unmatched opener
+  // can be a reference or a complex label, not evidence of no image.
+  if ([oldContent, newContent].some(text => (text.match(/!\[/g) || []).length !== newImages.length)) return 0;
+  const pattern = /```mermaid[\r\n]+([\s\S]*?)```/g;
+  const before = [...oldContent.matchAll(pattern)], after = [...newContent.matchAll(pattern)];
+  const standalone = (match, content) => {
+    const end = match.index + match[0].length;
+    return (match.index === 0 || content[match.index - 1] === '\n') && match[1].endsWith('\n') &&
+      (end === content.length || content[end] === '\n' || content.slice(end, end + 2) === '\r\n');
+  };
+  return before.length === after.length && after.every((match, i) =>
+    match[0] === before[i][0] && standalone(match, newContent) && standalone(before[i], oldContent)) &&
+    rootMermaidFencesMatch(oldContent, before) && rootMermaidFencesMatch(newContent, after)
+    ? after.length : 0;
+}
+
 // Detect render mode based on content diff
 function detectRenderMode(oldContent, newContent) {
   if (!oldContent) return 'full';
 
-  // Check if mermaid blocks changed
   const hasMermaid = /```mermaid/i.test(newContent) || /```mermaid/i.test(oldContent);
 
   if (!hasMermaid) {
     // Only text/format changes — check if images changed
-    const imgRegex = /!\[([^\]]*)\]\(([^)]+)\)/g;
-    const oldImgs = [...oldContent.matchAll(imgRegex)].map(m => m[2]).join(',');
-    const newImgs = [...newContent.matchAll(imgRegex)].map(m => m[2]).join(',');
+    const oldImgs = inlineImageTargets(oldContent).join(',');
+    const newImgs = inlineImageTargets(newContent).join(',');
     if (oldImgs === newImgs) {
-      return 'light-format'; // Only text changed
+      return 'light-format';
     }
     return 'light-media'; // Images changed
   }
@@ -8630,9 +8775,7 @@ function _mermaidNode(el) {
   return null;
 }
 
-// Patch viewer's top-level children in-place — only replace nodes that actually changed.
-// Unchanged nodes (same hash) are left untouched, preserving scroll position and event listeners.
-function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, admission = null, modeReading = null) {
+function beginViewerPatch(scrollSource, viewportPermit, admission, modeReading) {
   modeReading?.prepare(scrollSource, admission, viewportPermit);
   // BEFORE flattenCollapsibleSections, not after, and not on exit. That call
   // mutates the live tree immediately, so an exception anywhere below would
@@ -8642,7 +8785,48 @@ function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, adm
   retireReadingPresentation();
   noteViewerMutation();
   flattenCollapsibleSections();
+}
 
+// Read the same logical children as flattenCollapsibleSections without moving
+// live nodes: a declined Mermaid preview must leave the current frame alone.
+function flatViewerChildren(root) {
+  return Array.from(root.children).flatMap(el => el.matches('.collapsible-section[data-mv-collapsible]')
+    ? flatViewerChildren(el)
+    : [el]);
+}
+
+function keepsPreviewDiagrams(temp, newEls, matchFor, scrollBindings, count) {
+  if (viewer.querySelector('iframe') || temp.querySelector('iframe')) return false;
+  const oldImages = viewer.querySelectorAll('img'), newImages = temp.querySelectorAll('img');
+  // The text heuristic cannot see a changed Markdown reference definition.
+  if (oldImages.length !== newImages.length || Array.from(newImages).some((img, i) =>
+    ['src', 'srcset'].some(attr => img.getAttribute(attr) !== oldImages[i].getAttribute(attr)))) return false;
+
+  const live = viewer.querySelectorAll('.mermaid'), fresh = temp.querySelectorAll('.mermaid');
+  if (live.length !== count || fresh.length !== count) return false;
+  const seen = new Set();
+  for (let i = 0, diagram = 0; i < newEls.length; i++) {
+    const pre = newEls[i];
+    if (!pre.classList.contains('mermaid')) continue;
+    const fence = scrollBindings?.get(pre), wrapper = matchFor[i], previous = _mermaidNode(wrapper);
+    // Theme changes clear this cache before replacing live SVGs.
+    if (pre !== fresh[diagram] || !previous || previous !== live[diagram++] ||
+        pre.tagName !== 'PRE' || fence?.kind !== 'mermaid' || !fence.root ||
+        diagramFenceBodies.get(previous) !== pre.innerHTML || seen.has(pre.innerHTML) ||
+        readingDiagramWrappers.get(previous) !== wrapper || previous.parentElement !== wrapper ||
+        !wrapper.querySelector(':scope > button.mermaid-maximize-btn') ||
+        !mermaidSvgCache.has(previous.dataset.mermaidSrc) ||
+        !renderedBookmarkSvgs.has(previous) || renderedBookmarkSvgs.get(previous) !== previous.firstElementChild ||
+        previous.children.length !== 1) return false;
+    seen.add(pre.innerHTML);
+  }
+  return seen.size === count;
+}
+
+// Patch viewer's top-level children in-place — only replace nodes that actually changed.
+// Unchanged nodes (same hash) are left untouched, preserving scroll position and event listeners.
+function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, admission = null, modeReading = null, mermaidCount = 0) {
+  if (!mermaidCount) beginViewerPatch(scrollSource, viewportPermit, admission, modeReading);
   const temp = document.createElement('div');
   temp.innerHTML = newHtml;
   const scrollBindings = scrollSource?.detach(temp, sanitizeHtml);
@@ -8651,7 +8835,7 @@ function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, adm
   const newEls = Array.from(temp.children);
   newEls.forEach(el => { el.dataset.blockHash = _blockHash(el.outerHTML); });
 
-  const oldEls = Array.from(viewer.children);
+  const oldEls = mermaidCount ? flatViewerChildren(viewer) : Array.from(viewer.children);
 
   // Identity key for a top-level block, used to match old nodes to new ones.
   // Mermaid is special-cased: a drawn diagram's markup is its rendered <svg>,
@@ -8696,6 +8880,11 @@ function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, adm
   for (const [ni, oi] of pairs) {
     matchFor[ni] = oldEls[oi];
     reusedOld[oi] = true;
+  }
+
+  if (mermaidCount) {
+    if (!keepsPreviewDiagrams(temp, newEls, matchFor, scrollBindings, mermaidCount)) return false;
+    beginViewerPatch(scrollSource, viewportPermit, admission, modeReading);
   }
 
   // Detaching the freshly parsed blocks in BULK, before any of them is
@@ -9091,8 +9280,8 @@ function mermaidPreMarkup(code) {
   return `<pre class="mermaid" data-mermaid-src="${escapedSrc}">${escapedSrc}</pre>`;
 }
 
-// Light-format render: skip mermaid/prism, patch only changed DOM nodes
-function renderLightFormat(content, generation, viewportPermit, modeReading = null) {
+// Light-format render: skip Mermaid redraw and highlight only new code.
+function renderLightFormat(content, generation, viewportPermit, modeReading = null, mermaidCount = 0) {
   if (generation !== renderGeneration) return;
   const scrollSource = editorScroll.source(content);
   const admission = captureReadingAdmission(scrollSource, generation);
@@ -9127,7 +9316,7 @@ function renderLightFormat(content, generation, viewportPermit, modeReading = nu
 
   if (generation !== renderGeneration) return;
 
-  patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading);
+  if (patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading, mermaidCount) === false) return false;
   restoreMermaidSourceAttributes();
   applyRawHtmlDocuments();
   applyNoteStyles();
@@ -9247,14 +9436,18 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
     tableCellSession?.sizing?.refresh();
     generation = ++renderGeneration;
     editorScroll.start();
-    const mode = forceMode || detectRenderMode(_lastRenderedContent, content);
+    const previous = _lastRenderedContent;
+    const mermaidCount = !forceMode && viewport?.editorPreview === true && !readingRenderCompletion &&
+      readingDisplay?.finalized && readingDisplay.generation === generation - 1 &&
+      readingPresentationContext() && readingDisplay.source.original === previous
+      ? editorPreviewMermaidCount(previous, content) : 0;
+    const mode = forceMode || (mermaidCount ? 'light-format' : detectRenderMode(previous, content));
 
-    if (mode === 'light-format' && _lastRenderedContent !== null) {
-      _lastRenderedContent = content;
-      renderLightFormat(content, generation, viewportPermit, viewport?.modeReading || null);
+    _lastRenderedContent = content;
+    if (mode === 'light-format' && previous !== null &&
+        renderLightFormat(content, generation, viewportPermit, viewport?.modeReading || null, mermaidCount) !== false) {
       rendered = Promise.resolve();
     } else {
-      _lastRenderedContent = content;
       rendered = renderMarkdownFull(content, generation, viewportPermit, viewport?.preservePosition === true,
         viewport?.modeReading || null, resolveInitial);
     }
@@ -10874,6 +11067,9 @@ function applyWideContentLayout(onlyContainer = null, publishReading = true) {
     // The pane is the entire available budget in split view. Breakout is
     // disabled there, but that must not also disable fitting a narrow table.
     // Read every table before changing any class to avoid per-table layouts.
+    // Reader-sized column controls can otherwise masquerade as table overflow
+    // until the resize observer runs, rewrapping the body after Edit placement.
+    tableColumnSizing.refresh();
     const cramped = visible.map(container => {
       const table = container.querySelector('table');
       return table && container.scrollWidth > container.clientWidth + 1;
@@ -17369,10 +17565,10 @@ ctxNotesPanelDelete.addEventListener('click', () => {
 // WELCOME SCREEN SLIDER
 // ============================================
 
-(function initWelcomeSlider() {
-  const track = document.getElementById('welcomeSlidesTrack');
-  const dotsContainer = document.getElementById('welcomeDots');
-  if (!track || !dotsContainer) return;
+const resetWelcomeSlider = (function initWelcomeSlider() {
+  const track = welcomeScreen?.querySelector('#welcomeSlidesTrack');
+  const dotsContainer = welcomeScreen?.querySelector('#welcomeDots');
+  if (!track || !dotsContainer) return null;
 
   const slides = track.querySelectorAll('.welcome-slide');
   const dots = dotsContainer.querySelectorAll('.welcome-dot');
@@ -17389,7 +17585,10 @@ ctxNotesPanelDelete.addEventListener('click', () => {
 
   function resetTimer() {
     clearInterval(timer);
-    timer = setInterval(() => goTo(current + 1), 5000);
+    timer = setInterval(() => {
+      if (welcomeScreen.parentElement === viewer) goTo(current + 1);
+      else clearInterval(timer);
+    }, 5000);
   }
 
   dots.forEach((dot, i) => {
@@ -17397,16 +17596,31 @@ ctxNotesPanelDelete.addEventListener('click', () => {
   });
 
   resetTimer();
+  return () => { goTo(0); resetTimer(); };
 })();
 
 // Set welcome version from app
 (async function setWelcomeVersion() {
+  const el = welcomeScreen?.querySelector('#welcomeVersion');
   try {
     const version = await window.markaloo.getVersion();
-    const el = document.getElementById('welcomeVersion');
     if (el && version) el.textContent = 'v' + version;
-  } catch (e) {}
+  } catch (error) {
+    console.warn('Could not load the Welcome version badge:', error);
+  }
 })();
+
+function restoreWelcomeScreen() {
+  if (!welcomeScreen) throw new Error('Missing built-in Welcome screen');
+  // Keep the node with its localized markup, version badge and listeners.
+  viewer.replaceChildren(welcomeScreen);
+  // The retained node may still carry highlights from before the file opened.
+  if (searchPanel.classList.contains('visible')) toggleSearchPanel();
+  else clearSearchHighlights();
+  resetWelcomeSlider?.();
+  restoreReadingPanelPreference();
+  getViewerScroller().scrollTop = 0;
+}
 
 // Auto-resize @@@html iframes when their content reports height.
 //
@@ -17438,6 +17652,7 @@ window.addEventListener('message', function(e) {
 
 window.renderMarkdown = renderMarkdown;
 window.viewer = viewer;
+window.restoreWelcomeScreen = restoreWelcomeScreen;
 window.markdownEditor = markdownEditor;
 window.updateFileInfo = updateFileInfo;
 // Exposed so overlay modules (custom-*.js) can localise their own messages.
@@ -17564,7 +17779,7 @@ Object.defineProperty(window, 'currentFilePath', {
   get() { return currentFilePath; },
   set(v) {
     if (!mayMutateRendererDocument('current-file-path-setter')) return;
-    currentFilePath = v;
+    updateFileInfo(v);
   },
   enumerable: true, configurable: true
 });

@@ -510,6 +510,41 @@ both builds before the click and is kept separately from the valid batches.
   startup/open/split gates would not remove this tradeoff; those new comparisons
   remain unknown. No adoption, gate waiver, integration or publication.
 
+## Edit preview with unchanged Mermaid fences, 2026-12-02
+
+- Baseline `7ebc8fe023ef1bb8c640011a61cd1eb35f84703e` and the editor-preview
+  candidate ran serially in the same offline Windows Sandbox, Electron
+  43.4.1. Same 1200×800 window, 100% zoom, and fixed 50/50 ratio for the
+  timings; the clean split ratio was measured separately before that override.
+- Both used the same 46,559-byte Markdown file (155 sections, 31 tables,
+  20 highlighted code blocks, six local images, three Mermaid diagrams).
+  Electron inserted a single character over the selection in Section 2's
+  paragraph through the real textarea input path. Each leg had two warmups,
+  then 14 accepted samples and no rejections. An earlier calibration used
+  a different caret landmark and was rejected for changed position; it is
+  not included. Earlier prototype comparisons are also kept separately.
+  Accepted samples required correct rendered text and source,
+  a settled generation and diagrams, and stable Preview scroll and landmark.
+
+| Renderer elapsed time | Baseline median / p90 / p95 | Candidate median / p90 / p95 |
+|---|---:|---:|
+| Input to completed render | 600.8 / 628.2 / 641.0 ms | 588.4 / 599.1 / 616.4 ms |
+| Render dispatch to completion | 190.5 / 210.7 / 232.7 ms | 177.5 / 185.0 / 198.4 ms |
+| Loading overlay active | 130.0 / 151.6 / 177.9 ms | 0 / 0 / 0 ms |
+
+- Percentiles use nearest rank, so p95 is the maximum at this sample size.
+  The 400 ms debounce, parse and sanitize remain. This is a bounded fixture
+  comparison, not a general latency improvement or release performance waiver.
+- Full → light-format on every accepted edit. Both paths reused 532 of 533
+  logical blocks and replaced the edited paragraph; all three SVG objects
+  survived every candidate edit (none survived the baseline full path).
+  Clean editor width measured 50.0% → 40.0%.
+- Both endpoint captures were opened and show the intended Section 2 in
+  Raw Markdown and Preview. They are not frame-by-frame paint evidence.
+  Overlay exposure is the renderer's active interval, not a physical display
+  measurement. Raw receipts, images, fixture builder and commands are in
+  `D:\Devs\Marakaloo\editor-ux-evidence-7ebc8fe` (`round3` for this pair).
+
 ## Offline language coverage - scoped 0.10.0 release exception, 2026-10-23
 
 - User accepted the original twelve-language Prism feature's known first-open
