@@ -8473,7 +8473,8 @@ require("./test-userdata-isolation");
       }
       if (visibleWarning) {
         await wait("the table placement warning is visible before retrying",
-          "notificationToast.classList.contains('show')&&Number(getComputedStyle(notificationToast).opacity)>0");
+          "notificationToast.classList.contains('show')&&Number(getComputedStyle(notificationToast).opacity)>0&&" +
+          "!notificationToast.getAnimations().some(animation=>animation.playState==='running')");
       }
       const { x, y, original, target, hit, bounds, bottom, warning } = await page(async (
         text, linesBelow, caretOnTarget, padding, below, selected, bottomPadding, moveX, visibleWarning) => {
@@ -8511,10 +8512,15 @@ require("./test-userdata-isolation");
           if (bottomPadding === "end") target = source.length;
         }
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const toast = document.getElementById("notificationToast");
+        if (visibleWarning) {
+          // Make the real toast cover the source point regardless of window geometry.
+          const box = toast.getBoundingClientRect();
+          toast.style.translate = `${x - box.left - box.width / 2}px ${y - box.top - box.height / 2}px`;
+        }
         const element = document.elementFromPoint(x, y);
         const hit = element === markdownEditor && document.elementFromPoint(x + moveX, y) === markdownEditor;
         const bounds = [element?.id, markdownEditor.scrollTop, rect.toJSON()];
-        const toast = document.getElementById("notificationToast");
         const warningVisible = () => toast.classList.contains("show") && Number(getComputedStyle(toast).opacity) > 0;
         const toastRect = toast.getBoundingClientRect();
         const warning = visibleWarning && {
@@ -8905,7 +8911,12 @@ require("./test-userdata-isolation");
     });
     await addBlankLines("End.", 1);
     const eof = { text: "End.", caretOnTarget: true, expected: table => typed + "\n" + table };
-    await placeTable("stationary right-click on the same visible EOF blank", gaps, { ...eof, visibleWarning: true });
+    const warningPosition = await exec("notificationToast.style.translate");
+    try {
+      await placeTable("stationary right-click on the same visible EOF blank", gaps, { ...eof, visibleWarning: true });
+    } finally {
+      await page(position => { notificationToast.style.translate = position; }, warningPosition);
+    }
     await placeTable("two-pixel right-button movement on a visible EOF blank", gaps, { ...eof, moveX: 2 });
     const nativeClick = async point => {
       win.webContents.sendInputEvent({ type: "mouseMove", ...point });
