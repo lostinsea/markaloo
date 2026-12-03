@@ -545,6 +545,57 @@ both builds before the click and is kept separately from the valid batches.
   measurement. Raw receipts, images, fixture builder and commands are in
   `D:\Devs\Marakaloo\editor-ux-evidence-7ebc8fe` (`round3` for this pair).
 
+## Localized visual table Update and Raw Mermaid Preview
+
+- Compared `eed8fbb9a9ba36068a10a79781705d7f87fb8ec8` with the combined
+  prototype in the same offline Windows Sandbox, running Electron 43.4.1.
+  Both used the same 46,581-byte document, 1200×800 window, 100% zoom and
+  40/60 split. For each action, the first two iterations warmed up the
+  renderer; ten timed iterations were accepted and none were rejected.
+  Acceptance checked final source and displayed content, a completed render,
+  the same heading node and unchanged top-of-document Preview position.
+
+| Renderer elapsed time | Baseline median / p90 / p95 | Prototype median / p90 / p95 |
+|---|---:|---:|
+| Table Update click to completion | 266.6 / 287.9 / 295.1 ms | 246.4 / 255.0 / 260.3 ms |
+| Table Update loading overlay active | 198.3 / 216.6 / 218.9 ms | 0 / 0 / 0 ms |
+| Raw Mermaid input to completion | 585.7 / 588.6 / 606.2 ms | 585.8 / 589.1 / 590.3 ms |
+| Raw Mermaid loading overlay active | 172.2 / 175.1 / 190.6 ms | 0 / 0 / 0 ms |
+
+- Visual Update kept all four diagram SVG objects; the Raw edit kept the
+  other three. Neither baseline operation retained any SVG objects. Both
+  versions hit the Mermaid cache on the measured iterations, so this is not
+  a measurement of uncached Mermaid rendering. Median Raw latency did not
+  improve; the 400 ms debounce, whole-document parsing and sanitization
+  remain. Overlay exposure describes renderer state, not paint timing.
+- A second matched comparison used different diagram source on every Raw
+  iteration to miss the SVG cache (ten accepted, no rejections per leg).
+  Both versions called Mermaid once per edit. Raw input-to-completion was
+  628.1 / 646.4 / 647.3 ms baseline versus 627.5 / 651.6 / 675.9 ms prototype
+  (median / p90 / p95). Overlay time fell from 207.7 / 232.6 / 235.1 ms to
+  zero; the prototype retained three of four SVGs, versus none on baseline.
+- A run on the subsequent reviewed candidate used that same cold fixture
+  and method. Both actions still showed zero overlay and retained the same
+  SVGs. Table Update was 338.0 / 419.8 / 475.4 ms versus 278.4 / 290.9 /
+  328.0 ms on the cold baseline; Raw input was 607.5 / 662.0 / 680.9 ms
+  versus 628.1 / 646.4 / 647.3 ms. These timings do not establish an overall
+  speedup. The consistent result across runs is removal of the loading
+  overlay and preservation of unaffected diagrams.
+- Reproduction and raw samples: `block-edit-poc\probe.cjs` and
+  `block-edit-poc\receipts` (`run-1` and `run-4` warm; `run-11` and
+  `run-12` cold; `run-23` subsequent candidate), under
+  `D:\Devs\Marakaloo\editor-ux-evidence-7ebc8fe`. These samples do not qualify
+  arbitrary reading positions, other platforms or release performance.
+- The expanded-demo replays (`run-24` and `run-29`) exercised the 48-row
+  Dependency tracker and the documentation-pipeline diagram. The cell edit,
+  diagram edit and subsequent typing all saved. The table endpoint showed the
+  edited row in one capture and the top of the same table in the other, so
+  these replays do not establish that Update keeps the same row in view.
+- The Raw Mermaid prototype is not enabled. Independent review reproduced a
+  PDF-readiness race when another edit superseded the render that export was
+  waiting for. The prototype remains in `block-edit-poc\raw-mermaid-preview-poc.patch`;
+  Raw fence changes continue to use the established renderer.
+
 ## Offline language coverage - scoped 0.10.0 release exception, 2026-10-23
 
 - User accepted the original twelve-language Prism feature's known first-open

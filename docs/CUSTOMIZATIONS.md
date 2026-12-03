@@ -242,6 +242,11 @@ println!("{answer}");
   only when Preview verifies that the same point is visible. With unchanged
   source, Exit uses the current Split Preview point inside the drawing, not
   the old Reader position. Neither mode change adds a Back/Forward stop.
+- Updating an existing table in the visual cell editor can use the same
+  non-blocking Preview path as typing, with unchanged Mermaid drawings left
+  mounted. Update renders the exact adopted source; Markdown parsing and
+  sanitization still run over the whole document. Insert and Raw edits that
+  change a Mermaid fence keep their existing render paths.
 - With unchanged source, Edit and Exit can also keep the same visible table
   cell when a tall table fills the viewport. The table wrapper must own only
   horizontal scrolling; vertical placement follows the document, not the

@@ -1626,6 +1626,62 @@ async function run(win) {
   await exec("exitEditBtn.click();true");
   await waitFor(exec, "the CRLF editor returned to View", "!isEditMode && readingRenderCompletion === null");
 
+  const tablePreview = crlfPreview.replace("Mutable paragraph.",
+    ["Mutable paragraph.", "", "| Field | Value |", "| --- | --- |", "| Sample | edit-A |"].join("\r\n"));
+  const updatedTablePreview = tablePreview.replace("| Sample | edit-A |", "| Sample | edit-B |");
+  const tablePreviewPath = path.join(dir, "table-update-preview.md");
+  await admitTestDocument(win, tablePreviewPath, tablePreview);
+  await waitFor(exec, "table preview fixture owns its exact source and two drawn diagrams",
+    `readingDisplay?.source.original === ${JSON.stringify(tablePreview)} && readingDisplay.finalized &&
+      readingRenderCompletion === null && viewer.querySelectorAll('.mermaid-container .mermaid svg').length === 2`);
+  await exec("toggleEditBtn.click();true");
+  await waitFor(exec, "table preview fixture entered Split", "isEditMode && readingRenderCompletion === null");
+  await exec(`(() => {
+    const svg=[...viewer.querySelectorAll('.mermaid-container .mermaid svg')];
+    if (svg.length!==2) throw new Error('Expected two mounted diagram controls in Split');
+    const show=showLoadingScreenFor;
+    window.__tablePreview={show, svg, overlays:0};
+    showLoadingScreenFor=(...args)=>{__tablePreview.overlays++;return show(...args);};
+    rightClickTarget=viewer.querySelector('table').tBodies[0].rows[0].cells[1];
+    captureTableMenuSelection(0, 0);
+    openTableCellEditor(TableCellMode.UPDATE_TABLE);
+    return true;
+  })()`);
+  try {
+    await waitFor(exec, "the visual table editor is ready", "tableCellDialog.open && tableCellSession?.ready");
+    await exec(`(() => {
+      const cell=[...tableCellGrid.querySelectorAll('[contenteditable="true"]')].find(el=>el.textContent==='edit-A');
+      if (!cell) throw new Error('Expected the editable sample cell');
+      cell.focus({preventScroll:true});
+      const range=document.createRange(), selection=getSelection();
+      range.selectNodeContents(cell);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return true;
+    })()`);
+    await win.webContents.insertText("edit-B");
+    await exec("tableCellUpdate.click();true");
+    await waitFor(exec, "visual table Update settles", `!tableCellDialog.open && readingRenderCompletion === null &&
+      readingDisplay?.finalized && viewer.querySelector('table').tBodies[0].rows[0].cells[1].textContent==='edit-B'`);
+    const tableEdit = await exec(`(() => {
+      const next=[...viewer.querySelectorAll('.mermaid-container .mermaid svg')];
+      return {sameDrawings:next.length===2 && next.every((svg,i)=>svg===__tablePreview.svg[i]),
+        overlays:__tablePreview.overlays, dirty:hasUnsavedChanges,
+        exact:readingDisplay.source.original===${JSON.stringify(updatedTablePreview)}};
+    })()`);
+    check("visual table Update keeps mounted Mermaid drawings without a loading overlay",
+      tableEdit.sameDrawings && tableEdit.overlays === 0 && tableEdit.dirty, JSON.stringify(tableEdit));
+    check("visual table Update presents the exact adopted CRLF source", tableEdit.exact, JSON.stringify(tableEdit));
+  } finally {
+    await exec("showLoadingScreenFor=__tablePreview.show;delete window.__tablePreview;true");
+  }
+  await exec("saveMarkdownFile();true");
+  await waitFor(exec, "the table edit save settled", "!hasUnsavedChanges && !hasPendingSaveFor(currentFilePath)");
+  check("visual table Update saves the exact adopted CRLF source",
+    fs.readFileSync(tablePreviewPath, "utf8") === updatedTablePreview);
+  await exec("exitEditBtn.click();true");
+  await waitFor(exec, "the updated table returned to View", "!isEditMode && readingRenderCompletion === null");
+
   // ---------------------------------------------------------------------
   // 9. A .collapsible-section the DOCUMENT author wrote is not eaten.
   //    DOMPurify keeps `class`, so a document can legitimately contain one.

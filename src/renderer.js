@@ -16383,8 +16383,8 @@ async function updateTableCells() {
     session.sizing?.dispose();
     tableCellUpdate.disabled = true;
     refreshTableCellRowActions();
-    const viewport = {};
-    const initial = renderMarkdown(markdownEditor.value, null, viewport);
+    const viewport = { editorPreview: !insertion };
+    const initial = renderMarkdown(insertion ? markdownEditor.value : candidate, null, viewport);
     await Promise.all([initial, viewport.completion]);
     if (tableCellSession !== session) return;
     if (currentDocumentActionOwner() !== session.selection.tab ||
