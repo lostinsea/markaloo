@@ -538,6 +538,7 @@ async function tallTableMode() {
   debuggerClient.attach("1.3");
   try {
     for (const width of [1200, 1580]) {
+      let failure;
       try {
         win.setSize(width, 800);
         const file = path.join(directory, `tall-table-${width}.md`);
@@ -618,8 +619,9 @@ async function tallTableMode() {
           departure.capture.status === "captured" && departure.capture.location.text.runKind === "table" &&
           history.top < 120 && history.back && !history.forward, {departure,history});
       } catch (error) {
-        check(`tall table ${width} scenario reaches completion`, false, String(error.stack || error));
+        failure = String(error.stack || error);
       }
+      check(`tall table ${width} scenario reaches completion`, failure === undefined, failure);
       if (await exec("isEditMode")) await clickMode(false);
       if (await exec("isEditMode||hasUnsavedChanges||!!readingRenderCompletion"))
         throw new Error("Tall table reset failed; remaining cases not run");
@@ -2336,10 +2338,12 @@ async function run() {
       const physicalFile = path.join(directory, "physical-lines.md");
       fs.writeFileSync(physicalFile, physical);
       await open(physicalFile, "Linear physical line geometry");
+      // Start away from 40%, which is already the default in the isolated proof.
+      await exec("applyEditorSplitRatio(.5);applyTableBreakout();true");
       await mode(true);
       const work = await exec(`(async()=>{
         const before=getEditorScrollDiagnostics(),rect=Range.prototype.getBoundingClientRect,
-          rects=Range.prototype.getClientRects;
+          rects=Range.prototype.getClientRects,widthBefore=editorPanel.getBoundingClientRect().width;
         let rectangles=0,reads=0;
         Range.prototype.getBoundingClientRect=function(...args){reads++;return rect.apply(this,args);};
         Range.prototype.getClientRects=function(...args){
@@ -2351,7 +2355,10 @@ async function run() {
             await new Promise(r=>requestAnimationFrame(r));
             if(getEditorScrollDiagnostics().builds>before.builds&&!getEditorScrollDiagnostics().pendingGeometry)break;
           }
-          return {before:before.builds,after:getEditorScrollDiagnostics().builds,reads,rectangles,
+          const after=getEditorScrollDiagnostics();
+          return {before:before.builds,after:after.builds,reads,rectangles,widthBefore,
+            widthAfter:editorPanel.getBoundingClientRect().width,overflow:viewer.scrollHeight>viewer.clientHeight,
+            settled:after.ready&&!after.pendingGeometry,
             lines:viewer.querySelector('p').querySelectorAll('br').length+1};
         }finally{
           Range.prototype.getBoundingClientRect=rect;Range.prototype.getClientRects=rects;
@@ -2359,7 +2366,8 @@ async function run() {
       })()`);
       receipt.physicalLineWork = work;
       check("physical-line stress setup really rebuilds an overflowing single paragraph",
-        work.lines === lineCount && work.after > work.before && work.reads >= lineCount, work);
+        work.lines === lineCount && work.overflow && work.widthAfter < work.widthBefore &&
+        work.settled && work.after > work.before && work.reads >= lineCount, work);
       check("physical-line rebuild geometry work grows linearly rather than enumerating paragraph suffixes",
         work.reads + work.rectangles <= 32 * lineCount, work);
       await correspondence("editor", "Physical sample 800.", "editor aligns an interior physical line after a bounded geometry rebuild");

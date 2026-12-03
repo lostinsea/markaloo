@@ -83,6 +83,18 @@ async function key(keyCode, modifiers = []) {
   win.webContents.sendInputEvent({ type: "keyUp", keyCode, modifiers });
   await exec("true");
 }
+async function tabFocus(modifiers = []) {
+  // An IPC round trip can finish before Chromium applies Tab's focus change.
+  await exec(`window.fixtureTabFocus = null;
+    document.addEventListener('keyup', function observeTab(event) {
+      if (!event.isTrusted || event.key !== 'Tab') return;
+      document.removeEventListener('keyup', observeTab, true);
+      window.fixtureTabFocus = document.activeElement.id;
+    }, true); true`);
+  await key("Tab", modifiers);
+  await waitFor("window.fixtureTabFocus !== null", "trusted Tab keyup");
+  return exec("window.fixtureTabFocus");
+}
 async function ctrlF() {
   const wasVisible = await exec("searchPanel.classList.contains('visible')");
   await key("f", ["control"]);
@@ -133,12 +145,10 @@ async function closedCase(route) {
   check(`${route}: hidden input cannot regain focus`, await exec("document.activeElement !== searchInput"));
   await settled();
   await exec("document.getElementById('beforeSearch').focus(); true");
-  await key("Tab");
-  check(`${route}: Tab skips closed search`, await exec("document.activeElement.id === 'afterSearch'"),
-    await exec("document.activeElement.id"));
-  await key("Tab", ["shift"]);
-  check(`${route}: Shift+Tab skips closed search`, await exec("document.activeElement.id === 'beforeSearch'"),
-    await exec("document.activeElement.id"));
+  const forward = await tabFocus();
+  check(`${route}: Tab skips closed search`, forward === "afterSearch", forward);
+  const backward = await tabFocus(["shift"]);
+  check(`${route}: Shift+Tab skips closed search`, backward === "beforeSearch", backward);
 }
 async function geometry() {
   return exec(`(() => {
@@ -446,9 +456,8 @@ app.whenReady().then(async () => {
   check("owned fixture uses a private profile and ephemeral session",
     app.getPath("userData") === profile && privateSession.isPersistent() === false);
   await exec("document.getElementById('beforeSearch').focus(); true");
-  await key("Tab");
-  check("initially closed search is skipped by Tab", await exec("document.activeElement.id === 'afterSearch'"),
-    await exec("document.activeElement.id"));
+  const initialTabFocus = await tabFocus();
+  check("initially closed search is skipped by Tab", initialTabFocus === "afterSearch", initialTabFocus);
   await exec("searchInput.focus(); true");
   check("initially closed search rejects focus", await exec("document.activeElement !== searchInput"));
   for (const route of ["Ctrl+F", "Escape", "Close button"]) await closedCase(route);

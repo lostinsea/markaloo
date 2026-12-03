@@ -105,6 +105,7 @@ function fixture() {
   context.window.hideDocumentContextMenus = context.hideDocumentContextMenus;
   const scroll = vm.runInContext(`(() => {
     let owner = null, pendingSource = false, committed = null, anchors = [], dirty = false, frame = 0;
+    let pendingNestedWheel = null, deferPassiveSync = false, previewAnchorHost = null;
     let lastReadingCaptureFailure = null;
     const scrollPoints = { editor: [], preview: [] }, editor = markdownEditor;
     const active = () => isEditMode, frozen = () => frozenForShutdown();
@@ -112,7 +113,7 @@ function fixture() {
     const stats = { builds: 0, scrolls: 0, writes: 0, callbacks: [] };
     ${between(scrollSource, "  function clearGeometry()", "\n  function upperBound(")}
     ${between(scrollSource, "  function usable()", "\n  function sealTextSource(")}
-    ${between(scrollSource, "  function claim(side)", "\n  function nestedScroller(")}
+    ${between(scrollSource, "  function resumePassiveSync()", "\n  function nestedScroller(")}
     const api = {
       ${between(scrollSource, "    start() {", "\n    commit(")}
       ${between(scrollSource, "    changed() {", "\n    reset(")}
@@ -124,7 +125,9 @@ function fixture() {
       anchors = [{ editor: 0, preview: 0 }, { editor: 100, preview: 200 }];
       scrollPoints.editor = anchors.slice(); scrollPoints.preview = anchors.slice();
       claim(side);
-    }, geometry: () => ({ editor: scrollPoints.editor.length, preview: scrollPoints.preview.length }) };
+    }, geometry: () => ({ editor: scrollPoints.editor.length, preview: scrollPoints.preview.length }),
+    pauseAtTable(host) { owner = null; deferPassiveSync = true; previewAnchorHost = host; },
+    isPassiveSyncDeferred: () => deferPassiveSync };
   })()`, context);
   context.editorScroll = scroll.api;
   vm.runInContext(between(renderer, "function normaliseReloadSnapshot(", "\nfunction fileTrackingPathKey("), context);
@@ -284,6 +287,19 @@ check("ordinary editor input still claims the editor and invalidates current sou
   assert.equal(c.hasUnsavedChanges, true);
   assert.equal(f.dirtyUpdates.at(-1).dirty, true);
   assert.strictEqual(f.revisionNotifications.at(-1), c.ownerToken);
+});
+check("first editor input after an ownerless table entry resumes passive sync", () => {
+  const { seed, input, scroll } = fixture();
+  seed("before"); scroll.seed("preview");
+  const attributes = new Set(["data-paired-table-scroll"]);
+  scroll.pauseAtTable({ removeAttribute: name => attributes.delete(name) });
+  assert.equal(scroll.api.diagnostics().owner, null);
+  assert.equal(scroll.isPassiveSyncDeferred(), true);
+  assert.equal(attributes.has("data-paired-table-scroll"), true);
+  input("after");
+  assert.equal(scroll.api.diagnostics().owner, "editor");
+  assert.equal(scroll.isPassiveSyncDeferred(), false);
+  assert.equal(attributes.has("data-paired-table-scroll"), false);
 });
 for (const action of ["Undo", "Redo"]) {
   check("new editor input during " + action + " rendering keeps its newer scroll ownership after completion", async () => {

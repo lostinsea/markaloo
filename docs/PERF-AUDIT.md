@@ -545,6 +545,34 @@ both builds before the click and is kept separately from the valid batches.
   measurement. Raw receipts, images, fixture builder and commands are in
   `D:\Devs\Marakaloo\editor-ux-evidence-7ebc8fe` (`round3` for this pair).
 
+### Final product comparison
+
+- Compared `7ebc8fe` with `fa9af6b` in baseline/candidate/candidate/baseline
+  order in one offline Windows Sandbox (Ryzen 9 3900X, Electron 43.4.1).
+  Each variant supplied six completed samples per open/Split operation and
+  28 accepted typing samples, with no rejected samples. Open checks the
+  intended heading and inactive overlay; timed Split checks settled geometry
+  on the current source, with separate mixed-document correspondence checks.
+  Open/Split uses each build's default divider; typing holds it at 50/50.
+
+| Elapsed time, ms | Baseline median / p90 / p95 | Candidate median / p90 / p95 |
+|---|---:|---:|
+| Mixed open | 138.7 / 501.0 / 501.0 | 124.1 / 528.5 / 528.5 |
+| Mixed Split entry | 157.1 / 182.4 / 182.4 | 158.1 / 191.4 / 191.4 |
+| Plain 50 KiB open | 75.4 / 81.7 / 81.7 | 69.2 / 79.4 / 79.4 |
+| Plain 50 KiB Split entry | 92.9 / 92.9 / 92.9 | 92.8 / 93.4 / 93.4 |
+| Input to completed render | 595.3 / 622.5 / 627.8 | 581.5 / 602.3 / 606.4 |
+| Typing overlay active | 128.2 / 150.7 / 155.5 | 0 / 0 / 0 |
+
+- No gate exceeded its predeclared median/p95 budget: the larger of 20%
+  or 50 ms for open/Split, 10% or 25 ms for typing. With six samples,
+  open/Split p90 and p95 are both the maximum; no cold samples were removed.
+  Every accepted candidate edit held the Section 2 position and reused all
+  three diagram SVGs. All four viewed typing endpoints showed the expected
+  Section 2 source and Preview; they are not per-sample paint evidence.
+  Raw receipts and the verifier are under `block-edit-poc`,
+  `release-check-receipts\run-43` and `verify-release-preview-gates.cjs`.
+
 ## Localized visual table Update and Raw Mermaid Preview
 
 - Compared `eed8fbb9a9ba36068a10a79781705d7f87fb8ec8` with the combined
@@ -595,6 +623,20 @@ both builds before the click and is kept separately from the valid batches.
   PDF-readiness race when another edit superseded the render that export was
   waiting for. The prototype remains in `block-edit-poc\raw-mermaid-preview-poc.patch`;
   Raw fence changes continue to use the established renderer.
+- The final table-only commit `fa9af6b` cleared the matched Table Update gate
+  against `eed8fbb` in the same offline Sandbox. Runs 37–40 used a
+  baseline/candidate/candidate/baseline sequence with fresh profiles, the same
+  Electron 43.4.1 fixture and window, and 20 accepted samples per variant
+  (zero rejected). Update median / p90 / p95 was **278.6 / 365.0 / 383.0 ms**
+  baseline versus **254.6 / 269.5 / 274.3 ms** candidate. Overlay median/p95
+  went from **211.5 / 290.8 ms** to **0 / 0 ms**, and all four unchanged
+  diagrams stayed mounted. The predeclared regression limit was an increase
+  of both 10% and 25 ms at either median or p95. Evidence is in
+  `block-edit-poc\release-check-receipts` and `release-table-budget.json`.
+  The viewed captures show the table editor still on screen and do not
+  independently verify the post-Update frame; completion and position were
+  checked by the source and DOM observations.
+  This clears the matched Table Update gate, not broader release performance.
 
 ## Offline language coverage - scoped 0.10.0 release exception, 2026-10-23
 
