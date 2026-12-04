@@ -90,7 +90,7 @@ function check(name, cond, detail) {
     console.log(`  PASS  ${name}`);
   } else {
     failed++;
-    console.log(`  FAIL  ${name}${detail === undefined ? "" : `  ${detail}`}`);
+    console.log(`  FAIL  ${name}${detail === undefined ? "" : `  -> ${detail}`}`);
   }
 }
 
@@ -1562,14 +1562,9 @@ for (const [profile, want] of Object.entries(CORPUS_DIGEST)) {
 // ---------------------------------------------------------------------------
 // AXIS 10: THE BENCHMARK'S OWN INSTRUMENTATION STILL TAKES EFFECT.
 //
-// This axis exists because of a defect that reached a full run. bench/run.js
-// wraps marked.parse so the harness can attribute time to parsing. marked 18 is
-// bundled by esbuild, whose export helper defines every export as a GETTER-ONLY,
-// NON-CONFIGURABLE accessor, so the old `window.marked.parse = wrapped` became a
-// SILENT no-op - sloppy-mode assignment to an accessor without a setter throws
-// nothing. The wrap reported success, the original parse kept being called, and
-// the phase recorded 0ms, which in the results table is indistinguishable from a
-// phase that costs nothing. It surfaced eleven minutes later as PHASE_NEVER_CALLED.
+// The singleton Marked shim passed its own probe but missed display and mapping
+// after the renderer moved to fresh parsers. Drive the shipped scroll-source
+// path so this fast check can distinguish a live hook from that false green.
 //
 // run.js now asserts its own post-condition, but that assertion lives INSIDE the
 // eleven-minute artifact it protects. This axis moves the same question into the
@@ -1581,6 +1576,51 @@ for (const [profile, want] of Object.entries(CORPUS_DIGEST)) {
 // failure the setOptions axis above was written to prevent.
 {
   const runSrc = fs.readFileSync(path.join(__dirname, "run.js"), "utf8");
+  // Drive the real cell and collection code on both sides of the report.
+  const section = (start, end) => runSrc.slice(runSrc.indexOf(start), runSrc.indexOf(end));
+  const collectCells = (pass, missingMapping = false) => {
+    const ctx = vm.createContext({ Buffer, pass, missingMapping, outcome: null, attempts: [], messages: [] },
+      { microtaskMode: "afterEvaluate" });
+    vm.runInContext(`(async () => {
+      const profiles = ["dense"], PROFILES = profiles, sizes = [65536, 131072], reps = 1;
+      const watchdog = 1, retryDog = 2, sameDocumentTolerance = 0;
+      const need = new Map(sizes.map(size => [size, { profile: "dense", size }]));
+      const arg = (_name, fallback) => fallback;
+      const cellKey = row => row.size, generate = (_, size) => String(size);
+      const say = message => messages.push(message);
+      const finish = (code, reason) => ({ code, reason });
+      const reset = async () => {}, sleep = async () => {}, clearTimeout = () => {};
+      let where;
+      async function measureOnce(payload) {
+        const size = Number(JSON.parse(payload));
+        attempts.push(size);
+        if (missingMapping && size === sizes[0]) {
+          throw new Error("Missing live parse pass: display=1, mapping=0");
+        }
+        return { renderMs: 1, settleMs: 2, nodes: 3 };
+      }
+      ${section("  const measureCell =", "  const rows = [];")}
+      if (pass === "initial") {
+        ${section("  const rows = [];", "  // --- report")}
+        return { rows: rows.map(row => row.size) };
+      }
+      ${section("    const remeasured = new Map();", "    const rows2 =")}
+      return { rows: [...remeasured.keys()] };
+    })().then(result => outcome = result, error => outcome = { error: error.stack });`, ctx);
+    return ctx;
+  };
+  for (const [pass, reason] of [["initial", "MEASUREMENT_FAILED"], ["retry", "REMEASUREMENT_FAILED"]]) {
+    const healthy = collectCells(pass);
+    const failed = collectCells(pass, true);
+    check(`corpus ${pass} collection accepts every successfully measured cell`,
+      healthy.outcome?.rows?.join(",") === "65536,131072", JSON.stringify(healthy.outcome));
+    check(`corpus ${pass} collection rejects a cell missing a required parser pass`,
+      failed.outcome?.code === 1 && failed.outcome.reason === reason &&
+        failed.attempts.join(",") === "65536,131072" &&
+        failed.messages.some(message => message.includes("dense@64KB rep 1/1: render") &&
+          message.includes("Missing live parse pass: display=1, mapping=0")),
+      JSON.stringify({ outcome: failed.outcome, attempts: failed.attempts, messages: failed.messages }));
+  }
   const B = "BENCH-SHIM-BEGIN";
   const E = "BENCH-SHIM-END";
   const bi = runSrc.indexOf(B);
@@ -1598,8 +1638,8 @@ for (const [profile, want] of Object.entries(CORPUS_DIGEST)) {
     // The extracted text must actually be the wrap. If a future edit moves the
     // markers around something else, this axis would run harmless code and pass.
     check(
-      "the extracted block is the marked.parse wrap",
-      shimSrc.includes("window.marked = shim") && shimSrc.includes("__benchWrapped"),
+      "the extracted block is the table parser wrap",
+      shimSrc.includes("factory.create = wrappedCreate") && shimSrc.includes("__benchWrapped"),
       `extracted ${shimSrc.length} chars that do not look like the wrap`,
     );
 
@@ -1636,70 +1676,80 @@ for (const [profile, want] of Object.entries(CORPUS_DIGEST)) {
 
     if (haveBundle) {
       const bundle = fs.readFileSync(bundlePath, "utf8");
-      const loadMarked = () => {
-        const sb = { console };
-        sb.globalThis = sb;
-        sb.window = sb;
-        sb.self = sb;
-        vm.createContext(sb);
-        vm.runInContext(bundle, sb);
-        return sb.marked;
-      };
-
-      // Run the extracted wrap against a window holding the real module.
-      //
-      // performance.now() HERE MUST BE HIGH-RESOLUTION, like the renderer's.
-      // A Date.now() stand-in quantises to 1ms, and parsing a short string once
-      // marked is warm takes about 50us - so the sandbox would report 0ms for
-      // work that really happened and would misrepresent the environment the
-      // shim actually runs in. Measured: 452 of 500 healthy runs saw a zero
-      // delta under Date.now(), none under hrtime.
-      const hrMs = () => Number(process.hrtime.bigint()) / 1e6;
-      const runShim = (win) => {
-        const ctx = { window: win, performance: { now: hrMs }, console };
-        ctx.globalThis = ctx;
+      const sourceScripts = ["table-source.js", "table-marked.js", "editor-scroll.js"]
+        .map(file => fs.readFileSync(path.join(__dirname, "..", "src", file), "utf8"));
+      // Deterministic clock and annotation nonce let the real two parse calls
+      // be counted and their output compared byte-for-byte.
+      const freshWindow = (now = () => Number(process.hrtime.bigint()) / 1e6) => {
+        const ctx = {
+          console, performance: { now }, crypto: { randomUUID: () => "bench-probe" },
+          ResizeObserver: class {}, MutationObserver: class {},
+          document: {}, __bench: { phases: {}, parserCalls: {} }, __benchUnwrappable: [], __benchWrapNames: [],
+        };
+        ctx.window = ctx.self = ctx;
         vm.createContext(ctx);
-        vm.runInContext(`(function(){\n${shimSrc}\n})()`, ctx);
+        for (const script of [bundle, ...sourceScripts]) vm.runInContext(script, ctx);
+        return ctx;
       };
-      const freshWindow = () => ({
-        marked: loadMarked(),
-        __bench: { phases: {} },
-        __benchUnwrappable: [],
-        __benchWrapNames: [],
-      });
+      const runShim = (ctx, src = shimSrc) => vm.runInContext(`(function(){\n${src}\n})()`, ctx);
+      const phase = "MarkalooTableMarked.parse";
+      const render = win => {
+        const pane = { addEventListener() {} };
+        const scroll = win.createEditorScroll({ editor: pane, preview: pane, identity: () => null });
+        const source = scroll.source("| a | b |\r\n|---|---|\r\n| 1 | 2 |");
+        const html = source.parse(win.marked);
+        return { html, mapping: source.mappingHtml };
+      };
+      const control = render(freshWindow());
+      check("the shipped parser produces both display and annotated table HTML",
+        control.html.includes("<table") && control.mapping?.includes("data-markaloo-scroll-bench-probe"),
+        JSON.stringify(control));
 
-      // 1. THE PREMISE. If marked ever goes back to writable data exports the
-      //    shim is no longer necessary, and this says so rather than leaving a
-      //    workaround in place forever for a reason nobody can still verify.
-      const probe = loadMarked();
-      const desc = Object.getOwnPropertyDescriptor(probe, "parse");
-      check(
-        "marked's exports are still the getter-only accessors the shim exists for",
-        typeof desc.get === "function" && desc.configurable === false,
-        `parse is now {get:${typeof desc.get}, configurable:${desc.configurable}} - if it is ` +
-          "writable again, the namespace-replacement shim can be simplified.",
-      );
-
-      // 2. THE WRAP TAKES EFFECT AND ACTUALLY RECORDS TIME. Not "the marker is
-      //    present" - the counter must move, which is the failure mode above.
-      const w = freshWindow();
+      let tick = 0;
+      const w = freshWindow(() => tick++);
+      const marked = w.marked;
+      const singletonParse = marked.parse;
       runShim(w);
       check(
         "the wrap reports no instrumentation problems against the real bundle",
         w.__benchUnwrappable.length === 0,
         w.__benchUnwrappable.join(", "),
       );
-      check("the wrap registers marked.parse as a measured phase",
-        w.__benchWrapNames.includes("marked.parse"), w.__benchWrapNames.join(", "));
-      w.__bench.phases = {};
-      const html = w.marked.parse("| a | b |\n|---|---|\n| 1 | 2 |");
+      check("the wrap registers the live table parser without counting the install probe",
+        w.__benchWrapNames.includes(phase) && !Object.hasOwn(w.__bench.phases, phase) &&
+          Object.keys(w.__bench.parserCalls).length === 0,
+        JSON.stringify(w.__bench));
+      const rendered = render(w);
       check(
-        "calling marked.parse through the wrap records time against marked.parse",
-        w.__bench.phases["marked.parse"] !== undefined,
-        `phases=${JSON.stringify(w.__bench.phases)} - the wrap installed but measures nothing`,
+        "the live display and mapping each record one interval against the table parser phase",
+        w.__bench.phases[phase] === 2 && w.__bench.parserCalls.display === 1 && w.__bench.parserCalls.mapping === 1,
+        `phases=${JSON.stringify(w.__bench.phases)}`,
       );
-      check("the wrap does not change what marked renders",
-        html.includes("<table"), html.slice(0, 80));
+      check("the wrap preserves the singleton and the exact display and mapping HTML",
+        w.marked === marked && w.marked.parse === singletonParse &&
+          rendered.html === control.html && rendered.mapping === control.mapping,
+        JSON.stringify(rendered));
+      w.__bench.requireParserPasses();
+
+      const noMapping = freshWindow();
+      const warnings = [];
+      noMapping.console = { warn: message => warnings.push(message) };
+      runShim(noMapping);
+      const createWithTiming = noMapping.MarkalooTableMarked.create;
+      noMapping.MarkalooTableMarked.create = function (...args) {
+        if (typeof args[1]?.annotate === "function") throw new Error("forced missing mapping");
+        return createWithTiming.apply(this, args);
+      };
+      const displayOnly = render(noMapping);
+      let parseError;
+      try { noMapping.__bench.requireParserPasses(); }
+      catch (error) { parseError = error.message; }
+      check("a timed display parse cannot mask a missing mapping parse",
+        displayOnly.html === control.html && displayOnly.mapping === null &&
+          Number.isFinite(noMapping.__bench.phases[phase]) &&
+          warnings.some(message => message.includes("forced missing mapping")) &&
+          parseError === "Missing live parse pass: display=1, mapping=0",
+        JSON.stringify({ parseError, warnings, phases: noMapping.__bench.phases }));
 
       // 3. THE POST-CONDITION MUST NOT DEPEND ON CLOCK RESOLUTION. This is the
       //    regression test for a real flake: when the guard required a POSITIVE
@@ -1709,11 +1759,8 @@ for (const [profile, want] of Object.entries(CORPUS_DIGEST)) {
       //    stress run is not - so freeze it and require the healthy wrap to pass
       //    anyway. The wrap's claim is that it WRITES the counter; how long the
       //    parse took is not the claim.
-      const frozen = freshWindow();
-      const fctx = { window: frozen, performance: { now: () => 0 }, console };
-      fctx.globalThis = fctx;
-      vm.createContext(fctx);
-      vm.runInContext(`(function(){\n${shimSrc}\n})()`, fctx);
+      const frozen = freshWindow(() => 0);
+      runShim(frozen);
       check(
         "the wrap's post-condition survives a clock that never advances",
         frozen.__benchUnwrappable.length === 0,
@@ -1721,26 +1768,15 @@ for (const [profile, want] of Object.entries(CORPUS_DIGEST)) {
           "than whether the counter was written, so it will fail intermittently on fast machines",
       );
 
-      // 4. EVERY ALIAS OF parse IS WRAPPED. marked exports the same callable
-      //    under more than one name (marked.marked === marked.parse), and a
-      //    forward-by-name shim leaves the alias as an untimed second door.
-      const aliases = Object.getOwnPropertyNames(probe).filter((k) => probe[k] === probe.parse);
-      check(
-        "the aliases of marked.parse are known to this axis",
-        aliases.length >= 1 && aliases.includes("parse"),
-        `found ${JSON.stringify(aliases)}`,
-      );
-      for (const alias of aliases) {
-        const wa = freshWindow();
-        runShim(wa);
-        wa.__bench.phases = {};
-        wa.marked[alias]("# x");
-        check(
-          `calling marked.${alias} is timed, not an untimed second door onto parse`,
-          wa.__bench.phases["marked.parse"] !== undefined,
-          `marked.${alias} bypassed instrumentation; time spent there would vanish from the report`,
-        );
-      }
+      const detached = freshWindow();
+      const actualCreate = detached.MarkalooTableMarked.create;
+      runShim(detached);
+      detached.MarkalooTableMarked.create = actualCreate;
+      const detachedOutput = render(detached);
+      check("a passing install probe cannot satisfy the live parser phase if the factory hook is bypassed",
+        detached.__benchUnwrappable.length === 0 && !Object.hasOwn(detached.__bench.phases, phase) &&
+          detachedOutput.html === control.html && detachedOutput.mapping === control.mapping,
+        JSON.stringify(detached.__bench));
 
       // 5. THE GUARD IS SENSITIVE. A check that cannot fail is a defect equal to
       //    a product bug, so break the thing it watches and require it to notice.
@@ -1756,8 +1792,8 @@ for (const [profile, want] of Object.entries(CORPUS_DIGEST)) {
       //    one. The zero case is the opposite: a legitimate reading on a coarse
       //    clock, so the guard MUST accept it, and that is checked too.
       const TIMING_STMT =
-        /window\.__bench\.phases\['marked\.parse'\] = \(window\.__bench\.phases\['marked\.parse'\] \|\| 0\) \+ \(performance\.now\(\) - t0\);/;
-      const WRITE = "window.__bench.phases['marked.parse'] = ";
+        /window\.__bench\.phases\[phase\] = \(window\.__bench\.phases\[phase\] \|\| 0\) \+ \(performance\.now\(\) - t0\);/;
+      const WRITE = "window.__bench.phases[phase] = ";
       const mutations = [
         ["records nothing at all", "void 0;", true],
         ["records NaN", `${WRITE}NaN;`, true],
@@ -1784,11 +1820,8 @@ for (const [profile, want] of Object.entries(CORPUS_DIGEST)) {
         );
         if (brokenSrc === shimSrc) continue;
         const wb = freshWindow();
-        const ctx = { window: wb, performance: { now: hrMs }, console };
-        ctx.globalThis = ctx;
-        vm.createContext(ctx);
-        vm.runInContext(`(function(){\n${brokenSrc}\n})()`, ctx);
-        const caught = wb.__benchUnwrappable.some((p) => String(p).startsWith("marked.parse"));
+        runShim(wb, brokenSrc);
+        const caught = wb.__benchUnwrappable.some(p => p.startsWith(phase));
         check(
           mustCatch
             ? `the wrap's post-condition CATCHES a wrap that ${label}`
@@ -1803,6 +1836,70 @@ for (const [profile, want] of Object.entries(CORPUS_DIGEST)) {
       }
     }
   }
+}
+
+// Exercise the exact F22 setup helpers with a deterministic clock and real byte digests.
+{
+  const worker = fs.readFileSync(path.join(__dirname, "bench-f22-shutdown.js"), "utf8");
+  const helpers = worker.slice(worker.indexOf("async function generationRoundTrip("),
+    worker.indexOf("function observeApprovalReplies("));
+  const fakeTime = mode => {
+    const ctx = vm.createContext({ mode, outcome: null, stamp: 0n, cleared: false },
+      { microtaskMode: "afterEvaluate" });
+    vm.runInContext(`${helpers}
+      const process = { hrtime: { bigint: () => stamp } };
+      const __shutdown = { state: () => ({ rendererGeneration: 7 }) };
+      let timeout, delay;
+      function setTimeout(fn, duration) { timeout = fn; delay = duration; return 1; }
+      function clearTimeout(id) { cleared = id === 1; }
+      function exec() {
+        if (mode === "silent") return new Promise(() => {});
+        stamp = mode === "late" ? 2001000000n : 1999000000n;
+        return Promise.resolve(7);
+      }
+      generationRoundTrip(exec).then(value => outcome = value, error => outcome = error.message);
+    `, ctx);
+    if (mode === "silent") {
+      check("the stalled F22 approval generation fixture arms the original 2s deadline",
+        ctx.outcome === null && vm.runInContext("delay", ctx) === 2000);
+      vm.runInContext("timeout()", ctx);
+    }
+    return ctx;
+  };
+  const timely = fakeTime("timely");
+  check("F22 accepts a correlated approval generation before the deadline and disarms it",
+    timely.outcome === 1999 && timely.cleared);
+  const silent = fakeTime("silent");
+  const late = fakeTime("late");
+  check("F22 rejects a silent renderer and a late reply even if the timer could not run first",
+    [silent, late].every(run => run.cleared &&
+      run.outcome === "Approval generation liveness probe exceeded 2000ms"));
+
+  const names = ["primary.md", "crlf.md"];
+  const expected = ["# A\nhello\n", "# B\r\nworld\r\n"];
+  const sizes = expected.map(text => Buffer.byteLength(text));
+  const digests = expected.map(digest);
+  const admit = texts => {
+    const ctx = vm.createContext({
+      TextEncoder, names, sizes, digests,
+      window: { CustomTabs: { getTabs: () => texts.map((text, index) =>
+        ({ filePath: names[index], originalContent: text })) } },
+      crypto: { subtle: { digest: (algorithm, bytes) =>
+        crypto.createHash(algorithm.toLowerCase().replace("-", "")).update(bytes).digest() } },
+      outcome: null,
+    }, { microtaskMode: "afterEvaluate" });
+    vm.runInContext(`${helpers}
+      admittedFixtureDigests().then(receipts => {
+        outcome = fixtureDigestsMatch(receipts, names, sizes, digests);
+      }, error => outcome = error.message);
+    `, ctx);
+    return ctx.outcome;
+  };
+  check("admitted F22 fixtures retain exact LF and CRLF byte counts and digests",
+    admit(expected) === true);
+  check("F22 rejects normalized CRLF and same-size content changes with identical filenames",
+    admit([expected[0], expected[1].replace(/\r\n/g, "\n")]) === false &&
+    admit([expected[0].replace("hello", "other"), expected[1]]) === false);
 }
 
 // ============================================================================

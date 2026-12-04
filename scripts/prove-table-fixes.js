@@ -3463,6 +3463,30 @@ const SAVED_TABLE_CODE_REVERTS = [
 
 const REVERTS = [
   {
+    id: "CORPUS-REQUIRED-CELL",
+    what: "let the corpus finish successfully after dropping a required cell",
+    file: path.join(ROOT, "bench", "run.js"),
+    from: '  if (incomplete) {\n    clearTimeout(watchdog);\n    return finish(1, "MEASUREMENT_FAILED");\n  }\n',
+    to: "",
+    suite: "test:corpus",
+    expect: [/^corpus initial collection rejects a cell missing a required parser pass$/],
+    mustPass: [/^corpus initial collection accepts every successfully measured cell$/,
+      /^corpus retry collection rejects a cell missing a required parser pass$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "CORPUS-REQUIRED-REMEASUREMENT",
+    what: "silently reuse an original corpus cell after its required retry failed",
+    file: path.join(ROOT, "bench", "run.js"),
+    from: '    if (remeasured.size !== need.size) {\n      return finish(1, "REMEASUREMENT_FAILED");\n    }\n',
+    to: "",
+    suite: "test:corpus",
+    expect: [/^corpus retry collection rejects a cell missing a required parser pass$/],
+    mustPass: [/^corpus retry collection accepts every successfully measured cell$/,
+      /^corpus initial collection rejects a cell missing a required parser pass$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "TABLE-INSERT-CLICK-CARET",
     what: "use the restored textarea selection instead of the clicked placement",
     file: RENDERER,
@@ -33622,6 +33646,7 @@ function proveCompanionTranscriptRoles() {
     REVERTS.filter((r) => Number.isSafeInteger(r.expectedFailureCount) && !SYNTAX_REVERT_IDS.includes(r.id))
       .map((r) => r.id)
       .join(",") ===
+        "CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +

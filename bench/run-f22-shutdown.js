@@ -589,7 +589,7 @@ function validateResult(job, child) {
   if (
     result.diagnostics?.lifecycle?.some((entry) => entry.kind === "unresponsive") ||
     !result.diagnostics?.setup ||
-    !finite(result.diagnostics.setup.barePingMs)
+    !finite(result.diagnostics.setup.generationRoundTripMs)
   ) {
     fail(`${job.id} setup or lifecycle health failed`);
   }
@@ -746,11 +746,17 @@ async function main() {
       );
       for (const job of controls) {
         const result = validateResult(job, await runJob(job));
-        const elapsed = (result?.diagnostics?.samples || []).map((sample) => sample.elapsedMs);
+        const samples = result?.diagnostics?.samples || [];
+        const elapsed = samples.map((sample) => sample.elapsedMs);
+        const dirtyClose = job.mode === "crlf" || ORACLE_MODES.has(job.mode);
+        const dirtyQuestions = dirtyClose ? samples.map(({ index, prevented, request, question }) =>
+          ({ index, prevented, request, question })) : null;
         const measured = stats(elapsed);
-        console.log(`${job.point} ${job.mode} ${stable(reported(measured))}`);
+        const label = job.mode === "listener" ? "approval IPC round trip (listener control)" : job.mode;
+        console.log(`${job.point} ${label} ${stable(reported(measured))}`);
         record(job.point, job.mode, measured, elapsed, {
           dirtyOracle: result?.diagnostics?.dirtyOracle || null,
+          ...(dirtyClose ? { dirtyQuestions } : {}),
           listenerControl: result?.diagnostics?.listenerControl || null,
           // Proof that the active-editor observations really were taken in edit
           // mode, persisted with the numbers rather than only asserted here.
@@ -761,6 +767,17 @@ async function main() {
           !result?.diagnostics?.lifecycleControl?.willQuit
         ) {
           fail(`${job.point} did not reach real app termination`);
+        }
+        if (result?.status === "ok" && dirtyClose &&
+            (dirtyQuestions.length !== EXPECTED_SAMPLES[job.mode] ||
+             new Set(dirtyQuestions.map(sample => sample.question?.brokerId)).size !== dirtyQuestions.length ||
+             dirtyQuestions.some(({ prevented, request, question }) =>
+               prevented !== true || !question?.brokerId || request?.id !== question.id ||
+               !Number.isSafeInteger(question.generation) || question.generation <= 0 ||
+               request.reason !== "window-close" || !Number.isFinite(request.rendererResponseAt) ||
+               !Number.isFinite(request.settledAt) || request.fallbackAt !== null ||
+               request.continuationInvokedAt !== null))) {
+          fail(`${job.point} did not settle a distinct owned dirty question for every sample`);
         }
         if (job.mode === "crlf") enforceBudget(`${job.point} CRLF`, measured);
         if (ORACLE_MODES.has(job.mode)) {

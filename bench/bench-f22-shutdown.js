@@ -45,6 +45,7 @@ if (path.resolve(app.getPath("userData")) !== path.resolve(job.profile)) {
 }
 
 const { __shutdown } = require("../src/main.js");
+const { OwnedDialogs } = require("../src/owned-dialogs");
 const failures = [];
 const lifecycle = [];
 let phase = "startup";
@@ -123,78 +124,140 @@ async function quiesce(exec) {
   `);
 }
 
-async function installPing(exec) {
-  await exec(`
-    (() => {
-      const ipc = require("electron").ipcRenderer;
-      ipc.removeAllListeners("f22-process-ping");
-      ipc.on("f22-process-ping", (event, id) => ipc.send("f22-process-pong", id));
-    })()
-  `);
+async function generationRoundTrip(exec) {
+  const deadlineMs = 2000;
+  const started = process.hrtime.bigint();
+  const deadlineError = () => new Error(`Approval generation liveness probe exceeded ${deadlineMs}ms`);
+  let timer;
+  try {
+    const generation = await Promise.race([
+      new Promise((_, reject) => { timer = setTimeout(() => reject(deadlineError()), deadlineMs); }),
+      exec("window.markaloo.getQuitApprovalGeneration()"),
+    ]);
+    const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+    if (elapsedMs >= deadlineMs) throw deadlineError();
+    if (!Number.isSafeInteger(generation) || generation <= 0 ||
+        generation !== __shutdown.state().rendererGeneration) {
+      throw new Error(`Unexpected approval generation in liveness probe: ${generation}`);
+    }
+    return elapsedMs;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-async function barePing(win, exec) {
-  await installPing(exec);
-  return new Promise((resolve) => {
-    const id = `${job.id}:${Date.now()}`;
-    const started = process.hrtime.bigint();
-    const timer = setTimeout(() => {
-      ipcMain.removeListener("f22-process-pong", onPong);
-      resolve(null);
-    }, 2000);
-    const onPong = (event, value) => {
-      if (value !== id) return;
-      clearTimeout(timer);
-      ipcMain.removeListener("f22-process-pong", onPong);
-      resolve(Number(process.hrtime.bigint() - started) / 1e6);
-    };
-    ipcMain.on("f22-process-pong", onPong);
-    win.webContents.send("f22-process-ping", id);
+async function admittedFixtureDigests() {
+  const encoder = new TextEncoder();
+  const receipts = [];
+  for (const tab of window.CustomTabs.getTabs()) {
+    const bytes = encoder.encode(tab.originalContent);
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    receipts.push({
+      filePath: tab.filePath, bytes: bytes.byteLength,
+      digest: Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join(""),
+    });
+  }
+  return receipts;
+}
+
+function fixtureDigestsMatch(receipts, files, sizes, digests) {
+  return Array.isArray(receipts) && receipts.length === files.length &&
+    receipts.every((receipt, index) => receipt?.filePath === files[index] &&
+      receipt.bytes === sizes[index] && receipt.digest === digests[index]);
+}
+
+function observeApprovalReplies(win, generation, receive) {
+  const contents = win.webContents;
+  const frame = contents.mainFrame;
+  const observe = (event, reply) => {
+    if (event.sender === contents && event.senderFrame === frame &&
+        reply?.gen === generation && Number.isSafeInteger(reply.id)) receive(reply);
+  };
+  ipcMain.prependListener("quit-approval-response", observe);
+  return () => ipcMain.removeListener("quit-approval-response", observe);
+}
+
+async function requestApproval(win, generation, id) {
+  let started;
+  let timedReply;
+  const stop = observeApprovalReplies(win, generation, reply => {
+    if (reply.id === id) {
+      timedReply = { answer: reply, elapsedMs: Number(process.hrtime.bigint() - started) / 1e6 };
+    }
   });
+  try {
+    started = process.hrtime.bigint();
+    win.webContents.send("quit-approval-request", { id, reason: "window-close", gen: generation });
+    if (!await waitUntil(() => timedReply, 2000)) {
+      throw new Error(`Approval control did not receive request ${id}`);
+    }
+    return timedReply;
+  } finally {
+    stop();
+  }
 }
 
-async function setUpTabs(exec, files) {
-  return exec(`
-    (() => {
-      const paths = ${JSON.stringify(files)};
-      const actualRender = window.renderMarkdown;
-      let suppressedRenders = 0;
-      window.renderMarkdown = () => {
-        suppressedRenders += 1;
-        return Promise.resolve();
-      };
-      try {
-        localStorage.clear();
-        window.isEditMode = false;
-        window.originalMarkdown = "";
-        const first = window.CustomTabs.createTab(
-          paths[0],
-          window.fs.readFileSync(paths[0], "utf8"),
-          { activate: false },
-        );
-        for (let index = 1; index < paths.length; index += 1) {
-          window.CustomTabs.createTab(
-            paths[index],
-            window.fs.readFileSync(paths[index], "utf8"),
-            { activate: false },
-          );
-        }
-        window.CustomTabs.switchToTab(first.id, { silent: true });
-        window.originalMarkdown = first.originalContent;
-        const tabs = window.CustomTabs.getTabs();
+async function setUpTabs(win, exec, files) {
+  let pickerCalls = 0;
+  const restorePicker = replaceMethod(dialog, "showOpenDialog", async owner => {
+    if (owner !== win || ++pickerCalls !== 1) throw new Error("Unexpected F22 file picker");
+    return { canceled: false, filePaths: files };
+  });
+  const originalMessageBox = dialog.showMessageBox;
+  const restoreConfirm = replaceMethod(dialog, "showMessageBox", (owner, options) =>
+    owner === win && options?.title === "Large document"
+      ? Promise.resolve({ response: 0 })
+      : originalMessageBox.call(dialog, owner, options));
+  try {
+    await exec(`
+      (() => {
+        const actualRender = window.renderMarkdown;
+        if (typeof actualRender !== "function" || window.CustomTabs.getTabs().length !== 0 ||
+            window.CustomTabs.__inEditMode()) throw new Error("F22 did not start with a clean View window");
+        window.__f22Setup = { actualRender, suppressedRenders: 0 };
+        // Admit the actual files, but keep parsing out of the shutdown workload.
+        window.renderMarkdown = () => {
+          window.__f22Setup.suppressedRenders += 1;
+          return Promise.resolve();
+        };
+        window.markaloo.openFileDialog();
+        return true;
+      })()
+    `);
+    if (!await waitUntil(() => exec(`
+      window.CustomTabs.getTabs().length === ${files.length} &&
+      window.currentFilePath === ${JSON.stringify(files[0])} &&
+      window.__f22Setup.suppressedRenders > 0
+    `), 30000)) throw new Error("F22 fixture admission did not finish");
+    if (pickerCalls !== 1) throw new Error(`F22 fixture picker was called ${pickerCalls} times`);
+    return await exec(`
+      (() => {
+        const paths = ${JSON.stringify(files)};
+        const { getTabs, getActiveTab, getActiveDocumentIdentity } = window.CustomTabs;
+        const tabs = getTabs(), first = getActiveTab();
         return {
           tabs: tabs.length,
-          activeMatches: window.CustomTabs.getActiveTab().id === first.id,
+          pathsMatch: tabs.every((tab, index) => tab.filePath === paths[index]),
+          activeMatches: first === tabs[0] && !!getActiveDocumentIdentity(
+            first.filePath, window.getReloadRequestSession()),
           originalsMatch: tabs.every(tab => tab.content === tab.originalContent),
           snapshotMatches: window.originalMarkdown === first.originalContent,
-          suppressedRenders,
+          suppressedRenders: window.__f22Setup.suppressedRenders,
           headings: (first.content.match(/^#{1,6}\\s/gm) || []).length,
         };
-      } finally {
-        window.renderMarkdown = actualRender;
+      })()
+    `);
+  } finally {
+    restoreConfirm();
+    restorePicker();
+    await exec(`
+      if (window.__f22Setup) {
+        window.renderMarkdown = window.__f22Setup.actualRender;
+        delete window.__f22Setup;
       }
-    })()
-  `);
+      true
+    `);
+  }
 }
 
 function timingDiagnosis(record) {
@@ -214,11 +277,12 @@ async function run() {
   let closes = 0;
   let modals = 0;
   let lastCloseAt = 0n;
-  let lastModalAt = 0n;
+  let dirtySample = null;
   const cleanup = [];
   const diagnostics = {
     startupMs: null,
     setup: null,
+    setupErrors: [],
     lifecycle,
     samples: [],
   };
@@ -227,6 +291,15 @@ async function run() {
     await app.whenReady();
     win = BrowserWindow.getAllWindows()[0];
     if (!win) throw new Error("main.js did not create its document window");
+    const contents = win.webContents;
+    const recordSetupError = ({ level, message }) => {
+      if (level === "error" && diagnostics.setupErrors.length < 20) {
+        diagnostics.setupErrors.push({ phase, message });
+      }
+    };
+    contents.on("console-message", recordSetupError);
+    const stopRecordingSetup = () => contents.removeListener("console-message", recordSetupError);
+    cleanup.push(stopRecordingSetup);
     win.show();
     win.focus();
     if (typeof win.webContents.setBackgroundThrottling === "function") {
@@ -256,7 +329,6 @@ async function run() {
     cleanup.push(
       replaceMethod(dialog, "showMessageBox", async () => {
         modals += 1;
-        lastModalAt = process.hrtime.bigint();
         return { response: 1 };
       }),
       replaceMethod(dialog, "showMessageBoxSync", () => {
@@ -275,10 +347,11 @@ async function run() {
 
     diagnostics.fixtures = verifyFixtures();
     phase = "setup";
-    const fixture = await setUpTabs(exec, job.files);
+    const fixture = await setUpTabs(win, exec, job.files);
     diagnostics.setup = fixture;
     if (
       fixture.tabs !== job.tabCount ||
+      !fixture.pathsMatch ||
       !fixture.activeMatches ||
       !fixture.originalsMatch ||
       !fixture.snapshotMatches ||
@@ -286,16 +359,64 @@ async function run() {
     ) {
       throw new Error(`fixture invariant failed: ${JSON.stringify(fixture)}`);
     }
+    // Hash the admitted strings, not just the disk files: both renderer
+    // caches could agree on normalized LF and silently invalidate a CRLF job.
+    const admitted = await exec(`(${admittedFixtureDigests.toString()})()`);
+    if (!fixtureDigestsMatch(admitted, job.files, job.fixtureBytes, job.fixtureDigests)) {
+      throw new Error(`admitted fixture bytes differ from disk: ${JSON.stringify(admitted)}`);
+    }
+    diagnostics.setup.admittedDigestsVerified = true;
     phase = "barrier";
     if (!(await quiesce(exec))) throw new Error("renderer did not quiesce");
-    const setupPingMs = await barePing(win, exec);
-    diagnostics.setup.barePingMs = setupPingMs;
-    if (!finite(setupPingMs)) throw new Error("setup bare IPC ping timed out");
+    diagnostics.setup.generationRoundTripMs = await generationRoundTrip(exec);
     if (lifecycle.some((entry) => entry.kind === "unresponsive")) {
       throw new Error(`setup health failed: ${JSON.stringify(lifecycle)}`);
     }
+    stopRecordingSetup();
 
     __shutdown.timing.enable();
+    const show = OwnedDialogs.prototype.show;
+    cleanup.push(replaceMethod(OwnedDialogs.prototype, "show", function (owner, options) {
+      if (owner !== win) return show.call(this, owner, options);
+      // Stop the clock where Main asks, before constructing or painting the child.
+      const askedAt = process.hrtime.bigint();
+      modals += 1;
+      const producer = show.call(this, owner, options);
+      const sample = dirtySample;
+      if (!sample) return producer;
+      const state = __shutdown.state();
+      const request = this.owners.get(owner)?.active;
+      const reply = sample.reply;
+      const dirtyCount = reply?.dirtyFiles?.length;
+      if (sample.question || sample.replyCount !== 1 || reply?.id !== sample.id ||
+          reply.gen !== sample.generation || contents.mainFrame !== sample.frame ||
+          state.pendingId !== sample.id || state.pendingReason !== "window-close" ||
+          state.pendingDispatchedTo !== sample.generation ||
+          state.rendererGeneration !== sample.generation ||
+          state.rendererPageSession !== sample.pageSession ||
+          request?.options !== options || request.owner !== win || request.sender !== contents ||
+          !this.current(request) || options.title !== "Unsaved changes" ||
+          options.buttons.length !== 2 || options.buttons[0] !== "Discard changes" ||
+          options.buttons[options.cancelId] !== "Cancel" || request.cancelId !== options.cancelId ||
+          !Number.isSafeInteger(dirtyCount) || dirtyCount < 1 ||
+          options.message !== (dirtyCount === 1 ? `"${reply.dirtyFiles[0]}" has unsaved changes.` :
+            `${dirtyCount} open documents have unsaved changes.`)) {
+        sample.questionError = `Unexpected owned question: ${options.title}: ${options.message}`;
+        return producer;
+      }
+      sample.askedAt = askedAt;
+      sample.question = { id: sample.id, generation: sample.generation, brokerId: request.id };
+      this.finish(request, request.cancelId);
+      return producer;
+    }));
+    if (["crlf", "dirty-lf", "dirty-crlf", "edit-lf", "edit-crlf"].includes(job.mode)) {
+      cleanup.push(observeApprovalReplies(win, __shutdown.state().rendererGeneration, reply => {
+        if (!dirtySample) return;
+        dirtySample.replyCount += 1;
+        dirtySample.reply = reply;
+      }));
+    }
+
     if (job.mode === "lifecycle") {
       const observed = {
         nativeClose: false,
@@ -374,6 +495,54 @@ async function run() {
       }
       return sample;
     };
+    const closeDirty = async (index, timeoutMs, expectedNames) => {
+      phase = "sample";
+      __shutdown.reset();
+      const state = __shutdown.state();
+      const sample = {
+        id: state.lastRequestId + 1,
+        generation: state.rendererGeneration,
+        pageSession: state.rendererPageSession,
+        frame: contents.mainFrame,
+        replyCount: 0,
+      };
+      dirtySample = sample;
+      const modalBefore = modals;
+      const event = { prevented: false, preventDefault() { this.prevented = true; } };
+      const started = process.hrtime.bigint();
+      try {
+        win.emit("close", event);
+        const settled = await waitUntil(() => sample.questionError ||
+          (sample.question && __shutdown.state().pendingId === 0), timeoutMs);
+        const request = __shutdown.timing.state().requests.at(-1);
+        if (!settled || sample.questionError || !sample.question || modals !== modalBefore + 1 ||
+            !event.prevented || request?.id !== sample.id || request.reason !== "window-close" ||
+            request.rendererDispatchedAt === null || request.rendererResponseAt === null ||
+            request.fallbackAt !== null || request.settledAt === null ||
+            request.rendererLateResponseAt !== null || request.continuationInvokedAt !== null ||
+            __shutdown.state().settleWhy !== "user") {
+          throw new Error(`Dirty close failed: ${JSON.stringify({
+            mode: job.mode, event, request, question: sample.question,
+            questionError: sample.questionError, replyCount: sample.replyCount, lifecycle,
+          })}`);
+        }
+        diagnostics.samples.push({
+          index, elapsedMs: Number(sample.askedAt - started) / 1e6, prevented: event.prevented,
+          request, question: sample.question,
+        });
+        const names = sample.reply?.dirtyFiles;
+        if (sample.replyCount !== 1 || sample.reply?.id !== sample.id ||
+            !Array.isArray(names) || names.length !== expectedNames.length ||
+            !expectedNames.every((name, at) => name === names[at])) {
+          throw new Error(`Dirty filename oracle failed: ${JSON.stringify({
+            index, expected: expectedNames, actual: names, replyCount: sample.replyCount,
+          })}`);
+        }
+        return names;
+      } finally {
+        dirtySample = null;
+      }
+    };
 
     if (job.mode === "cold") {
       diagnostics.samples.push(await closeClean(0, false));
@@ -381,112 +550,60 @@ async function run() {
       for (let index = 0; index < 10; index += 1) await closeClean(index, true);
       phase = "barrier";
       if (!(await quiesce(exec))) throw new Error("warm renderer did not quiesce");
-      const warmPingMs = await barePing(win, exec);
-      if (!finite(warmPingMs)) throw new Error("warm bare IPC ping timed out");
-      diagnostics.warmPingMs = warmPingMs;
+      diagnostics.warmGenerationRoundTripMs = await generationRoundTrip(exec);
       for (let index = 0; index < 40; index += 1) {
         diagnostics.samples.push(await closeClean(index, false));
       }
     } else if (job.mode === "listener") {
       phase = "control";
-      // THE GENERATION IS LOAD-BEARING, NOT DECORATION. Without it the
-      // renderer's handler rejects the request as stale on its FIRST guard -
-      // `Number.isSafeInteger(undefined)` is false - and returns before
-      // snapshotActiveTab() and before the all-tab scan. Every "sample" then
-      // times a console.log, and the control reports that the handler costs
-      // nothing and does not scale with document size: a confident wrong
-      // answer, and one nothing else here could catch, because the listener
-      // mode has no oracle of its own. Hence the reply counter below.
-      const listenerGeneration = await exec(
-        `window.ipcRenderer.invoke("quit-approval-generation")`,
-      );
-      const control = await exec(`
-        (() => {
-          const ipc = require("electron").ipcRenderer;
-          const handler = ipc.listeners("quit-approval-request")[0];
-          if (!handler) return null;
-          const send = ipc.send;
-          let answers = 0;
-          let lastDirty = null;
-          ipc.send = function (channel, value) {
-            if (channel === "quit-approval-response") {
-              answers += 1;
-              lastDirty = value && value.dirtyFiles;
-              return;
-            }
-            return send.apply(this, arguments);
-          };
-          try {
-            let id = 900000000000;
-            for (let index = 0; index < 10; index += 1) {
-              handler({}, { id: id++, reason: "window-close", gen: ${listenerGeneration} });
-            }
-            const samples = [];
-            for (let index = 0; index < 40; index += 1) {
-              const started = performance.now();
-              handler({}, { id: id++, reason: "window-close", gen: ${listenerGeneration} });
-              samples.push(performance.now() - started);
-            }
-            return { samples, answers, lastDirty };
-          } finally {
-            ipc.send = send;
+      // This control includes real IPC. It is not the historical direct
+      // listener timer, nor does it time the budgeted Main close path.
+      const generation = __shutdown.state().rendererGeneration;
+      let answers = 0;
+      const stopCounting = observeApprovalReplies(win, generation, () => { answers += 1; });
+      try {
+        for (let index = 0; index < 50; index += 1) {
+          const { answer, elapsedMs } = await requestApproval(win, generation, 900000000000 + index);
+          if (!finite(elapsedMs) || !Array.isArray(answer.dirtyFiles) || answer.dirtyFiles.length) {
+            throw new Error(`Listener control received an invalid clean reply: ${JSON.stringify(answer)}`);
           }
-        })()
-      `);
-      const samples = control && control.samples;
-      if (!Array.isArray(samples) || !samples.every((value) => Number.isFinite(value))) {
-        throw new Error("listener control did not return finite samples");
-      }
-      // Every one of the 50 calls must have produced an answer. A rejected
-      // request produces none, which is exactly the vacuity above.
-      if (control.answers !== 50 || !Array.isArray(control.lastDirty)) {
-        throw new Error(
-          `listener control answered ${control.answers}/50 calls, lastDirty=${JSON.stringify(control.lastDirty)}`,
-        );
+          if (index >= 10) diagnostics.samples.push({ index: index - 10, elapsedMs });
+        }
+        if (answers !== 50) throw new Error(`Listener control received ${answers} replies, expected 50`);
+      } finally {
+        stopCounting();
       }
       diagnostics.listenerControl = {
-        answers: control.answers,
-        dirtyFiles: control.lastDirty.length,
+        measurement: "approval-ipc-round-trip",
+        answers,
+        dirtyFiles: 0,
       };
-      diagnostics.samples = samples.map((elapsedMs, index) => ({ index, elapsedMs }));
     } else if (job.mode === "anti") {
       phase = "control";
-      const generation = await exec(
-        `window.ipcRenderer.invoke("quit-approval-generation")`,
-      );
-      const proof = await exec(`
+      const generation = __shutdown.state().rendererGeneration;
+      const filename = await exec(`
         (() => {
-          const ipc = require("electron").ipcRenderer;
-          const handler = ipc.listeners("quit-approval-request")[0];
-          if (!handler) return null;
-          const send = ipc.send;
-          let reply = null;
-          ipc.send = function (channel, value) {
-            if (channel === "quit-approval-response") { reply = value; return; }
-            return send.apply(this, arguments);
-          };
-          try {
-            const tab = window.CustomTabs.getTabs().at(-1);
-            const filename = tab.filename;
-            tab.content = tab.originalContent.slice(0, -1) + "X";
-            // A view-mode edit lives in window.originalMarkdown, and the
-            // shutdown snapshot folds that back over the ACTIVE tab before the
-            // scan. Writing tab.content alone is a state the product cannot
-            // reach for the active document, and at one tab the tab below IS
-            // the active one - so the snapshot would restore the pristine text
-            // and this control would prove the opposite of what it claims.
-            window.originalMarkdown = window.CustomTabs.getActiveTab().content;
-            handler({}, { id: 950000000000, reason: "window-close", gen: ${generation} });
-            tab.content = tab.originalContent;
-            tab.hasUnsavedChanges = false;
-            window.originalMarkdown =
-              window.CustomTabs.getActiveTab().originalContent;
-            return { filename, dirtyFiles: reply && reply.dirtyFiles };
-          } finally {
-            ipc.send = send;
-          }
+          const tab = window.CustomTabs.getTabs().at(-1);
+          tab.content = tab.originalContent.slice(0, -1) + "X";
+          // The shutdown snapshot folds the active View source back over its tab.
+          window.originalMarkdown = window.CustomTabs.getActiveTab().content;
+          return tab.filename;
         })()
       `);
+      let proof;
+      try {
+        const { answer } = await requestApproval(win, generation, 950000000000);
+        proof = { filename, dirtyFiles: answer.dirtyFiles };
+      } finally {
+        await exec(`
+          (() => {
+            const tab = window.CustomTabs.getTabs().at(-1);
+            tab.content = tab.originalContent;
+            tab.hasUnsavedChanges = false;
+            window.originalMarkdown = window.CustomTabs.getActiveTab().originalContent;
+          })()
+        `);
+      }
       if (
         !proof ||
         !Array.isArray(proof.dirtyFiles) ||
@@ -498,6 +615,7 @@ async function run() {
       diagnostics.antiVacuity = proof;
       diagnostics.samples.push({ index: 0, elapsedMs: 0 });
     } else if (job.mode === "crlf") {
+      const expectedNames = [diagnostics.fixtures.at(-1).file];
       for (let index = 0; index < 20; index += 1) {
         await exec(`
           (() => {
@@ -511,28 +629,7 @@ async function run() {
             window.originalMarkdown = window.CustomTabs.getActiveTab().content;
           })()
         `);
-        phase = "sample";
-        __shutdown.reset();
-        const modalBefore = modals;
-        const event = { prevented: false, preventDefault() { this.prevented = true; } };
-        const started = process.hrtime.bigint();
-        win.emit("close", event);
-        const asked = await waitUntil(() => modals === modalBefore + 1, 2000);
-        const request = __shutdown.timing.state().requests.at(-1);
-        if (
-          !asked ||
-          !event.prevented ||
-          !request ||
-          request.rendererResponseAt === null ||
-          request.fallbackAt !== null
-        ) {
-          throw new Error(`CRLF dirty close failed: ${JSON.stringify({ event, request, lifecycle })}`);
-        }
-        diagnostics.samples.push({
-          index,
-          elapsedMs: Number(lastModalAt - started) / 1e6,
-          request,
-        });
+        await closeDirty(index, 2000, expectedNames);
         await exec(`
           (() => {
             const tab = window.CustomTabs.getTabs().at(-1);
@@ -671,25 +768,7 @@ async function run() {
       //    by the editor - never pays. `indexOf` on an absent character forces
       //    the flatten, and it happens in setup, outside the timed window.
       const EDIT_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-      // Record the real answer as it goes past, rather than replaying the
-      // handler with a synthetic id afterwards: a synthetic id has to be larger
-      // than every real one, and the renderer's stale-request watermark would
-      // then refuse the NEXT sample's genuine close. This passes every message
-      // through untouched.
-      await exec(`
-        (() => {
-          const ipc = require("electron").ipcRenderer;
-          window.__f22Answers = [];
-          window.__f22RealSend = ipc.send;
-          ipc.send = function (channel, value) {
-            if (channel === "quit-approval-response") {
-              window.__f22Answers.push(value && value.dirtyFiles);
-            }
-            return window.__f22RealSend.apply(this, arguments);
-          };
-          return true;
-        })()
-      `);
+      const expectedNames = diagnostics.fixtures.map(fixture => fixture.file);
       const oracle = { samples: 0, dirtyFiles: null };
       const editReconciled = { samples: 0, length: 0 };
       try {
@@ -729,51 +808,13 @@ async function run() {
           if (dirtied !== job.tabCount) {
             throw new Error(`all-dirty setup dirtied ${dirtied} of ${job.tabCount}`);
           }
-          phase = "sample";
-          __shutdown.reset();
-          const modalBefore = modals;
-          const answersBefore = await exec(`window.__f22Answers.length`);
-          const event = { prevented: false, preventDefault() { this.prevented = true; } };
-          const started = process.hrtime.bigint();
-          win.emit("close", event);
-          const asked = await waitUntil(() => modals === modalBefore + 1, 20000);
-          const request = __shutdown.timing.state().requests.at(-1);
-          if (
-            !asked ||
-            !event.prevented ||
-            !request ||
-            request.rendererResponseAt === null ||
-            request.fallbackAt !== null
-          ) {
-            throw new Error(
-              `all-dirty close failed: ${JSON.stringify({ mode: job.mode, event, request, lifecycle })}`,
-            );
-          }
-          diagnostics.samples.push({
-            index,
-            elapsedMs: Number(lastModalAt - started) / 1e6,
-            request,
-          });
           // THE ANSWER IS THE ORACLE. A close that raised the modal proves a
           // dialog appeared, not that anything was scanned - so the exact list
           // the renderer sent is read back and compared, by the parent, against
           // the exact fixture filenames. Every sample must produce the same
           // list; a run whose answer drifted measured two workloads and can
           // average neither.
-          const answerCount = await exec(`window.__f22Answers.length`);
-          if (answerCount !== answersBefore + 1) {
-            throw new Error(
-              `all-dirty sample ${index} produced ${answerCount} answers, expected ${answersBefore + 1}`,
-            );
-          }
-          const answered = await exec(
-            `window.__f22Answers[window.__f22Answers.length - 1]`,
-          );
-          if (!Array.isArray(answered) || answered.length !== job.tabCount) {
-            throw new Error(
-              `all-dirty oracle returned ${JSON.stringify(answered)} for ${job.tabCount} tabs`,
-            );
-          }
+          const answered = await closeDirty(index, 20000, expectedNames);
           if (oracle.dirtyFiles === null) {
             oracle.dirtyFiles = answered;
           } else if (JSON.stringify(oracle.dirtyFiles) !== JSON.stringify(answered)) {
@@ -830,10 +871,6 @@ async function run() {
       } finally {
         await exec(`
           (() => {
-            const ipc = require("electron").ipcRenderer;
-            if (window.__f22RealSend) ipc.send = window.__f22RealSend;
-            delete window.__f22RealSend;
-            delete window.__f22Answers;
             // Leave the window exactly as it was found: an edit-mode class that
             // outlived its observation would silently change what every later
             // job in this process measures, and an editor left out of layout

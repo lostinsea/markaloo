@@ -5972,11 +5972,14 @@ require("./test-userdata-isolation");
         return {x:Math.round(rect.left+(markdownEditor.clientLeft+parseFloat(style.paddingLeft)+4)*scaleX),
           y:Math.round(rect.top+(markdownEditor.clientTop+top-markdownEditor.scrollTop+height/2)*scaleY)};
       },
-      source(from, to, clickAt = from) {
+      prepareSource(from, to, clickAt = from) {
         getSelection().removeAllRanges();
         markdownEditor.focus();
         markdownEditor.setSelectionRange(from, to, "backward");
-        return this.rightClick(markdownEditor,this.sourcePoint(clickAt));
+        return this.sourcePoint(clickAt);
+      },
+      source(from, to, clickAt = from) {
+        return this.rightClick(markdownEditor, this.prepareSource(from, to, clickAt));
       },
       preview(index, first, last) {
         const table = viewer.querySelectorAll("table")[index];
@@ -6827,9 +6830,14 @@ require("./test-userdata-isolation");
     for (const origin of ["preview", "source"]) {
       for (const mode of [tableModes.UPDATE_TABLE, tableModes.UPDATE_ROWS]) {
         if (origin === "preview") await page(() => __cells.preview(1, 2, 2));
-        else await page((from, to) => __cells.source(from, to),
-          lf(original.slice(0, secondOffset + table.indexOf("| second"))).length + 2,
-          lf(original.slice(0, secondOffset + table.indexOf("| third"))).length - 2);
+        else {
+          const point = await page((from, to) => __cells.prepareSource(from, to),
+            lf(original.slice(0, secondOffset + table.indexOf("| second"))).length + 2,
+            lf(original.slice(0, secondOffset + table.indexOf("| third"))).length - 2);
+          // A scroll queued by setup would otherwise dismiss the menu after it opens.
+          await settle();
+          await page(point => __cells.rightClick(markdownEditor, point), point);
+        }
         const opened = await page(mode => __cells.action(mode), mode);
         check(origin + " actual menu " + (mode === tableModes.UPDATE_ROWS ? "selected rows" : "full table") + " uses its owning table",
           opened.visible && opened.opened && opened.count === (mode === tableModes.UPDATE_ROWS ? 3 : 12), opened);

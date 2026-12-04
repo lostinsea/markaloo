@@ -56,8 +56,6 @@ if (process.argv.includes("--native-actions")) {
 // the runner went on printing plausible medians.
 app.commandLine.appendSwitch("js-flags", "--expose-gc");
 
-require("../src/main.js");
-
 // THE REPORT IS INVALIDATED BEFORE ANYTHING ELSE RUNS, INCLUDING ARGUMENT
 // VALIDATION. Those checks exit(2) on a typo, and while they were ordered after
 // this block a mistyped --sizes or --reps left the PREVIOUS run's STATUS: OK
@@ -754,6 +752,15 @@ function verifyCorpus() {
 // --- helpers ---------------------------------------------------------------
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Relocate before Main boots, but only after this run owns the report lock.
+try {
+  require("../test/test-userdata-isolation");
+  require("../src/main.js");
+} catch (error) {
+  bail("isolated Main startup", error);
+  return;
+}
+
 app.whenReady().then(async () => {
   // A watchdog that only says "timed out" costs a whole diagnostic cycle: the
   // first stall of this runner produced 900 seconds of silence and a message
@@ -1016,7 +1023,7 @@ app.whenReady().then(async () => {
   // timed with NO edits to product code - the same technique that attributed
   // 79% of a 1 MB render to applyTableBreakout.
   await exec(`
-    window.__bench = { phases: {} };
+    window.__bench = { phases: {}, parserCalls: {} };
     window.__benchUnwrappable = [];
     (function () {
       const wrap = (name) => {
@@ -1072,118 +1079,60 @@ app.whenReady().then(async () => {
       }
       NAMES.forEach(wrap);
       window.__benchWrapNames = NAMES.slice();
-      // marked.parse is a METHOD, not a top-level declaration, so the wrap
-      // helper above cannot reach it - and on a table-heavy document the lexer
-      // is exactly the phase most likely to dominate what the named passes
-      // leave unaccounted for.
-      //
-      // THE WHOLE GLOBAL IS REPLACED RATHER THAN THE PROPERTY, and the reason is
-      // a defect this harness caught on the marked 9 -> 18 upgrade. marked 18 is
-      // bundled by esbuild, whose export helper defines every export as a
-      // GETTER-ONLY, NON-CONFIGURABLE accessor:
-      //     for (var k in all) Object.defineProperty(target, k, { get: all[k], enumerable: true })
-      // In marked 9 these were plain writable data properties, so assigning
-      // window.marked.parse = wrapped worked. Under 18 the same line is a
-      // SILENT NO-OP - sloppy-mode assignment to an accessor without a setter
-      // throws nothing - and Object.defineProperty throws
-      // "Cannot redefine property". All measured, not inferred.
-      //
-      // So the wrap reported success, the original parse kept being called, and
-      // marked.parse recorded 0ms. Only PHASE_NEVER_CALLED caught it. Replacing
-      // the namespace object works because the global binding itself is an
-      // ordinary writable property; every other key is forwarded by a getter so
-      // late mutation of the real module is still visible through the shim.
-      //
-      // BENCH-SHIM-BEGIN - bench/verify.js EXTRACTS the source between these two
-      // markers and runs it against the real vendored marked bundle, so the
-      // wrap is proven to still take effect in under a second instead of only
-      // being discovered by an eleven-minute measurement run. Do not rename or
-      // remove the markers; verify.js fails loudly if it cannot find them.
-      if (window.marked && typeof window.marked.parse === 'function' && !window.marked.parse.__benchWrapped) {
-        const realMarked = window.marked;
-        const realParse = realMarked.parse;
-        const originalParse = realParse.bind(realMarked);
-        const wrappedParse = function (...args) {
-          const t0 = performance.now();
-          try { return originalParse(...args); }
-          finally { window.__bench.phases['marked.parse'] = (window.__bench.phases['marked.parse'] || 0) + (performance.now() - t0); }
-        };
-        wrappedParse.__benchWrapped = true;
-        const shim = {};
-        for (const key of Object.getOwnPropertyNames(realMarked)) {
-          if (key === 'parse') continue;
-          Object.defineProperty(shim, key, {
-            // ALIASES OF parse MUST BE WRAPPED TOO, NOT JUST parse ITSELF.
-            // marked exports the same callable under more than one name -
-            // marked.marked === marked.parse is true on 18.0.9 - so forwarding
-            // by name alone would leave a second, untimed door onto the same
-            // function. Anything reaching it would be silently uncounted.
-            // Comparing identity rather than listing names keeps this true if a
-            // future version adds or renames an alias.
-            get() { const v = realMarked[key]; return v === realParse ? wrappedParse : v; },
-            enumerable: true,
-            configurable: true,
-          });
+      // BENCH-SHIM-BEGIN - bench/verify.js exercises this exact hook through
+      // the shipped scroll-source parser and vendored Marked bundle.
+      const phase = 'MarkalooTableMarked.parse';
+      window.__benchWrapNames.push(phase);
+      const factory = window.MarkalooTableMarked;
+      const create = factory?.create;
+      window.__bench.requireParserPasses = () => {
+        const { display, mapping } = window.__bench.parserCalls;
+        if (!(display > 0 && mapping > 0)) {
+          throw new Error('Missing live parse pass: display=' + (display || 0) + ', mapping=' + (mapping || 0));
         }
-        Object.defineProperty(shim, 'parse', {
-          value: wrappedParse,
-          writable: true,
-          enumerable: true,
-          configurable: true,
-        });
-        window.marked = shim;
-      }
-      // A WRAP THAT DID NOT TAKE IS NOT A WRAP. The previous version asked only
-      // whether marked.parse was a function BEFORE assigning, and then trusted
-      // the assignment - which is exactly what silently failed above. This
-      // asserts the post-condition instead, so an export shape this code cannot
-      // patch is reported at boot as PHASE_NOT_WRAPPED, naming the real cause,
-      // rather than surfacing a full measurement pass later as a phase that
-      // mysteriously never ran.
-      //
-      // AND IT ASSERTS IT BY CALLING, NOT BY INSPECTING. A structural check -
-      // "is the marker present" - proves only that installation happened; it
-      // would still pass if a later edit broke the timing side effect itself,
-      // which is the same class of silent failure one level up. So parse a
-      // trivial document and require the counter to actually be written.
-      //
-      // IT TESTS THE VALUE THE WRAPPER WROTE, NOT THAT TIME ELAPSED. Requiring a
-      // POSITIVE delta looks equivalent and is not: parsing the word 'probe'
-      // takes about 50us once marked is warm, so on a coarse clock the honest
-      // answer is 0 and the guard would fail on working code. Measured in the
-      // verify.js harness at 1ms resolution: 452 of 500 healthy runs reported a
-      // zero delta. A timing guard whose verdict depends on the clock's
-      // resolution is a flaky test, and a flaky guard gets disabled.
-      //
-      // But merely asking whether the KEY EXISTS trades that flake for a blind
-      // spot: a wrap that writes NaN, Infinity, a negative number, a string or
-      // null would satisfy it while recording nothing usable, and the old delta
-      // check would have caught all of them. So check the value's TYPE AND RANGE
-      // instead, which is resolution-independent AND catches garbage.
-      // Number.isFinite rather than a typeof === 'number' test is deliberate:
-      // it does not coerce (so '12' is rejected) and it rejects Infinity, which a
-      // divide-by-zero in a future timing calculation would produce and which
-      // compares >= 0 perfectly happily.
-      // The key is deleted first so the pre-state is known rather than assumed.
-      if (window.marked && typeof window.marked.parse === 'function' && window.marked.parse.__benchWrapped) {
-        const had = Object.prototype.hasOwnProperty.call(window.__bench.phases, 'marked.parse');
-        const before = window.__bench.phases['marked.parse'];
-        delete window.__bench.phases['marked.parse'];
-        try {
-          window.marked.parse('probe');
-          const rec = window.__bench.phases['marked.parse'];
-          if (!(Number.isFinite(rec) && rec >= 0)) {
-            window.__benchUnwrappable.push('marked.parse RECORDED ' + String(rec) + ' WHEN CALLED');
-          }
-        } catch (e) {
-          window.__benchUnwrappable.push('marked.parse THREW ON PROBE: ' + e.message);
+      };
+      const had = Object.prototype.hasOwnProperty.call(window.__bench.phases, phase);
+      const before = window.__bench.phases[phase];
+      const previousCalls = window.__bench.parserCalls;
+      delete window.__bench.phases[phase];
+      window.__bench.parserCalls = {};
+      try {
+        if (typeof create !== 'function') throw new Error('parser factory is absent');
+        if (!create.__benchWrapped) {
+          // Display and mapping use separate Marked instances; wrapping the
+          // singleton export can pass a self-probe while timing neither.
+          const wrappedCreate = function (...args) {
+            const parser = create.apply(this, args);
+            const parse = parser.parse;
+            const pass = typeof args[1]?.annotate === 'function' ? 'mapping' : 'display';
+            parser.parse = function (...parseArgs) {
+              const t0 = performance.now();
+              let html;
+              try { html = parse.apply(this, parseArgs); }
+              finally { window.__bench.phases[phase] = (window.__bench.phases[phase] || 0) + (performance.now() - t0); }
+              if (typeof html === 'string') {
+                window.__bench.parserCalls[pass] = (window.__bench.parserCalls[pass] || 0) + 1;
+              }
+              return html;
+            };
+            return parser;
+          };
+          wrappedCreate.__benchWrapped = true;
+          factory.create = wrappedCreate;
+          if (factory.create !== wrappedCreate) throw new Error('parser factory could not be wrapped');
         }
-        if (had) window.__bench.phases['marked.parse'] = before;
-        else delete window.__bench.phases['marked.parse'];
-      }
-      window.__benchWrapNames.push('marked.parse');
-      if (!window.marked || typeof window.marked.parse !== 'function' || !window.marked.parse.__benchWrapped) {
-        window.__benchUnwrappable.push('marked.parse');
+        factory.create(window.marked).parse('probe');
+        // A coarse clock may honestly record zero, but not a missing or invalid value.
+        const rec = window.__bench.phases[phase];
+        if (!(Number.isFinite(rec) && rec >= 0)) {
+          window.__benchUnwrappable.push(phase + ' RECORDED ' + String(rec) + ' WHEN CALLED');
+        }
+      } catch (error) {
+        window.__benchUnwrappable.push(phase + ' THREW ON PROBE: ' + error.message);
+      } finally {
+        if (had) window.__bench.phases[phase] = before;
+        else delete window.__bench.phases[phase];
+        window.__bench.parserCalls = previousCalls;
       }
       // BENCH-SHIM-END
     })();
@@ -1400,12 +1349,13 @@ app.whenReady().then(async () => {
   const untrustworthy = (r) =>
     r.settle > 0 && r.spread / r.settle > spreadLimit && r.spread > spreadFloorMs;
 
-  const measureOnce = async (payload) =>
-    exec(`
+  const measureOnce = async (payload) => {
+    const sample = await exec(`
       (async () => {
         const md = ${payload};
         const viewer = document.getElementById('viewer');
         window.__bench.phases = {};
+        window.__bench.parserCalls = {};
         let lastMutationAt = 0;
         const observer = new MutationObserver(() => { lastMutationAt = performance.now(); });
         observer.observe(viewer, { childList: true, subtree: true, attributes: true, characterData: true });
@@ -1422,6 +1372,13 @@ app.whenReady().then(async () => {
         const t0 = performance.now();
         await renderMarkdown(md);
         const renderMs = performance.now() - t0;
+        try {
+          window.__bench.requireParserPasses();
+        } catch (error) {
+          observer.disconnect();
+          // Return the reason across Electron, which otherwise hides renderer errors.
+          return { parseError: error.message };
+        }
         // THE RESOLVE-SIDE CENSUS, TAKEN BEFORE THE SETTLE LOOP RUNS. Both
         // reviewers, independently and from opposite directions, proposed this
         // as the replacement for a "settle > K * render" timing assertion. The
@@ -1494,6 +1451,9 @@ app.whenReady().then(async () => {
         };
       })()
     `);
+    if (sample.parseError) throw new Error(sample.parseError);
+    return sample;
+  };
 
   // DISCARDED WARM-UP, AT THE WORKING-SET SIZE. The first render in a process
   // pays for JIT, lazy Prism initialisation and first-touch allocation. It also
@@ -1652,7 +1612,7 @@ app.whenReady().then(async () => {
           // taken to the watchdog: an unhandled rejection here reads as "the
           // benchmark hung", which points the next reader at timing rather
           // than at the exception that actually happened.
-          say(`ERROR  ${profile}@${Math.round(size / 1024)}KB: ${String((e && e.message) || e)}`);
+          say(`ERROR  ${where}: ${String((e && e.stack) || e)}`);
           failed = true;
           break;
         }
@@ -1746,6 +1706,7 @@ app.whenReady().then(async () => {
   };
 
   const rows = [];
+  let incomplete = false;
   for (const profile of profiles) {
     if (!PROFILES.includes(profile)) {
       say(`skipping unknown profile: ${profile}`);
@@ -1754,7 +1715,12 @@ app.whenReady().then(async () => {
     for (const size of sizes) {
       const row = await measureCell(profile, size);
       if (row) rows.push(row);
+      else incomplete = true;
     }
+  }
+  if (incomplete) {
+    clearTimeout(watchdog);
+    return finish(1, "MEASUREMENT_FAILED");
   }
 
   // --- report --------------------------------------------------------------
@@ -2002,6 +1968,9 @@ app.whenReady().then(async () => {
       if (again) remeasured.set(cellKey(c), again);
     }
     clearTimeout(retryDog);
+    if (remeasured.size !== need.size) {
+      return finish(1, "REMEASUREMENT_FAILED");
+    }
     const rows2 = rows.map((r) => remeasured.get(cellKey(r)) || r);
     // A re-measurement taken on a machine that is still busy answers nothing.
     // Refuse rather than let a contaminated retry either clear or condemn a

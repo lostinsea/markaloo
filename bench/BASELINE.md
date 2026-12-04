@@ -1701,6 +1701,17 @@ closest to the nonlinear bound on most runs. It is where the remaining
 large-document cost is.
 
 ### The harness caught the upgrade breaking its own instrumentation
+
+The history below concerns the singleton parser. Current corpus runs report
+`MarkalooTableMarked.parse` instead: they sum the time inside the fresh Marked
+instances used by the displayed and source-mapped passes, without timing the
+factory. This phase is not directly comparable to the old `marked.parse`
+column. The fast proof exercises both passes through the shipped scroll-source
+parser. Every warm-up and measured render requires independent successful
+display and mapping calls; a timed display pass alone is not valid. A failed
+cell names the affected repetition and fails the run, including when a
+remeasurement fails after the original cell succeeded.
+
 The first full run after re-vendoring refused with `PHASE_NEVER_CALLED:
 marked.parse`, and the cause was not in the product at all.
 
@@ -1885,6 +1896,18 @@ is post-hoc acceptance.
 - **Controls**: a setup/lifecycle control that reaches real application
   termination, a listener control, and an anti-vacuity control that proves the
   scan can report a dirty document at all.
+- **Context-isolated worker**: fixtures enter through the native multi-file
+  picker and scoped preload. The listener control now times a real approval IPC
+  round trip, and the health probe uses the fixed approval-generation invoke.
+  Neither is comparable to the old direct-listener or bare-ping diagnostics.
+  The health probe retains its 2,000 ms deadline. Setup checks the admitted
+  UTF-8 bytes against disk digests, including CRLF, before timing starts.
+  The budgeted Main close intervals are unchanged.
+- **Dirty-question endpoint**: the timer stops at entry to the owned dialog
+  broker, not after child-window construction or paint. Each sample has to
+  reach a distinct question for the real correlated renderer reply, then
+  settle by cancellation without fallback. Native emergency dialogs do not
+  count as the normal dirty-question endpoint.
 - **Worst case**: all 25 tabs of 2 MB edited late, in **both** LF and CRLF
   (different paths through the dirty comparison), each observation verified
   against an **exact filename oracle** - every open document must be named, in
