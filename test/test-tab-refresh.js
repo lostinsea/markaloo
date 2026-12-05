@@ -41894,7 +41894,18 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
           state.rendererGeneration > previousGeneration;
       }, 20000);
       let restored = null;
+      let restoreWriterSettled = false;
       const ownersRestored = rendererReady && await waitUntil(async () => {
+        // A registered tab can still be attesting its disk bytes. Closing it
+        // before the restore writer settles can retire that in-flight owner.
+        restoreWriterSettled = await exec(`(async () => {
+          try { await window.CustomTabs.settleSessionLayout(); return true; }
+          catch (error) {
+            if (error.message !== 'The open tabs are still awaiting document restore') throw error;
+            return false;
+          }
+        })()`);
+        if (!restoreWriterSettled) return false;
         restored = JSON.parse(await exec(`
           (() => {
             const expectedPaths = ${JSON.stringify(expectedPaths)};
@@ -41952,6 +41963,7 @@ async function runInstalledUpdateCommitScenarios(win, exec) {
         originalPage,
         previousGeneration,
         rendererReady,
+        restoreWriterSettled,
         expectedPaths,
         ownersRestored,
         restored,
