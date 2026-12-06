@@ -100,6 +100,9 @@ endings and once with CRLF, which take different paths through the dirty
 comparison. Every observation is judged on its raw p95; the three-decimal
 figures in the output are for reading, not for gating.
 
+The gate uses the packaged-equivalent newline-diagnostics path while retaining
+unpackaged observation hooks.
+
 Allow appreciably longer than the clean matrix alone: the all-dirty
 observations rebuild and compare 50MB of document text per sample.
 

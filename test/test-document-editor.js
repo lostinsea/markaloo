@@ -37,7 +37,7 @@ const nativeScenarios = ["mode:text", "mode:code", "mode:table", "discard:code",
     "fallback:unavailable", "pending:render", "pending:owner"] : [])
   .map(name => ({ name, status: "NOT RUN", reason: "Shared editor setup has not completed" }));
 let scenario = "shared editor sequence", finalChecksAttempted = false, nativeUnsafe = false, sentinelReport = null;
-if (proof && !["toolbar", "modes", "mode-gate", "sessions", "baseline", "admission", "deferred", "visible-save", "save", "reload", "discard-history", "discard-reload", "discard-save-failure", "discard-save-result-race", "clean-exit", "reopen-exit", "lastclose", "commands", "noop"].includes(proof)) {
+if (proof && !["toolbar", "modes", "mode-gate", "sessions", "baseline", "admission", "deferred", "visible-save", "save", "reload", "discard-history", "discard-reload", "discard-save-failure", "discard-save-result-race", "clean-exit", "reopen-exit", "lastclose", "commands", "noop", "page-state"].includes(proof)) {
   console.error("Unsupported document-editor proof route: " + proof);
   app.exit(2);
 }
@@ -52,8 +52,8 @@ shell.openPath = async () => { throw new Error("Editor suite must not open exter
 require("../src/main.js");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const exec = code => win.webContents.executeJavaScript(code, true);
-function check(name, ok, detail) {
-  results.push({ name, ok: !!ok });
+function check(name, ok, detail, { recordDetail = false } = {}) {
+  results.push({ name, ok: !!ok, ...(recordDetail ? { detail } : {}) });
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : "  -> " + JSON.stringify(detail)}`);
   if (!ok) failures.push({ scenario, phase: "assertion", occurrence: results.length, name, detail });
 }
@@ -206,6 +206,7 @@ const snapshot = () => exec(`({
   end:markdownEditor.selectionEnd,direction:markdownEditor.selectionDirection,
   history:JSON.stringify(historySnapshot()),dirty:hasUnsavedChanges
 })`);
+const alphaDraftWitness = "Unsaved witness Alpha.";
 async function input(text, start, end) {
   await exec(`markdownEditor.value=${JSON.stringify(text)};
     markdownEditor.dispatchEvent(new Event('input',{bubbles:true}));
@@ -213,6 +214,95 @@ async function input(text, start, end) {
   await wait("edited preview", `currentReloadSnapshot()===${JSON.stringify(text)}&&viewer.textContent.includes('Unsaved witness')&&!loadingScreen.classList.contains('active')`);
   await sleep(900);
   await settle();
+}
+async function pageStateExclusion(expectedState) {
+  const witness = JSON.stringify(alphaDraftWitness);
+  // The focused route may still need to fold the synthetic input into its tab.
+  // The full run has already captured the draft during a real tab switch.
+  const setup = await exec(`(() => {
+    const tabs=window.CustomTabs,alpha=currentFilePath===${JSON.stringify(files[0])};
+    if (alpha&&isEditMode&&hasUnsavedChanges&&!tabs.getActiveTab()?.hasUnsavedChanges) tabs.__dirtyTabNames();
+    return {
+      alpha,tabId:tabs.getActiveTabId(),tabDirty:tabs.getActiveTab()?.hasUnsavedChanges===true,
+      split:contentWrapper.classList.contains('split-view'),
+      dirtyControl:markdownEditor instanceof HTMLTextAreaElement&&markdownEditor.isConnected&&
+        markdownEditor.value!==markdownEditor.defaultValue&&markdownEditor.value.includes(${witness}),
+      otherControlHasWitness:[...document.querySelectorAll('input, select, textarea')]
+        .some(control=>control!==markdownEditor&&control.value.includes(${witness}))
+    };
+  })()`);
+  // The rendered preview also shows the witness, but Chromium saves control
+  // values, not DOM text. No other form control may supply this witness.
+  const ready = expectedState.edit && expectedState.dirty && expectedState.value.includes(alphaDraftWitness) &&
+    setup.alpha && setup.tabId != null && setup.tabDirty && setup.split && setup.dirtyControl && !setup.otherControlHasWitness;
+  check("Alpha editor holds the only form-control copy of its dirty draft witness", ready, setup);
+
+  const token = crypto.randomUUID();
+  const marker = "markaloo-page-state-value-" + token;
+  const probeId = JSON.stringify("editor-page-state-probe-" + token);
+  const probeBytes = Buffer.from(marker, "utf16le");
+  const witnessBytes = Buffer.from(alphaDraftWitness, "utf16le");
+  let syncedPageState, entryBytes = [];
+  try {
+    await exec(`(() => {
+      const probe=document.createElement('textarea');
+      probe.id=${probeId};
+      probe.name='editor-page-state-probe';
+      probe.hidden=true;
+      probe.inert=true;
+      document.body.append(probe);
+      probe.value=${JSON.stringify(marker)};
+      probe.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`);
+    // The unique value certifies that both tests read the same fresh commit,
+    // not an earlier PageState in which neither textarea had been edited.
+    const history = win.webContents.navigationHistory;
+    const available = typeof history?.getAllEntries === "function";
+    const deadline = performance.now() + 8000;
+    while (available && performance.now() < deadline) {
+      const decoded = history.getAllEntries().map(({ pageState }) =>
+        typeof pageState === "string" ? Buffer.from(pageState, "base64") : null);
+      entryBytes = decoded.map(bytes => bytes?.length ?? null);
+      syncedPageState = decoded.find(bytes => bytes?.includes(probeBytes));
+      if (syncedPageState) break;
+      await sleep(100);
+    }
+    check("Chromium page-state sync includes the dirty ordinary textarea probe", !!syncedPageState,
+      { available, entryCount: entryBytes.length, entryBytes });
+    if (ready && syncedPageState) {
+      const editorWitnessPresent = syncedPageState.includes(witnessBytes);
+      check("Chromium page-state sync with the probe excludes the editor draft witness", !editorWitnessPresent,
+        { decodedPageStateBytes: syncedPageState.length, editorWitnessPresent }, { recordDetail: true });
+    } else {
+      failures.push({ scenario, phase: "BLOCKED", reason: "PageState exclusion needs the dirty editor and a fresh probe sync" });
+    }
+  } finally {
+    try {
+      const removed = await exec(`(() => {
+        const probe=document.getElementById(${probeId});
+        probe?.remove();
+        return !probe?.isConnected;
+      })()`);
+      if (!removed) throw new Error("PageState probe is still connected");
+    } catch (error) {
+      nativeUnsafe = true;
+      recordError("page-state probe cleanup", error);
+    }
+  }
+  if (nativeUnsafe) return;
+  const after = await exec(`({
+    tabId:window.CustomTabs.getActiveTabId(),
+    tabDirty:window.CustomTabs.getActiveTab()?.hasUnsavedChanges===true,
+    autocomplete:markdownEditor.getAttribute('autocomplete')
+  })`);
+  const snapshotUnchanged = JSON.stringify(await snapshot()) === JSON.stringify(expectedState);
+  check("Page-state probe cleanup preserves the exact Markaloo editor and dirty tab state",
+    snapshotUnchanged && after.tabId === setup.tabId && after.tabDirty,
+    { snapshotUnchanged, tabId: after.tabId, tabDirty: after.tabDirty });
+  // Check the markup in the full run, but let the focused revert fail only if
+  // the draft actually reappears in Chromium's bytes, not merely on attr removal.
+  if (!proof) check("Document editor explicitly opts out of Chromium form-state restore",
+    after.autocomplete === "off", { autocomplete: after.autocomplete });
 }
 async function choice(id) {
   await exec(`document.querySelector('#appMessageDialog [data-dialog-choice="${id}"]').click();true`);
@@ -1751,10 +1841,14 @@ async function run() {
   if (proof === "baseline") await exec(`historyPush(${JSON.stringify(olderAlpha)});true`);
   await exec("document.getElementById('toggleEdit').click();true");
   await wait("Alpha editor", "isEditMode&&contentWrapper.classList.contains('split-view')");
-  const alphaText = bodies[0] + "\n\nUnsaved witness Alpha.\n";
+  const alphaText = bodies[0] + "\n\n" + alphaDraftWitness + "\n";
   await input(alphaText, 12, 29);
   if (proof === "baseline") await input(alphaText + "\nUnsaved witness later Alpha.\n", 12, 29);
   let alphaState = await snapshot();
+  if (proof === "page-state") {
+    await pageStateExclusion(alphaState);
+    return finish();
+  }
   await exec("document.getElementById('toggleEdit').click();true");
   await settle();
   check("menu only opens the current editor and repeated activation preserves its exact draft",
@@ -1785,6 +1879,11 @@ async function run() {
   check("both edited documents remain protected instead of forcing one editor closed",
     await exec(`window.CustomTabs.getTabs().filter(t=>[${alpha},${beta}].includes(t.id)).every(t=>t.hasUnsavedChanges)&&
       viewer.textContent.includes('Unsaved witness Alpha')&&!viewer.textContent.includes('Unsaved witness Beta')`));
+  // Probe after the real round-trip so the dirty fold cannot pre-capture Alpha for the switch assertions.
+  if (!proof) {
+    await pageStateExclusion(alphaState);
+    if (nativeUnsafe) return finish();
+  }
   const refusal = await exec(`(() => {
     const before={baseline:JSON.stringify(editSessionBaseline),sequence:fileOpenSequence,
       modeRevision:editorModeRevision,render:renderGeneration,tab:window.CustomTabs.getActiveTabId()};
@@ -2124,7 +2223,7 @@ app.whenReady().then(async () => {
   }
   if (!finalChecksAttempted) await finish();
   const nativeComplete = nativeScenarios.every(entry => entry.status === "PASS" || entry.status === "FAIL");
-  const requiredFullCount = 219;
+  const requiredFullCount = 224;
   const complete = modeGate ? nativeComplete
     : proof === "discard-save-result-race" ? results.length === 13
     : !!proof || (results.length === requiredFullCount && nativeComplete);

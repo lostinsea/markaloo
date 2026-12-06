@@ -916,6 +916,16 @@ flowchart LR
   intent. Closing its tab retires the session; reopening starts in reading mode.
 - Editor sessions stay in memory. They do not change saved reading preferences
   or restore drafts after restart. Welcome has no editable document.
+- Keep `autocomplete="off"` on the Markdown editor textarea. It opts only
+  that control out of Chromium's PageState form save/restore. Chromium's
+  delayed form-state sync serialises a dirty textarea's full value into
+  PageState as UTF-16, so a 2 MiB draft becomes a ~4 MiB renderer-to-browser
+  message on each sync.
+- Markaloo loads the UI once, denies navigation and keeps drafts and sessions
+  in its own stores. It never relies on Chromium form restore.
+- The editor's `page-state` proof route checks that a fresh Chromium sync
+  includes an ordinary textarea but not the draft, while Markaloo's editor
+  state stays intact. R1591 removes the opt-out to prove that distinction.
 - `npm run test:document-editor` covers real production admission, independent
   drafts, Save, discard, deferred callbacks and stale Exit completions.
 - No-document controls are checked after cancellation/refusal/last close and

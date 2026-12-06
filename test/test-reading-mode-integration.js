@@ -330,6 +330,8 @@ function mixedSaveResultFixture() {
   vm.runInContext([
     tabSection("  function normaliseNewlines(", "  // THE DIRTY ANSWER"),
     tabSection("  function isDirty(", "  // WHICH MODE"),
+    // Spelling selection shares the production helper for cached normalised text.
+    tabSection("  function normalisedSnapshot(", "  function installReadingCache("),
     tabSection("  function splitNewlineSpellings(", "  function diskVersionFromStats("),
     tabSection("  function snapshotActiveTab(", "  // Bumped on every switch"),
     tabSection("  function restoreEditorBaseline(", "  function adoptExactEditorContent("),
@@ -414,6 +416,7 @@ for (const [kind, original, cached] of [
   s.window.markdownEditor = f.editor;
   vm.runInContext([
     tabSection("  function normaliseNewlines(", "  // THE DIRTY ANSWER"),
+    tabSection("  function normalisedSnapshot(", "  function installReadingCache("),
     tabSection("  function splitNewlineSpellings(", "  function diskVersionFromStats("),
     tabSection("  function restoreEditorBaseline(", "  function adoptExactEditorContent("),
   ].join("\n"), s);
@@ -2345,8 +2348,8 @@ test("actual native receipt refuses missing or blocked mode and Save race covera
   assert.ok(start >= 0 && end > start);
   for (const [proof, count, status, expected] of [
     ["mode-gate", 12, "NOT RUN", false], ["mode-gate", 12, "BLOCKED", false],
-    ["mode-gate", 12, "PASS", true], [undefined, 219, "PASS", true],
-    [undefined, 218, "PASS", false], [undefined, 220, "PASS", false],
+    ["mode-gate", 12, "PASS", true], [undefined, 224, "PASS", true],
+    [undefined, 223, "PASS", false], [undefined, 225, "PASS", false],
     ["discard-save-result-race", 12, "NOT RUN", false], ["discard-save-result-race", 13, "NOT RUN", true],
     ["discard-save-result-race", 14, "NOT RUN", false],
   ]) {

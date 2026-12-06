@@ -31079,7 +31079,7 @@ async function runF22SaveAndReloadScenarios(
         // the mixed-ending decoder (the latter has its own spelling proof).
         const scope = /\\n\\s+at (?:sameDocument|normaliseNewlines) \\([^\\n]*\\)\\n\\s+at installReadingCache \\(/.test(trace)
           ? reading
-          : /\\n\\s+at normaliseNewlines \\([^\\n]*\\)\\n\\s+at splitNewlineSpellings \\([^\\n]*\\)\\n\\s+at restoreNewlineSpelling \\(/.test(trace)
+          : /\\n\\s+at normaliseNewlines \\([^\\n]*\\)\\n(?:\\s+at splitNewlineSpellings \\([^\\n]*\\)\\n)?\\s+at restoreNewlineSpelling \\(/.test(trace)
             ? mixedSpelling : fold;
         scope[key] += 1;
         scope.scannedBytes += String(receiver).length;
@@ -31125,12 +31125,10 @@ async function runF22SaveAndReloadScenarios(
       activeEditorFoldEvidence.state &&
       activeEditorFoldEvidence.state.maintained === true &&
       activeEditorFoldEvidence.state.dirty === true &&
-      activeEditorFoldEvidence.fold.indexOfCalls === 5 &&
+      activeEditorFoldEvidence.fold.indexOfCalls === 1 &&
       activeEditorFoldEvidence.fold.replaceCalls === 1 &&
-      activeEditorFoldEvidence.fold.scannedBytes === 6 * activeEditorFoldOriginal.length &&
-      activeEditorFoldEvidence.reading.indexOfCalls === 2 &&
-      activeEditorFoldEvidence.reading.replaceCalls === 1 &&
-      activeEditorFoldEvidence.reading.scannedBytes === 3 * activeEditorFoldOriginal.length,
+      activeEditorFoldEvidence.fold.scannedBytes === 2 * activeEditorFoldOriginal.length &&
+      activeEditorFoldEvidence.reading.scannedBytes === 0,
     JSON.stringify(activeEditorFoldEvidence),
   );
   const activeEditorFoldDiscard = await exec(`(() => {
@@ -47124,35 +47122,19 @@ async function runSameDocumentShutdownScenarios(win, exec) {
         window.originalMarkdown = activeTab.content;
         return refs;
       };
-      // THE MEASUREMENT WINDOW HAS TO CONTAIN THE WORK IT CLAIMS TO MEASURE,
-      // and this is where that went wrong. The dirty answer is now MAINTAINED
-      // at the moment the text changes rather than recomputed on shutdown, so
-      // wrapping the spies around the shutdown handler measures an empty
-      // window: it reported zero scans whatever sameDocument did, which made
-      // "finds a one-character edit" unfalsifiable and left R567 reporting
-      // WRONG-GUARD because removing the CR-free fast path broke nothing this
-      // could see. measure() puts the window around an arbitrary operation, so
-      // the assignment assertions below watch the ASSIGNMENT and the shutdown
-      // assertions watch the actual page scan. Synchronous transport/reply
-      // checks live in the mandatory whole-production-code Node contract.
+      // Assignments maintain the dirty answer and reuse the canonical disk
+      // snapshot. Measure them separately from shutdown consuming that answer.
       const measure = (name, run) => {
         let indexOfCalls = 0;
         let replaceCalls = 0;
         let scannedBytes = 0;
-        let comparisonScans = 0;
-        let comparisonReplacements = 0;
-        // Reading-cache publication separately normalizes its content key.
-        // Keep counting that work, but don't attribute it to sameDocument.
-        const fromComparison = () => /\\bat sameDocument\\b/.test(new Error().stack);
         String.prototype.indexOf = function () {
           indexOfCalls += 1;
-          if (fromComparison()) comparisonScans += 1;
           scannedBytes += String(this).length;
           return originalIndexOf.apply(this, arguments);
         };
         String.prototype.replace = function () {
           replaceCalls += 1;
-          if (fromComparison()) comparisonReplacements += 1;
           scannedBytes += String(this).length;
           return originalReplace.apply(this, arguments);
         };
@@ -47164,7 +47146,7 @@ async function runSameDocumentShutdownScenarios(win, exec) {
           String.prototype.replace = originalReplace;
         }
         observations[name] = {
-          indexOfCalls, replaceCalls, scannedBytes, comparisonScans, comparisonReplacements, result,
+          indexOfCalls, replaceCalls, scannedBytes, result,
         };
         return observations[name];
       };
@@ -47215,12 +47197,8 @@ async function runSameDocumentShutdownScenarios(win, exec) {
         }
         // ECMAScript strings are primitives: separately constructed equal
         // strings still compare === by value. The two independent joins below
-        // are the strongest possible live construction oracle; the edited
-        // case proves the direct CR-free branch executes.
-        //
-        // MEASURED AT THE ASSIGNMENT. That is where sameDocument now runs - the
-        // dirty answer is maintained, not recomputed - so a scan counted here
-        // is a scan the product really performed for this edit.
+        // are the strongest possible live construction oracle. The one-byte
+        // edit must not reuse the equal comparison just because lengths match.
         const equalLeft = Array.from({ length: 32 }, () => "equal-LF-").join("");
         const equalRight = Array.from({ length: 32 }, () => "equal-LF-").join("");
         const [equalTab] = await prepare([{ original: equalLeft, content: equalLeft }]);
@@ -47721,13 +47699,13 @@ async function runSameDocumentShutdownScenarios(win, exec) {
   const clean = (record) => Array.isArray(record && record.dirty) && record.dirty.length === 0;
   const dirty = (record) => Array.isArray(record && record.dirty) && record.dirty.length > 0;
   check(
-    "sameDocument treats independently constructed equal LF content as clean, then finds a one-character edit",
+    "the tab cache treats independently constructed equal LF content as clean, then finds a one-character edit",
     semantic.equalValues === true &&
       semantic.equal.dirty === false &&
       semantic.oneChar.dirty === true &&
       clean(semantic.equalAsk) &&
       dirty(semantic.oneCharAsk) &&
-      // Equal by value: the identity check answers without reading a byte.
+      // The exact disk value reuses its canonical form without normalization.
       semantic.equal.indexOfCalls === 0 && semantic.equal.replaceCalls === 0,
     JSON.stringify({
       equalValues: semantic.equalValues,
@@ -47753,13 +47731,13 @@ async function runSameDocumentShutdownScenarios(win, exec) {
     }),
   );
   check(
-    "sameDocument normalizes CRLF and LF in both directions but preserves a real edit",
+    "the tab cache normalizes CRLF and LF in both directions but preserves a real edit",
     semantic.crlfToLf.dirty === false &&
       semantic.lfToCrlf.dirty === false &&
       semantic.crlfEdit.dirty === true &&
       clean(semantic.crlfToLfAsk) && clean(semantic.crlfMemoHit) &&
-      semantic.crlfToLf.comparisonReplacements >= 2 &&
-      semantic.lfToCrlf.comparisonReplacements >= 2 &&
+      semantic.crlfToLf.replaceCalls === 1 &&
+      semantic.lfToCrlf.replaceCalls === 1 &&
       // The settled answer is re-read, not recomputed.
       semantic.crlfMemoHit.replaceCalls === 0 && semantic.crlfMemoHit.indexOfCalls === 0,
     JSON.stringify({
@@ -47778,10 +47756,10 @@ async function runSameDocumentShutdownScenarios(win, exec) {
     JSON.stringify(semantic),
   );
   check(
-    "sameDocument detects same-length and final-byte edits through the direct path",
+    "the tab cache detects same-length and final-byte edits with one normalization each",
     semantic.sameLength.dirty === true && semantic.finalByte.dirty === true &&
-      semantic.sameLength.comparisonScans >= 2 && semantic.finalByte.comparisonScans >= 2 &&
-      semantic.sameLength.comparisonReplacements === 0 && semantic.finalByte.comparisonReplacements === 0,
+      semantic.sameLength.indexOfCalls === 0 && semantic.finalByte.indexOfCalls === 0 &&
+      semantic.sameLength.replaceCalls === 1 && semantic.finalByte.replaceCalls === 1,
     JSON.stringify({ sameLength: semantic.sameLength, finalByte: semantic.finalByte }),
   );
   check(

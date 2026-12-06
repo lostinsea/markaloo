@@ -131,6 +131,7 @@ const BUILD_DOC = path.join(ROOT, "docs", "BUILD.md");
 // file git does not track is as recoverable as one it does.
 const BENCH_RUN = path.join(ROOT, "bench", "run-f22-shutdown.js");
 const BENCH_WORKER = path.join(ROOT, "bench", "bench-f22-shutdown.js");
+const BENCH_MEASUREMENT_MODE = path.join(ROOT, "bench", "f22-measurement-mode.js");
 // This file. The revert audit's own guards are controls like any other, and the
 // harness restoring itself from its pre-run snapshot is what makes that safe.
 const HARNESS = path.join(ROOT, "scripts", "prove-table-fixes.js");
@@ -246,6 +247,10 @@ const VIRTUAL_SUITES = Object.freeze({
   "test:document-editor-noop": Object.freeze({
     npmScript: "test:document-editor",
     environment: Object.freeze({ MARKALOO_EDITOR_PROOF: "noop" }),
+  }),
+  "test:document-editor-page-state": Object.freeze({
+    npmScript: "test:document-editor",
+    environment: Object.freeze({ MARKALOO_EDITOR_PROOF: "page-state" }),
   }),
   "test:document-editor-modes": Object.freeze({
     npmScript: "test:document-editor",
@@ -1934,7 +1939,8 @@ const READING_LOCATION_REVERTS = [
     to: "",
     expect: [/^actual initialization and every content writer maintain labels and fresh installation witnesses$/,
       /^every same-content installation gets a fresh witness but keeps its label$/,
-      /^real adoption rollback restores X label with a fresh witness$/],
+      /^real adoption rollback restores X label with a fresh witness$/,
+      /^shutdown adopts a same-length LF edit and its displayed reading key$/],
     mustPass: [/^intervening Z refuses the whole rollback including metadata$/,
       /^closed and replacement lifetimes cannot restore their old operation$/],
   },
@@ -3271,6 +3277,134 @@ const READING_LOCATION_REVERTS = [
   requireMustPassAssertions: true, expectedFailureCount: revert.expect.length, ...revert,
 }));
 
+const F22_FOLD_CACHE_REVERTS = [
+  {
+    id: "R1578",
+    what: "keep the previous normalized disk baseline when the exact original is replaced",
+    from: "        installOriginalContent(state, value);",
+    to: "        state.originalContent = value;",
+  },
+  {
+    id: "R1579",
+    what: "reuse a cache comparison for different same-length editor and cache values",
+    from: "    if ((normalised !== content || previousNormalised !== previous) &&\n" +
+      "        normalised === previousNormalised) return;",
+    to: "    if (typeof normalised === 'string' && typeof previousNormalised === 'string' &&\n" +
+      "        normalised.length === previousNormalised.length) return;",
+    expect: [/^shutdown adopts a same-length LF edit and its displayed reading key$/,
+      /^shutdown uses the current exact cache and disk baseline after same-length edits$/],
+  },
+  {
+    id: "R1580",
+    what: "write normalized editor text into the exact cache instead of restoring CRLF",
+    from: "      return { content: result, normalised: normalisedContent };",
+    to: "      return { content: normalisedContent, normalised: normalisedContent };",
+  },
+  {
+    id: "R1581",
+    what: "renormalize exact disk bytes instead of reusing the current canonical snapshot",
+    from: "    return content === exact ? normalised : normaliseNewlines(content);",
+    to: "    return normaliseNewlines(content);",
+    expect: [/^restoring the exact disk bytes reuses canonical text without rescanning$/],
+  },
+  {
+    id: "R1582",
+    what: "walk every ASCII code unit in JavaScript for the exact UTF-8 spelling witness",
+    file: FILE_HELPERS_CORE,
+    from: "  const firstNonAscii = content.search(/[^\\x00-\\x7f]/);\n" +
+      "  if (firstNonAscii < 0) return content.length;",
+    to: "  const firstNonAscii = 0;",
+    expect: [/^shutdown witnesses exact UTF-8 byte counts without walking ASCII documents in JavaScript$/],
+  },
+  {
+    id: "R1583",
+    what: "mistake editor canonical text for the canonical form of restored mixed endings",
+    from: "    return { content: result, normalised: normaliseNewlines(result) };",
+    to: "    return { content: result, normalised: normalisedContent };",
+    expect: [/^shutdown reads the canonical text of restored mixed endings rather than the editor input$/],
+  },
+].map(revert => ({
+  file: TABS,
+  suite: "test:reading-producers",
+  expect: [/^shutdown uses the current exact cache and disk baseline after same-length edits$/],
+  mustPass: [/^actual initialization and every content writer maintain labels and fresh installation witnesses$/,
+    /^real adoption rollback restores X label with a fresh witness$/],
+  requireExactFailures: true,
+  requireMustPassAssertions: true,
+  ...revert,
+}));
+
+const F22_MEASUREMENT_REVERTS = [
+  {
+    id: "R1584",
+    what: "enable development newline diagnostics inside the timed shutdown path",
+    file: BENCH_MEASUREMENT_MODE,
+    from: "    const answer = false;",
+    to: "    const answer = true;",
+    expect: [/^F22 replaces the true product diagnostics answer with false and blocks late registration$/],
+    mustPass: [/^F22 requires prior product handler registration and independently counts witness events$/],
+  },
+  {
+    id: "R1585",
+    what: "allow a worker to affirmatively enable diagnostics and still pass the diagnostics validator",
+    file: BENCH_MEASUREMENT_MODE,
+    from: '  if (recorded.answeredTrue !== 0) failures.push("newlineDiagnostics answered true");',
+    to: "  /* reverted for proof: ignore answers that enabled diagnostics */",
+    expect: [/^F22 rejects each invalid newline diagnostics record leg without rejecting the valid record$/],
+    mustPass: [/^F22 replaces the true product diagnostics answer with false and blocks late registration$/],
+  },
+  {
+    id: "R1586",
+    what: "leave the diagnostics mode out of the job contract and therefore out of its digest",
+    file: BENCH_RUN,
+    from: "    mode,\n    newlineDiagnostics: NEWLINE_DIAGNOSTICS_MODE,\n    point,",
+    to: "    mode,\n    point,",
+    expect: [/^F22 stamps every job envelope with the required newline diagnostics mode before hashing$/],
+    mustPass: [/^F22 parent rejects invalid newline diagnostics evidence even for a failed worker result$/],
+  },
+  {
+    id: "R1587",
+    what: "let an unstamped job reach Main and start a window before the required mode is established",
+    file: BENCH_WORKER,
+    from: "if (job.newlineDiagnostics !== NEWLINE_DIAGNOSTICS_MODE) {",
+    to: "if (false) {",
+    expect: [/^F22 worker rejects an unstamped job before loading Main and installs diagnostics before readiness$/],
+    mustPass: [/^F22 worker snapshots the newline diagnostics witness at the shared result writer$/],
+  },
+  {
+    id: "R1588",
+    what: "validate the result envelope but silently ignore whether diagnostics were actually disabled",
+    file: BENCH_RUN,
+    from: "  for (const failure of newlineDiagnosticsFailures(job, result.diagnostics?.newlineDiagnostics)) {",
+    to: "  for (const failure of []) {",
+    expect: [/^F22 parent rejects invalid newline diagnostics evidence even for a failed worker result$/],
+    mustPass: [/^F22 rejects each invalid newline diagnostics record leg without rejecting the valid record$/],
+  },
+  {
+    id: "R1589",
+    what: "discard the cumulative diagnostics witness at publication, including on the lifecycle job",
+    file: BENCH_WORKER,
+    from: "    diagnostics: { ...diagnostics, newlineDiagnostics: { ...newlineDiagnostics } },",
+    to: "    diagnostics,",
+    expect: [/^F22 worker snapshots the newline diagnostics witness at the shared result writer$/],
+    mustPass: [/^F22 worker rejects an unstamped job before loading Main and installs diagnostics before readiness$/],
+  },
+  {
+    id: "R1590",
+    what: "listen on a private witness channel rather than the one Main and the preload actually use",
+    file: BENCH_MEASUREMENT_MODE,
+    from: 'const NEWLINE_ALIGNMENT_WITNESS = "newline-alignment-witness";',
+    to: 'const NEWLINE_ALIGNMENT_WITNESS = "newline-alignment-witness-obsolete";',
+    expect: [/^F22 newline diagnostics channel literals match Main registration and preload calls$/],
+    mustPass: [/^F22 requires prior product handler registration and independently counts witness events$/],
+  },
+].map(revert => ({
+  suite: "test:packaging",
+  requireExactFailures: true,
+  requireMustPassAssertions: true,
+  ...revert,
+}));
+
 const RENDERED_TABLE_CODE_REVERTS = [
   {
     id: "0140-RENDER-HIGHLIGHT", what: "leave explicitly labelled table code without Prism tokens",
@@ -3830,6 +3964,8 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 12,
   },
   ...RENDERED_TABLE_CODE_REVERTS,
+  ...F22_FOLD_CACHE_REVERTS,
+  ...F22_MEASUREMENT_REVERTS,
   ...SAVED_TABLE_CODE_REVERTS,
   {
     id: "0140-EDITOR-TOOLBAR-ROW", what: "stack the Move controls below the structure controls even when both fit",
@@ -23023,7 +23159,7 @@ const REVERTS = [
   },
   {
     id: "R566",
-    suite: "test:tabs",
+    suite: "test:reading-producers",
     what:
       "remove the sameDocument identity fast path, forcing equal clean tab values " +
       "through newline inspection instead of the zero-scan path",
@@ -23035,15 +23171,17 @@ const REVERTS = [
       "    const sameBytes = false; /* reverted for proof: no identity fast path */\n" +
       "    if (sameBytes) return true;",
     expect: [
-      /^sameDocument treats independently constructed equal LF content as clean, then finds a one-character edit$/,
+      /^sameDocument answers equal LF strings without newline scans$/,
     ],
     mustPass: [
-      /^sameDocument normalizes CRLF and LF in both directions but preserves a real edit$/,
+      /^sameDocument normalizes CRLF and LF but rejects different content$/,
     ],
+    requireExactFailures: true,
+    requireMustPassAssertions: true,
   },
   {
     id: "R567",
-    suite: "test:tabs",
+    suite: "test:reading-producers",
     what:
       "remove the CR-free direct-comparison fast path, forcing ordinary same-length " +
       "and final-byte edits through allocation-heavy newline normalization",
@@ -23054,11 +23192,13 @@ const REVERTS = [
     to:
       '      false /* reverted for proof: direct CR-free comparison removed */',
     expect: [
-      /^sameDocument detects same-length and final-byte edits through the direct path$/,
+      /^sameDocument detects same-length LF edits without normalization$/,
     ],
     mustPass: [
-      /^sameDocument normalizes CRLF and LF in both directions but preserves a real edit$/,
+      /^sameDocument answers equal LF strings without newline scans$/,
     ],
+    requireExactFailures: true,
+    requireMustPassAssertions: true,
   },
   {
     id: "R568",
@@ -23071,7 +23211,7 @@ const REVERTS = [
       "      set(value) {\n" +
       '        if (!mayMutateDocument("tab:content-setter")) return;\n' +
       "        installReadingCache(tab, state, value);\n" +
-      "        state.dirty = !sameDocument(value, state.originalContent);\n" +
+      "        state.dirty = state.normalisedContent !== state.normalisedOriginalContent;\n" +
       "        bumpDocumentRevision(tab);\n" +
       "      },",
     to:
@@ -23655,7 +23795,7 @@ const REVERTS = [
     file: TABS,
     from:
       "        const liveMoved = !state || live !== state.foldedLive;\n" +
-      "        if (liveMoved && !sameDocument(live, currentTab.content)) {",
+      "        if (liveMoved) {",
     to:
       "        const liveMoved = !state || live !== state.foldedLive;\n" +
       "        if (liveMoved && !sameDocument(live, currentTab.originalContent)) { /* reverted for proof */",
@@ -23834,7 +23974,7 @@ const REVERTS = [
       "    return !sameDocument(tab.content, tab.originalContent) || state.reloadConflict || state.saveFailure; /* reverted for proof: recomputed on every scan */",
     expect: [
       /^the maintained dirty state follows direct assignments and returns clean after the original value is restored$/,
-      /^sameDocument normalizes CRLF and LF in both directions but preserves a real edit$/,
+      /^the tab cache normalizes CRLF and LF in both directions but preserves a real edit$/,
       /^the shutdown scan reads no document bytes for tabs whose text has not moved since it was set$/,
       /^a 2MB dirty background tab is found while its active tab is clean despite a false dirty flag$/,
       /^F22 active-editor fold proves dirty once without a duplicate full-document comparison$/,
@@ -23843,7 +23983,7 @@ const REVERTS = [
       // The ANSWERS are identical either way - that is what makes this a
       // performance record and not a correctness one - so the assignment-time
       // assertions and the protocol itself must be entirely unmoved.
-      /^sameDocument detects same-length and final-byte edits through the direct path$/,
+      /^the tab cache detects same-length and final-byte edits with one normalization each$/,
       /^an unsaved edit that exists only in the renderer stops the native close$/,
     ],
     requireMustPassAssertions: true,
@@ -24974,15 +25114,16 @@ const REVERTS = [
     id: "R653",
     suite: F22_NEWLINE_EVIDENCE_SUITE,
     what:
-      "route an already-proven active-editor edit through the content accessor, " +
-      "performing a second full comparison against the same baseline",
+      "recheck an already-proven active-editor edit against the whole disk baseline",
     file: TABS,
     from:
-      "    installReadingCache(tab, state, cached);\n" +
+      "    installReadingCache(tab, state, cached, null, spelling.normalised, unchanged);\n" +
       "    state.dirty = true;\n" +
       "    bumpDocumentRevision(tab);",
     to:
-      "    tab.content = cached; /* reverted for proof: the accessor compares the baseline again */",
+      "    installReadingCache(tab, state, cached, null, spelling.normalised, unchanged);\n" +
+      "    state.dirty = !sameDocument(cached, tab.originalContent);\n" +
+      "    bumpDocumentRevision(tab);",
     expect: [
       /^F22 active-editor fold proves dirty once without a duplicate full-document comparison$/,
     ],
@@ -25123,7 +25264,7 @@ const REVERTS = [
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
       from:
         '{\n' +
-        '  "suite": "6e98ce2d92757df9e82842e883a7106b1cb0fec0cca53a222ed2773a0462552d",\n' +
+        '  "suite": "c235f33e35d2eeceddc6a71266cc2225c39d09dfc307dee798193c1bee50dcfe",\n' +
         '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
@@ -25134,7 +25275,7 @@ const REVERTS = [
         '}\n',
       to:
         '{\n' +
-        '  "suite": "8e0965ef014333a5131bac2acd2c86cdff62ed2678f4e211ec2208d62d2c0409",\n' +
+        '  "suite": "2a4cedd2854cae39f2643a57e3598f0a57533e9e09d50856c3a02867cea4b926",\n' +
         '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
@@ -32240,6 +32381,22 @@ const REVERTS = [
           requireMustPassAssertions: true, requireExactFailures: true,
         },
         {
+          id: "R1591", what: "let Chromium serialize the dirty editor draft into PageState",
+          file: HTML,
+          from: '              id="markdownEditor"\n              autocomplete="off"',
+          to: '              id="markdownEditor"',
+          suite: "test:document-editor-page-state",
+          expect: [/^Chromium page-state sync with the probe excludes the editor draft witness$/],
+          mustPass: [
+            /^Alpha editor holds the only form-control copy of its dirty draft witness$/,
+            /^Chromium page-state sync includes the dirty ordinary textarea probe$/,
+            /^Page-state probe cleanup preserves the exact Markaloo editor and dirty tab state$/,
+            /^document editor error sentinel proves both channels are live$/,
+            /^document editor scenarios introduce no renderer or visible document errors$/,
+          ],
+          requireMustPassAssertions: true, requireExactFailures: true,
+        },
+        {
           id: "R1056", what: "eagerly load unused semantic range utilities during startup",
           file: path.join(SRC, "update-state.js"),
           from: 'const valid = require("semver/functions/valid");',
@@ -32486,7 +32643,7 @@ const APPROVED_FULL_HARNESS_DEFERRALS = Object.freeze({
   R568: Object.freeze({
     reason:
       "The maintained-dirty-state mutant still bites, but its semantic run has a post-footer shutdown teardown line (UNUSABLE); deferred for independent Wave 2 reproving.",
-    recordFingerprint: "436f0d83462fad0d1b4a7de1bce2b026e105e7153b17433191a07a9f6c4d4c2e",
+    recordFingerprint: "1d46bf51fa8c93a39f587d539cddb8f663867f1a6e81d47f5ee5f1aeeec16790",
   }),
 });
 

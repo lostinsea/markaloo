@@ -3,6 +3,10 @@ const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const {
+  NEWLINE_DIAGNOSTICS_MODE,
+  newlineDiagnosticsFailures,
+} = require("./f22-measurement-mode");
 
 const ROOT = path.resolve(__dirname, "..");
 const WORKER = path.join(__dirname, "bench-f22-shutdown.js");
@@ -213,6 +217,7 @@ function createJob(mode, point, size, tabCount, ordinal, fixtures, fixtureKind =
     token,
     id,
     mode,
+    newlineDiagnostics: NEWLINE_DIAGNOSTICS_MODE,
     point,
     size,
     tabCount,
@@ -575,6 +580,9 @@ function validateResult(job, child) {
   if (result.status !== "ok" || !Array.isArray(result.failures) || result.failures.length) {
     fail(`${job.id} worker reported ${stable(result.failures)}`);
   }
+  for (const failure of newlineDiagnosticsFailures(job, result.diagnostics?.newlineDiagnostics)) {
+    fail(`${job.id} ${failure}`);
+  }
   const expected = EXPECTED_SAMPLES[job.mode];
   if (!Number.isInteger(expected)) {
     fail(`${job.id} mode ${job.mode} declares no expected sample count`);
@@ -886,6 +894,7 @@ function publishResults() {
     protocolVersion: PROTOCOL_VERSION,
     budgetMs: BUDGET_MS,
     diagnostic: DIAGNOSTIC,
+    newlineDiagnostics: NEWLINE_DIAGNOSTICS_MODE,
     failures: failures.slice(),
     observations,
   };
@@ -1040,10 +1049,12 @@ if (require.main === module) {
   main();
 }
 
-// Exposed only for the packaging suite's deterministic lifecycle probes. The
+// Exposed only for the packaging suite's deterministic probes. The
 // benchmark entry point remains the guarded call above; requiring this file
 // must not start a real Electron matrix merely to prove error handling.
 module.exports = {
+  createJob,
+  validateResult,
   runWorker,
   runJob,
   liveWorkers,

@@ -202,10 +202,9 @@ async function main() {
     evidence.mixedSpelling.indexOfCalls === 0 && evidence.mixedSpelling.replaceCalls === 1 &&
     evidence.mixedSpelling.scannedBytes === original.length && evidence.switchStarted === true);
   check("native scan oracle requires both independent counts",
-    ["fold.indexOfCalls === 5", "fold.replaceCalls === 1",
-      "fold.scannedBytes === 6 * activeEditorFoldOriginal.length",
-      "reading.indexOfCalls === 2", "reading.replaceCalls === 1",
-      "reading.scannedBytes === 3 * activeEditorFoldOriginal.length"]
+    ["fold.indexOfCalls === 1", "fold.replaceCalls === 1",
+      "fold.scannedBytes === 2 * activeEditorFoldOriginal.length",
+      "reading.scannedBytes === 0"]
       .every(assertion => source.includes("activeEditorFoldEvidence." + assertion)));
 
   const identity = { pageSession: "page", rendererGeneration: 3, tabId: tab.id,

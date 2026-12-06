@@ -426,14 +426,27 @@
     return "reading-" + ++readingSourceSequence;
   }
 
-  function installReadingCache(tab, state, content, key = null) {
-    const unchanged = sameDocument(state.content, content);
+  function normalisedSnapshot(content, exact, normalised) {
+    return content === exact ? normalised : normaliseNewlines(content);
+  }
+
+  function installReadingCache(
+    tab, state, content, key = null,
+    normalised = normalisedSnapshot(content, state.originalContent, state.normalisedOriginalContent),
+    unchanged = state.normalisedContent === normalised,
+  ) {
     state.readingKey = key || (unchanged && state.readingKey) ||
-      window.displayedReadingKeyForContent?.(tab, normaliseNewlines(content)) ||
+      window.displayedReadingKeyForContent?.(tab, normalised) ||
       freshReadingKey();
     state.readingWitness = Object.freeze({});
     state.readingAdoption = null;
     state.content = content;
+    state.normalisedContent = normalised;
+  }
+
+  function installOriginalContent(state, content) {
+    state.normalisedOriginalContent = normalisedSnapshot(content, state.content, state.normalisedContent);
+    state.originalContent = content;
   }
 
   function admitReadingSource(tab, source) {
@@ -454,12 +467,17 @@
   }
 
   function defineDocumentAccessors(tab, content, reservedGeneration = null) {
+    // Only the two current snapshots are memoized. Keep exact disk spelling
+    // authoritative for restoration, Save and consent, not the comparison text.
+    const normalised = normaliseNewlines(content);
     const state = {
       content: content,
+      normalisedContent: normalised,
       readingKey: freshReadingKey(),
       readingWitness: Object.freeze({}),
       readingAdoption: null,
       originalContent: content,
+      normalisedOriginalContent: normalised,
       dirty: false,
       // The live document this tab's fold last looked at. See
       // snapshotActiveTab(): it is what tells a reader's edit apart from a
@@ -495,7 +513,7 @@
       set(value) {
         if (!mayMutateDocument("tab:content-setter")) return;
         installReadingCache(tab, state, value);
-        state.dirty = !sameDocument(value, state.originalContent);
+        state.dirty = state.normalisedContent !== state.normalisedOriginalContent;
         bumpDocumentRevision(tab);
       },
       enumerable: true,
@@ -507,8 +525,8 @@
       },
       set(value) {
         if (!mayMutateDocument("tab:original-content-setter")) return;
-        state.originalContent = value;
-        state.dirty = !sameDocument(state.content, value);
+        installOriginalContent(state, value);
+        state.dirty = state.normalisedContent !== state.normalisedOriginalContent;
         bumpDocumentRevision(tab);
       },
       enumerable: true,
@@ -610,7 +628,7 @@
     }
 
     installReadingCache(tab, state, content);
-    state.originalContent = content;
+    installOriginalContent(state, content);
     state.dirty = false;
     state.foldedLive = content;
     state.reloadConflict = false;
@@ -930,15 +948,14 @@
   // Preserve every unchanged raw line ending and use the nearest existing
   // convention for new/changed lines. Textarea input cannot tell CRLF, CR and
   // LF apart, so the tab's last exact spelling is the only valid authority.
-  function restoreNewlineSpelling(content, exactReference) {
+  function restoreNewlineSpelling(content, exactReference, normalisedContent) {
     if (
       typeof content !== "string" ||
       typeof exactReference !== "string" ||
       content.indexOf("\n") < 0
     ) {
-      return content;
+      return { content, normalised: normalisedContent };
     }
-    const normalisedContent = normaliseNewlines(content);
     // Uniform files need no line alignment. Keep the mixed-ending path below
     // for documents whose individual terminators carry distinct spelling.
     const uniformEnding = uniformNewlineEnding(exactReference);
@@ -954,7 +971,7 @@
           "uniform",
         );
       }
-      return result;
+      return { content: result, normalised: normalisedContent };
     }
     const reference = splitNewlineSpellings(exactReference);
 
@@ -1289,23 +1306,27 @@
         ambiguousBoundaries,
       );
     }
-    return result;
+    // Adjacent bare CR and LF endings can fuse at an empty line; use the
+    // actual restored bytes for the reading key rather than assuming equality.
+    return { content: result, normalised: normaliseNewlines(result) };
   }
 
-  function cachedSpellingFor(tab, content, differentFromCache = false, reportAlignmentRefusal = true) {
-    if (typeof content !== "string") return content;
+  function spellDocumentContent(tab, state, content, normalised, previous, differentFromCache, reportAlignmentRefusal) {
+    if (typeof content !== "string") return { content, normalised };
     const original = tab.originalContent;
-    if (typeof original === "string" && sameDocument(content, original)) {
-      return original;
+    if (typeof original === "string" &&
+        normalised === normalisedSnapshot(original, state?.originalContent, state?.normalisedOriginalContent)) {
+      return { content: original, normalised };
     }
-    if (typeof tab.content === "string") {
-      if (!differentFromCache && sameDocument(content, tab.content)) {
-        return tab.content;
+    if (typeof previous === "string") {
+      if (!differentFromCache &&
+          normalised === normalisedSnapshot(previous, state?.content, state?.normalisedContent)) {
+        return { content: previous, normalised };
       }
       try {
         // The cache comparison above (or the caller's fold guard) already
         // established this is a real edit; alignment must not repeat it.
-        return restoreNewlineSpelling(content, tab.content);
+        return restoreNewlineSpelling(content, previous, normalised);
       } catch (error) {
         if (reportAlignmentRefusal || !(error instanceof NewlineAlignmentRefusal)) {
           notify(error.message, 6000);
@@ -1313,21 +1334,42 @@
         throw error;
       }
     }
-    return content;
+    return { content, normalised };
+  }
+
+  function cachedSpellingFor(tab, content, differentFromCache = false, reportAlignmentRefusal = true) {
+    return spellDocumentContent(
+      tab, documentState.get(tab), content, normaliseNewlines(content),
+      tab.content, differentFromCache, reportAlignmentRefusal,
+    ).content;
   }
 
   function foldDocumentContent(tab, content, reportAlignmentRefusal = true) {
-    const cached = cachedSpellingFor(tab, content, true, reportAlignmentRefusal);
+    const previous = tab.content;
+    if (content === previous) return;
     const state = documentState.get(tab);
+    const normalised = normaliseNewlines(content);
+    const currentSnapshot = state && previous === state.content;
+    const previousNormalised = currentSnapshot ? state.normalisedContent : normaliseNewlines(previous);
+    // The exact comparison above already rejected a different LF value.
+    // Compare again only when newline normalization can make the values equal.
+    if ((normalised !== content || previousNormalised !== previous) &&
+        normalised === previousNormalised) return;
+    const spelling = spellDocumentContent(
+      tab, state, content, normalised, previous, true, reportAlignmentRefusal,
+    );
+    const cached = spelling.content;
     if (!state || cached === tab.originalContent) {
       tab.content = cached;
       return;
     }
     if (!mayMutateDocument("tab:content-setter")) return;
-    // cachedSpellingFor returns the original string for semantic equality.
+    // Spelling selection returns the original string for semantic equality.
     // Otherwise it has already proved the edit dirty; the accessor would
     // compare the entire document with the same baseline a second time.
-    installReadingCache(tab, state, cached);
+    const unchanged = currentSnapshot && spelling.normalised === normalised
+      ? false : undefined;
+    installReadingCache(tab, state, cached, null, spelling.normalised, unchanged);
     state.dirty = true;
     bumpDocumentRevision(tab);
   }
@@ -1721,6 +1763,7 @@
       installed: null,
       content: state.content,
       originalContent: state.originalContent,
+      normalisedOriginalContent: state.normalisedOriginalContent,
       dirty: state.dirty,
       foldedLive: state.foldedLive,
       reloadConflict: state.reloadConflict,
@@ -1752,7 +1795,7 @@
       return false;
     }
     for (const key of [
-      "originalContent", "dirty", "foldedLive",
+      "originalContent", "normalisedOriginalContent", "dirty", "foldedLive",
       "reloadConflict", "saveFailure", "deletionTombstone",
       "generation", "pathKey", "admission", "editor",
     ]) {
@@ -2516,14 +2559,12 @@
       // document. Semantic equality with the file is what "the reader undid
       // it" means, so the file's own string is what the cache takes back.
       const edited = window.markdownEditor.value;
-      if (!sameDocument(edited, currentTab.content)) {
-        try {
-          foldDocumentContent(currentTab, edited, !settledSaveFailure);
-        } catch (error) {
-          // A settled Save must publish its failure without respelling newer text
-          // or saying the request was never sent.
-          if (!settledSaveFailure || !(error instanceof NewlineAlignmentRefusal)) throw error;
-        }
+      try {
+        foldDocumentContent(currentTab, edited, !settledSaveFailure);
+      } catch (error) {
+        // A settled Save must publish its failure without respelling newer text
+        // or saying the request was never sent.
+        if (!settledSaveFailure || !(error instanceof NewlineAlignmentRefusal)) throw error;
       }
     } else if (typeof window.originalMarkdown === "string") {
       // View-mode edits (tables, checkboxes, notes) are applied by
@@ -2571,7 +2612,7 @@
         shutdownFreeze.adoptionsRefused += 1;
       } else {
         const liveMoved = !state || live !== state.foldedLive;
-        if (liveMoved && !sameDocument(live, currentTab.content)) {
+        if (liveMoved) {
           // Equal to the file except for line endings: keep the file's own bytes
           // rather than the renderer's normalised copy, so a CRLF document that
           // has been edited and undone is byte-for-byte its original again
@@ -4129,7 +4170,7 @@
       const savedContent = decision.savedContent;
       if (typeof savedContent !== "string") return false;
       const currentContent = tab.content;
-      state.originalContent = savedContent;
+      installOriginalContent(state, savedContent);
       state.reloadConflict = false;
       state.saveFailure = false;
       if (sameDocument(currentContent, savedContent)) {

@@ -120,8 +120,12 @@ function utf8ByteLength(content) {
   if (typeof content !== 'string') {
     throw new TypeError('UTF-8 byte counting requires a string');
   }
+  // ASCII code units are already one byte each. Let the native search skip
+  // that prefix without allocating encoded output for the newline witness.
+  const firstNonAscii = content.search(/[^\x00-\x7f]/);
+  if (firstNonAscii < 0) return content.length;
   let bytes = content.length;
-  for (let index = 0; index < content.length; index++) {
+  for (let index = firstNonAscii; index < content.length; index++) {
     const code = content.charCodeAt(index);
     if (code <= 0x7f) continue;
     if (code <= 0x7ff) {

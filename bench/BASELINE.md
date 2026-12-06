@@ -2033,6 +2033,93 @@ using byte-equivalent benchmark logic and the same machine. These close paths
 do different work; the gap is recorded rather than silently called a
 like-for-like improvement or an accepted performance regression.
 
+In the Windows Sandbox on `9435e907`, the full matrix measured all routes,
+but the 25-tab, 2 MiB active-editor routes exceeded the unchanged budget
+(19.98 ms LF, 41.2355 ms CRLF raw p95). The instrumented trace attributed
+repeated comparisons and newline normalization to the timed renderer path.
+The all-dirty CRLF view route also reported `unresponsive` after a request
+had already settled; that remains a separate lifecycle check, not a timed
+close or dialog failure.
+
+The fold now retains the normalized form of each current exact cache and
+disk baseline and reuses it only for matching bytes. A live editor value is
+normalized once; uniform newline restoration reuses that form for the
+reading cache. Save and undo still use the exact spelling, and mixed-ending
+alignment still checks the restored text independently. The benchmark
+workload, sampling, latency budget and lifecycle rules are unchanged.
+The focused fold counter measures bytes passed to intercepted `indexOf` and
+`replace` calls, not native equality checks or other string operations.
+
+The first exported patch accidentally contained the same-length comparison
+mutation. It dropped edits and produced no timed Sandbox samples. Its
+results cannot establish either a latency improvement or a lifecycle result.
+
+The corrected second export covered all 42 observations and 1,010 samples
+without a lifecycle or correctness failure. Its two active-editor routes
+still missed the budget: 32.9358 ms LF and 19.6872 ms CRLF raw p95. The
+dispatch-to-response p95 was 32.4986 ms and 18.2506 ms respectively. The
+dirty-view CRLF route passed at 2.1635 ms p95 with no `unresponsive` event.
+
+Exact development newline witnesses count UTF-8 bytes in both the editor and
+reference strings. The timed renderer trace sampled those counts in the
+fold, so the helper now skips the ASCII prefix with a native search and
+counts only the remaining code units in JavaScript. It still reports exact
+byte counts, including for non-ASCII and isolated surrogates. The focused
+counter proves that an ASCII fold produces the same witness without running
+the code-unit loop; it measures neither elapsed time nor the native search.
+
+### Benchmark correctness: packaged-equivalent newline diagnostics (2026-12-06)
+
+Phase 0 found no product fix: unpackaged-only UTF-8 byte counting for newline
+alignment took about 2–3.5 ms inside the timed renderer dispatch-to-reply
+interval. The F22 worker now replaces the development diagnostics enable
+handler with one that always answers false, matching the packaged newline
+diagnostics path without changing shipped code or behaviour. The parent
+requires proof that the product handler was replaced, the replacement was
+queried at least once, and there were zero true answers and zero diagnostic
+witnesses. Other unpackaged test seams remain and are needed for observation;
+this is not a fully packaged run.
+
+F22 numbers recorded after development newline diagnostics were introduced
+(`ade3073`, 2026-10-04), including the A11 candidate's 17.50 ms edit-crlf p95
+from its full F22 run (not otherwise recorded in this file), were taken with
+diagnostics on for every job and are not directly comparable to the new
+numbers; earlier F22 numbers predate the diagnostics.
+
+**Rejected: untimed edit-lane warm-up (H2).** In five interleaved 42-observation
+Sandbox runs, a ten-close untimed warm-up before the 20 measured edit closes
+passed 0/5. Every run hit the existing edit-lf `unresponsive` check in the
+sample phase, at request 26 or 28 of 30, and one run also hit it in edit-crlf,
+at request 28. Timed edit p50 was 6.43–6.55 ms (LF) and 7.67–9.41 ms (CRLF).
+A diagnostics-on positive control on the same warm-up path hit the same check.
+The warm-up absorbed the first stall, but later stalls still landed in
+measured samples (43.6, 62.7 and 19.2 ms), and it added about 5 s of median
+wall time per run (348.2 s against 343.3 s without it). It was removed; the
+edit loop keeps its original 20 measured closes.
+
+**Sandbox validation (2026-12-06).** Exact base plus A11 in an offline Windows Sandbox:
+
+- **Final code:** five full F22 runs passed 5/5, each with 42/42
+  observations, 1010 samples and no failures. Edit-lf p95 was 7.98–12.75 ms
+  (median 10.53); edit-crlf p95 was 10.92–14.43 ms (median 13.73).
+  The measured worker differs from the final one only by one comment line.
+- **The early stall:** a single stall of 61.7–85.2 ms at measured index 5
+  appeared in 9 of the 10 edit lanes, and no lane had a second.
+- **Earlier runs:** including five earlier diagnostics-off runs on functionally
+  equivalent pre-final code, 9 of 10 runs passed.
+- **The failure:** edit-crlf p95 was 56.07 ms, with stalls at measured indices 5
+  and 11. With 20 samples, p95 is the second-largest, so one stall cannot set
+  it but two can.
+- **The remaining risk** is a stall that appears in both LF and CRLF edit
+  lanes with development diagnostics off; its cause is not established.
+  It is recorded here, not waived, and the 16.7 ms budget is unchanged.
+- **Positive control:** with the replacement forced to answer true on the
+  final bytes, the parent rejected all 213 jobs, including lifecycle, with
+  "answered true", and both edit lanes also reported witnesses.
+  Edit p50 was 8.81 / 11.70 ms (LF/CRLF)
+  against diagnostics-off medians of 6.57 / 8.49 ms; this is one run and
+  indicative only.
+
 ### What this gate deliberately does NOT measure
 
 - **No before/after for the protocol itself.** The approval path did not exist

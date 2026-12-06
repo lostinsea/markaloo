@@ -496,8 +496,13 @@
                 </div>
               </div>
             </div>
+            <!-- Chromium saves a dirty textarea's full value in PageState about 1 s after editing.
+                 For a 2 MiB draft this sends ~4 MiB from the renderer to Main, stalling both.
+                 Keep autocomplete="off": it opts only this editor out of Chromium form save/restore.
+                 Markaloo owns its drafts and sessions and never uses Chromium form restore. -->
             <textarea
               id="markdownEditor"
+              autocomplete="off"
               class="markdown-editor"
               data-i18n-placeholder="editorPlaceholder"
               placeholder="Start typing markdown..."

@@ -78,6 +78,149 @@ function read(rel) {
   return fs.readFileSync(path.join(ROOT, rel), "utf8");
 }
 
+function runF22MeasurementContracts(runner, worker, runnerPath) {
+  const { runInNewContext } = require("node:vm");
+  const measurementMode = require("../bench/f22-measurement-mode");
+  const {
+    NEWLINE_DIAGNOSTICS_MODE: mode,
+    NEWLINE_ALIGNMENT_DIAGNOSTICS_ENABLED: enabledChannel,
+    NEWLINE_ALIGNMENT_WITNESS: witnessChannel,
+    installPackagedEquivalentNewlineDiagnostics: install,
+    newlineDiagnosticsFailures,
+  } = measurementMode;
+  const exact = (actual, ...expected) => JSON.stringify(actual) === JSON.stringify(expected);
+  const makeIpc = () => {
+    const ipc = new EventEmitter();
+    const handlers = new Map();
+    ipc.handle = (channel, handler) => {
+      if (handlers.has(channel)) throw new Error("Attempted to register a second handler");
+      handlers.set(channel, handler);
+    };
+    ipc.removeHandler = (channel) => handlers.delete(channel);
+    ipc.invoke = (channel, event) => handlers.get(channel)(event);
+    return ipc;
+  };
+  const ipc = makeIpc();
+  const approvalSender = { approvalSender: true };
+  const otherSender = { approvalSender: false };
+  const productHandler = (event) => event.approvalSender;
+  ipc.handle(enabledChannel, productHandler);
+  const productAnswers = [approvalSender, otherSender].map(event => ipc.invoke(enabledChannel, event));
+  const installed = install(ipc);
+  const queriesBefore = installed.queries;
+  const answers = [approvalSender, otherSender].map(event => ipc.invoke(enabledChannel, event));
+  let duplicateRejected = false;
+  try {
+    ipc.handle(enabledChannel, productHandler);
+  } catch (error) {
+    duplicateRejected = error.message === "Attempted to register a second handler";
+  }
+  const newlineJob = { newlineDiagnostics: mode };
+  check("F22 replaces the true product diagnostics answer with false and blocks late registration",
+    exact(productAnswers, true, false) && exact(answers, false, false) &&
+    queriesBefore === 0 && installed.queries === answers.length && duplicateRejected &&
+    exact(newlineDiagnosticsFailures(newlineJob, installed)));
+
+  const noProductIpc = makeIpc();
+  const noProduct = install(noProductIpc);
+  noProductIpc.invoke(enabledChannel, approvalSender);
+  noProductIpc.emit(witnessChannel, approvalSender, {});
+  // Neutralize the other legs here so the missing-handler oracle cannot be
+  // satisfied by a bad answer, missing query, or received witness.
+  check("F22 requires prior product handler registration and independently counts witness events",
+    noProduct.witnessesReceived === 1 && exact(
+      newlineDiagnosticsFailures(newlineJob, { ...noProduct, answeredTrue: 0, witnessesReceived: 0 }),
+      "newlineDiagnostics product handler was not replaced"));
+  const newline = { mode, replacedProductHandler: true, queries: 1, answeredTrue: 0, witnessesReceived: 0 };
+  check("F22 rejects each invalid newline diagnostics record leg without rejecting the valid record",
+    exact(newlineDiagnosticsFailures(newlineJob, newline)) &&
+    [{}, { newlineDiagnostics: "dev" }].every(job => exact(
+      newlineDiagnosticsFailures(job, newline), "newlineDiagnostics job mode mismatch")) &&
+    [undefined, null, "invalid", []].every(recorded => exact(
+      newlineDiagnosticsFailures(newlineJob, recorded), "newlineDiagnostics record missing or invalid")) &&
+    [
+      [{ mode: "dev" }, "newlineDiagnostics recorded mode mismatch"],
+      [{ queries: 0 }, "newlineDiagnostics no valid query count"],
+      [{ queries: 1.5 }, "newlineDiagnostics no valid query count"],
+      [{ answeredTrue: 1 }, "newlineDiagnostics answered true"],
+      [{ witnessesReceived: 1 }, "newlineDiagnostics received witnesses"],
+    ].every(([patch, failure]) => exact(newlineDiagnosticsFailures(newlineJob, { ...newline, ...patch }), failure)));
+
+  const main = read("src/main.js");
+  const preload = read("src/main-preload.js");
+  check("F22 newline diagnostics channel literals match Main registration and preload calls",
+    main.match(/\bconst NEWLINE_ALIGNMENT_DIAGNOSTICS_ENABLED\s*=\s*"([^"]+)";/)?.[1] === enabledChannel &&
+    main.match(/\bconst NEWLINE_ALIGNMENT_WITNESS\s*=\s*"([^"]+)";/)?.[1] === witnessChannel &&
+    preload.includes(`ipcRenderer.invoke("${enabledChannel}")`) &&
+    preload.includes(`ipcRenderer.send("${witnessChannel}",`));
+  const productRequire = worker.indexOf('require("../src/main.js")');
+  const modeCheck = worker.search(/if \(job\.newlineDiagnostics !== NEWLINE_DIAGNOSTICS_MODE\) \{\s*console\.error\([^\r\n]+\);\s*process\.exit\(2\);/);
+  const installCall = worker.indexOf("installPackagedEquivalentNewlineDiagnostics(ipcMain)");
+  check("F22 worker rejects an unstamped job before loading Main and installs diagnostics before readiness",
+    modeCheck >= 0 && modeCheck < productRequire && productRequire < installCall &&
+    installCall < worker.indexOf("app.whenReady()"));
+  check("F22 worker snapshots the newline diagnostics witness at the shared result writer",
+    /function writeResult\(status, diagnostics\) \{[\s\S]*?diagnostics: \{ \.\.\.diagnostics, newlineDiagnostics: \{ \.\.\.newlineDiagnostics \} \}/.test(worker) &&
+    worker.includes('writeResult("ok", diagnostics)') && worker.includes('writeResult("failed", diagnostics)') &&
+    worker.includes("writeResult(lifecycleExitResult.status, lifecycleExitResult.diagnostics)"));
+
+  // Run the actual envelope writer and result validator without launching
+  // anything or creating a profile on disk.
+  const files = new Map();
+  const errors = [];
+  const fakeFs = {
+    mkdirSync() {},
+    readdirSync: () => [],
+    writeFileSync: (path, content) => files.set(path, content),
+    renameSync: (from, to) => { files.set(to, files.get(from)); files.delete(from); },
+    existsSync: (path) => files.has(path),
+    readFileSync: (path) => files.get(path),
+  };
+  const runnerModule = { exports: {} };
+  runInNewContext(runner, {
+    require: (name) => name === "fs" ? fakeFs : name === "./f22-measurement-mode" ? measurementMode : require(name),
+    module: runnerModule,
+    __dirname: path.dirname(runnerPath),
+    process,
+    console: { error: (message) => errors.push(message) },
+  }, { filename: runnerPath });
+  const { createJob, validateResult } = runnerModule.exports;
+  const fixture = { file: "test.md", bytes: 4, digest: "test-digest" };
+  const fixtures = { primary: new Map([[4, [fixture]]]), crlf: new Map([[4, [fixture]]]) };
+  const jobModes = ["cold", "warm", "listener", "anti", "crlf", "dirty-lf", "dirty-crlf", "edit-lf", "edit-crlf", "lifecycle"];
+  const jobs = jobModes.map(jobMode =>
+    createJob(jobMode, "point", 4, 1, 0, fixtures, jobMode.endsWith("crlf") ? "crlf" : "primary"));
+  const sha256 = (object) => require("node:crypto").createHash("sha256").update(JSON.stringify(object)).digest("hex");
+  check("F22 stamps every job envelope with the required newline diagnostics mode before hashing",
+    mode === "packaged-equivalent" && jobs.every(({ jobFile, ...job }, index) => {
+      const { digest, ...envelope } = JSON.parse(files.get(jobFile));
+      return envelope.mode === jobModes[index] && envelope.newlineDiagnostics === mode &&
+        digest === job.digest && digest === sha256(envelope) &&
+        digest !== sha256({ ...envelope, newlineDiagnostics: "dev" });
+    }));
+  const job = { ...jobs.find(job => job.mode === "lifecycle"), ...newlineJob };
+  const result = { ...job, pid: 123, status: "ok", failures: [], diagnostics: {
+    samples: [{ index: 0, elapsedMs: 0 }], fixtures: [fixture],
+    setup: { generationRoundTripMs: 1 }, newlineDiagnostics: newline,
+  } };
+  const validate = (recorded, code = 0) => {
+    errors.length = 0;
+    files.set(job.resultFile, JSON.stringify(recorded));
+    validateResult(job, { pid: 123, code });
+    return errors.map(message => message.replace(/^FAIL {2}/, ""));
+  };
+  check("F22 parent rejects invalid newline diagnostics evidence even for a failed worker result",
+    exact(validate(result)) &&
+    exact(validate({ ...result, diagnostics: { ...result.diagnostics, newlineDiagnostics: undefined } }),
+      `${job.id} newlineDiagnostics record missing or invalid`) &&
+    exact(validate({ ...result, status: "failed", failures: ["controlled error"], diagnostics: {
+      ...result.diagnostics, newlineDiagnostics: { ...newline, witnessesReceived: 1 },
+    } }, 1),
+    `${job.id} worker exit code=1 signal=undefined`,
+    `${job.id} worker reported ["controlled error"]`,
+    `${job.id} newlineDiagnostics received witnesses`));
+}
+
 // The component names in a notices document, one place rather than three.
 // The trailing token is stripped only when it is VERSION-SHAPED. A blanket
 // `/ [^ ]+$/` looks equivalent on today's data but is not: "### Fira Code"
@@ -516,6 +659,7 @@ async function main() {
     const worker = fs.existsSync(workerPath)
       ? fs.readFileSync(workerPath, "utf8")
       : "";
+    runF22MeasurementContracts(runner, worker, runnerPath);
     check(
       "the F22 lifecycle worker cannot survive a failed product-path termination",
       worker.length > 0 &&

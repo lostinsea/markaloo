@@ -4,6 +4,10 @@ const { app, BrowserWindow, dialog, ipcMain } = require("electron");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const {
+  NEWLINE_DIAGNOSTICS_MODE,
+  installPackagedEquivalentNewlineDiagnostics,
+} = require("./f22-measurement-mode");
 
 const WORKER_VERSION = 1;
 const args = process.argv.slice(2);
@@ -34,6 +38,10 @@ if (
   console.error("F22 worker received an invalid job envelope");
   process.exit(2);
 }
+if (job.newlineDiagnostics !== NEWLINE_DIAGNOSTICS_MODE) {
+  console.error(`F22 worker requires job.newlineDiagnostics=${NEWLINE_DIAGNOSTICS_MODE}`);
+  process.exit(2);
+}
 
 // This must happen before main.js creates its window. The parent created and
 // checked this unique empty profile while holding the benchmark lock.
@@ -45,6 +53,7 @@ if (path.resolve(app.getPath("userData")) !== path.resolve(job.profile)) {
 }
 
 const { __shutdown } = require("../src/main.js");
+const newlineDiagnostics = installPackagedEquivalentNewlineDiagnostics(ipcMain);
 const { OwnedDialogs } = require("../src/owned-dialogs");
 const failures = [];
 const lifecycle = [];
@@ -772,6 +781,10 @@ async function run() {
       const oracle = { samples: 0, dirtyFiles: null };
       const editReconciled = { samples: 0, length: 0 };
       try {
+        // No untimed edit warm-up: in the 2026-12-06 Sandbox A/B, adding ten
+        // closes tripped the existing edit-lf unresponsive check late in the
+        // 30-close lane in every run; diagnostics-off alone passed 4 of 5 A/B
+        // runs, 9 of 10 including the final runs. See bench/BASELINE.md.
         for (let index = 0; index < 20; index += 1) {
           const editChar = EDIT_ALPHABET[index % EDIT_ALPHABET.length];
           const dirtied = await exec(`
@@ -917,7 +930,7 @@ function writeResult(status, diagnostics) {
     pid: process.pid,
     status,
     failures,
-    diagnostics,
+    diagnostics: { ...diagnostics, newlineDiagnostics: { ...newlineDiagnostics } },
   };
   const temporary = `${job.resultFile}.tmp-${process.pid}`;
   try {

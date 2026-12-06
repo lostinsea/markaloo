@@ -20,9 +20,41 @@ function test(name, run) {
   try { run(); passed++; console.log("PASS " + name); }
   catch (error) { console.log("FAIL " + name + "  -> " + error.stack); }
 }
+const comparison = vm.createContext({});
+for (const name of ["normaliseNewlines", "sameDocument"]) {
+  vm.runInContext(declaration(tabsSource, name), comparison);
+}
+function compareWithScans(left, right) {
+  return vm.runInContext(`(() => {
+    const indexOf = String.prototype.indexOf;
+    const replace = String.prototype.replace;
+    let scans = 0, normalizations = 0;
+    String.prototype.indexOf = function (...args) { scans++; return indexOf.apply(this, args); };
+    String.prototype.replace = function (...args) { normalizations++; return replace.apply(this, args); };
+    try {
+      return [sameDocument(${JSON.stringify(left)}, ${JSON.stringify(right)}), scans, normalizations];
+    } finally {
+      String.prototype.indexOf = indexOf;
+      String.prototype.replace = replace;
+    }
+  })()`, comparison);
+}
+test("sameDocument answers equal LF strings without newline scans", () => {
+  assert.deepEqual(Array.from(compareWithScans(["A", "B"].join("\n"), "A\nB")), [true, 0, 0]);
+});
+test("sameDocument detects same-length LF edits without normalization", () => {
+  assert.deepEqual(Array.from(compareWithScans("A\nB", "A\nC")), [false, 2, 0]);
+});
+test("sameDocument normalizes CRLF and LF but rejects different content", () => {
+  const [equal, , equalNormalizations] = compareWithScans("A\nB", "A\r\nB");
+  const [different, , differentNormalizations] = compareWithScans("A\r\nB", "A\nC");
+  assert.deepEqual([equal, equalNormalizations], [true, 2]);
+  assert.deepEqual([different, differentNormalizations], [false, 2]);
+});
 function cacheFixture() {
   const tab = { id: 1, filePath: "a.md" };
   const state = { content: "X\r\nbody", originalContent: "X\r\nbody",
+    normalisedContent: "X\nbody", normalisedOriginalContent: "X\nbody",
     readingKey: "initial-X", readingWitness: {}, generation: 1 };
   const sandbox = { documentState: new WeakMap([[tab, state]]), tabs: [tab],
     tabPathAliases: new Map(), nextDocumentGeneration: 1, readingSourceSequence: 0,
@@ -35,7 +67,8 @@ function cacheFixture() {
     freshEditorState: () => ({ open: false }) };
   sandbox.sameDocument = (a, b) => a.replace(/\r\n?/g, "\n") === b.replace(/\r\n?/g, "\n");
   vm.createContext(sandbox);
-  for (const name of ["normaliseNewlines", "freshReadingKey", "installReadingCache",
+  for (const name of ["normaliseNewlines", "normalisedSnapshot", "freshReadingKey",
+    "installReadingCache", "installOriginalContent", "spellDocumentContent", "restoreNewlineSpelling",
     "admitReadingSource", "setCleanDocument", "adoptCleanDocument", "snapshotTabAdoption", "restoreTabAdoption"]) {
     vm.runInContext(declaration(tabsSource, name), sandbox);
   }
@@ -86,6 +119,22 @@ test("every same-content installation gets a fresh witness but keeps its label",
   assert.equal(state.readingKey, "initial-X");
   assert.notEqual(state.readingWitness, prior);
 });
+test("restoring the exact disk bytes reuses canonical text without rescanning", () => {
+  const { tab, sandbox: s } = cacheFixture();
+  vm.runInContext(declaration(tabsSource, "defineDocumentAccessors"), s);
+  const state = s.defineDocumentAccessors(tab, "A\r\nB");
+  tab.content = "A\r\nC";
+  assert.equal(state.dirty, true);
+  const canonicalize = s.normaliseNewlines;
+  const scanned = [];
+  s.normaliseNewlines = value => { scanned.push(value); return canonicalize(value); };
+  tab.content = "A\r\nB";
+  assert.equal(state.dirty, false);
+  assert.deepEqual(scanned, []);
+  tab.content = "A\nD";
+  assert.equal(state.dirty, true);
+  assert.deepEqual(scanned, ["A\nD"]);
+});
 test("real adoption rollback restores X label with a fresh witness", () => {
   const { tab, state, sandbox: s } = cacheFixture(), witness = state.readingWitness;
   state.editor = { open: false };
@@ -99,11 +148,132 @@ test("real adoption rollback restores X label with a fresh witness", () => {
   assert.notEqual(state.readingKey, "initial-X");
   assert.equal(s.restoreTabAdoption(tab, prior), true);
   assert.equal(state.content, "X\r\nbody");
+  assert.equal(state.normalisedContent, "X\nbody");
+  assert.equal(state.normalisedOriginalContent, "X\nbody");
   assert.equal(state.readingKey, "initial-X");
   assert.notEqual(state.readingWitness, witness);
   assert.notEqual(state.readingWitness, installed);
   assert.equal(s.restoreTabAdoption(tab, prior), false, "duplicate cleanup cannot restore twice");
 });
+
+function shutdownFoldFixture() {
+  const { tab, sandbox: s } = cacheFixture();
+  Object.assign(s, {
+    activeTabId: tab.id,
+    inEditMode: () => true,
+    pendingSaveStatusForShutdown: () => ({ pending: false }),
+    frozenDocumentOperationsDropped: false,
+    newlineAlignmentDiagnosticsEnabled: false,
+  });
+  for (const name of [
+    "defineDocumentAccessors", "uniformNewlineEnding", "restoreNewlineSpelling",
+    "spellDocumentContent", "foldDocumentContent", "snapshotActiveTab",
+    "isDirty", "dirtyTabNames",
+  ]) vm.runInContext(declaration(tabsSource, name), s);
+  tab.filename = "a.md";
+  return { tab, sandbox: s };
+}
+test("shutdown adopts a same-length LF edit and its displayed reading key", () => {
+  const { tab, sandbox: s } = shutdownFoldFixture();
+  const state = s.defineDocumentAccessors(tab, "A\nB");
+  const before = state.readingWitness;
+  s.window.markdownEditor = { value: "A\nC" };
+  s.window.displayedReadingKeyForContent = (owner, source) =>
+    owner === tab && source === "A\nC" ? "display-C" : null;
+  assert.deepEqual(Array.from(s.dirtyTabNames()), ["a.md"]);
+  assert.equal(tab.content, "A\nC");
+  assert.equal(tab.originalContent, "A\nB");
+  assert.equal(state.readingKey, "display-C");
+  assert.notEqual(state.readingWitness, before);
+  const folded = state.readingWitness;
+  assert.deepEqual(Array.from(s.dirtyTabNames()), ["a.md"]);
+  assert.equal(state.readingWitness, folded, "repeated close did not reinstall the same content");
+});
+test("shutdown uses the current exact cache and disk baseline after same-length edits", () => {
+  const { tab, sandbox: s } = shutdownFoldFixture();
+  const other = { id: 2, filename: "other.md" };
+  s.tabs.push(other);
+  const state = s.defineDocumentAccessors(tab, "A\r\nB");
+  s.defineDocumentAccessors(other, "A\r\nB");
+  const editor = s.window.markdownEditor = { value: "A\nC" };
+  tab.content = "A\r\nX";
+  other.content = "A\r\nY";
+  s.window.displayedReadingKeyForContent = (owner, source) =>
+    owner === tab && source === "A\nC" ? "display-C" : null;
+  assert.deepEqual(Array.from(s.dirtyTabNames()), ["a.md", "other.md"]);
+  assert.equal(tab.content, "A\r\nC");
+  assert.equal(state.readingKey, "display-C");
+  assert.equal(other.content, "A\r\nY");
+  const folded = state.readingWitness;
+  assert.deepEqual(Array.from(s.dirtyTabNames()), ["a.md", "other.md"]);
+  assert.equal(state.readingWitness, folded, "normalization alone did not reinstall the reading source");
+
+  tab.content = "A\r\nX";
+  editor.value = "A\nC";
+  assert.deepEqual(Array.from(s.dirtyTabNames()), ["a.md", "other.md"]);
+  assert.equal(tab.content, "A\r\nC", "a cache-only write invalidates the prior comparison");
+
+  tab.originalContent = "A\rD";
+  editor.value = "A\nD";
+  assert.deepEqual(Array.from(s.dirtyTabNames()), ["other.md"]);
+  assert.equal(tab.content, "A\rD", "undo uses the current exact disk spelling");
+  assert.equal(tab.originalContent, "A\rD");
+});
+test("shutdown witnesses exact UTF-8 byte counts without walking ASCII documents in JavaScript", () => {
+  const { tab, sandbox: s } = shutdownFoldFixture();
+  const core = fs.readFileSync(path.join(__dirname, "..", "src", "file-helpers-core.js"), "utf8");
+  vm.runInContext(declaration(core, "utf8ByteLength"), s);
+  const counter = vm.runInContext(`(() => {
+    const charCodeAt = String.prototype.charCodeAt;
+    let scanned = 0;
+    String.prototype.charCodeAt = function (...args) {
+      scanned++;
+      return charCodeAt.apply(this, args);
+    };
+    return { count: () => scanned, restore: () => { String.prototype.charCodeAt = charCodeAt; } };
+  })()`, s);
+  const witnesses = [];
+  s.fileHelpers = { utf8ByteLength: s.utf8ByteLength };
+  s.newlineAlignmentDiagnosticsEnabled = true;
+  s.reportNewlineAlignment = (...witness) => witnesses.push(witness);
+  const prefix = "x".repeat(2 * 1024 * 1024 - 4);
+  try {
+    for (const [original, editor] of [
+      [prefix + "\nB", prefix + "\nCC"],
+      [prefix + "\r\nB", prefix + "\nCC"],
+    ]) {
+      witnesses.length = 0;
+      s.defineDocumentAccessors(tab, original);
+      s.window.markdownEditor = { value: editor };
+      assert.deepEqual(Array.from(s.dirtyTabNames()), ["a.md"]);
+      assert.ok(tab.content.endsWith("CC"), "the shutdown fold adopted the live edit");
+      assert.deepEqual(witnesses, [[1, Buffer.byteLength(original) + Buffer.byteLength(editor), "uniform"]]);
+    }
+    assert.equal(counter.count(), 0, "ASCII witnesses did not run the code-unit loop");
+    const unicode = prefix + "\u0080\u07ff\u0800\ud83d\ude80\ud800A\udc00";
+    assert.equal(s.fileHelpers.utf8ByteLength(unicode), Buffer.byteLength(unicode));
+    assert.ok(counter.count() > 0, "the counter sees the exact Unicode fallback");
+  } finally {
+    counter.restore();
+  }
+});
+
+test("shutdown reads the canonical text of restored mixed endings rather than the editor input", () => {
+  const { tab, sandbox: s } = shutdownFoldFixture();
+  for (const name of ["splitNewlineSpellings", "preferredNewline", "matchingLines", "mapConsensusLineEndings"]) {
+    vm.runInContext(declaration(tabsSource, name), s);
+  }
+  const state = s.defineDocumentAccessors(tab, "A\rB\nC");
+  s.window.markdownEditor = { value: "A\n\nC" };
+  s.window.displayedReadingKeyForContent = (owner, source) =>
+    owner === tab && source === "A\nC" ? "display-restored" : null;
+  assert.deepEqual(Array.from(s.dirtyTabNames()), ["a.md"]);
+  assert.equal(tab.content, "A\r\nC", "adjacent bare CR and LF formed a single newline");
+  assert.equal(tab.originalContent, "A\rB\nC");
+  assert.equal(state.normalisedContent, "A\nC");
+  assert.equal(state.readingKey, "display-restored");
+});
+
 test("intervening Z refuses the whole rollback including metadata", () => {
   const { tab, state, sandbox: s } = cacheFixture();
   state.editor = { open: false };
