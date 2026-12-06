@@ -11159,7 +11159,7 @@ stated count pinned by the packaging suite so it cannot rot silently; **and the
 two entry points that make this file discoverable (see the note at the top), so
 a rewrite that drops it re-opens the gap that was closed on 2026-09-02.
 
-### `test-infra` — harden qualification infrastructure · ACTIVE · nonblocking for `w2-release`
+### `test-infra` — harden qualification infrastructure · P0 LANDED · DEFERRED · nonblocking for `w2-release`
 
 The 0.15 qualification churn came from test infrastructure, not the product
 change under test. Whole-file source pins rejected unrelated diagnostic edits;
@@ -11169,36 +11169,72 @@ teardown lacked consistent ownership and settlement witnesses, and benchmark
 oracles and timing were interleaved. A proof/export overlap also let a temporary
 mutant escape into an exported patch.
 
-**Status (2026-12-05).** P0 LANDED with this registration and the manual I12
-rule below. P1.0 is in review round two (design only; no repository files).
-P1.1a was STOPPED after three review rounds on typed-array prototype/proxy
-spoofing; do not retry it as-is. P1.1a-r replaces it and waits for P1.0 approval.
-P1.2 Git preflight is in progress on an isolated branch. The stream is secondary
-to `w2-f22` and isolated from the 0.15 release branch. It is not yet in
+**Status (2026-12-06).** P0 LANDED: this registration and the manual I12 rule
+below. No other unit landed. Nothing was pushed; `main`, the release branch
+and `origin` are untouched. Every follow-on unit stopped at its design gate,
+measured line budget or review cap under the Stopping rule. The stream is
+**paused at P0 plus the documented limitations below**. It is not yet in
 [Counting](#counting), which the release integration owner maintains; reconcile
 that snapshot when this branch integrates.
 
+Units that tried to vouch for arbitrary existing state faced an open class of
+failures. So did units that tried to verify by construction everything a guest
+depends on: Git metadata, historical objects, the Node/Electron runtime,
+builder caches and offline network. Each review round surfaced a new instance,
+or the implementation outgrew its budget. Folding those checks into one unit
+moved the size problem; it did not close the class.
+
+A successor is admissible only as a new, smaller, closed-scope decision with a
+measured line budget. No stopped unit is retried as-is. P6 is deferred until
+`w2-f22` closes because it audits and edits the benchmark files F22 is changing.
+
 **Subtasks** (steps within `test-infra`, not separate items):
 
-| Subtask | What it covers | Waits on | Status |
+| Subtask | What it covered | Outcome | Status |
 |---|---|---|---|
-| `P1.0` | Byte-trust security design only | P0 | IN REVIEW |
-| `P1.1a-r` | Redesigned receipt core | P0 and P1.0 approval | BLOCKED |
-| `P1.1b` | Atomic receipt publisher | P1.1a-r, never the stopped P1.1a | BLOCKED |
-| `P1.2` | Git/index and historical-object preflight | P0 only (O5) | ACTIVE |
-| `P1.3a` | Native runtime and generated-assets preflight | P0 only (O5) | PENDING |
-| `P1.3b` | Windows builder-cache preflight | P0 only (O5); P2 for Sandbox acceptance | PENDING |
-| `P1.4a` | Preflight composer and receipt encoding | P1.1a-r, P1.1b, P1.2, P1.3a; P1.3b optional | BLOCKED |
-| `P1.4b` | Regime and qualifying receipt | P1.4a and P2; lands in P2's window | BLOCKED |
-| `P2` | Hermetic Windows Sandbox bootstrap | P1.4a; guest use yields to F22 | BLOCKED |
-| `P2b` | Proof-workspace isolation, quiescence and commit-object export | P2 | BLOCKED · D7(i) approved |
-| `P3` | Additive fail-collecting runner; Sandbox dual-run against `npm test` | Runner: P1.1b; dual-run: runner, P2 and P3b | BLOCKED |
-| `P3b` | Independent mutant scan before qualification | P3 runner and P2b | BLOCKED · D7(i) approved |
-| `P4` | Replace whole-file diagnostic pins with fragment manifests | P3 Sandbox dual-run | BLOCKED |
-| `P5` | Shared native contracts, one suite at a time | P3 Sandbox dual-run; P4 for tabs | BLOCKED |
-| `P5b` | Pilot in-suite failure collection before partitioning tabs | P5; D4 pilot criteria for tabs | BLOCKED · GATE |
-| `P6` | Separate functional oracles from benchmark timing | P1.1b and P2 | BLOCKED |
-| `P7` | CI adoption and possible `test:infra` inclusion in `npm test` | P3 Sandbox dual-run, P4 and D2 | BLOCKED · GATE |
+| `P1.0`, `P1.0r`, `P1.0s` | Byte-trust and child-process capture security design | Each stopped on a new capture failure (stdout completeness, retained backing, launch envelope); child-process capture permanently descoped, preflight exit code advisory only | STOPPED |
+| `P1.1a`, `P1.1a-r` | Receipt core | P1.1a: typed-array prototype/proxy spoofing after three code rounds; P1.1a-r: exemplar matrix missed changed key order, an `undefined` exit and a near-miss status | STOPPED |
+| `P1.1b` | Atomic receipt publisher | Retired with the receipt core | RETIRED |
+| `P1.2`, `P1.2r`, `P1.2s` | Git/index and historical-object preflight | Metadata authority stayed open: symlinked index, redirected HEAD ref, 8.3 names, stat-cache false clean | STOPPED |
+| `P1.3a`, `P1.3b`, `P1.4a`, `P1.4b` | Native, builder-cache and composer preflight; qualifying regime | Folded into P2; stopped with it | RETIRED |
+| `P3-a`, `P3` runner | Receipt record and fail-collecting runner | Both over measured line budgets before review; receipt/collector class closed | STOPPED |
+| `P2` | Hermetic Windows Sandbox provisioning | Measured guest draft exceeded its STOP line while still incomplete | STOPPED |
+| `P2b`, `P3b` | Proof-workspace isolation/export; independent mutant scan | Depend on P2; manual I12 stays in force | BLOCKED |
+| `P3` dual-run, `P5`, `P5b`, `P7` | Runner qualification, native contracts, partitions, CI adoption | Depend on the P2/P3 chain | BLOCKED |
+| `P4` | Fragment manifests replacing whole-file teardown pins | Extraction without lexical context gave false accepts and false rejects; a correct fix needs a JavaScript tokenizer | STOPPED |
+| `P6` | Separate benchmark oracles from timing | Deferred until `w2-f22` closes; paired runner also depends on P2 | DEFERRED |
+
+**Documented limitations (in force while the stream is paused).**
+
+- **Whole-file teardown pins.** `test/teardown-question-current-bindings.json`
+  keeps whole-file SHA-256 keys `suite` for `test/test-tab-refresh.js` and `main`
+  for `src/main.js`. `test/test-teardown-question-source.js` checks them before
+  its fragment checks. Any edit to either file, even a comment or diagnostic
+  log line, fails `pinned suite` or `pinned main` until the keys are refreshed.
+  Records such as R102 in `scripts/prove-table-fixes.js` substitute literal
+  `main` digests (current and mutated Main) in `also` entries. An edit to
+  `src/main.js` must refresh those literals in the same commit, then run
+  `node scripts/prove-table-fixes.js --anchors`.
+- **Hand-staged Sandbox guests.** There is no checked-in provisioning path.
+  A guest needs an `electron_config_cache` holding the locked Electron zip
+  (see [BUILD.md](BUILD.md), *Building behind a restrictive network*, section 2,
+  *The Electron binary*), because portable-Node `npm ci` otherwise produces no
+  Electron binary; `npm run vendor`, because `libs/vendor/` and `fonts/` are
+  gitignored outputs; and full Git history including
+  `4bbde83aa92a1c1a360925b183308b477254667b` (`test/test-theme.js`
+  `BASELINE_COMMIT`) and `790c1bc9267f4b794700a8eede506bb48e8be189`
+  (`bench/clean-refresh/run.js` `BASELINE_REVISION`). Record Sandbox start and
+  ready times by hand. Guest-ready time has no baseline yet.
+- **No machine receipt; fail-collecting by batch.** Collect independent failures
+  by running suites in separate per-suite batches. `npm test` and the tabs
+  suite stop at their first failure. Record per-batch exit codes and footers
+  by hand.
+- **`bench:f22` launches the Electron binary directly.**
+  `bench/run-f22-shutdown.js` constructs the path
+  `node_modules/electron/dist/electron.exe` and spawns it, so
+  `ELECTRON_OVERRIDE_DIST_PATH` does not affect it. Treat `npm run bench:f22`
+  as a native Electron run: Sandbox only, never on the host. Any future host
+  guard must refuse it explicitly rather than rely on the override variable.
 
 **Invariants** (each needs a self-test and revert record). O5 is adopted:
 P1.2/P1.3a/P1.3b return frozen, primitive-only records and do not depend on
@@ -11234,6 +11270,8 @@ clean-tree and no-review-diff preconditions and to
 machine lock and never edit the proof tree during the run. The integration
 worktree still owns the gate; only proof execution moves to a throwaway tree.
 
+This is the only mutation-isolation mechanism while the stream is paused.
+
 1. **Throwaway workspace only.** Run mutating proofs (full or explicit-ID `prove-table-fixes.js`, and any `mutate.js`) only in a throwaway detached worktree or clone at the exact candidate SHA, or in the Sandbox guest clone at that SHA. Never mutate an authoring or staging tree.
 2. **Quiescence before export.** Use `Get-CimInstance Win32_Process` to confirm no harness, mutation-tool, npm, Node or Electron process whose executable or command line is under the proof workspace is alive, and no descendants of the proof root remain, even if the parent exited. If in doubt, wait; never export on timeout.
 3. **Commit-object export.** Use only `git diff --binary --full-index <base> <candidate>`; never export from a worktree or index.
@@ -11258,11 +11296,14 @@ the extraction did not read large logs or collector source.
 owner lands them serially only into local `lostinsea-test-reliability-plan`,
 reruns affected checks and updates this register as single writer. Nothing goes
 to `main`, `feat/editor-preview-ux`, `origin` or any release branch without a
-coordinator integration window. No Electron/UI on the host; a “quiet host”
+coordinator integration window. No Electron/UI on the host; a "quiet host"
 request pauses node-only jobs until released. F22 retains priority on the guest.
 Unit landing requires design and independent review, a green targeted test,
 exact negative controls and isolated proofs, packaging, the diff allowlist and
 a CRLF audit. Node-only host checks are development evidence, not qualification.
+The host may run only `--anchors` and explicitly verified node-only record IDs;
+`--expects`, the full revert harness, `npm test`, native suites and any Electron
+launch run only in the Sandbox.
 
 **Stopping rule.** Compare each phase with its baseline. Stop, record the
 outcome and do not expand the phase if:
@@ -11274,6 +11315,8 @@ outcome and do not expand the phase if:
 A stopped phase reverts cleanly or stays additive and unused; never leave a
 half-migrated suite. The stream plan holds the detailed unit specs, allowlists
 and gates; this entry is the repository's authoritative register for the work.
+A stopped unit is never retried as-is; a successor needs a new, smaller,
+closed-scope decision with a measured line budget.
 
 ### `fullrun` — the complete revert harness from a clean tree · PENDING · blocks `w2-release`
 
