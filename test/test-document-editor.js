@@ -1272,9 +1272,32 @@ async function runNativeReadingModePositionCases() {
     })()`);
     await ready(baseline);
     await focusReader();
+    // Synthetic placement has no trusted input event to retire the tab-open
+    // scroll restore. Its ResizeObserver can otherwise reset the seed to Alpha.
+    need("native fixture owns the viewport before placing its history origin",
+      await exec("!!window.readingViewport.beginIntent()"));
     const placement = await position("text", 8, true);
     historyOrigin = await capturePoint("text", { proseRow: 8, placement, interior: true });
-    await exec("viewer.querySelector('a[href=\"#mode-code\"]').click();true");
+    const expectedStart = baseline.indexOf("Mode reading paragraph 8. ");
+    const { start, end, sourceKey } = historyOrigin.captured.location.text;
+    const seed = await exec(`(() => {
+      ${rangeProbe}
+      const geometry=rangeProbe(${JSON.stringify(historyOrigin.reference)});
+      const bookmark=captureViewBookmark();
+      const {version,key,top,value}=bookmark.location||{};
+      const expectedStart=${expectedStart};
+      const origin=[${start},${end}];
+      const scrollTop=getViewerScroller().scrollTop;
+      const admitted=origin[0]===expectedStart&&origin[1]===expectedStart+1&&
+        geometry.exposed&&geometry.interior&&version===2&&key===${JSON.stringify(sourceKey)}&&
+        value?.kind==='text'&&value.start===expectedStart&&value.end===expectedStart+1&&
+        Math.abs(geometry.outerTop-${historyOrigin.geometry.outerTop})<=1&&
+        Math.abs(top-geometry.outerTop)<=1;
+      // Keep the exposure proof and real link admission in the same task.
+      if(admitted)viewer.querySelector('a[href="#mode-code"]').click();
+      return {admitted,expectedStart,origin,bookmark,geometry,scrollTop};
+    })()`);
+    need("native fixture seeds Back only from the exposed paragraph 8 source offset", seed.admitted, seed);
     await wait("native fixture seeds a real reading jump", "window.readingHistoryControls.availability().back");
   };
   const cleanupFixture = async () => {
@@ -2223,7 +2246,7 @@ app.whenReady().then(async () => {
   }
   if (!finalChecksAttempted) await finish();
   const nativeComplete = nativeScenarios.every(entry => entry.status === "PASS" || entry.status === "FAIL");
-  const requiredFullCount = 224;
+  const requiredFullCount = 226;
   const complete = modeGate ? nativeComplete
     : proof === "discard-save-result-race" ? results.length === 13
     : !!proof || (results.length === requiredFullCount && nativeComplete);

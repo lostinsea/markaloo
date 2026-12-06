@@ -2348,8 +2348,8 @@ test("actual native receipt refuses missing or blocked mode and Save race covera
   assert.ok(start >= 0 && end > start);
   for (const [proof, count, status, expected] of [
     ["mode-gate", 12, "NOT RUN", false], ["mode-gate", 12, "BLOCKED", false],
-    ["mode-gate", 12, "PASS", true], [undefined, 224, "PASS", true],
-    [undefined, 223, "PASS", false], [undefined, 225, "PASS", false],
+    ["mode-gate", 12, "PASS", true], [undefined, 226, "PASS", true],
+    [undefined, 225, "PASS", false], [undefined, 227, "PASS", false],
     ["discard-save-result-race", 12, "NOT RUN", false], ["discard-save-result-race", 13, "NOT RUN", true],
     ["discard-save-result-race", 14, "NOT RUN", false],
   ]) {
