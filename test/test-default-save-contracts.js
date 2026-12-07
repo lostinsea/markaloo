@@ -89,7 +89,7 @@ function sourceContracts() {
     "saveQueueOverlapCount === saveQueueBefore.saveQueueOverlapCount",
     "saveQueueMaxActiveForSinglePath === 1",
     "const firstResultReleaseDeadlineMs = 3000;",
-    "const firstSettlement = await waitForBgSettlement(1200);",
+    "const firstSettlement = await waitForBgSettlement(remainingBgRetryMs(1200, 400));",
     "}, 6500);", "const exitDeadline = exitStartedAt + 6000;",
     "completionTimer = setTimeout(() => resolve(false), 8000);",
   ]) check(actors.includes(expression), "Retained queue/deadline contract: " + expression);
@@ -2353,7 +2353,7 @@ function requestContracts() {
     const observe = vm.runInNewContext(`(() => {
       ${declaration}
       return { receive: observeBgSaveRequest, requests: bgRequests,
-        failure: () => bgRequestFailure };
+        failure: () => bgRequestFailure, requestId: () => bgSaveRequestId };
     })()`, host);
     const event = { sender: webContents, senderFrame: webContents.mainFrame };
     const request = { filePath: host.fileB, content: host.bgSavedContent,
@@ -2363,14 +2363,14 @@ function requestContracts() {
   const good = make();
   const before = JSON.stringify(good.request);
   good.observe.receive(good.event, good.request);
-  check(good.observe.requests.length === 1 && !good.observe.failure() &&
+  check(good.observe.requests.length === 1 && good.observe.requestId() === 17 && !good.observe.failure() &&
     JSON.stringify(good.request) === before && !("returnValue" in good.event),
   "Main observation records a genuine request without answering or altering it");
   for (const field of [...identityFields, "selectionGeneration", "requestId"]) {
     const fixture = make();
     fixture.request.saveRequest[field] += "changed";
     fixture.observe.receive(fixture.event, fixture.request);
-    check(fixture.observe.requests.length === 0 && !!fixture.observe.failure(),
+    check(fixture.observe.requests.length === 0 && fixture.observe.requestId() === null && !!fixture.observe.failure(),
       "Main observation rejects mismatching " + field);
   }
   for (const key of ["sender", "senderFrame"]) {
@@ -2388,9 +2388,8 @@ function requestContracts() {
 }
 
 async function subscriptionContracts() {
-  const raw = between(source, "    const bgStageOut = await exec(`",
-    "    bgStage = JSON.parse(bgStageOut);");
-  const template = raw.slice(raw.indexOf("`"), raw.lastIndexOf("`") + 1);
+  const raw = between(source, "    await switchToTabAndWait(tabC, `",
+    "    const bgRequestObserved =");
   const make = async () => {
     const fixture = pageFixture(), { control, page, context } = fixture;
     const mine = control.tab;
@@ -2425,18 +2424,40 @@ async function subscriptionContracts() {
     const bgPreSaveDocument = await api.openDefaultSaveEditor();
     assert.equal(bgPreSaveDocument.tab.content, "OLD");
     assert.equal(bgPreSaveDocument.tab.dirty, false);
-    const body = vm.runInNewContext(template, {
-      saveTabB: 21, fileB: mine.filePath, bgSavedContent: "# Beta\n\nS9C_TYPED\n",
-      bgPreSaveDocument, saveIdentityFields: identityFields, defaultSaveInput: api.defaultSaveInput,
-    });
-    return { fixture, mine, other, body, callback: value => callback(value),
+    const run = async (fault = {}) => {
+      const state = {
+        bgStage: null, firstResultReleaseDeadlineMs: 3000,
+        saveTabB: 21, fileB: mine.filePath, bgSavedContent: "# Beta\n\nS9C_TYPED\n",
+        bgPreSaveDocument, saveIdentityFields: identityFields, defaultSaveInput: api.defaultSaveInput,
+        tabC: other.id, fileA: other.filePath,
+        switchToTabAndWait: async (id, body, options) => {
+          assert.equal(id, other.id);
+          const witness = vm.runInContext(body, context, { timeout: 1000 });
+          assert.equal(count, 1, "The Save must dispatch before selecting Alpha");
+          await page.CustomTabs.switchToTab(id);
+          if (!fault.latePublication) options.onStarted(witness);
+          if (fault.rejectPaint) throw new Error("Alpha paint rejected");
+          if (fault.latePublication) options.onStarted(witness);
+          return witness;
+        },
+      };
+      try {
+        return await vm.runInNewContext(`(async () => {
+          ${raw}
+          return bgStage;
+        })()`, state);
+      } finally {
+        fault.stage = state.bgStage;
+      }
+    };
+    return { fixture, mine, other, run, callback: value => callback(value),
       unsubscribed: () => unsubscribed, saves: () => saves };
   };
   const healthy = await make();
-  const { mine, other, fixture: { page, context } } = healthy;
-  const stage = JSON.parse(await vm.runInContext(healthy.body, context, { timeout: 1000 }));
+  const { mine, other, fixture: { page } } = healthy;
+  const stage = await healthy.run();
   const probe = page.__s9cFirstDeliveryProbe;
-  check(stage.otherSelected && stage.dispatched.count === 1 &&
+  check(page.CustomTabs.getActiveTabId() === stage.otherTabId && stage.dispatched.count === 1 &&
     stage.dispatched.revision > stage.before.revision && probe.request === null &&
     stage.prepared.content === "# Beta\n\nS9C_TYPED\n" && stage.prepared.original === "OLD" &&
     stage.prepared.dirty === true,
@@ -2468,14 +2489,116 @@ async function subscriptionContracts() {
   ]) {
     const negative = await make();
     change(negative);
-    await assert.rejects(vm.runInContext(negative.body, negative.fixture.context));
+    await assert.rejects(negative.run());
     check(negative.saves() === 0, "S9c refuses changed pre-dispatch " + label);
   }
   const noFold = await make();
   noFold.fixture.page.saveButton.click = () => {};
-  await assert.rejects(vm.runInContext(noFold.body, noFold.fixture.context),
-    /preparation did not fold/);
+  await assert.rejects(noFold.run(), /preparation did not fold/);
   check(true, "S9c refuses to proceed unless genuine Save preparation folded its live bytes");
+
+  const fault = { rejectPaint: true };
+  const rejected = await make();
+  await assert.rejects(rejected.run(fault), /Alpha paint rejected/);
+  const late = { rejectPaint: true, latePublication: true };
+  const delayed = await make();
+  await assert.rejects(delayed.run(late), /Alpha paint rejected/);
+  check(rejected.saves() === 1 && fault.stage?.savedTabId === rejected.mine.id &&
+    fault.stage.otherTabId === rejected.other.id && delayed.saves() === 1 && late.stage === null,
+  "S9c publishes its dispatched Save witness even when Alpha paint rejects");
+
+  const switchSource = between(source, "  const switchToTabAndWait =", "  const reloadSelectedAndWait =");
+  const rejectSwitch = async (definition) => {
+    const trace = [];
+    const run = vm.runInNewContext(`(() => { ${definition}; return switchToTabAndWait; })()`, {
+      earlyExec: async text => {
+        if (text.includes("probe.switchOutcome")) return "dispatch witness";
+        assert.ok(text.includes("delete window.__refreshSwitchCompletion"));
+        trace.push("restore");
+      },
+      boundedDialogWork: work => work,
+      waitForCondition: async () => { trace.push("paint"); throw new Error("Alpha paint rejected"); },
+    });
+    await assert.rejects(run(22, "true", { onStarted: stage => { trace.push(stage); } }),
+      /Alpha paint rejected/);
+    return trace.join(",");
+  };
+  check(await rejectSwitch(switchSource) === "dispatch witness,paint,restore" &&
+    await rejectSwitch(switchSource.replace("      onStarted?.(witness);\n", "")) === "paint,restore",
+  "The actual switch helper publishes the dispatch before observing a rejected paint");
+
+  const cleanupSource = between(source, "      const heldFirst = () =>",
+    "    } catch (error) {\n      bgCleanupFailure = error;");
+  const cleanup = async ({ refuseOwner, lateRequest, mainLive, noRetry, mutation } = {}) => {
+    const trace = [];
+    const version = {};
+    const request = { requestId: 17, saveRequest: { tabId: rejected.mine.id } };
+    const result = { requestId: 17, saveResultAttempt: 1 };
+    let restored = false, switched = false, released = false;
+    const baseline = { saveOutcomeDeliveryCount: 0, saveCorrelationCount: 0 };
+    const waits = [];
+    const state = {
+      bgPrimaryFailure: new Error("Alpha paint rejected"), bgSaveRequestId: lateRequest ? null : request.requestId,
+      bgStage: fault.stage, bgRequests: lateRequest ? [] : [request], bgSendRestored: false,
+      bgMainBaseline: baseline,
+      bgRequestFailure: null,
+      heldBgSaveResults: [result], releasedBgSaveAttempts: new Set(), tabC: rejected.other.id,
+      waitUntil: async predicate => {
+        assert.ok(!restored);
+        trace.push("observe");
+        state.bgSaveRequestId = request.requestId;
+        state.bgRequests.push(request);
+        return predicate();
+      },
+      bindBgRequest: () => { trace.push("bind"); },
+      restoreBgSaveSendOnce: () => { restored = true; trace.push("restore"); },
+      waitForBgSettlement: async timeout => {
+        waits.push(timeout);
+        const retryStillLive = released && mainLive && (timeout < 4200 || noRetry);
+        return { settled: released && !retryStillLive, last: { pending: released ? 0 : 1,
+          saveOutcomeDeliveryCount: retryStillLive ? 1 : 0, saveCorrelationCount: retryStillLive ? 1 : 0 } };
+      },
+      readBgRetryVersion: received => { assert.equal(received, result); return version; },
+      switchBackToBgSavedTab: async actualVersion => {
+        assert.equal(actualVersion, version);
+        trace.push("select");
+        return (switched = !refuseOwner);
+      },
+      releaseBgSaveResult: (received, phase, afterDeadline) => {
+        assert.equal(received, result);
+        assert.equal(phase, "cleanup first delivery");
+        assert.ok(restored && switched && afterDeadline);
+        released = true;
+        trace.push("release");
+      },
+    };
+    const run = () => vm.runInNewContext(`(async () => { ${mutation ?? cleanupSource} })()`, state);
+    if (refuseOwner) await assert.rejects(run, /could not select the owner/);
+    else if (mutation || noRetry) await assert.rejects(run, /left a live Save outcome.*"pending":0.*"saveCorrelationCount":1/);
+    else await run();
+    return [trace.join(","), waits.join(",")].join(":");
+  };
+  const oldWait = cleanupSource.replace(
+    "      if (!cleanupSettlement.settled) {\n        if (cleanupSettlement.last.pending === 1",
+    "      if (!cleanupSettlement.settled && cleanupSettlement.last.pending === 1 && first) {\n" +
+      "        if (cleanupSettlement.last.pending === 1");
+  assert.notEqual(oldWait, cleanupSource, "S9c old pending-only cleanup mutation was applied");
+  check(await cleanup() === "bind,restore,select,release:0,1200" &&
+    await cleanup({ refuseOwner: true }) === "bind,restore,select:0" &&
+    await cleanup({ lateRequest: true }) === "observe,bind,restore,select,release:0,1200" &&
+    await cleanup({ mainLive: true }) === "bind,restore,select,release:0,1200,6500" &&
+    await cleanup({ mainLive: true, noRetry: true }) === "bind,restore,select,release:0,1200,6500" &&
+    await cleanup({ mainLive: true, mutation: oldWait }) === "bind,restore,select,release:0,1200",
+  "S9c rejected-paint cleanup selects the held Save owner and waits for Main to drain even after renderer settlement");
+
+  const budgetSource = between(source, "  const retryAdmissionDeadlineMs =", "  const releaseBgSaveResult =");
+  const budget = (now, mutated = false) => vm.runInNewContext(`(() => {
+    ${mutated ? "const remainingBgRetryMs = maximum => maximum;" : budgetSource}
+    return remainingBgRetryMs(1200, 400);
+  })()`, { bgFirstResultInterceptedAt: 1000, Date: { now: () => now } });
+  check(budget(1100) === 1200 && budget(3950) === 250 && budget(4200) === 0 &&
+    2950 + budget(3950, true) >= 4100,
+  "S9c settlement waits give up unused time when the shared retry window runs short");
 }
 
 function execBody(start, end, values = {}) {
@@ -2840,8 +2963,10 @@ async function sameTaskContracts() {
 
 async function deliveryContracts() {
   const fileB = "C:\\fixture\\beta.md", content = "# Beta\n\nS9C_TYPED\n";
+  const owner = { pageSession: "page", rendererGeneration: 3, tabId: 21,
+    documentGeneration: 7, pathKey: "path", documentRef: "ref", requestId: 17 };
   const result = () => ({ requestId: 17, path: fileB, success: true,
-    savedContent: content, saveRequest: { requestId: 17 }, saveResultAttempt: 1 });
+    savedContent: content, saveRequest: { ...owner }, saveResultAttempt: 1 });
   const holdSource = between(source, "  const heldBgSaveResults = [];", "  let bgStage = null;");
   const hold = () => {
     const sent = [], webContents = { send: (...args) => { sent.push(args); } };
@@ -2851,7 +2976,7 @@ async function deliveryContracts() {
       return { held: heldBgSaveResults, restore: restoreBgSaveSendOnce,
         interceptedAt: () => bgFirstResultInterceptedAt };
     })()`, {
-      win: { webContents }, fileB, bgSavedContent: content, Date: { now: () => 10000 },
+      win: { webContents }, fileB, bgSavedContent: content, bgSaveRequestId: null, Date: { now: () => 10000 },
       replaceMethod: (target, key, replacement) => {
         const original = target[key]; target[key] = replacement;
         return () => { restorations++; target[key] = original; };
@@ -2891,6 +3016,7 @@ async function deliveryContracts() {
         elapsed: () => bgFirstResultReleaseElapsedMs };
     })()`, {
       win: { webContents }, fileB, bgSavedContent: content, bgSaveRequestId: 17,
+      bgStage: { request: { saveRequest: owner } }, saveIdentityFields: identityFields,
       bgFirstResultInterceptedAt: 10000, firstResultReleaseDeadlineMs: 3000,
       releasedBgSaveAttempts: attempts, Date: { now: () => 10000 + elapsed },
       realBgSaveSend: function (...args) { assert.equal(this, webContents); sent.push(args); },
@@ -2903,6 +3029,10 @@ async function deliveryContracts() {
     beforeDeadline.state.elapsed() === 2999, "Actual release accepts first delivery before 3000ms");
   assert.throws(() => beforeDeadline.state.release(result(), "duplicate"));
   check(beforeDeadline.sent.length === 1, "Actual release cannot deliver the first result twice");
+  const lateCleanup = release(4000);
+  lateCleanup.state.release(result(), "cleanup", true);
+  check(lateCleanup.sent.length === 1 && lateCleanup.state.elapsed() === null,
+    "Cleanup can release its owned late result without granting first-delivery credit");
   for (const elapsed of [3000, 3001, Infinity, NaN]) {
     const fixture = release(elapsed);
     assert.throws(() => fixture.state.release(result(), "deadline"));
@@ -2910,6 +3040,7 @@ async function deliveryContracts() {
   }
   for (const [label, change] of [
     ["request", value => { value.requestId++; }],
+    ["owner", value => { value.saveRequest.documentRef += ".other"; }],
     ["path", value => { value.path += ".other"; }],
     ["failure", value => { value.success = false; }],
     ["content", value => { value.savedContent += "other"; }],
@@ -2918,6 +3049,7 @@ async function deliveryContracts() {
   ]) {
     const fixture = release(100), packet = result(); change(packet);
     assert.throws(() => fixture.state.release(packet, label));
+    assert.throws(() => fixture.state.release(packet, label, true));
     check(fixture.sent.length === 0 && fixture.attempts.size === 0,
       "Actual release rejects changed " + label);
   }
@@ -2932,13 +3064,14 @@ async function deliveryContracts() {
       ${settlementSource}
       return waitForBgSettlement(1200);
     })()`, {
+      fileB, Date: { now: () => 10000 },
       exec: async () => pending,
       __shutdown: { state: () => ({
         saveOutcomeDeliveryCount: delivery, saveCorrelationCount: correlation }) },
       bgMainBaseline: { saveOutcomeDeliveryCount: 2, saveCorrelationCount: 3 },
       waitUntil: async (predicate, timeout) => { budget = timeout; return predicate(); },
     });
-    check(settled.settled === expected && budget === 1200,
+    check(settled.settled === expected && budget === (expected ? undefined : 1200),
       "ACK settlement requires renderer zero and both Main maps at their exact baseline: " +
       [pending, delivery, correlation]);
   }

@@ -5585,7 +5585,7 @@ const REVERTS = [
     suite: "test:packaging",
     expect: [/^default fixture source controls preserve SPLIT admission and original failure evidence$/],
     expectedFixtureFailure: {
-      passed: 1194,
+      passed: 1207,
       assertion: "generationFinalizerContracts  -> AssertionError [ERR_ASSERTION]: " +
         "Actual finalizer waits for startup restore before prep reset and the genuine chooser; " +
         "measured reset still erases only baseline before reload re-admission",
@@ -5608,7 +5608,7 @@ const REVERTS = [
     suite: "test:packaging",
     expect: [/^default fixture source controls preserve SPLIT admission and original failure evidence$/],
     expectedFixtureFailure: {
-      passed: 1207,
+      passed: 1220,
       assertion: "rendererLossCommitSetupContracts  -> AssertionError [ERR_ASSERTION]: " +
         "The renderer-loss commit fixture joins a fresh ready page and refuses the old generation or a frozen page",
     },
@@ -5617,6 +5617,20 @@ const REVERTS = [
       /^direct focused and companion tabs launches cannot omit the actual-code contract preflight$/,
     ],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1592",
+    what: "stop background Save cleanup when the renderer settles before Main accepts the ACK",
+    file: path.join(ROOT, "test", "test-tab-refresh.js"),
+    from: "        cleanupSettlement = await waitForBgSettlement(6500);",
+    to: "        if (cleanupSettlement.last.pending === 1) cleanupSettlement = await waitForBgSettlement(6500);",
+    suite: "test:packaging",
+    expect: [/^default fixture source controls preserve SPLIT admission and original failure evidence$/],
+    mustPass: [
+      /^default fixture source gate rejects zero partial duplicate and failed control results$/,
+      /^direct focused and companion tabs launches cannot omit the actual-code contract preflight$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true,
   },
   {
     id: "R1256",
@@ -25264,7 +25278,7 @@ const REVERTS = [
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
       from:
         '{\n' +
-        '  "suite": "c235f33e35d2eeceddc6a71266cc2225c39d09dfc307dee798193c1bee50dcfe",\n' +
+        '  "suite": "922af9dac4a2344b514e697310bc4e05dc3940a1c2bf6a33d028b1fcc727a036",\n' +
         '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
@@ -25275,7 +25289,7 @@ const REVERTS = [
         '}\n',
       to:
         '{\n' +
-        '  "suite": "2a4cedd2854cae39f2643a57e3598f0a57533e9e09d50856c3a02867cea4b926",\n' +
+        '  "suite": "21c1fc0503059a8b7e5e394e82fe8630cf79e394fea2a68c30449a55a244153e",\n' +
         '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +

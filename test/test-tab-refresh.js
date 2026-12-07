@@ -20242,7 +20242,7 @@ async function run(win) {
     earlyExec(`document.getElementById('viewer').textContent`);
   // switchToTab returns before its render calls completeFileOpen; await the
   // accepted completion for this switch, not merely the synchronous tab id.
-  const switchToTabAndWait = async (tabId, beforeSwitch = "true") => {
+  const switchToTabAndWait = async (tabId, beforeSwitch = "true", { onStarted, timeout = 8000 } = {}) => {
     const witness = await earlyExec(`
       (() => {
         const original = window.completeFileOpen;
@@ -20276,11 +20276,12 @@ async function run(win) {
       })()
     `);
     try {
+      onStarted?.(witness);
       const completed = await boundedDialogWork(waitForCondition(
         earlyExec,
         `window.__refreshSwitchCompletion.completed === true &&
          window.CustomTabs.getActiveTabId() === ${tabId}`,
-        8000,
+        timeout,
       ), `tab ${tabId} accepted visual completion`);
       if (!completed) {
         const state = await earlyExec(`({
@@ -24201,6 +24202,7 @@ async function run(win) {
   const bgSavedContent = "# Beta\n\nS9C_TYPED\n";
   const bgRequests = [];
   let bgRequestFailure = null;
+  let bgSaveRequestId = null;
   const observeBgSaveRequest = (event, request) => {
     if (event.sender !== win.webContents ||
         request?.filePath !== fileB || request.content !== bgSavedContent) return;
@@ -24217,10 +24219,10 @@ async function run(win) {
       requestId: request.requestId, path: request.filePath,
       content: request.content, saveRequest: { ...request.saveRequest },
     });
+    if (bgRequests.length === 1) bgSaveRequestId = request.requestId;
   };
   const heldBgSaveResults = [];
   const releasedBgSaveAttempts = new Set();
-  let bgSaveRequestId = null;
   let bgFirstResultInterceptedAt = null;
   let bgSendRestored = false;
   const realBgSaveSend = win.webContents.send;
@@ -24272,7 +24274,13 @@ async function run(win) {
   let bgFirstResultReleaseElapsedMs = null;
   const bgMainBaseline = __shutdown.state();
   const firstResultReleaseDeadlineMs = 3000;
-  const releaseBgSaveResult = (result, phase) => {
+  // Main may send attempt two 4.1s after the first result. Leave time
+  // for the real switch, even when both preceding waits need to poll.
+  const retryAdmissionDeadlineMs = 3600;
+  const remainingBgRetryMs = (maximum, reserve = 0) => Math.max(0, Math.min(
+    maximum, bgFirstResultInterceptedAt + retryAdmissionDeadlineMs - Date.now() - reserve,
+  ));
+  const releaseBgSaveResult = (result, phase, cleanup = false) => {
     const elapsedMs = Date.now() - bgFirstResultInterceptedAt;
     if (
       !result ||
@@ -24280,12 +24288,15 @@ async function run(win) {
       result.saveResultAttempt <= 0 ||
       result.saveResultAttempt !== 1 ||
       result.requestId !== bgSaveRequestId ||
+      !bgStage?.request ||
       result.path !== fileB ||
       result.success !== true ||
       result.savedContent !== bgSavedContent ||
+      !saveIdentityFields.every(field =>
+        result.saveRequest?.[field] === bgStage.request.saveRequest[field]) ||
       releasedBgSaveAttempts.has(result.saveResultAttempt) ||
       !Number.isFinite(elapsedMs) ||
-      elapsedMs >= firstResultReleaseDeadlineMs
+      (!cleanup && elapsedMs >= firstResultReleaseDeadlineMs)
     ) {
       throw new Error(
         "Scenario 9c refused to release an uncorrelated Save result: " +
@@ -24299,18 +24310,11 @@ async function run(win) {
       );
     }
     releasedBgSaveAttempts.add(result.saveResultAttempt);
-    bgFirstResultReleaseElapsedMs = elapsedMs;
+    if (!cleanup) bgFirstResultReleaseElapsedMs = elapsedMs;
     realBgSaveSend.call(win.webContents, "save-markdown-result", result);
   };
   const readBgSettlement = async () => {
-    const pending = await exec(`
-      (() => {
-        const probe = window.__s9cFirstDeliveryProbe;
-        return probe && probe.request
-          ? window.getPendingSaveStatus(probe.request.path).count
-          : null;
-      })()
-    `);
+    const pending = await exec(`window.getPendingSaveStatus(${JSON.stringify(fileB)}).count`);
     const state = __shutdown.state();
     return {
       pending,
@@ -24319,30 +24323,112 @@ async function run(win) {
     };
   };
   const waitForBgSettlement = async (timeout) => {
-    let last = null;
-    const settled = await waitUntil(async () => {
+    let last;
+    const sample = async () => {
       last = await readBgSettlement();
       return (
         last.pending === 0 &&
         last.saveOutcomeDeliveryCount === bgMainBaseline.saveOutcomeDeliveryCount &&
         last.saveCorrelationCount === bgMainBaseline.saveCorrelationCount
       );
-    }, timeout);
+    };
+    const deadline = Date.now() + timeout;
+    const settled = await sample() || await waitUntil(sample, Math.max(0, deadline - Date.now()));
     return { settled, last };
   };
-  const switchBackToBgSavedTab = async () => {
+  const switchBackToBgSavedTab = async (retryVersion = null) => {
     if (!bgStage?.savedTabId) return false;
     return exec(`
       (async () => {
         const probe = window.__s9cFirstDeliveryProbe;
+        const tabs = window.CustomTabs;
         const mine = probe && window.CustomTabs.getTabs().find(
           tab => tab.id === probe.savedTabId,
         );
         if (!mine) throw new Error('Scenario 9c saved tab disappeared before retry cleanup');
-        await window.CustomTabs.switchToTab(mine.id);
-        return window.CustomTabs.getActiveTabId() === mine.id;
+        const select = async () => {
+          await tabs.switchToTab(mine.id);
+          return tabs.getActiveTabId() === mine.id && window.currentFilePath === mine.filePath;
+        };
+        const version = ${JSON.stringify(retryVersion)};
+        if (!version) return select();
+        const request = probe.request;
+        const owner = tabs.getDocumentIdentityForTab(mine.id, mine.filePath, request.saveRequest.pageSession);
+        if (mine.filePath !== request.path ||
+            !${JSON.stringify(saveIdentityFields)}.every(field => owner?.[field] === request.saveRequest[field]) ||
+            window.getPendingSaveStatus(mine.filePath).count !== 1) {
+          throw new Error('Scenario 9c retry no longer owns the same pending Beta Save');
+        }
+        if (tabs.getActiveTabId() === mine.id) return window.currentFilePath === request.path;
+        const prior = ${JSON.stringify(bgVersion.tabVersion)};
+        const fields = ${JSON.stringify(bgVersionFields)};
+        if (tabs.getActiveTabId() !== probe.otherTabId || window.currentFilePath !== ${JSON.stringify(fileA)} ||
+            mine.content !== ${JSON.stringify(bgSavedContent)} ||
+            mine.originalContent !== ${JSON.stringify(diskBgBaseline)} || !mine.hasUnsavedChanges ||
+            !fields.every(field => mine.diskVersion?.[field] === prior[field])) {
+          throw new Error('Scenario 9c retry no longer owns the same pending Beta Save');
+        }
+        // The dropped reply left the tab on the old disk version, but Main has
+        // already recorded the write. Supply only its verified version to the
+        // real tracking selection, leaving Save state for the natural retry.
+        const begin = window.beginFileOpen;
+        let attempted = false;
+        let admitted = false;
+        window.beginFileOpen = function(data, options) {
+          if (attempted || data?.path !== request.path || options?.ownerTabId !== mine.id ||
+              options.hasUnsavedChanges !== true || data.modifiedTime !== prior.mtimeMs ||
+              !fields.every(field => data.diskVersion?.[field] === prior[field])) {
+            throw new Error('Scenario 9c retry attempted an unrelated tracking selection');
+          }
+          attempted = true;
+          const result = begin.call(this, { ...data, modifiedTime: version.mtimeMs, diskVersion: version }, options);
+          admitted = !!result;
+          return result;
+        };
+        try {
+          return await select() && admitted;
+        } finally {
+          window.beginFileOpen = begin;
+        }
       })()
     `);
+  };
+  const bindBgRequest = async () => {
+    if (bgStage?.request) return;
+    if (!bgStage || bgRequests.length !== 1 || bgRequestFailure ||
+        bgRequests[0].requestId !== bgSaveRequestId ||
+        bgRequests[0].saveRequest.tabId !== bgStage.savedTabId) {
+      throw new Error("Scenario 9c cannot bind its exact observed Save request");
+    }
+    const request = bgRequests[0];
+    await exec(`(() => {
+      const probe = window.__s9cFirstDeliveryProbe;
+      if (!probe || probe.request || probe.savedTabId !== ${bgStage.savedTabId} ||
+          probe.otherTabId !== ${bgStage.otherTabId}) {
+        throw new Error('Scenario 9c request observation cannot be populated');
+      }
+      probe.request = ${JSON.stringify(request)};
+      return true;
+    })()`);
+    bgStage.request = request;
+    bgStage.duplicateRequests = bgRequests.slice(1);
+  };
+  const readBgRetryVersion = (held) => {
+    const version = held?.diskVersion;
+    const before = fs.statSync(fileB);
+    const content = fs.readFileSync(fileB, "utf8");
+    const after = fs.statSync(fileB);
+    if (!held || held.path !== fileB || held.requestId !== bgSaveRequestId ||
+        !saveIdentityFields.every(field =>
+          held.saveRequest?.[field] === bgStage.request.saveRequest[field]) ||
+        content !== bgSavedContent || held.modifiedTime !== version?.mtimeMs ||
+        version?.dev !== bgVersion.tabVersion.dev || version?.ino !== bgVersion.tabVersion.ino ||
+        !bgVersionFields.every(field => Number.isFinite(version?.[field]) &&
+          version[field] === before[field] && version[field] === after[field]) ||
+        bgVersionFields.every(field => version[field] === bgVersion.tabVersion[field])) {
+      throw new Error("Scenario 9c cannot verify the dropped reply's written disk version");
+    }
+    return version;
   };
   try {
     ipcMain.on("save-markdown-file", observeBgSaveRequest);
@@ -24369,8 +24455,10 @@ async function run(win) {
         JSON.stringify({ bgPreSaveDocument, bgPreSaveBefore, bgPreSaveAfter,
           content: bgPreSaveContent }));
     }
-    const bgStageOut = await exec(`
-      (async () => {
+    // Selection can move before the new tab's Preview paints. Join the accepted
+    // visual completion while Beta's first reply is still held.
+    await switchToTabAndWait(tabC, `
+      (() => {
         if (Object.prototype.hasOwnProperty.call(window, '__s9cFirstDeliveryProbe'))
           throw new Error('Scenario 9c observation is occupied');
         const probe = {
@@ -24419,8 +24507,8 @@ async function run(win) {
         const tabs = window.CustomTabs.getTabs();
         const mine = window.CustomTabs.getActiveTab();
         const other = mine && tabs.find(tab => tab.filePath !== mine.filePath);
-        if (!mine || !other) {
-          throw new Error('Scenario 9c requires two distinct tabs before Save');
+        if (!mine || other?.id !== ${tabC} || other.filePath !== ${JSON.stringify(fileA)}) {
+          throw new Error('Scenario 9c requires the retained Alpha tab before Save');
         }
         probe.savedTabId = mine.id;
         probe.otherTabId = other.id;
@@ -24460,21 +24548,16 @@ async function run(win) {
             prepared.original !== expected.tab.original || prepared.dirty !== true) {
           throw new Error('Scenario 9c real Save preparation did not fold its live editor');
         }
-        await window.CustomTabs.switchToTab(other.id);
-        const active = window.CustomTabs.getActiveTab();
         return JSON.stringify({
           before, dispatched, prepared,
           savedTabId: probe.savedTabId,
           otherTabId: probe.otherTabId,
-          otherSelected:
-            active &&
-            active.id === other.id &&
-            window.currentFilePath === other.filePath,
-          activePath: window.currentFilePath,
         });
       })()
-    `);
-    bgStage = JSON.parse(bgStageOut);
+    `, {
+      onStarted: stage => { bgStage = JSON.parse(stage); },
+      timeout: firstResultReleaseDeadlineMs - 400,
+    });
     const bgRequestObserved = await waitUntil(() => {
       if (bgRequestFailure) throw bgRequestFailure;
       return bgRequests.length > 0;
@@ -24485,16 +24568,7 @@ async function run(win) {
       throw new Error("Scenario 9c did not observe exactly one genuine Main Save: " +
         JSON.stringify({ bgStage, bgRequests }));
     }
-    bgStage.request = bgRequests[0];
-    bgStage.duplicateRequests = bgRequests.slice(1);
-    bgSaveRequestId = bgStage.request.requestId;
-    // Populate observation only after Main has seen the real transport.
-    await exec(`(() => {
-      const probe = window.__s9cFirstDeliveryProbe;
-      if (probe.request) throw new Error('Scenario 9c request observation was already populated');
-      probe.request = ${JSON.stringify(bgStage.request)};
-      return true;
-    })()`);
+    await bindBgRequest();
     const bgHeld = await waitUntil(
       () =>
         heldBgSaveResults.some(
@@ -24555,10 +24629,9 @@ async function run(win) {
         held.saveRequest?.[field] === bgStage.request.saveRequest[field]);
     const otherPhysicallySelected =
       bgStage &&
-      bgStage.otherSelected === true &&
       bgHeldBeforeRelease &&
       bgHeldBeforeRelease.activeTabId === bgStage.otherTabId &&
-      bgHeldBeforeRelease.activePath !== fileB;
+      bgHeldBeforeRelease.activePath === fileA;
     if (
       !heldMatchesRequest ||
       !otherPhysicallySelected ||
@@ -24584,9 +24657,12 @@ async function run(win) {
     // Returning the original sender before releasing is intentional: main owns
     // the ACK/retry protocol, so later attempts must take the production path.
     bgOtherStoreBeforeFirst = await readDefaultSaveDocument();
-    if (bgOtherStoreBeforeFirst.tab.id !== bgStage.otherTabId ||
+    if (bgOtherStoreBeforeFirst.path !== fileA ||
+        bgOtherStoreBeforeFirst.tab.id !== bgStage.otherTabId ||
+        bgOtherStoreBeforeFirst.editor !== s8bEdit ||
+        !bgOtherStoreBeforeFirst.viewer.includes("S8B_ON_A") ||
         !(await defaultMainOwns(bgOtherStoreBeforeFirst))) {
-      throw new Error("Scenario 9c background selection has no retained Main owner");
+      throw new Error("Scenario 9c did not paint the retained Alpha edit before releasing Save");
     }
     restoreBgSaveSendOnce();
     releaseBgSaveResult(held, "first delivery");
@@ -24602,17 +24678,20 @@ async function run(win) {
               : false;
           })()
         `)) === true,
-      1500,
+      remainingBgRetryMs(1500, 400),
     );
     bgOtherStoreAfterFirst = await readDefaultSaveDocument();
-    const firstSettlement = await waitForBgSettlement(1200);
+    const firstSettlement = await waitForBgSettlement(remainingBgRetryMs(1200, 400));
     bgFirstDeliverySettled = firstSettlement;
     if (!firstSettlement.settled) {
       // The reverted tab handler drops the observed first reply while its
       // saved tab is backgrounded. Returning before main's four-second retry
       // lets the real retry path ACK and retire the main-process maps.
-      const switched = await switchBackToBgSavedTab();
-      if (switched !== true) {
+      if (!bgDeliveryObserved || firstSettlement.last?.pending !== 1 || !remainingBgRetryMs(1)) {
+        throw new Error("Scenario 9c missed its witnessed retry admission window");
+      }
+      const switched = await switchBackToBgSavedTab(readBgRetryVersion(held));
+      if (switched !== true || !remainingBgRetryMs(1)) {
         throw new Error(
           "Scenario 9c could not return to its saved tab for natural retry cleanup: " +
             JSON.stringify({ bgStage, switched }),
@@ -24627,8 +24706,9 @@ async function run(win) {
             const probe = window.__s9cFirstDeliveryProbe;
             return probe && probe.deliveries.find(
               delivery =>
-                delivery.saveResultAttempt >= 2 &&
-                delivery.activeTabId === probe.savedTabId,
+              delivery.saveResultAttempt === 2 &&
+              delivery.activeTabId === probe.savedTabId &&
+              delivery.activePath === probe.request.path,
             );
           })()
         `);
@@ -24675,7 +24755,9 @@ async function run(win) {
           tab => tab.id === probe.savedTabId,
         );
         if (!mine) throw new Error('Scenario 9c saved tab disappeared before return');
-        await window.CustomTabs.switchToTab(mine.id);
+        if (window.CustomTabs.getActiveTabId() !== mine.id) {
+          await window.CustomTabs.switchToTab(mine.id);
+        }
         await new Promise(resolve => setTimeout(resolve, 1200));
         const afterReturn = {
           storeHasTyped: window.originalMarkdown.includes('S9C_TYPED'),
@@ -24727,32 +24809,42 @@ async function run(win) {
   } finally {
     let bgCleanupFailure = null;
     try {
-      restoreBgSaveSendOnce();
-      const unreleasedFirstResult = heldBgSaveResults.find(
-        result =>
-          result &&
-          result.requestId === bgSaveRequestId &&
-          !releasedBgSaveAttempts.has(result.saveResultAttempt),
-      );
-      let releaseFailure = null;
-      if (unreleasedFirstResult) {
-        try {
-          releaseBgSaveResult(unreleasedFirstResult, "cleanup first delivery");
-        } catch (error) {
-          releaseFailure = error;
-          const switched = await switchBackToBgSavedTab();
-          if (switched !== true) throw error;
+      const heldFirst = () => heldBgSaveResults.find(result =>
+        result?.requestId === bgSaveRequestId && result.saveResultAttempt === 1);
+      try {
+        if (bgPrimaryFailure && (bgSaveRequestId !== null || bgStage?.dispatched?.count === 1 ||
+            (await readBgSettlement()).pending === 1)) {
+          if (bgSaveRequestId === null &&
+              !(await waitUntil(() => bgSaveRequestId !== null || !!bgRequestFailure, 5000))) {
+            throw new Error("Scenario 9c cleanup did not observe the dispatched Save");
+          }
+          if (bgRequestFailure) throw bgRequestFailure;
+          bgStage ??= { savedTabId: bgRequests[0].saveRequest.tabId, otherTabId: tabC };
+          await bindBgRequest();
+          if (!bgSendRestored && !heldFirst()) {
+            await waitUntil(async () => !!heldFirst() || (await readBgSettlement()).pending === 0, 5000);
+          }
         }
+      } finally {
+        restoreBgSaveSendOnce();
       }
-      let cleanupSettlement = await waitForBgSettlement(1200);
-      if (!cleanupSettlement.settled && bgStage?.savedTabId) {
-        const switched = await switchBackToBgSavedTab();
-        if (switched !== true) {
+      const first = heldFirst();
+      let cleanupSettlement = await waitForBgSettlement(0);
+      if (cleanupSettlement.last.pending === 1 && first && !releasedBgSaveAttempts.has(1)) {
+        if (!(await switchBackToBgSavedTab(readBgRetryVersion(first)))) {
           throw new Error(
-            "Scenario 9c cleanup could not return to its saved tab: " +
-              JSON.stringify({ bgStage, switched }),
+            "Scenario 9c cleanup could not select the owner of the held Save: " + JSON.stringify(bgStage),
           );
         }
+        releaseBgSaveResult(first, "cleanup first delivery", true);
+      }
+      cleanupSettlement = await waitForBgSettlement(1200);
+      if (!cleanupSettlement.settled) {
+        if (cleanupSettlement.last.pending === 1 && first &&
+            !(await switchBackToBgSavedTab(readBgRetryVersion(first)))) {
+          throw new Error("Scenario 9c cleanup could not return to the pending Save owner: " + JSON.stringify(bgStage));
+        }
+        // A stale attempt can settle the renderer while Main still needs a current ACK.
         cleanupSettlement = await waitForBgSettlement(6500);
       }
       if (!cleanupSettlement.settled) {
@@ -24767,7 +24859,6 @@ async function run(win) {
             }),
         );
       }
-      if (releaseFailure) throw releaseFailure;
     } catch (error) {
       bgCleanupFailure = error;
     }
@@ -24875,7 +24966,8 @@ async function run(win) {
       isDeepStrictEqual(bgOtherStoreAfterFirst.tab, bgOtherStoreBeforeFirst.tab) &&
       saveIdentityFields.every(field =>
         bgOtherStoreAfterFirst.owner[field] === bgOtherStoreBeforeFirst.owner[field]),
-    bgOutText + " firstOtherStore=" + JSON.stringify(bgOtherStoreAfterFirst),
+    bgOutText + " otherStoreBefore=" + JSON.stringify(bgOtherStoreBeforeFirst) +
+      " otherStoreAfter=" + JSON.stringify(bgOtherStoreAfterFirst),
   );
   // ---- Scenario 9d: two writes in flight at once -------------------------
   // A single pending slot cross-wires them: the first reply adopts the SECOND
