@@ -11190,8 +11190,11 @@ changed none of the stops. R543 stays a documented limitation; the restart
 does not reopen it. The first unit selected is **U1-lean-Q**: requalify the
 unchanged U1-lean candidate. The coordinator granted ruling D-1 on
 2026-12-08, and substitutes R849 and R910 are frozen (see *U1-lean-Q
-substitute freeze (2026-12-08)*). Nothing lands until Sandbox
-qualification. U1-lean stays unlanded.
+substitute freeze (2026-12-08)*). The Sandbox qualification ran, but
+the final sign-off found a freeze gap and two missing receipts that cannot
+be supplied after the run, so U1-lean-Q is BLOCKED and nothing landed (see
+*U1-lean-Q qualification and sign-off block (2026-12-08)*). U1-lean stays
+unlanded.
 Neither is in [Counting](#counting), which the release integration owner
 maintains; reconcile that snapshot when this branch integrates.
 
@@ -11225,7 +11228,7 @@ was changing; that entry belongs to its own owner.
 | `U1` | Derive the whole-file `main`/`suite` teardown pins inside `scripts/prove-table-fixes.js` from each record's mutated text; fragment pins and the consumer unchanged | Design cleared review; the integrated diff measured +162/−1 (163 changed lines) against a 150-line STOP | STOPPED |
 | `U1-lean` | U1's 81-line production overlay plus a minimal self-check; `scripts/prove-table-fixes.js` only, +118/−1 | Host checks, I12 and three independent reviews passed; Sandbox R543 after-verdict was UNUSABLE, not healthy | STOPPED |
 | `U2` | R543 measurability: find why the suite stops with a fatal once R543 un-holds the native close, and design the smallest test-fixture correction that keeps every production expectation and clean-run precondition; stacks on U1-lean for proof | Two design review rounds; the amended design's honest estimate was 119 changed lines (range 107–131) against a 110-line STOP, so the final round was not run and nothing was implemented | STOPPED |
-| `U1-lean-Q` | Requalify the U1-lean candidate with zero new code. Ruling (a)'s R543 after-verdict cannot be met by any unit now that R543 is a documented limitation, so the coordinator's ruling D-1 (2026-12-08) replaces it with two derived-`main` substitute records, R849 and R910, frozen before any run. No derived-`main` record has yet reached a healthy Sandbox verdict | D-1 granted 2026-12-08; design final (three reviews clear); substitutes R849/R910 frozen before any Sandbox run | OPEN |
+| `U1-lean-Q` | Requalify the U1-lean candidate with zero new code. Ruling (a)'s R543 after-verdict cannot be met by any unit now that R543 is a documented limitation, so the coordinator's ruling D-1 (2026-12-08) replaces it with two derived-`main` substitute records, R849 and R910, frozen before any run. No derived-`main` record has yet reached a healthy Sandbox verdict | D-1 granted 2026-12-08; design final (three reviews clear); substitutes R849/R910 frozen before any Sandbox run. The one Sandbox run gave the expected verdicts, but final sign-off round 1 was blocking: the freeze gave failure counts, not the names Step 0 required, and two required receipts were never taken. Not landed; awaiting a coordinator ruling | BLOCKED |
 
 **Documented limitations (in force until a landed unit replaces them).**
 
@@ -11475,6 +11478,54 @@ record, not a proof input: B and Q stay exactly as the design defines them.
 - **Unchanged.** The R102, R588 and R655 controls, fault injection, ruling
   (b) and every I12 check. R543 stays UNUSABLE and a documented limitation;
   U1, U1-lean and U2 stay STOPPED.
+
+**U1-lean-Q qualification and sign-off block (2026-12-08).** The one
+Sandbox qualification ran after the freeze above, in a fresh guest started
+with network `off` (id `1a5e8808-428c-4082-96c0-9649e5923e45`). Q
+`bbac71390df70134eaeeffc720ae1d22c323e239` is **not landed**. Evidence is in
+`D:\Devs\Marakaloo\u1-lean-q\evidence\`; the Sandbox files are listed in
+`sandbox-evidence.sha256.txt` (SHA-256
+`18614aec357c7f3d4dcc29d912d11ed081e9d2ff0ca5901cd511ef16d01365af`).
+
+- **Observed results.** These are recorded, not qualified, because of the
+  gaps below.
+  - B R849 and B R910 each exited 1, UNUSABLE at `pinned main` with the
+    frozen digest pair, and the unchanged verifier corroborated both.
+  - Q R849 and Q R910 each exited 0, PROVEN, failing exactly their named
+    `expect` assertions with no collateral.
+  - The R102, R588 and R655 controls were PROVEN.
+  - The negatives and packaging matched their expected signatures.
+- **Adjudicated deviation.** From Q R910 on, the runner printed
+  `QUIESCENCE FAILED`. The only cause was the untracked
+  `.context-viewport-evidence/` directory that tracked test code writes, and
+  the line is kept verbatim. Three fresh reviewers adjudicated it before the
+  next leaf (`sandbox\step9-R910-adjudication.txt`, SHA-256
+  `e21f0ead775e89601097933a6742977ab83543e64844338d8f9f224a6c64bf82`).
+- **Final sign-off, round 1: BLOCKING from Sol (5), Luna (3) and Sonnet
+  (1).** Verbatim reviews are in `signoff-r1\`, hashed in
+  `signoff-r1.sha256.txt`. Three gaps cannot be supplied after the run:
+  1. The freeze gave the expected failure counts (2 and 4), not the exact
+     names that design Step 0 required. The names are fixed by the pinned
+     `scripts/prove-table-fixes.js` bytes and match what was observed.
+     Sonnet judged this non-blocking; Sol judged that a pre-run gate cannot
+     be completed afterwards.
+  2. Step 3 (I12) recorded the patch hash, staged tree OID, changed set and
+     H blob of the fresh staging clone. It did not record the raw file
+     manifest the design required, and the clone was then removed.
+  3. For the negatives leaf, Step 9 recorded the sacrificial clone's empty
+     `git status` and the raw restoration of H. No raw tracked manifest of
+     that clone was taken before it was deleted, and the `*.mid-run-edit`
+     search ran only after deletion. `*.mid-run-edit` is not ignored, so
+     the empty status would have shown one.
+
+  The remaining findings were register wording, plus a missing receipt for
+  the offline guest. That receipt was later extracted from the
+  contemporaneous session event log (`supp-sandbox-start-events.jsonl`,
+  SHA-256 `46ec0baf96bf67df2ca204a47ba1d8b0e8136165cc50470e4e963304cc14fa0d`).
+- **State.** U1-lean-Q is BLOCKED pending a coordinator ruling. Q stays on
+  its isolated branch and the evidence is retained. Nothing here qualifies
+  U1-lean or any DERIVABLE record. R543 stays UNUSABLE, ruling (b) is
+  unamended, and U1, U1-lean and U2 stay STOPPED.
 
 **Recorded 0.15 baselines.** Source: `D:\Devs\Marakaloo\ci-collector-evidence\`
 `ROUND-SUMMARY.json` files (E1 `18563e9…`, E7 `7de9d4a…`, E9 `9435e90…`);
