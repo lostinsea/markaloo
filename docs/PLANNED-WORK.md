@@ -11159,7 +11159,7 @@ stated count pinned by the packaging suite so it cannot rot silently; **and the
 two entry points that make this file discoverable (see the note at the top), so
 a rewrite that drops it re-opens the gap that was closed on 2026-09-02.
 
-### `test-infra` — harden qualification infrastructure · P0 LANDED · U1, U1-lean and U2 STOPPED · nonblocking for `w2-release`
+### `test-infra` — harden qualification infrastructure · P0 LANDED · U1, U1-lean and U2 STOPPED · PAUSED · nonblocking for `w2-release`
 
 The 0.15 qualification churn came from test infrastructure, not the product
 change under test. Whole-file source pins rejected unrelated diagnostic edits;
@@ -11180,8 +11180,11 @@ limitation below), stopped on its line budget. Its smaller successor
 **U1-lean** stopped at Sandbox acceptance; see *U1-lean evidence* below.
 The coordinator did not amend U1-lean's acceptance ruling and opened a
 separate unit, **U2** (2026-12-08), which stopped at its design line budget;
-see *U2 evidence* below. U1-lean stays unlanded, and any successor needs a
-coordinator decision.
+see *U2 evidence* below. The coordinator then recorded R543 as a documented
+limitation (see *Documented limitations*) instead of starting a successor or
+amending the budget. The stream is **paused**. It resumes only as a separate
+planned workstream, after new evidence explicitly reopens R543. U1-lean
+stays unlanded.
 Neither is in [Counting](#counting), which the release integration owner
 maintains; reconcile that snapshot when this branch integrates.
 
@@ -11239,7 +11242,18 @@ was changing; that entry belongs to its own owner.
   pinned fragment stay UNUSABLE after such a unit, by design. Deriving the pin
   is not sufficient on its own: U1-lean showed R543 then reaches Electron and
   stops on a later fixture fatal, so `fullrun` also needs that record/fixture
-  interaction resolved.
+  interaction resolved (see the next limitation).
+- **R543 is not provable by revert (coordinator, 2026-12-08).** R543 deletes
+  Main's `event.preventDefault()` for a window Close. On base the whole-file
+  pin stops it before Electron starts. With derived pins (U1-lean) its
+  shutdown assertions fail as intended, but the run then ends in a suite
+  fatal, so the verdict is UNUSABLE rather than PROVEN. The clean `test:tabs`
+  run still asserts the behaviour; only the revert proof is missing. U2's
+  fixture correction exceeded its line budget, so this was recorded as a
+  limitation instead. Do not cite R543 as PROVEN, and do not weaken the F22
+  seed or the close assertions to make it pass. Reopen it only on new
+  evidence, as a separately planned unit. A no-argument `fullrun` still
+  stops at R543.
 - **Hand-staged Sandbox guests.** There is no checked-in provisioning path.
   A guest needs an `electron_config_cache` holding the locked Electron zip
   (see [BUILD.md](BUILD.md), *Building behind a restrictive network*, section 2,
@@ -11376,9 +11390,10 @@ owner's session files.
   and the cap was not widened.
 - **Effect.** R543 stays unmeasurable on the derived-pin path, U1-lean stays
   STOPPED, and `fullrun` stays blocked, so the first limitation above still
-  applies. Options for the coordinator include a smaller closed-scope unit
-  with a measured budget, an explicitly amended budget for this design, or
-  recording R543 as a documented limitation.
+  applies. On 2026-12-08 the coordinator recorded R543 as a documented
+  limitation (see *Documented limitations*). No successor was started and
+  the budget was not amended. The design, the reviews and the U1-lean
+  evidence are kept for any future reopening.
 
 **Recorded 0.15 baselines.** Source: `D:\Devs\Marakaloo\ci-collector-evidence\`
 `ROUND-SUMMARY.json` files (E1 `18563e9…`, E7 `7de9d4a…`, E9 `9435e90…`);
