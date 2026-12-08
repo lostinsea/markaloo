@@ -11159,7 +11159,7 @@ stated count pinned by the packaging suite so it cannot rot silently; **and the
 two entry points that make this file discoverable (see the note at the top), so
 a rewrite that drops it re-opens the gap that was closed on 2026-09-02.
 
-### `test-infra` — harden qualification infrastructure · P0 LANDED · U1 IN DESIGN · nonblocking for `w2-release`
+### `test-infra` — harden qualification infrastructure · P0 LANDED · U1 and U1-lean STOPPED · nonblocking for `w2-release`
 
 The 0.15 qualification churn came from test infrastructure, not the product
 change under test. Whole-file source pins rejected unrelated diagnostic edits;
@@ -11172,13 +11172,14 @@ mutant escape into an exported patch.
 **Status (2026-12-07).** Restarted after 0.15.0 shipped from `main`
 `1a4d9f011016ce24c75eb45fbaddd18f9fdf2219`; the stream branch was rebased onto
 it. P0 LANDED: this registration and the manual I12 rule below. Nothing was
-pushed; `main`, the release branch and `origin` are untouched. Every earlier
-follow-on unit stopped at its design gate, measured line budget or review cap
-under the Stopping rule, and those stops stand. One new closed-scope unit is
-active: **U1**, derived whole-file teardown pins in the revert harness (see the
-first limitation below). It is not yet in [Counting](#counting), which the
-release integration owner maintains; reconcile that snapshot when this branch
-integrates.
+pushed; `main`, the release branch and `origin` are untouched. Every follow-on
+unit stopped at its design gate, measured line budget, review cap or Sandbox
+acceptance under the Stopping rule, and those stops stand. No unit is active.
+**U1**, derived whole-file teardown pins in the revert harness (see the first
+limitation below), stopped on its line budget. Its smaller successor
+**U1-lean** stopped at Sandbox acceptance; see *U1-lean evidence* below.
+Neither is in [Counting](#counting), which the release integration owner
+maintains; reconcile that snapshot when this branch integrates.
 
 Units that tried to vouch for arbitrary existing state faced an open class of
 failures. So did units that tried to verify by construction everything a guest
@@ -11207,7 +11208,8 @@ was changing; that entry belongs to its own owner.
 | `P3` dual-run, `P5`, `P5b`, `P7` | Runner qualification, native contracts, partitions, CI adoption | Depend on the P2/P3 chain | BLOCKED |
 | `P4` | Fragment manifests replacing whole-file teardown pins | Extraction without lexical context gave false accepts and false rejects; a correct fix needs a JavaScript tokenizer | STOPPED |
 | `P6` | Separate benchmark oracles from timing | Deferred until `w2-f22` is recorded closed; paired runner also depends on P2 | DEFERRED |
-| `U1` | Derive the whole-file `main`/`suite` teardown pins inside `scripts/prove-table-fixes.js` from each record's mutated text; fragment pins and the consumer unchanged | Approved as a local harness-only unit; design and independent review first, Sandbox proof before landing | IN DESIGN |
+| `U1` | Derive the whole-file `main`/`suite` teardown pins inside `scripts/prove-table-fixes.js` from each record's mutated text; fragment pins and the consumer unchanged | Design cleared review; the integrated diff measured +162/−1 (163 changed lines) against a 150-line STOP | STOPPED |
+| `U1-lean` | U1's 81-line production overlay plus a minimal self-check; `scripts/prove-table-fixes.js` only, +118/−1 | Host checks, I12 and three independent reviews passed; Sandbox R543 after-verdict was UNUSABLE, not healthy | STOPPED |
 
 **Documented limitations (in force until a landed unit replaces them).**
 
@@ -11227,9 +11229,12 @@ was changing; that entry belongs to its own owner.
   is reported UNUSABLE and stops the batch; a no-argument run stops at R543.
   Found on 2026-12-07 with an `--anchors`-only probe. CI cannot see it: it runs
   only explicit records whose literals are current, `--anchors`, and the
-  unmutated `--expects` audit. Until U1 lands with Sandbox evidence, `fullrun`
-  cannot complete as defined. Records that also change a pinned fragment stay
-  UNUSABLE after U1, by design.
+  unmutated `--expects` audit. Until a derived-pin unit lands with Sandbox
+  evidence, `fullrun` cannot complete as defined. Records that also change a
+  pinned fragment stay UNUSABLE after such a unit, by design. Deriving the pin
+  is not sufficient on its own: U1-lean showed R543 then reaches Electron and
+  stops on a later fixture fatal, so `fullrun` also needs that record/fixture
+  interaction resolved.
 - **Hand-staged Sandbox guests.** There is no checked-in provisioning path.
   A guest needs an `electron_config_cache` holding the locked Electron zip
   (see [BUILD.md](BUILD.md), *Building behind a restrictive network*, section 2,
@@ -11292,6 +11297,52 @@ This is the only mutation-isolation mechanism while the stream is paused.
 3. **Commit-object export.** Use only `git diff --binary --full-index <base> <candidate>`; never export from a worktree or index.
 4. **Fresh staging and tree-OID check.** In a fresh clone at the exact base, apply that patch with `git apply --index`. The staged OID from `git write-tree` must equal `git rev-parse <candidate>^{tree}`, and the staged changed-file set relative to base must match the intended set exactly.
 5. **Independent known-mutant scan.** Before qualification, separately from export, search the staged tree and the patch's added (`+`) lines for every proved record's `to` text from that cycle (LF-normalise text files), and check for any `*.mid-run-edit` file. Any hit blocks qualification; report the record ID or the rescue file.
+
+**U1-lean evidence (2026-12-07).** Candidate `69ace8cb77ce02f57bf63a497d8ea0d17c281165`
+on the isolated branch `lostinsea-u1-lean-overlay`, parent `1501deeb`. It
+changes `scripts/prove-table-fixes.js` only (+118/−1). It was not landed.
+Raw logs are in `D:\Devs\Marakaloo\u1-lean-sandbox\evidence\`.
+
+- **Coordinator rulings.** (a) A Sandbox-only exception for revert records:
+  R543 must move from UNUSABLE on `pinned main` (base) to a healthy verdict
+  (candidate); the R588 relative-path case runs; R102 and R655 run as
+  controls; the self-check injects an exact fault while its controls survive;
+  no fake or vacuous catalogue record. (b) I12 for U1: each proved record's
+  authored `to` has zero hits in added lines, and its per-file staged count
+  equals base; each U1-derived digest has zero hits anywhere; the raw-byte and
+  mid-run-edit checks stay.
+- **Review.** Round 1 found the EOL-flip self-check fixture vacuous; it was
+  corrected. Round 2: fresh Sol, Luna and Sonnet reported no blocking findings.
+- **I12: clean.** The staged tree OID equals the candidate tree, and the only
+  changed file is the allowlisted one. Five authored `to` values have zero
+  added-line hits and staged counts equal to base. The three derived digests
+  have zero hits; there are no `*.mid-run-edit` files. A positive control flagged
+  exactly its four planted mutants.
+- **Sandbox (network off, guest clone at the candidate).** Every step left no
+  file modified, no mid-run edit and a clean status. `--anchors` passed. R588
+  is PROVEN via its derived suite digest, R102 via its declared literal, and
+  R655 is PROVEN too. `test:packaging` reported 548 passed, 0 failed and 2
+  SKIPPED (no dist build). The negatives were exact: the injected fault failed
+  only `both-paths`, with no OK line; a stale R102 literal was SETUP-FAILED
+  while R655 resolved; the control exited 0.
+- **R543: not healthy.** On base it is UNUSABLE on `pinned main` before
+  Electron starts. On the candidate the consumer accepted the derived Main
+  digest, and R543's shutdown assertions failed as the record intends. Each
+  run then ended in a harness fatal, so the verdict is still UNUSABLE. The two
+  runs ended at different sites:
+  - the ordinary-shutdown `AggregateError` in `test/test-tab-refresh.js`;
+  - "F22 replacement page did not answer its own Close to seed the frozen
+    fixture", which that suite throws when the native close is not prevented
+    — exactly the guard R543 removes.
+
+  The second run only recovered the transcript; the guest runner had dropped
+  the first one. It was not an acceptance retry.
+- **Disposition.** Ruling (a) is unmet, so U1-lean is STOPPED. The fatal
+  predates U1; the whole-file pin hid it. Under D5 it is a separate item, not
+  something to suppress. A successor needs a coordinator decision. One option
+  is to qualify (a) with another derived-Main record. The other is a separate
+  unit that makes R543 measurable without weakening the fixture's
+  preconditions.
 
 **Recorded 0.15 baselines.** Source: `D:\Devs\Marakaloo\ci-collector-evidence\`
 `ROUND-SUMMARY.json` files (E1 `18563e9…`, E7 `7de9d4a…`, E9 `9435e90…`);
