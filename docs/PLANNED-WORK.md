@@ -11159,7 +11159,7 @@ stated count pinned by the packaging suite so it cannot rot silently; **and the
 two entry points that make this file discoverable (see the note at the top), so
 a rewrite that drops it re-opens the gap that was closed on 2026-09-02.
 
-### `test-infra` — harden qualification infrastructure · P0 LANDED · U1 and U1-lean STOPPED · nonblocking for `w2-release`
+### `test-infra` — harden qualification infrastructure · P0 LANDED · U1 and U1-lean STOPPED · U2 IN DESIGN · nonblocking for `w2-release`
 
 The 0.15 qualification churn came from test infrastructure, not the product
 change under test. Whole-file source pins rejected unrelated diagnostic edits;
@@ -11174,10 +11174,13 @@ mutant escape into an exported patch.
 it. P0 LANDED: this registration and the manual I12 rule below. Nothing was
 pushed; `main`, the release branch and `origin` are untouched. Every follow-on
 unit stopped at its design gate, measured line budget, review cap or Sandbox
-acceptance under the Stopping rule, and those stops stand. No unit is active.
+acceptance under the Stopping rule, and those stops stand.
 **U1**, derived whole-file teardown pins in the revert harness (see the first
 limitation below), stopped on its line budget. Its smaller successor
 **U1-lean** stopped at Sandbox acceptance; see *U1-lean evidence* below.
+The coordinator did not amend U1-lean's acceptance ruling and opened a
+separate unit, **U2** (2026-12-08), now in design. U1-lean's landing is
+reconsidered only after U2 passes Sandbox and U1-lean requalifies.
 Neither is in [Counting](#counting), which the release integration owner
 maintains; reconcile that snapshot when this branch integrates.
 
@@ -11210,6 +11213,7 @@ was changing; that entry belongs to its own owner.
 | `P6` | Separate benchmark oracles from timing | Deferred until `w2-f22` is recorded closed; paired runner also depends on P2 | DEFERRED |
 | `U1` | Derive the whole-file `main`/`suite` teardown pins inside `scripts/prove-table-fixes.js` from each record's mutated text; fragment pins and the consumer unchanged | Design cleared review; the integrated diff measured +162/−1 (163 changed lines) against a 150-line STOP | STOPPED |
 | `U1-lean` | U1's 81-line production overlay plus a minimal self-check; `scripts/prove-table-fixes.js` only, +118/−1 | Host checks, I12 and three independent reviews passed; Sandbox R543 after-verdict was UNUSABLE, not healthy | STOPPED |
+| `U2` | R543 measurability: find why the suite stops with a fatal once R543 un-holds the native close, and design the smallest test-fixture correction that keeps every production expectation and clean-run precondition; stacks on U1-lean for proof | Design: Astra, then three independent reviews (max 3 rounds); no implementation before the design clears | IN DESIGN |
 
 **Documented limitations (in force until a landed unit replaces them).**
 
