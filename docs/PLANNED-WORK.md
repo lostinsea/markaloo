@@ -11159,7 +11159,7 @@ stated count pinned by the packaging suite so it cannot rot silently; **and the
 two entry points that make this file discoverable (see the note at the top), so
 a rewrite that drops it re-opens the gap that was closed on 2026-09-02.
 
-### `test-infra` — harden qualification infrastructure · P0 LANDED · DEFERRED · nonblocking for `w2-release`
+### `test-infra` — harden qualification infrastructure · P0 LANDED · U1 IN DESIGN · nonblocking for `w2-release`
 
 The 0.15 qualification churn came from test infrastructure, not the product
 change under test. Whole-file source pins rejected unrelated diagnostic edits;
@@ -11169,13 +11169,16 @@ teardown lacked consistent ownership and settlement witnesses, and benchmark
 oracles and timing were interleaved. A proof/export overlap also let a temporary
 mutant escape into an exported patch.
 
-**Status (2026-12-06).** P0 LANDED: this registration and the manual I12 rule
-below. No other unit landed. Nothing was pushed; `main`, the release branch
-and `origin` are untouched. Every follow-on unit stopped at its design gate,
-measured line budget or review cap under the Stopping rule. The stream is
-**paused at P0 plus the documented limitations below**. It is not yet in
-[Counting](#counting), which the release integration owner maintains; reconcile
-that snapshot when this branch integrates.
+**Status (2026-12-07).** Restarted after 0.15.0 shipped from `main`
+`1a4d9f011016ce24c75eb45fbaddd18f9fdf2219`; the stream branch was rebased onto
+it. P0 LANDED: this registration and the manual I12 rule below. Nothing was
+pushed; `main`, the release branch and `origin` are untouched. Every earlier
+follow-on unit stopped at its design gate, measured line budget or review cap
+under the Stopping rule, and those stops stand. One new closed-scope unit is
+active: **U1**, derived whole-file teardown pins in the revert harness (see the
+first limitation below). It is not yet in [Counting](#counting), which the
+release integration owner maintains; reconcile that snapshot when this branch
+integrates.
 
 Units that tried to vouch for arbitrary existing state faced an open class of
 failures. So did units that tried to verify by construction everything a guest
@@ -11185,8 +11188,9 @@ or the implementation outgrew its budget. Folding those checks into one unit
 moved the size problem; it did not close the class.
 
 A successor is admissible only as a new, smaller, closed-scope decision with a
-measured line budget. No stopped unit is retried as-is. P6 is deferred until
-`w2-f22` closes because it audits and edits the benchmark files F22 is changing.
+measured line budget. No stopped unit is retried as-is. P6 stays deferred until
+`w2-f22` is recorded closed, because it audits and edits the benchmark files F22
+was changing; that entry belongs to its own owner.
 
 **Subtasks** (steps within `test-infra`, not separate items):
 
@@ -11202,9 +11206,10 @@ measured line budget. No stopped unit is retried as-is. P6 is deferred until
 | `P2b`, `P3b` | Proof-workspace isolation/export; independent mutant scan | Depend on P2; manual I12 stays in force | BLOCKED |
 | `P3` dual-run, `P5`, `P5b`, `P7` | Runner qualification, native contracts, partitions, CI adoption | Depend on the P2/P3 chain | BLOCKED |
 | `P4` | Fragment manifests replacing whole-file teardown pins | Extraction without lexical context gave false accepts and false rejects; a correct fix needs a JavaScript tokenizer | STOPPED |
-| `P6` | Separate benchmark oracles from timing | Deferred until `w2-f22` closes; paired runner also depends on P2 | DEFERRED |
+| `P6` | Separate benchmark oracles from timing | Deferred until `w2-f22` is recorded closed; paired runner also depends on P2 | DEFERRED |
+| `U1` | Derive the whole-file `main`/`suite` teardown pins inside `scripts/prove-table-fixes.js` from each record's mutated text; fragment pins and the consumer unchanged | Approved as a local harness-only unit; design and independent review first, Sandbox proof before landing | IN DESIGN |
 
-**Documented limitations (in force while the stream is paused).**
+**Documented limitations (in force until a landed unit replaces them).**
 
 - **Whole-file teardown pins.** `test/teardown-question-current-bindings.json`
   keeps whole-file SHA-256 keys `suite` for `test/test-tab-refresh.js` and `main`
@@ -11215,6 +11220,16 @@ measured line budget. No stopped unit is retried as-is. P6 is deferred until
   `main` digests (current and mutated Main) in `also` entries. An edit to
   `src/main.js` must refresh those literals in the same commit, then run
   `node scripts/prove-table-fixes.js --anchors`.
+  The same pins also leave revert records unprovable. `test:tabs` runs
+  `test:actor-contracts` first, and its last step is this consumer, so a record
+  that mutates either file without such a literal fails `pinned main` or
+  `pinned suite` before Electron starts. It
+  is reported UNUSABLE and stops the batch; a no-argument run stops at R543.
+  Found on 2026-12-07 with an `--anchors`-only probe. CI cannot see it: it runs
+  only explicit records whose literals are current, `--anchors`, and the
+  unmutated `--expects` audit. Until U1 lands with Sandbox evidence, `fullrun`
+  cannot complete as defined. Records that also change a pinned fragment stay
+  UNUSABLE after U1, by design.
 - **Hand-staged Sandbox guests.** There is no checked-in provisioning path.
   A guest needs an `electron_config_cache` holding the locked Electron zip
   (see [BUILD.md](BUILD.md), *Building behind a restrictive network*, section 2,
@@ -11292,7 +11307,8 @@ the extraction did not read large logs or collector source.
 - **Runner overhead: UNKNOWN** — no wall times were recorded.
 - **Mutant capture:** at least 1 incident reported by the coordinator; none archived in the evidence store.
 
-**Integration.** Units use isolated branches based on `9435e90`. The integration
+**Integration.** Units use isolated branches based on `1a4d9f01` (0.15.0).
+The integration
 owner lands them serially only into local `lostinsea-test-reliability-plan`,
 reruns affected checks and updates this register as single writer. Nothing goes
 to `main`, `feat/editor-preview-ux`, `origin` or any release branch without a
