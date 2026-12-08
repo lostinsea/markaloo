@@ -11159,7 +11159,7 @@ stated count pinned by the packaging suite so it cannot rot silently; **and the
 two entry points that make this file discoverable (see the note at the top), so
 a rewrite that drops it re-opens the gap that was closed on 2026-09-02.
 
-### `test-infra` — harden qualification infrastructure · P0 LANDED · U1, U1-lean and U2 STOPPED · PAUSED · nonblocking for `w2-release`
+### `test-infra` — harden qualification infrastructure · P0 LANDED · U1, U1-lean and U2 STOPPED · RESTARTED · nonblocking for `w2-release`
 
 The 0.15 qualification churn came from test infrastructure, not the product
 change under test. Whole-file source pins rejected unrelated diagnostic edits;
@@ -11182,9 +11182,14 @@ The coordinator did not amend U1-lean's acceptance ruling and opened a
 separate unit, **U2** (2026-12-08), which stopped at its design line budget;
 see *U2 evidence* below. The coordinator then recorded R543 as a documented
 limitation (see *Documented limitations*) instead of starting a successor or
-amending the budget. The stream is **paused**. It resumes only as a separate
-planned workstream, after new evidence explicitly reopens R543. U1-lean
-stays unlanded.
+amending the budget, and paused the stream.
+The coordinator restarted it on 2026-12-08, after 0.15.0 was published. The
+branch still descends from `1a4d9f01`; everything above it is this register,
+so no further rebase was needed. A fresh inventory of the released tree
+changed none of the stops. R543 stays a documented limitation; the restart
+does not reopen it. The first unit selected is **U1-lean-Q**: requalify the
+unchanged U1-lean candidate. It lands nothing until the coordinator rules
+on its acceptance amendment (see its row below). U1-lean stays unlanded.
 Neither is in [Counting](#counting), which the release integration owner
 maintains; reconcile that snapshot when this branch integrates.
 
@@ -11218,6 +11223,7 @@ was changing; that entry belongs to its own owner.
 | `U1` | Derive the whole-file `main`/`suite` teardown pins inside `scripts/prove-table-fixes.js` from each record's mutated text; fragment pins and the consumer unchanged | Design cleared review; the integrated diff measured +162/−1 (163 changed lines) against a 150-line STOP | STOPPED |
 | `U1-lean` | U1's 81-line production overlay plus a minimal self-check; `scripts/prove-table-fixes.js` only, +118/−1 | Host checks, I12 and three independent reviews passed; Sandbox R543 after-verdict was UNUSABLE, not healthy | STOPPED |
 | `U2` | R543 measurability: find why the suite stops with a fatal once R543 un-holds the native close, and design the smallest test-fixture correction that keeps every production expectation and clean-run precondition; stacks on U1-lean for proof | Two design review rounds; the amended design's honest estimate was 119 changed lines (range 107–131) against a 110-line STOP, so the final round was not run and nothing was implemented | STOPPED |
+| `U1-lean-Q` | Requalify the U1-lean candidate with zero new code. Ruling (a)'s R543 after-verdict cannot be met by any unit now that R543 is a documented limitation, so two derived-`main` substitute records, fixed before any run, would replace it if the coordinator amends the ruling. No derived-`main` record has yet reached a healthy Sandbox verdict | Selected 2026-12-08; design in progress; Sandbox acceptance and landing wait for the ruling | OPEN |
 
 **Documented limitations (in force until a landed unit replaces them).**
 
