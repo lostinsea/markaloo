@@ -11188,8 +11188,10 @@ branch still descends from `1a4d9f01`; everything above it is this register,
 so no further rebase was needed. A fresh inventory of the released tree
 changed none of the stops. R543 stays a documented limitation; the restart
 does not reopen it. The first unit selected is **U1-lean-Q**: requalify the
-unchanged U1-lean candidate. It lands nothing until the coordinator rules
-on its acceptance amendment (see its row below). U1-lean stays unlanded.
+unchanged U1-lean candidate. The coordinator granted ruling D-1 on
+2026-12-08, and substitutes R849 and R910 are frozen (see *U1-lean-Q
+substitute freeze (2026-12-08)*). Nothing lands until Sandbox
+qualification. U1-lean stays unlanded.
 Neither is in [Counting](#counting), which the release integration owner
 maintains; reconcile that snapshot when this branch integrates.
 
@@ -11223,7 +11225,7 @@ was changing; that entry belongs to its own owner.
 | `U1` | Derive the whole-file `main`/`suite` teardown pins inside `scripts/prove-table-fixes.js` from each record's mutated text; fragment pins and the consumer unchanged | Design cleared review; the integrated diff measured +162/−1 (163 changed lines) against a 150-line STOP | STOPPED |
 | `U1-lean` | U1's 81-line production overlay plus a minimal self-check; `scripts/prove-table-fixes.js` only, +118/−1 | Host checks, I12 and three independent reviews passed; Sandbox R543 after-verdict was UNUSABLE, not healthy | STOPPED |
 | `U2` | R543 measurability: find why the suite stops with a fatal once R543 un-holds the native close, and design the smallest test-fixture correction that keeps every production expectation and clean-run precondition; stacks on U1-lean for proof | Two design review rounds; the amended design's honest estimate was 119 changed lines (range 107–131) against a 110-line STOP, so the final round was not run and nothing was implemented | STOPPED |
-| `U1-lean-Q` | Requalify the U1-lean candidate with zero new code. Ruling (a)'s R543 after-verdict cannot be met by any unit now that R543 is a documented limitation, so two derived-`main` substitute records, fixed before any run, would replace it if the coordinator amends the ruling. No derived-`main` record has yet reached a healthy Sandbox verdict | Selected 2026-12-08; design in progress; Sandbox acceptance and landing wait for the ruling | OPEN |
+| `U1-lean-Q` | Requalify the U1-lean candidate with zero new code. Ruling (a)'s R543 after-verdict cannot be met by any unit now that R543 is a documented limitation, so the coordinator's ruling D-1 (2026-12-08) replaces it with two derived-`main` substitute records, R849 and R910, frozen before any run. No derived-`main` record has yet reached a healthy Sandbox verdict | D-1 granted 2026-12-08; design final (three reviews clear); substitutes R849/R910 frozen before any Sandbox run | OPEN |
 
 **Documented limitations (in force until a landed unit replaces them).**
 
@@ -11400,6 +11402,79 @@ owner's session files.
   limitation (see *Documented limitations*). No successor was started and
   the budget was not amended. The design, the reviews and the U1-lean
   evidence are kept for any future reopening.
+
+**U1-lean-Q substitute freeze (2026-12-08).** Committed before any Sandbox
+invocation, setup and preflight included, as D-1 requires. This is a register
+record, not a proof input: B and Q stay exactly as the design defines them.
+
+- **Ruling D-1, GRANTED 2026-12-08 (verbatim).** "Amend ruling (a) for
+  U1-lean-Q: replace the impossible R543 after-verdict with exactly two
+  derived-Main substitute records selected and committed to the register
+  before any Sandbox run. Each must be MAIN-owned, have no authored bindings
+  also, reach the consumer, avoid close/quit/unresponsive/F22 seed paths, and
+  preferably use different suite routes. Required proof: on exact base each is
+  UNUSABLE/pinned-main; on exact candidate each is PROVEN healthy. No swapping
+  after run. Keep R102/R588/R655 controls, fault injection, ruling (b), all I12
+  checks unchanged. Complete Astra design, 3 reviews max3, cherry-pick/verify
+  exact U1 bytes, host checks, one Sandbox qualification. Code budget remains
+  zero added beyond candidate; any difference STOP. No push/main/release."
+- **Design.** Astra's requalification design, SHA-256
+  `e5515770e1f105a744e39608517a892dbc0b88565d56a196ccfb9640ba29d466`;
+  design review round 2 clear from Sol, Luna and Sonnet.
+- **Refs.** B = `549eb5bbf38506e8870387b19a65a519183590fb`;
+  O = `69ace8cb77ce02f57bf63a497d8ea0d17c281165` (U1-lean, unchanged);
+  Q = O cherry-picked once onto B. `scripts/prove-table-fixes.js` must stay
+  byte-identical to O's (raw SHA-256
+  `04d5e385e93ada087b1dd546e3c061612dc11f679910cbc3388796536aa2b88c`);
+  any difference is STOP.
+- **Frozen pair, in order: R849, then R910.** Both are `file: MAIN`, carry
+  no authored bindings `also`, reach the teardown consumer, mutate outside
+  the close/quit/`unresponsive`/F22-seed paths, and use different suite
+  routes (`test:sec08-owned-read-core-evidence` and
+  `test:sec08-browser-isolation-evidence`, both through `npm run test:tabs`).
+- **R718 rule.** R718 is the only replacement, static-only and for R849
+  only. Using it needs a new reviewed and approved freeze commit giving the
+  reason, the revised pair and the expectations. There is no second
+  alternate: if R910 is statically ineligible, STOP. Nothing is substituted
+  after the first Sandbox invocation.
+- **Digests** (SHA-256 of LF-normalised `src/main.js`):
+  - base, the bindings `main` value:
+    `a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf`;
+  - R849 mutated:
+    `730ffaa2553aae421d6802d8111a2f2bf8a37a196573bc1035fa440354ab9e97`;
+  - R910 mutated:
+    `fa56cd7d48a8b4688be697662925a411fa9711fb85765d5b93fec973f48dc764`;
+  - R718 mutated, **INACTIVE**:
+    `e3cf07473469c274d551917433582dbf02426be39f9e9a90cdf86d574c87a2fe`.
+- **Expected verdicts.** On B, each record exits 1 and is UNUSABLE at
+  `pinned main`, with the same-run digest pair (its mutated digest above and
+  the base digest). On Q, each exits 0 and is PROVEN: R849 fails exactly its
+  2 `expect` assertions and R910 exactly its 4, every `mustPass` passes, and
+  nothing else fails.
+- **Attribution.** The harness prints only a short UNUSABLE tail, so both of
+  these are required and neither replaces the other: the same-run digest
+  pair, and a Node-only corroboration that runs the unchanged
+  `test/test-teardown-question-source.js` against B's materialised Main
+  projection (digest verified, disposable space) and retains
+  `AssertionError [ERR_ASSERTION]: pinned main` with the identical pair. A
+  missing, truncated or mismatched digest means STOP.
+- **Main-reader inventory.** The earlier Main readers in
+  `test:actor-contracts` (the default-save, security-actor, portable-update,
+  installed-update, ordinary-shutdown-source and main-question-consumer
+  contracts) extract no slice overlapping either mutation site, and neither
+  authored `from` occurs in any test file. Any earlier-step failure on B
+  other than `pinned main` means STOP.
+- **R849 note.** The mutation itself avoids close and quit, but the
+  unmodified leaf controls in its suite exercise tab close and an owned
+  quit/freeze. R849 needs NTFS file-symlink capability.
+- **R910 note.** Up to 8 s of absent-call waits; the 90 s watchdog is
+  unchanged, and its expiry means STOP.
+- **EPERM and substitution.** If the guest symlink preflight fails with
+  EPERM, STOP. EPERM is never a reason to switch to R718, and nothing is
+  substituted after any run.
+- **Unchanged.** The R102, R588 and R655 controls, fault injection, ruling
+  (b) and every I12 check. R543 stays UNUSABLE and a documented limitation;
+  U1, U1-lean and U2 stay STOPPED.
 
 **Recorded 0.15 baselines.** Source: `D:\Devs\Marakaloo\ci-collector-evidence\`
 `ROUND-SUMMARY.json` files (E1 `18563e9…`, E7 `7de9d4a…`, E9 `9435e90…`);
