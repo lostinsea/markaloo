@@ -11230,7 +11230,7 @@ was changing; that entry belongs to its own owner.
 | `U1-lean` | U1's 81-line production overlay plus a minimal self-check; `scripts/prove-table-fixes.js` only, +118/−1 | Host checks, I12 and three independent reviews passed; Sandbox R543 after-verdict was UNUSABLE, not healthy | STOPPED |
 | `U2` | R543 measurability: find why the suite stops with a fatal once R543 un-holds the native close, and design the smallest test-fixture correction that keeps every production expectation and clean-run precondition; stacks on U1-lean for proof | Two design review rounds; the amended design's honest estimate was 119 changed lines (range 107–131) against a 110-line STOP, so the final round was not run and nothing was implemented | STOPPED |
 | `U1-lean-Q` | Requalify the U1-lean candidate with zero new code. Ruling (a)'s R543 after-verdict cannot be met by any unit now that R543 is a documented limitation, so the coordinator's ruling D-1 (2026-12-08) replaces it with two derived-`main` substitute records, R849 and R910, frozen before any run. No derived-`main` record has yet reached a healthy Sandbox verdict | D-1 granted 2026-12-08; design final (three reviews clear); substitutes R849/R910 frozen before any Sandbox run. The one Sandbox run gave the expected verdicts, but final sign-off round 1 was blocking: the freeze gave failure counts, not the names Step 0 required, and two required receipts were never taken. Not landed; ruling (c) declined a waiver and opened `U1-lean-Q2` | BLOCKED |
-| `U1-lean-Q2` | Requalify the same Q bytes and frozen pair under ruling (c): exact assertion names frozen before the run, a raw staged-file manifest, a pre-delete manifest and `*.mid-run-edit` scan of the negatives clone, exact I12 counts, and retained guest start/network evidence; fresh Sol/Luna/Sonnet reviews, max three rounds; exactly one new Sandbox qualification | Opened 2026-12-08 | OPEN |
+| `U1-lean-Q2` | Requalify the same Q bytes and frozen pair under ruling (c): exact assertion names frozen before the run, a raw staged-file manifest, a pre-delete manifest and `*.mid-run-edit` scan of the negatives clone, exact I12 counts, and retained guest start/network evidence; fresh Sol/Luna/Sonnet reviews, max three rounds; exactly one new Sandbox qualification | Opened 2026-12-08. Design final: round 3 clear from all three reviewers. Before any code, an independent itemised estimate put the tooling at 1,173 added lines (low 780, high 1,716; 1,113 after gate-preserving sharing) against a 420-line STOP, so nothing was implemented, frozen or run. Raising the cap is a coordinator decision | STOPPED |
 
 **Documented limitations (in force until a landed unit replaces them).**
 
@@ -11537,10 +11537,25 @@ with network `off` (id `1a5e8808-428c-4082-96c0-9649e5923e45`). Q
   max3 and exactly one new Sandbox qualification. Keep P0/docs-only local
   state, no push/main/release. If any receipt-form gate is missing, stop; no
   retroactive cure or success-shaped fallback."
-- **Successor: `U1-lean-Q2`, OPEN.** It requalifies the same Q bytes with
-  the same frozen pair, R849 then R910. Its receipts are designed before its
-  freeze, and its freeze precedes its one Sandbox run. No U1-lean-Q run or
-  receipt counts towards it.
+- **Successor: `U1-lean-Q2`, STOPPED before code.** It requalifies the same
+  Q bytes with the same frozen pair, R849 then R910. Its receipts are designed
+  before its freeze, and its freeze precedes its one Sandbox run. No
+  U1-lean-Q run or receipt counts towards it.
+  - The design cleared its third and final review round with all three
+    reviewers. One reviewer warned that the tooling would probably overrun
+    its line budget.
+  - The prospective implementer, read-only, then estimated the tooling item
+    by item, counted as the budget requires: new files in full, replacements
+    as additions, test code included.
+  - The estimate exceeds the STOP line even in its low case. Its dominant
+    costs are the exact checker modes and their replay, OS containment and
+    isolation, the self-tests, and the Git wrapper with the resumable start
+    collector.
+  - No safety gate, receipt or self-test may be trimmed to fit. So no code
+    was written, nothing was frozen and the Sandbox run was not used.
+  - The coordinator decides whether the cap is raised, with justification,
+    or the unit stays stopped. Q, the U1-lean candidate, stays unlanded
+    either way.
 
 **Recorded 0.15 baselines.** Source: `D:\Devs\Marakaloo\ci-collector-evidence\`
 `ROUND-SUMMARY.json` files (E1 `18563e9…`, E7 `7de9d4a…`, E9 `9435e90…`);
