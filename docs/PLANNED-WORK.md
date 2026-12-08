@@ -11159,7 +11159,7 @@ stated count pinned by the packaging suite so it cannot rot silently; **and the
 two entry points that make this file discoverable (see the note at the top), so
 a rewrite that drops it re-opens the gap that was closed on 2026-09-02.
 
-### `test-infra` — harden qualification infrastructure · P0 LANDED · U1 and U1-lean STOPPED · U2 IN DESIGN · nonblocking for `w2-release`
+### `test-infra` — harden qualification infrastructure · P0 LANDED · U1, U1-lean and U2 STOPPED · nonblocking for `w2-release`
 
 The 0.15 qualification churn came from test infrastructure, not the product
 change under test. Whole-file source pins rejected unrelated diagnostic edits;
@@ -11169,7 +11169,7 @@ teardown lacked consistent ownership and settlement witnesses, and benchmark
 oracles and timing were interleaved. A proof/export overlap also let a temporary
 mutant escape into an exported patch.
 
-**Status (2026-12-07).** Restarted after 0.15.0 shipped from `main`
+**Status (2026-12-08).** Restarted after 0.15.0 shipped from `main`
 `1a4d9f011016ce24c75eb45fbaddd18f9fdf2219`; the stream branch was rebased onto
 it. P0 LANDED: this registration and the manual I12 rule below. Nothing was
 pushed; `main`, the release branch and `origin` are untouched. Every follow-on
@@ -11179,8 +11179,9 @@ acceptance under the Stopping rule, and those stops stand.
 limitation below), stopped on its line budget. Its smaller successor
 **U1-lean** stopped at Sandbox acceptance; see *U1-lean evidence* below.
 The coordinator did not amend U1-lean's acceptance ruling and opened a
-separate unit, **U2** (2026-12-08), now in design. U1-lean's landing is
-reconsidered only after U2 passes Sandbox and U1-lean requalifies.
+separate unit, **U2** (2026-12-08), which stopped at its design line budget;
+see *U2 evidence* below. U1-lean stays unlanded, and any successor needs a
+coordinator decision.
 Neither is in [Counting](#counting), which the release integration owner
 maintains; reconcile that snapshot when this branch integrates.
 
@@ -11213,7 +11214,7 @@ was changing; that entry belongs to its own owner.
 | `P6` | Separate benchmark oracles from timing | Deferred until `w2-f22` is recorded closed; paired runner also depends on P2 | DEFERRED |
 | `U1` | Derive the whole-file `main`/`suite` teardown pins inside `scripts/prove-table-fixes.js` from each record's mutated text; fragment pins and the consumer unchanged | Design cleared review; the integrated diff measured +162/−1 (163 changed lines) against a 150-line STOP | STOPPED |
 | `U1-lean` | U1's 81-line production overlay plus a minimal self-check; `scripts/prove-table-fixes.js` only, +118/−1 | Host checks, I12 and three independent reviews passed; Sandbox R543 after-verdict was UNUSABLE, not healthy | STOPPED |
-| `U2` | R543 measurability: find why the suite stops with a fatal once R543 un-holds the native close, and design the smallest test-fixture correction that keeps every production expectation and clean-run precondition; stacks on U1-lean for proof | Design: Astra, then three independent reviews (max 3 rounds); no implementation before the design clears | IN DESIGN |
+| `U2` | R543 measurability: find why the suite stops with a fatal once R543 un-holds the native close, and design the smallest test-fixture correction that keeps every production expectation and clean-run precondition; stacks on U1-lean for proof | Two design review rounds; the amended design's honest estimate was 119 changed lines (range 107–131) against a 110-line STOP, so the final round was not run and nothing was implemented | STOPPED |
 
 **Documented limitations (in force until a landed unit replaces them).**
 
@@ -11347,6 +11348,37 @@ Raw logs are in `D:\Devs\Marakaloo\u1-lean-sandbox\evidence\`.
   is to qualify (a) with another derived-Main record. The other is a separate
   unit that makes R543 measurable without weakening the fixture's
   preconditions.
+
+**U2 evidence (2026-12-08).** Design only: no repository code changed and
+nothing ran natively. The design and the reviews are kept in the integration
+owner's session files.
+
+- **Root cause.** R543 removes Main's `event.preventDefault()` for a window
+  Close, so the suite's synthetic `win.emit("close", guardEvent())` ends with
+  `defaultPrevented:false`. A static reading of Electron 43.4.1 shows that its
+  own `close` listener then arms a 5 s `unresponsive` watchdog. Whether that
+  causes the ordinary-shutdown `AggregateError` is unknown, because the nested
+  errors were lost. The F22 seed's `!cursorClose.prevented ||` short-circuit
+  makes its throw fatal.
+- **Design.** A window-scoped tail `close` listener marks fixture-held events,
+  so Electron's watchdog sees them as prevented, while `.prevented` stays
+  Main's own answer. The F22 seed fails closed, using synchronous request
+  enrolment, a commit-only `send` hold, a `win.close` tripwire, exact
+  retirement and one named check that R543 fails. One new revert record
+  covers the containment.
+- **Review.** Round 1: Sol blocked; Luna and Sonnet cleared with amendments.
+  Round 2: Sol blocked on the seed's enrolment, because the snapshot was stale
+  across an await and Main reissues a navigation-successor Close under a new
+  ID; Sonnet independently flagged the same enrolment fragility. Luna cleared.
+- **Stop.** The amended design's honest estimate was 119 changed lines (range
+  107–131) against a target of 85 and a STOP of 110. Under the Stopping
+  rule, U2 stopped before its final review round. No safety check was trimmed
+  and the cap was not widened.
+- **Effect.** R543 stays unmeasurable on the derived-pin path, U1-lean stays
+  STOPPED, and `fullrun` stays blocked, so the first limitation above still
+  applies. Options for the coordinator include a smaller closed-scope unit
+  with a measured budget, an explicitly amended budget for this design, or
+  recording R543 as a documented limitation.
 
 **Recorded 0.15 baselines.** Source: `D:\Devs\Marakaloo\ci-collector-evidence\`
 `ROUND-SUMMARY.json` files (E1 `18563e9…`, E7 `7de9d4a…`, E9 `9435e90…`);
