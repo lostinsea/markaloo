@@ -3597,6 +3597,20 @@ const SAVED_TABLE_CODE_REVERTS = [
 
 const REVERTS = [
   {
+    id: "R1593",
+    what: "accept a reported final sentinel stall as clean",
+    file: path.join(ROOT, "test", "test-render-patch.js"),
+    from: "  const noStalls = Array.isArray(report.stalls) && report.stalls.length === 0;",
+    to: "  // Proof only: disregard the reported final observation stall.\n  const noStalls = true;",
+    suite: "test:patch",
+    expect: [/^contract: patch rejects a stalled terminal observation with no error hits$/],
+    mustPass: [/^contract: held patch probe records only the live renderer round-trip stall$/,
+      /^contract: patch final sentinel reports no stalls$/,
+      /^the error sentinel was demonstrably watching both channels$/,
+      /^nothing rendered a visible error at any point during the suite$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "CORPUS-REQUIRED-CELL",
     what: "let the corpus finish successfully after dropping a required cell",
     file: path.join(ROOT, "bench", "run.js"),
@@ -33817,7 +33831,7 @@ function proveCompanionTranscriptRoles() {
     REVERTS.filter((r) => Number.isSafeInteger(r.expectedFailureCount) && !SYNTAX_REVERT_IDS.includes(r.id))
       .map((r) => r.id)
       .join(",") ===
-        "CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
+        "R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +

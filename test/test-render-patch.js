@@ -380,6 +380,43 @@ function check(name, ok, detail) {
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : "  -> " + detail}`);
 }
 
+function stallDetail(text) {
+  return text.replaceAll("\r", "\\r").replaceAll("\n", "\\n").replaceAll("  ->", "  \\u002d>");
+}
+
+function stallErrorDetail(error) {
+  try { return String(error?.stack ?? error); } catch { return "<unprintable error>"; }
+}
+
+function stallVerdict(name, report, expected) {
+  try {
+    return inspectStallVerdict(name, report, expected);
+  } catch (error) {
+    return [name, false, stallDetail(`report inspection failed: ${stallErrorDetail(error)}`)];
+  }
+}
+
+function inspectStallVerdict(name, report, expected) {
+  const fail = (detail) => [name, false, stallDetail(detail)];
+  const format = (value) => {
+    try {
+      const json = JSON.stringify(value);
+      if (json !== undefined) return json;
+    } catch {}
+    try { return String(value); } catch (error) {
+      return `<formatting failed: ${stallErrorDetail(error)}>`;
+    }
+  };
+  if (report === null || typeof report !== "object") return fail(`invalid report: ${format(report)}`);
+  const { hits, stalls } = report;
+  if (!Array.isArray(hits) || !Array.isArray(stalls)) {
+    const show = (key, value) => key in report ? format(value) : "<missing>";
+    return fail(`invalid report: hits=${show("hits", hits)}; stalls=${show("stalls", stalls)}`);
+  }
+  const noStalls = Array.isArray(report.stalls) && report.stalls.length === 0;
+  return noStalls === expected ? [name, true, ""] : fail(`stalls=${format(stalls)}`);
+}
+
 function writeReport(summary) {
   const lines = results.map((r) => `${r.ok ? "PASS" : "FAIL"}  ${r.name}${r.ok ? "" : "  -> " + r.detail}`);
   lines.push(summary);
@@ -4955,6 +4992,94 @@ async function run(win) {
     sentinelReport.hits.length === 0,
     JSON.stringify(sentinelReport.hits),
   );
+  check(...stallVerdict("contract: patch final sentinel reports no stalls", sentinelReport, true));
+
+  const calls = [];
+  const observed = { live: false, pendingThroughStop: false, released: false, settled: false };
+  const exerciseErrors = [];
+  const cleanupErrors = [];
+  const isRoundTrip = (args) => args.length === 2 && args[0] === "void 0" && args[1] === true;
+  let controlSentinel, controlReport, hold, release;
+  let stopRequested = false;
+  try {
+    hold = new Promise((resolve) => { release = resolve; }).then(() => { observed.settled = true; });
+    const { EventEmitter } = require("events");
+    const webContents = new EventEmitter();
+    webContents.executeJavaScript = (...args) => {
+      const call = { args };
+      calls.push(call);
+      if (calls.length === 1 && isRoundTrip(args)) return hold;
+      // drain() swallows a non-timeout rejection, so retain it at the boundary.
+      const error = new Error(`unexpected patch control transport call #${calls.length}`);
+      call.errorStack = stallErrorDetail(error);
+      return Promise.reject(error);
+    };
+    const privateWin = { isDestroyed: () => false, webContents };
+    observed.live = privateWin.isDestroyed() === false;
+    controlSentinel = startErrorSentinel(privateWin, { label: "patch-control", trapExternal: false, drainTimeoutMs: 25 });
+    observed.afterStart = webContents.listenerCount("console-message");
+    stopRequested = true;
+    const stopped = controlSentinel.stop();
+    controlReport = await stopped;
+    observed.afterStop = webContents.listenerCount("console-message");
+    observed.pendingThroughStop = !observed.released && !observed.settled;
+  } catch (error) {
+    exerciseErrors.push(stallErrorDetail(error));
+  } finally {
+    if (controlSentinel && !stopRequested) {
+      try { await controlSentinel.stop(); } catch (error) { cleanupErrors.push(stallErrorDetail(error)); }
+    }
+    try {
+      if (release) {
+        release();
+        observed.released = true;
+        await hold;
+      }
+    } catch (error) {
+      cleanupErrors.push(stallErrorDetail(error));
+    }
+  }
+
+  let validWitness = false;
+  let callsDetail, reportDetail;
+  try {
+    callsDetail = JSON.stringify(calls);
+    const { hits, stalls } = controlReport ?? {};
+    const stall = Array.isArray(stalls) ? stalls[0] : undefined;
+    const call = calls[0];
+    validWitness = observed.live && observed.afterStart === 1 && observed.afterStop === 0 &&
+      calls.length === 1 && isRoundTrip(call.args) && !Object.hasOwn(call, "errorStack") &&
+      observed.pendingThroughStop && observed.released && observed.settled &&
+      Array.isArray(hits) && hits.length === 0 && Array.isArray(stalls) && stalls.length === 1 &&
+      stall?.phase === "renderer round-trip" && typeof stall.at === "string" && Number.isFinite(Date.parse(stall.at));
+    reportDetail = JSON.stringify(controlReport);
+  } catch (error) {
+    exerciseErrors.push(stallErrorDetail(error));
+  }
+  const setupOK = validWitness && exerciseErrors.length === 0 && cleanupErrors.length === 0;
+  callsDetail ??= `${calls.length} recorded; stacks=${JSON.stringify(calls.map((call) => call.errorStack))}`;
+  const setupDetail = stallDetail(
+    `${JSON.stringify(observed)}; calls=${callsDetail}; report=${reportDetail}; ` +
+    `exercise errors=${JSON.stringify(exerciseErrors)}; cleanup errors=${JSON.stringify(cleanupErrors)}`,
+  );
+  check("contract: held patch probe records only the live renderer round-trip stall", setupOK, setupDetail);
+
+  const rejectName = "contract: patch rejects a stalled terminal observation with no error hits";
+  const rejectErrors = [];
+  if (setupOK) {
+    for (const [input, expected] of [[controlReport, true], [null, false], [{ hits: [] }, false]]) {
+      const inputDetail = input === controlReport ? reportDetail : JSON.stringify(input);
+      try {
+        const [, ok, detail] = stallVerdict(rejectName, input, false);
+        if (ok !== expected) rejectErrors.push(`input=${inputDetail}: expected ok=${expected}, got ${ok}; ${detail}`);
+      } catch (error) {
+        rejectErrors.push(`input=${inputDetail}: ${stallErrorDetail(error)}`);
+      }
+    }
+  } else {
+    rejectErrors.push(`NOT RUN (setup invalid): ${setupDetail}`);
+  }
+  check(rejectName, rejectErrors.length === 0, stallDetail(rejectErrors.join("; ")));
 }
 
 app.whenReady().then(async () => {
