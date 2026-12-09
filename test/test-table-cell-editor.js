@@ -1160,6 +1160,7 @@ async function sourceTests(core = false) {
   const protect = (source, mask) => source
     .replace(/@@@html(?:\([^)\r\n]*\))?[ \t]*[\r\n]+([\s\S]*?)[\r\n][ \t]*@@@[ \t]*/g, mask)
     .replace(/```mermaid[\r\n]+([\s\S]*?)```/g, mask);
+  if (sourceOnly && !proof && !movementOnly) numberColumnRawSourceTests(cells, marked, protect);
   if (core) {
     structuralRowSourceTests(cells, marked, protect);
     sharedTableSourceTests(cells, marked, protect);
@@ -2190,7 +2191,7 @@ async function tableCellToolbarLayoutChecks(page, check, wrapped) {
     box.left >= outer.left - 1 && box.right <= outer.right + 1 &&
     box.top >= outer.top - 1 && box.bottom <= outer.bottom + 1;
   const ids = ["tableCellInsertAbove", "tableCellInsertBelow", "tableCellRemoveAdded",
-    "tableCellInsertLeft", "tableCellInsertRight", "tableCellDeleteColumn",
+    "tableCellInsertLeft", "tableCellInsertRight", "tableCellDeleteColumn", "tableCellNumberColumn",
     "tableCellMoveUp", "tableCellMoveDown", "tableCellMoveLeft", "tableCellMoveRight"];
   const children = layout.groups.flatMap(group => group.children);
   const buttons = children.filter(child => child.tag === "BUTTON");
@@ -2220,6 +2221,34 @@ async function tableCellToolbarLayoutChecks(page, check, wrapped) {
         Math.abs(move.bounds.left - structure.bounds.left) <= 1
       : Math.abs(move.bounds.top - structure.bounds.top) <= 1 &&
         Math.abs(move.bounds.left - structure.bounds.right - layout.gap) <= 1), layout);
+}
+
+function numberColumnRawSourceTests(cells, marked, protect) {
+  const attempt = action => {
+    try { return action(); }
+    catch (error) { return { error: error.stack }; }
+  };
+  const fence = "```text\r\nraw | value\r\n```";
+  const source = "# Before\r\n\r\n| **Rank** | Keep |\r\n| :--- | ---: |\r\n" +
+    "| \r\n" + fence + "\r\n | _left_ |\r\n\r\nAfter.";
+  const model = cells.index(source, marked, protect), table = model.tables[0], [header, data] = table.rows;
+  const target = { mode: cells.Mode.UPDATE_TABLE, model, table, rows: table.rows }, cell = data.cells[0];
+  check("numbering source fixture owns vertically padded raw content in the selected cell",
+    table.writable && cell.syntax.kind === "raw" &&
+    source.slice(cell.syntax.content.start, cell.syntax.content.end) === fence &&
+    source.slice(cell.syntax.slot.start, cell.syntax.slot.end) === " \r\n" + fence + "\r\n ");
+  const edits = [{ cell, text: "1" }];
+  const numbered = attempt(() => cells.replaceRows(target, edits,
+    [{ original: header }, { original: data }], marked, protect));
+  check("plain numbering collapses only the replaced raw slot's vertical padding",
+    numbered === "# Before\r\n\r\n| **Rank** | Keep |\r\n| :--- | ---: |\r\n| 1 | _left_ |\r\n\r\nAfter.",
+    numbered);
+  const projected = attempt(() => cells.replaceStructure(target, edits,
+    [{ original: header, cells: ["Keep", "**Rank**"] }, { original: data, cells: ["_left_", "1"] }],
+    [{ id: "keep", originalIndex: 1 }, { id: "rank", originalIndex: 0 }], marked, protect));
+  check("plain numbering also collapses vertical padding when it commits a moved column",
+    projected === "# Before\r\n\r\n| Keep | **Rank** |\r\n| ---: | :--- |\r\n| _left_ | 1 |\r\n\r\nAfter.",
+    projected);
 }
 
 function movementTableSourceTests(cells, marked, protect, report = check) {
@@ -2307,7 +2336,7 @@ async function rowRemovalSessionSourceTests(cells) {
   const control = () => ({ disabled: false, attributes: {},
     setAttribute(name, value) { this.attributes[name] = value; }, focus() { focused = this; } });
   const above = control(), below = control(), remove = control(), updateButton = control();
-  const left = control(), right = control(), deleteColumn = control();
+  const left = control(), right = control(), deleteColumn = control(), numberColumn = control();
   const up = control(), down = control(), moveLeft = control(), moveRight = control();
   const classList = () => {
     const values = new Set();
@@ -2336,7 +2365,13 @@ async function rowRemovalSessionSourceTests(cells) {
         focus() { focused = this; }, scrollIntoView() {} };
       const container = { classList: classList(), parentElement: row.element,
         remove() { this.parentElement.children = this.parentElement.children.filter(child => child !== this);
-          this.parentElement = null; } };
+          this.parentElement = null; },
+        replaceWith(replacement) {
+          const parent = this.parentElement;
+          parent.children[parent.children.indexOf(this)] = replacement;
+          replacement.parentElement = parent;
+          this.parentElement = null;
+        } };
       row.element.children.push(container);
       return { input, cell: original?.cells[column], initial: input.innerHTML, rowState: row, column,
         container, provenance: { source: original?.cells[column]?.text || "" },
@@ -2351,12 +2386,13 @@ async function rowRemovalSessionSourceTests(cells) {
     tableCellGrid: grid, tableCellDialog: modal, tableCellUpdate: updateButton,
     tableCellInsertAbove: above, tableCellInsertBelow: below, tableCellRemoveAdded: remove,
     tableCellInsertLeft: left, tableCellInsertRight: right, tableCellDeleteColumn: deleteColumn, tableCellCounts: {},
+    tableCellNumberColumn: numberColumn,
     tableCellMoveUp: up, tableCellMoveDown: down, tableCellMoveLeft: moveLeft, tableCellMoveRight: moveRight,
     tableCellColumnScope: {}, TableCellMode: cells.Mode, MarkalooTableCells: cells,
     tableCellError: { textContent: "" },
     i18n: (key, params) => {
       translations.push({ key, params });
-      return /^tableCells\.(?:columnNumber|columnHeader|deleteColumn)/.test(key)
+      return /^tableCells\.(?:columnNumber|columnHeader|deleteColumn|numberColumn)/.test(key)
         ? translationContext.i18n(key, params) : key;
     },
     showTableCellError: error => errors.push(error.message),
@@ -2367,6 +2403,14 @@ async function rowRemovalSessionSourceTests(cells) {
       const row = makeRow(null);
       for (const cell of row.cells) cell.columnState = session.columnOrder[cell.column];
       return row;
+    },
+    createTableCell: (_session, row, columnState, column, text, original) => {
+      if (original !== null) throw new Error("Numbering must start a plain editor");
+      const replacement = makeRow(null, true, column + 1).cells[column];
+      replacement.rowState = row;
+      replacement.columnState = columnState;
+      replacement.input.textContent = replacement.input.innerHTML = text;
+      return replacement;
     },
     attachTableCellInput: cell => cell.engine,
     window: {
@@ -2559,6 +2603,62 @@ async function rowRemovalSessionSourceTests(cells) {
         return cell === old.cell && cell.input === old.input && cell.container === old.container &&
           cell.engine === old.engine && cell.input.innerHTML === old.html && cell.engine?.disposed === old.disposed;
       }));
+  {
+    const item = columnFixture(), { session, header, selected } = item;
+    context.moveTableCell("column", -1);
+    context.moveTableCell("row", 1);
+    context.changeTableCellRows("below");
+    const column = selected.column, rows = session.rows.slice(1);
+    const prior = rows.map(row => row.cells[column]), neighbor = rows.map(row => row.cells[1]);
+    const headerCell = header.cells[column];
+    context.selectTableCell(session, selected);
+    const pending = context.changeTableCellColumns("number");
+    check("number confirmation uses the moved column and locks the draft until consent",
+      dialog?.message === "Replace all data values in Column 1: Value with sequential numbers 1 through 3? " +
+        "The document changes only after you choose Update the document." &&
+      grid.inert && numberColumn.disabled && updateButton.disabled && dialog.defaultId === "cancel");
+    answer({ choice: "number", cause: "choice" }); await pending;
+    check("confirmed column numbers follow current body order including the added row",
+      rows.map(row => row.cells[column].input.textContent).join(",") === "1,2,3" &&
+      rows.every((row, index) => row.cells[column].cell === prior[index].cell &&
+        row.cells[1] === neighbor[index] && prior[index].engine.disposed) &&
+      header.cells[column] === headerCell && !headerCell.engine.disposed &&
+      session.selectedCell === selected.rowState.cells[column] && !grid.inert && !documentWrites && !errors.length);
+  }
+  for (const [label, text, literal] of [
+    ["blank header", " \n ", false],
+    ["template-like header", "${count} ${row}", false],
+    ["live literal header", "```text\nDraft title\n```", true],
+  ]) {
+    const { header } = columnFixture();
+    const headerCell = header.cells[1];
+    headerCell.literal = literal;
+    headerCell.input.textContent = literal ? "" : text;
+    if (literal) headerCell.input.value = text;
+    const pending = context.changeTableCellColumns("number");
+    check("number confirmation uses the plain current text or position for " + label,
+      dialog?.message === `Replace all data values in Column 2${text.trim() ? ": " + text : ""}` +
+        " with sequential numbers 1 through 2? The document changes only after you choose Update the document.");
+    answer({ choice: "cancel", cause: "choice" }); await pending;
+  }
+  for (const [label, change, choice, error] of [
+    ["Cancel", () => {}, "cancel", undefined],
+    ["changed document", () => { exact = "changed"; }, "number", "tableCells.stale"],
+    ["changed literal value", item => { item.selected.input.value = "new literal"; }, "number", "tableCells.stale"],
+    ["composition", () => { composing = true; }, "number", "tableCells.composing"],
+    ["replaced session", () => { context.tableCellSession = null; }, "number", undefined],
+  ]) {
+    const item = columnFixture();
+    item.selected.input.value = "old literal";
+    const pending = context.changeTableCellColumns("number");
+    const requested = !!item.session.confirmation && grid.inert;
+    change(item);
+    const before = draftWitness(item.session);
+    answer({ choice, cause: "choice" }); await pending;
+    before.authority = authority;
+    check("number confirmation cannot mutate the draft after " + label,
+      requested && unchanged(item.session, before) && errors.at(-1) === error);
+  }
   for (const mode of [cells.Mode.INSERT, cells.Mode.UPDATE_TABLE, cells.Mode.UPDATE_ROWS]) {
     const item = columnFixture(mode), selected = item.rows[1].cells[1], nodes = item.rows[1].cells.slice();
     check("movement boundary controls keep the header fixed and restrict selected-row columns " + mode,
@@ -6634,9 +6734,9 @@ require("./test-userdata-isolation");
   function cellControlBands(layout, dataRows, columns) {
     const selectedRows = layout.mode === tableModes.UPDATE_ROWS;
     const buttons = ['tableCellInsertAbove','tableCellInsertBelow','tableCellRemoveAdded',
-      'tableCellInsertLeft','tableCellInsertRight','tableCellDeleteColumn'];
+      'tableCellInsertLeft','tableCellInsertRight','tableCellDeleteColumn','tableCellNumberColumn'];
     const names = ['Insert row above','Insert row below','Remove row',
-      'Insert column left','Insert column right','Delete column'];
+      'Insert column left','Insert column right','Delete column','Number column'];
     const bands = selectedRows
       ? [layout.header,layout.toolbar,layout.counts.bounds,layout.columnScope.bounds,layout.grid]
       : [layout.header,layout.toolbar,layout.counts.bounds,layout.grid];
@@ -6645,12 +6745,13 @@ require("./test-userdata-isolation");
       layout.counts.visible && layout.counts.rects.length>0 && layout.countsLive === 'polite' &&
       layout.counts.content === `Data rows: ${dataRows} | Columns: ${columns}` &&
       layout.columnScope.visible === selectedRows && (!selectedRows || layout.columnScope.rects.length>0 &&
-        layout.columnScope.content === 'Columns change every row. Edit the whole table to insert, delete or move a column.') &&
+        layout.columnScope.content === 'Edit the whole table to insert, delete, move or number a column.') &&
       layout.bandOrder && JSON.stringify(layout.rowButtons.map(button=>button.id)) === JSON.stringify(buttons) &&
       layout.rowButtons.every((button,index)=>button.tag==='BUTTON'&&button.visible&&button.svg&&button.usable&&
         button.name===names[index]&&button.title===names[index]) &&
       layout.rowButtons.slice(3,5).every(button=>button.disabled===(selectedRows||layout.structureLocked)) &&
       layout.rowButtons[5].disabled===(selectedRows||layout.structureLocked||!layout.deliberateSelection||columns<=1) &&
+      layout.rowButtons[6].disabled===(selectedRows||layout.structureLocked||!layout.deliberateSelection||dataRows===0) &&
       (!selectedRows||layout.rowButtons.slice(3).every(button=>button.describedBy==='tableCellColumnScope')) &&
       bands.every((band,index)=>band.width>0&&band.height>0&&(!index || band.top>=bands[index-1].bottom)) &&
       layout.rowActions.top-layout.header.bottom<=12 &&
@@ -10659,6 +10760,94 @@ require("./test-userdata-isolation");
           saves.length === beforeSaves);
       }
     }
+    async function confirmNumbering(message, choice) {
+      await exec(`window.__numberDialogs=window.MarkalooDialogs;
+        window.MarkalooDialogs={...__numberDialogs,show(options){
+          if(options.title!=='Number column?')return __numberDialogs.show(options);
+          window.__numberQuestion=options;
+          return new Promise(resolve=>{
+            window.__numberAnswer=resolve;
+            options.signal.addEventListener('abort',()=>resolve({choice:options.cancelId,cause:'aborted'}),{once:true});
+          });
+        }};true`);
+      try {
+        await mouse("tableCellNumberColumn");
+        await wait("number column confirmation", "!!tableCellSession.confirmation&&!!window.__numberQuestion");
+        check("native Number column requests the expected confirmation and defers to the document action " + choice,
+          await exec(`__numberQuestion.message===${JSON.stringify(message)}&&
+            __numberQuestion.defaultId==='cancel'&&__numberQuestion.buttons.some(button=>button.id===${JSON.stringify(choice)})&&
+            tableCellGrid.inert&&tableCellUpdate.disabled&&tableCellNumberColumn.disabled`));
+        await exec(`__numberAnswer({choice:${JSON.stringify(choice)},cause:'choice'});true`);
+        await wait("number column confirmation settled", "!tableCellSession.confirmation");
+      } finally {
+        await exec(`window.MarkalooDialogs=__numberDialogs;
+          delete window.__numberDialogs;delete window.__numberQuestion;delete window.__numberAnswer;true`);
+      }
+    }
+    const numberingSource = "# Numbering\r\n\r\n| **Rank** | Keep |\r\n| :--- | ---: |\r\n" +
+      "| **1** | _left_ |\r\n| \r\n```text\r\nraw | value\r\n```\r\n | right |\r\n\r\nOutside.";
+    const numberedSource = "# Numbering\r\n\r\n| **Rank** | Keep |\r\n| :--- | ---: |\r\n" +
+      "| 1 | _left_ |\r\n| 2 | right |\r\n| 3 |  |\r\n\r\nOutside.";
+    const numberFixture = await fresh("shared-number-column", numberingSource);
+    await open(0);
+    check("native number column requires a deliberate selection and both rich and literal cells are present",
+      await exec(`tableCellNumberColumn.disabled&&tableCellSession.rows[1].cells[0].input.querySelector('strong')!==null&&
+        tableCellSession.rows[2].cells[0].input instanceof HTMLTextAreaElement`));
+    await mouse("tableCellSession.rows[2].cells[0].input");
+    await mouse("tableCellInsertBelow");
+    const numberBefore = await draft();
+    await exec("window.__numberHeader=tableCellSession.rows[0].cells[0];true");
+    const numberMessage = "Replace all data values in Column 1: Rank with sequential numbers 1 through 3? " +
+      "The document changes only after you choose Update the document.";
+    await confirmNumbering(numberMessage, "cancel");
+    check("native number confirmation Cancel preserves the rich and literal draft",
+      JSON.stringify(await draft()) === JSON.stringify(numberBefore) &&
+      await exec("tableCellSession.rows[2].cells[0].input.value.includes('raw | value')"));
+    await confirmNumbering(numberMessage, "number");
+    check("native numbering replaces rich and fenced values with plain digits and leaves the header and source alone",
+      await exec(`tableCellSession.rows[0].cells[0]===__numberHeader&&__numberHeader.input.querySelector('strong').textContent==='Rank'&&
+        tableCellSession.rows.slice(1).every((row,i)=>!row.cells[0].literal&&
+          row.cells[0].input.textContent===String(i+1)&&row.cells[0].engine.readSource()===String(i+1))`) &&
+      (await state()).exact === numberingSource && (await state()).undo === 0);
+    await screenshot("number-column-draft");
+    const numberCommit = await update();
+    check("Update adopts only the numbered body values and added row as one Undo, without saving",
+      !numberCommit.open && (await state()).exact === numberedSource && (await state()).undo === 1 &&
+      fs.readFileSync(numberFixture.file, "utf8") === numberingSource && saves.length === sharedSaves,
+      { commit: numberCommit, state: await state(), expected: numberedSource });
+    await cancel();
+
+    const numberingInsertSource = "# Numbering insert\n\n";
+    const numberInsertFixture = await fresh("shared-number-insert", numberingInsertSource);
+    for (const apply of [false, true]) {
+      await page(() => {
+        __cells.source(markdownEditor.value.length, markdownEditor.value.length);
+        return __cells.action(MarkalooTableCells.Mode.INSERT);
+      });
+      await exec("tableCellColumns.value='1';tableCellDataRows.value='0';tableCellStart.click();true");
+      await mouse("tableCellSession.rows[0].cells[0].input");
+      if (!apply) check("header-only Create has a selected column but cannot number it",
+        await exec(`tableCellSession.rows.length===1&&tableCellSession.selectedCell===tableCellSession.rows[0].cells[0]&&
+          tableCellNumberColumn.disabled&&!tableCellSession.confirmation`));
+      await mouse("tableCellInsertBelow");
+      await confirmNumbering("Replace all data values in Column 1: Header 1 with sequential numbers 1 through 1? " +
+        "The document changes only after you choose Insert into the document.", "number");
+      const plainSingleRow = await exec("tableCellSession.rows.map(row=>row.cells[0].engine.readSource()).join(',')==='Header 1,1'");
+      if (!apply) {
+        await cancel();
+        check("popup Cancel discards a confirmed one-row numbering draft without Undo or Save",
+          plainSingleRow && (await state()).exact === numberingInsertSource && (await state()).undo === 0 &&
+          saves.length === sharedSaves);
+      } else {
+        const commit = await update(), after = await state();
+        check("Insert adopts the numbered single row as one Undo, without saving",
+          plainSingleRow && !commit.open && after.exact === numberingInsertSource + "| Header 1 |\n| --- |\n| 1 |" &&
+          after.undo === 1 && fs.readFileSync(numberInsertFixture.file, "utf8") === numberingInsertSource &&
+          saves.length === sharedSaves, { commit, after });
+        await cancel();
+      }
+    }
+
     const createSource = "\uFEFF# Shared Create 😀\r\n\r\n";
     const createFixture = await fresh("shared-create", createSource);
     const createDocumentSource = createSource;
@@ -10839,7 +11028,7 @@ require("./test-userdata-isolation");
         const fixture = await fresh("shared-column-" + name, columnSource), beforeSaves = saves.length;
         await open(0);
         const geometry = await cellLayout();
-        check("shared compact toolbar has six visible native named SVG hit targets and readable footer " + name,
+        check("shared compact toolbar has seven visible native named SVG hit targets and readable footer " + name,
           cellControlBands(geometry, 1, 3) &&
           await exec(`tableCellUpdate.textContent.trim()==='Update the document'&&
             document.getElementById('tableCellCancel').textContent.trim()==='Cancel'&&
@@ -11020,13 +11209,13 @@ require("./test-userdata-isolation");
       await cancel();
       await fresh("shared-column-selected-refusal", columnSource); await open(0, tableModes.UPDATE_ROWS, 1, 1);
       const selectedColumnDraft = await draft();
-      await exec("changeTableCellColumns('remove');true");
-      check("selected-row native mode keeps all five column controls visible disabled and scope-described",
+      await exec("changeTableCellColumns('remove');changeTableCellColumns('number');true");
+      check("selected-row native mode keeps all six column controls visible disabled and scope-described",
         JSON.stringify(await draft()) === JSON.stringify(selectedColumnDraft) &&
         await exec(`[tableCellInsertLeft,tableCellInsertRight,tableCellDeleteColumn,
-          tableCellMoveLeft,tableCellMoveRight].every(button=>
+          tableCellMoveLeft,tableCellMoveRight,tableCellNumberColumn].every(button=>
           button.disabled&&button.getClientRects().length>0&&button.getAttribute('aria-describedby')==='tableCellColumnScope')&&
-          !tableCellColumnScope.hidden&&tableCellColumnScope.textContent==='Columns change every row. Edit the whole table to insert, delete or move a column.'`));
+          !tableCellColumnScope.hidden&&tableCellColumnScope.textContent==='Edit the whole table to insert, delete, move or number a column.'`));
       await cancel();
     } finally {
       await cancel();

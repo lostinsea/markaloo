@@ -569,6 +569,16 @@ window.MarkalooTableCells = (() => {
       });
     };
     const expectedRows = entries.map(values);
+    const editedSlot = (span, value) => {
+      let leading = model.source.slice(span.slot.start, span.content.start);
+      let trailing = model.source.slice(span.content.end, span.slot.end);
+      // A plain value cannot keep the physical line breaks that framed a raw fence.
+      if (span.kind === 'raw' && !value.raw) {
+        leading = leading.replace(/[\r\n]/g, '');
+        trailing = trailing.replace(/[\r\n]/g, '');
+      }
+      return leading + value.source + trailing;
+    };
     const body = (row, entryValues, delimiter = false) => {
       if (!row) return '| ' + entryValues.map(value => value.source).join(' | ') + ' |';
       const receipt = row.syntax;
@@ -578,8 +588,8 @@ window.MarkalooTableCells = (() => {
         row.cells.forEach((cell, i) => {
           const changed = delimiter ? null : edited.get(cell);
           if (!changed) return;
-          text += model.source.slice(cursor, cell.syntax.content.start) + entryValues[i].source;
-          cursor = cell.syntax.content.end;
+          text += model.source.slice(cursor, cell.syntax.slot.start) + editedSlot(cell.syntax, entryValues[i]);
+          cursor = cell.syntax.slot.end;
         });
         text += model.source.slice(cursor, receipt.span.end);
         if (entryValues.some(value => value.raw)) {
@@ -593,8 +603,7 @@ window.MarkalooTableCells = (() => {
         if (!cell) return ' ' + value.source + ' ';
         const span = cell.syntax;
         if (delimiter || !edited.has(cell)) return model.source.slice(span.slot.start, span.slot.end);
-        return model.source.slice(span.slot.start, span.content.start) + value.source +
-          model.source.slice(span.content.end, span.slot.end);
+        return editedSlot(span, value);
       });
       let leading = model.source.slice(receipt.span.start, receipt.cells[0].slot.start);
       let trailing = model.source.slice(receipt.cells.at(-1).slot.end, receipt.span.end);
