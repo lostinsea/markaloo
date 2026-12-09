@@ -2021,10 +2021,10 @@ async function main() {
     const rows = bodyOf(rendererSource, "function changeTableCellRows(action)", "showTableCellError(error)");
     const columns = bodyOf(rendererSource, "function changeTableCellColumns(action)", "showTableCellError(error)");
     const confirmColumn = bodyOf(rendererSource, "function confirmTableCellColumnRemoval(session, cell)",
-      "confirmTableCellRemoval(session, cell, 'column')");
+      "confirmTableCellDraftAction(session, cell, 'column')");
     const confirmRow = bodyOf(rendererSource, "function confirmTableCellRowRemoval(session, cell)",
-      "confirmTableCellRemoval(session, cell, 'row')");
-    const confirmRemoval = bodyOf(rendererSource, "async function confirmTableCellRemoval(session, cell, kind)",
+      "confirmTableCellDraftAction(session, cell, 'row')");
+    const confirmRemoval = bodyOf(rendererSource, "async function confirmTableCellDraftAction(session, cell, kind)",
       "tableCellGrid.inert = false");
     const removeColumn = bodyOf(rendererSource, "function removeTableCellColumnDraft(session, cell)",
       "session.sizing.removeColumn");
@@ -2043,7 +2043,7 @@ async function main() {
     check("column-removal contracts extract the actual shared confirmation transaction and attribute-only labeler",
       [confirmColumn, confirmRow, confirmRemoval, removeColumn, iconLabel].every(body => body !== "") &&
       bodyOf(rendererSource.replace(confirmRemoval, confirmRemoval.replace("tableCellGrid.inert = false;", "")),
-        "async function confirmTableCellRemoval(session, cell, kind)", "tableCellGrid.inert = false") === "" &&
+        "async function confirmTableCellDraftAction(session, cell, kind)", "tableCellGrid.inert = false") === "" &&
       !/\.(?:innerHTML|textContent)\s*=/.test(iconLabel) &&
       /button\.setAttribute\('aria-label', label\);/.test(iconLabel));
     check("the shipped table model exports one frozen mode set used by the renderer",
@@ -2116,13 +2116,13 @@ async function main() {
       /<div\b[^>]*\bid="tableCellRowActions"[^>]*>[\s\S]*?<\/div>/) || [])[0] || "";
     const iconButtons = [...structureGroup.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
     const structureIds = ["tableCellInsertAbove", "tableCellInsertBelow", "tableCellRemoveAdded",
-      "tableCellInsertLeft", "tableCellInsertRight", "tableCellDeleteColumn"];
+      "tableCellInsertLeft", "tableCellInsertRight", "tableCellDeleteColumn", "tableCellNumberColumn"];
     const structureNames = ["Insert row above", "Insert row below", "Remove row",
-      "Insert column left", "Insert column right", "Delete column"];
-    const structureKeys = ["insertAbove", "insertBelow", "removeAdded", "insertLeft", "insertRight", "deleteColumn"];
+      "Insert column left", "Insert column right", "Delete column", "Number column"];
+    const structureKeys = ["insertAbove", "insertBelow", "removeAdded", "insertLeft", "insertRight", "deleteColumn", "numberColumn"];
     const labelLoop = (rendererSource.match(
       /for \(const \[button, key\] of \[\[tableCellInsertAbove,[\s\S]*?\]\]\) \{\s*labelTableCellAction\(button, key\);\s*\}/) || [])[0] || "";
-    check("shared structure toolbar ships six visible native named static-SVG buttons in the accepted order",
+    check("shared structure toolbar ships seven visible native named static-SVG buttons in the accepted order",
       /role="group"/.test(structureGroup) &&
       iconButtons.length === structureIds.length &&
       iconButtons.every(([whole, attrs, content], index) =>
@@ -2145,7 +2145,11 @@ async function main() {
       columns.includes("confirmTableCellColumnRemoval(session,") &&
       columns.includes("'remove'") && columns.includes("'tableCells.minimumColumns'") &&
       actions.includes("session.mode === TableCellMode.UPDATE_ROWS") &&
-      rendererSource.includes("Columns change every row. Edit the whole table to insert, delete or move a column."));
+      rendererSource.includes("Edit the whole table to insert, delete, move or number a column."));
+    check("Number column registers exactly one command and requires a selection and editable data",
+      (rendererSource.match(/tableCellNumberColumn\.addEventListener\('click', \(\) => changeTableCellColumns\('number'\)\);/g) || []).length === 1 &&
+      /tableCellNumberColumn\.disabled = disabled \|\| session\.mode === TableCellMode\.UPDATE_ROWS \|\|\s*!session\.selectedCell \|\| !session\.rows\.some\(row => row\.editable && !row\.header\);/.test(actions) &&
+      columns.includes("confirmTableCellDraftAction(session, selected, 'number')"));
     check("column deletion uses explicit original accounting and the shared sizing removal transaction",
       /deletedColumns = \[\]/.test(modelStructure) && modelStructure.includes("deletedColumns") &&
       /deletedColumns: new Set\(\)/.test(open) && removeColumn.includes("session.deletedColumns") &&

@@ -931,7 +931,7 @@ const UI_STRINGS = {
   'tableCells.update': 'Update the document',
   'tableCells.createTitle': 'Insert table',
   'tableCells.mode': 'This table action has an unsupported mode. Close the popup and try again.',
-  'tableCells.columnsScope': 'Columns change every row. Edit the whole table to insert, delete or move a column.',
+  'tableCells.columnsScope': 'Edit the whole table to insert, delete, move or number a column.',
   'tableCells.columnProjection': 'These combined changes cannot preserve the original table source. Your draft is unchanged. Adjust the changes or edit the Markdown directly.',
   'tableCells.insertLeft': 'Insert column left',
   'tableCells.insertRight': 'Insert column right',
@@ -941,6 +941,10 @@ const UI_STRINGS = {
   'tableCells.columnHeader': 'Column ${column}: ${header}',
   'tableCells.deleteColumnMessage': 'Delete ${column}? The document changes only when you choose Update the document.',
   'tableCells.deleteColumnCreateMessage': 'Delete ${column}? The document changes only when you choose Insert into the document.',
+  'tableCells.numberColumn': 'Number column',
+  'tableCells.numberColumnTitle': 'Number column?',
+  'tableCells.numberColumnMessage': 'Replace all data values in ${column} with sequential numbers 1 through ${count}? The document changes only after you choose Update the document.',
+  'tableCells.numberColumnCreateMessage': 'Replace all data values in ${column} with sequential numbers 1 through ${count}? The document changes only after you choose Insert into the document.',
   'tableCells.minimumColumns': 'A table needs at least one column.',
   'tableCells.selectCell': 'Select a cell first.',
   'tableCells.recoverRows': 'Add row in selected scope',
@@ -15543,6 +15547,7 @@ const tableCellStart = document.getElementById('tableCellStart');
 const tableCellInsertLeft = document.getElementById('tableCellInsertLeft');
 const tableCellInsertRight = document.getElementById('tableCellInsertRight');
 const tableCellDeleteColumn = document.getElementById('tableCellDeleteColumn');
+const tableCellNumberColumn = document.getElementById('tableCellNumberColumn');
 const tableCellMoveUp = document.getElementById('tableCellMoveUp');
 const tableCellMoveDown = document.getElementById('tableCellMoveDown');
 const tableCellMoveLeft = document.getElementById('tableCellMoveLeft');
@@ -15552,7 +15557,7 @@ const tableCellColumnScope = document.getElementById('tableCellColumnScope');
 for (const [button, key] of [[tableCellInsertAbove, 'tableCells.insertAbove'],
   [tableCellInsertBelow, 'tableCells.insertBelow'], [tableCellRemoveAdded, 'tableCells.removeAdded'],
   [tableCellInsertLeft, 'tableCells.insertLeft'], [tableCellInsertRight, 'tableCells.insertRight'],
-  [tableCellDeleteColumn, 'tableCells.deleteColumn'],
+  [tableCellDeleteColumn, 'tableCells.deleteColumn'], [tableCellNumberColumn, 'tableCells.numberColumn'],
   [tableCellMoveUp, 'tableCells.moveUp'], [tableCellMoveDown, 'tableCells.moveDown'],
   [tableCellMoveLeft, 'tableCells.moveLeft'], [tableCellMoveRight, 'tableCells.moveRight']]) {
   labelTableCellAction(button, key);
@@ -15783,6 +15788,8 @@ function refreshTableCellRowActions() {
     disabled || session.mode === TableCellMode.UPDATE_ROWS;
   tableCellDeleteColumn.disabled = disabled || session.mode === TableCellMode.UPDATE_ROWS ||
     !session.selectedCell || session.columns <= 1;
+  tableCellNumberColumn.disabled = disabled || session.mode === TableCellMode.UPDATE_ROWS ||
+    !session.selectedCell || !session.rows.some(row => row.editable && !row.header);
   const rowIndex = session?.rows.indexOf(row), column = session?.selectedCell?.column;
   tableCellMoveUp.disabled = disabled || !row?.editable || row.header ||
     !session.rows[rowIndex - 1]?.editable || session.rows[rowIndex - 1].header;
@@ -15842,18 +15849,20 @@ function finishTableCellDraftChange(session, focus, selected = null) {
 }
 
 function confirmTableCellRowRemoval(session, cell) {
-  return confirmTableCellRemoval(session, cell, 'row');
+  return confirmTableCellDraftAction(session, cell, 'row');
 }
 
 function confirmTableCellColumnRemoval(session, cell) {
-  return confirmTableCellRemoval(session, cell, 'column');
+  return confirmTableCellDraftAction(session, cell, 'column');
 }
 
-async function confirmTableCellRemoval(session, cell, kind) {
+async function confirmTableCellDraftAction(session, cell, kind) {
   if (tableCellSession !== session || !session.ready || session.submitting ||
       session.applied || session.confirmation) return;
   const columnRemoval = kind === 'column', row = cell.rowState;
-  const header = !columnRemoval && row.header, column = cell.column;
+  const numbering = kind === 'number', columnAction = columnRemoval || numbering;
+  const action = numbering ? 'table-column-number' : columnRemoval ? 'table-column-remove' : 'table-row-remove';
+  const header = !columnAction && row.header, column = cell.column;
   const columnState = cell.columnState;
   const pending = { controller: new AbortController() };
   const mode = session.mode, target = session.target, model = session.model;
@@ -15876,6 +15885,7 @@ async function confirmTableCellRemoval(session, cell, kind) {
       value, original: value.cell, input: value.input, container: value.container,
       engine: value.engine, rowState: value.rowState, columnState: value.columnState,
       column: value.column, html: value.input.innerHTML, initial: value.initial, provenance: value.provenance,
+      literalValue: value.input.value,
     })),
   }));
   const same = (values, expected) => values.length === expected.length &&
@@ -15905,36 +15915,45 @@ async function confirmTableCellRemoval(session, cell, kind) {
         before.value.container === before.container && before.value.engine === before.engine &&
         before.value.rowState === before.rowState && before.value.columnState === before.columnState &&
         before.value.column === before.column && before.input.innerHTML === before.html &&
+        before.input.value === before.literalValue &&
         before.value.initial === before.initial && before.value.provenance === before.provenance));
   const current = () => tableCellSession === session && tableCellDialog.open &&
     session.confirmation === pending && session.ready && !session.submitting && !session.applied &&
     selection.isCurrent() && session.mode === mode && session.rows.includes(row);
   let focus = cell;
   try {
-    if (!['row', 'column'].includes(kind)) throw new Error('tableCells.invalid');
-    requireTableCellMutation(session, columnRemoval ? 'table-column-remove' : 'table-row-remove');
+    if (!['row', 'column', 'number'].includes(kind)) throw new Error('tableCells.invalid');
+    requireTableCellMutation(session, action);
     if (currentSelectedTableCell(session) !== cell) throw new Error('tableCells.selectCell');
-    if (columnRemoval && mode === TableCellMode.UPDATE_ROWS) throw new Error('tableCells.columnsScope');
+    if (columnAction && mode === TableCellMode.UPDATE_ROWS) throw new Error('tableCells.columnsScope');
     if (columnRemoval && session.columns <= 1) throw new Error('tableCells.minimumColumns');
     const headerCell = rows.find(item => item.header)?.cells.find(item => item.columnState === columnState);
-    if (columnRemoval && !headerCell) throw new Error('tableCells.invalid');
-    const headerText = columnRemoval ? headerCell.input.textContent.trim() : '';
+    const dataRows = numbering ? rows.filter(item => item.editable && !item.header) : [];
+    if ((columnAction && !headerCell) || (numbering && !dataRows.length)) throw new Error('tableCells.invalid');
+    const headerText = columnAction
+      ? (numbering && headerCell.literal ? headerCell.input.value : headerCell.input.textContent).trim() : '';
     const columnName = i18n(headerText ? 'tableCells.columnHeader' : 'tableCells.columnNumber',
       { column: column + 1, header: headerText });
+    const choice = numbering ? 'number' : 'remove';
     session.confirmation = pending;
     tableCellGrid.inert = true;
     tableCellUpdate.disabled = true;
     refreshTableCellRowActions();
     const answer = await window.MarkalooDialogs.show({
-      title: i18n(columnRemoval ? 'tableCells.deleteColumnTitle' : header ? 'tableCells.header' : 'tableCells.removeTitle'),
-      message: i18n(columnRemoval
+      title: i18n(numbering ? 'tableCells.numberColumnTitle' :
+        columnRemoval ? 'tableCells.deleteColumnTitle' : header ? 'tableCells.header' : 'tableCells.removeTitle'),
+      message: i18n(numbering
+        ? mode === TableCellMode.INSERT ? 'tableCells.numberColumnCreateMessage' : 'tableCells.numberColumnMessage'
+        : columnRemoval
         ? mode === TableCellMode.INSERT ? 'tableCells.deleteColumnCreateMessage' : 'tableCells.deleteColumnMessage'
         : header ? 'tableCells.headerMessage' : mode === TableCellMode.INSERT
           ? 'tableCells.removeCreateMessage' : 'tableCells.removeMessage',
-        { row: row.label.textContent, column: columnName }),
+        // Insert the authored column name last so a header containing ${count} stays literal.
+        { count: dataRows.length, row: row.label.textContent, column: columnName }),
       buttons: header ? [{ id: 'close', label: i18n('tableCells.close'), style: 'primary' }] : [
         { id: 'cancel', label: i18n('cancel'), style: 'secondary' },
-        { id: 'remove', label: i18n(columnRemoval ? 'tableCells.deleteColumn' : 'tableCells.removeAdded'), style: 'danger' },
+        { id: choice, label: i18n(numbering ? 'tableCells.numberColumn' :
+          columnRemoval ? 'tableCells.deleteColumn' : 'tableCells.removeAdded'), style: 'danger' },
       ],
       defaultId: header ? 'close' : 'cancel',
       cancelId: header ? 'close' : 'cancel',
@@ -15943,14 +15962,19 @@ async function confirmTableCellRemoval(session, cell, kind) {
     });
     if (tableCellSession !== session || session.confirmation !== pending) return;
     if (!current() || !unchanged() ||
-        !mayMutateRendererDocument(columnRemoval ? 'table-column-remove-confirmed' : 'table-row-remove-confirmed') ||
+        !mayMutateRendererDocument(`${action}-confirmed`) ||
         window.CustomTabs.snapshotExactEditorContent() !== exact) {
       throw new Error('tableCells.stale');
     }
     if (currentSelectedTableCell(session) !== cell || cell.column !== column ||
         session.columnOrder[column] !== columnState) throw new Error('tableCells.stale');
     if (session.sizing?.isComposing()) throw new Error('tableCells.composing');
-    if (header || answer.choice !== 'remove' || answer.cause !== 'choice') return;
+    if (header || answer.choice !== choice || answer.cause !== 'choice') return;
+    if (numbering) {
+      focus = numberTableCellColumnDraft(session, cell, dataRows);
+      finishTableCellDraftChange(session, focus, focus);
+      return;
+    }
     if (columnRemoval) {
       if (session.columns <= 1) throw new Error('tableCells.minimumColumns');
       focus = removeTableCellColumnDraft(session, cell);
@@ -15978,6 +16002,33 @@ async function confirmTableCellRemoval(session, cell, kind) {
       }
     }
   }
+}
+
+function numberTableCellColumnDraft(session, selected, rows) {
+  const { column, columnState } = selected;
+  const replacements = [];
+  try {
+    for (const [index, row] of rows.entries()) {
+      const previous = row.cells[column];
+      if (previous?.columnState !== columnState || !previous.engine) throw new Error('tableCells.invalid');
+      const replacement = createTableCell(session, row, columnState, column, String(index + 1), null);
+      // Start a plain editor, but compare and commit against the original source cell.
+      replacement.cell = previous.cell;
+      replacement.initial = previous.initial;
+      replacement.initialSource = previous.initialSource;
+      replacements.push({ previous, replacement });
+      replacement.engine = attachTableCellInput(replacement, session);
+    }
+  } catch (error) {
+    for (const { replacement } of replacements) replacement.engine?.dispose();
+    throw error;
+  }
+  for (const { previous, replacement } of replacements) {
+    previous.engine.dispose();
+    previous.container.replaceWith(replacement.container);
+    previous.rowState.cells[column] = replacement;
+  }
+  return selected.rowState.cells[column];
 }
 
 function removeTableCellColumnDraft(session, cell) {
@@ -16044,10 +16095,15 @@ function changeTableCellColumns(action) {
   const session = tableCellSession;
   if (!session || !session.ready || session.submitting || session.applied || session.confirmation) return;
   try {
-    requireTableCellMutation(session, action === 'remove' ? 'table-column-remove' : 'table-column-insert');
+    requireTableCellMutation(session, action === 'number' ? 'table-column-number' :
+      action === 'remove' ? 'table-column-remove' : 'table-column-insert');
     if (session.mode === TableCellMode.UPDATE_ROWS) throw new Error('tableCells.columnsScope');
-    if (!['left', 'right', 'remove'].includes(action)) throw new Error('tableCells.invalid');
+    if (!['left', 'right', 'remove', 'number'].includes(action)) throw new Error('tableCells.invalid');
     const selected = currentSelectedTableCell(session);
+    if (action === 'number') {
+      session.sizing?.cancel();
+      return confirmTableCellDraftAction(session, selected, 'number');
+    }
     if (action === 'remove') {
       if (session.columns <= 1) throw new Error('tableCells.minimumColumns');
       session.sizing?.cancel();
@@ -16412,6 +16468,7 @@ tableCellRemoveAdded.addEventListener('click', () => changeTableCellRows('remove
 tableCellInsertLeft.addEventListener('click', () => changeTableCellColumns('left'));
 tableCellInsertRight.addEventListener('click', () => changeTableCellColumns('right'));
 tableCellDeleteColumn.addEventListener('click', () => changeTableCellColumns('remove'));
+tableCellNumberColumn.addEventListener('click', () => changeTableCellColumns('number'));
 tableCellMoveUp.addEventListener('click', () => moveTableCell('row', -1));
 tableCellMoveDown.addEventListener('click', () => moveTableCell('row', 1));
 tableCellMoveLeft.addEventListener('click', () => moveTableCell('column', -1));

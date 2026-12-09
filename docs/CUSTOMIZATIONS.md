@@ -735,12 +735,17 @@ flowchart LR
   with a numbered fallback for a header without text. Keep at least one column.
   Recheck the original captured source, selection and draft after confirmation.
   Cancel, a changed column or a changed owner removes nothing.
+- Number column confirms the selected column's current position and plain header
+  text, then replaces its editable body values with plain numbers starting at 1
+  in displayed order, including added rows. The header is unchanged. The action
+  is unavailable without data rows or in selected-row editing. Update or Insert
+  applies the numbered draft; Cancel discards it.
 - Track removed original column numbers separately from the remaining order.
   Keep retained cell spans, spacing and alignment; repair missing outer pipes
   without rebuilding the table or changing source outside it.
 - An empty data scope can recover through its header. A context header outside
   selected rows stays read-only and anchors only the captured selected-source gap.
-- Six compact icon buttons have tooltips, accessible names, native keyboard
+- Seven compact structure icons have tooltips, accessible names, native keyboard
   activation and a thin theme-colour border. Insert/Update and Cancel keep text.
   Selected-row editing disables all column actions.
 - Remove row
