@@ -740,6 +740,8 @@ flowchart LR
   in displayed order, including added rows. The header is unchanged. The action
   is unavailable without data rows or in selected-row editing. Update or Insert
   applies the numbered draft; Cancel discards it.
+  If Update replaces the last fenced cell, unchanged neighbors keep their exact
+  source, including non-breaking spaces that the native table parser trims.
 - Track removed original column numbers separately from the remaining order.
   Keep retained cell spans, spacing and alignment; repair missing outer pipes
   without rebuilding the table or changing source outside it.

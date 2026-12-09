@@ -460,9 +460,21 @@ window.MarkalooTableCells = (() => {
     const actual = checked.tables[model.tables.indexOf(table)], before = table.syntax.value;
     if (!actual?.writable || actual.start !== table.start ||
         checked.tables.length !== model.tables.length ||
-        JSON.stringify(actual.rows.map(row => row.cells.map(cell => cell.text))) !== JSON.stringify(expected) ||
         JSON.stringify(actual.token.align) !== JSON.stringify(alignment) ||
         actual.syntax?.input !== checked.syntax) fail('tableCells.invalid');
+    const rawToNative = before.hasRaw && actual.token.type === 'table';
+    if (actual.rows.length !== expected.length || actual.rows.some((row, r) =>
+      row.cells.length !== expected[r].length || row.cells.some((cell, c) => {
+        const text = expected[r][c];
+        if (cell.text === text) return false;
+        // Native text trims Unicode whitespace; only the candidate receipt can
+        // prove those source characters survived the loss of the last fence.
+        return !rawToNative || cell.text !== text.trim() ||
+          row.syntax.cells.length !== row.cells.length ||
+          checked.view.offsets[row.start] !== row.syntax.span.start ||
+          cell.syntax?.kind !== 'inline' ||
+          candidate.slice(cell.syntax.content.start, cell.syntax.content.end).replace(/\\\|/g, '|') !== text;
+      }))) fail('tableCells.invalid');
     const after = actual.syntax.value;
     if (candidate.slice(0, after.span.start) !== model.source.slice(0, before.span.start) ||
         candidate.slice(after.ending.end) !== model.source.slice(before.ending.end)) fail('tableCells.invalid');

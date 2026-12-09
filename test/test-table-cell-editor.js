@@ -1160,7 +1160,10 @@ async function sourceTests(core = false) {
   const protect = (source, mask) => source
     .replace(/@@@html(?:\([^)\r\n]*\))?[ \t]*[\r\n]+([\s\S]*?)[\r\n][ \t]*@@@[ \t]*/g, mask)
     .replace(/```mermaid[\r\n]+([\s\S]*?)```/g, mask);
-  if (sourceOnly && !proof && !movementOnly) numberColumnRawSourceTests(cells, marked, protect);
+  if (sourceOnly && !proof && !movementOnly) {
+    numberColumnRawSourceTests(cells, marked, protect);
+    rawAdoptionWhitespaceSourceTests(cells, marked, protect);
+  }
   if (core) {
     structuralRowSourceTests(cells, marked, protect);
     sharedTableSourceTests(cells, marked, protect);
@@ -2249,6 +2252,49 @@ function numberColumnRawSourceTests(cells, marked, protect) {
   check("plain numbering also collapses vertical padding when it commits a moved column",
     projected === "# Before\r\n\r\n| Keep | **Rank** |\r\n| ---: | :--- |\r\n| _left_ | 1 |\r\n\r\nAfter.",
     projected);
+}
+
+const rawAdoptionSource = "| Rank | Note |\n| --- | --- |\n| ```text\nx | y\n``` | Keep\u00a0 |";
+const rawAdoptionNumbered = "| Rank | Note |\n| --- | --- |\n| 1 | Keep\u00a0 |";
+
+function rawAdoptionWhitespaceSourceTests(cells, marked, protect) {
+  const attempt = action => {
+    try { return action(); }
+    catch (error) { return { error: error.stack }; }
+  };
+  const targetOf = source => {
+    const model = cells.index(source, marked, protect), [table] = model.tables;
+    return { mode: cells.Mode.UPDATE_TABLE, model, table, rows: table.rows };
+  };
+  const number = target => attempt(() => cells.replaceRows(target,
+    [{ cell: target.rows[1].cells[0], text: "1" }],
+    target.rows.map(original => ({ original })), marked, protect));
+  const target = targetOf(rawAdoptionSource);
+  check("raw adoption fixture owns the fence and the exact NBSP neighbor",
+    target.table.writable && target.table.token.type === "markalooRawTable" &&
+    target.rows[1].cells[0].syntax.kind === "raw" && target.rows[1].cells[1].text === "Keep\u00a0");
+  const numbered = number(target);
+  check("numbering the last fence preserves the exact NBSP neighbor in native source",
+    numbered === rawAdoptionNumbered && targetOf(numbered).table.token.type === "table", numbered);
+
+  const ascii = number(targetOf(rawAdoptionSource.replace("\u00a0", "\t")));
+  check("numbering the last fence also preserves ASCII tab padding",
+    ascii === rawAdoptionNumbered.replace("\u00a0", "\t") &&
+    targetOf(ascii).table.token.type === "table", ascii);
+
+  const remaining = "\n| ```text\nstill | raw\n``` | Spare |";
+  const stillRaw = number(targetOf(rawAdoptionSource + remaining));
+  check("numbering one of two fences preserves the NBSP neighbor and remaining raw row",
+    stillRaw === rawAdoptionNumbered + remaining &&
+    targetOf(stillRaw).table.token.type === "markalooRawTable", stillRaw);
+
+  const removal = targetOf(rawAdoptionSource + "\n| 2 | Spare\u00a0 |");
+  const [header, fenced, survivor] = removal.rows;
+  const retained = attempt(() => cells.replaceRows(removal, [],
+    [{ original: header }, { original: survivor }], marked, protect, [fenced]));
+  check("deleting the last fenced row preserves the exact NBSP in the surviving row",
+    retained === "| Rank | Note |\n| --- | --- |\n| 2 | Spare\u00a0 |" &&
+    targetOf(retained).table.token.type === "table", retained);
 }
 
 function movementTableSourceTests(cells, marked, protect, report = check) {
@@ -6179,9 +6225,11 @@ require("./test-userdata-isolation");
     }
     const file = prepareFixture(label, body);
     await exec("document.getElementById('openFile').click();true");
+    const painted = heading === null ? "!viewer.textContent.trim()" : typeof heading === "string"
+      ? `viewer.querySelector('h1')?.textContent===${JSON.stringify(heading)}`
+      : `viewer.querySelector('table th')?.textContent===${JSON.stringify(heading.tableHeader)}`;
     try {
-      await wait(label + " DOM paint", `currentFilePath===${JSON.stringify(file)}&&
-        ${heading === null ? "!viewer.textContent.trim()" : `viewer.querySelector('h1')?.textContent===${JSON.stringify(heading)}`}&&
+      await wait(label + " DOM paint", `currentFilePath===${JSON.stringify(file)}&&(${painted})&&
         !loadingScreen.classList.contains('active')`);
     } catch (error) {
       const actual = await exec(`({path:currentFilePath,owner:window.CustomTabs.getActiveTabId(),
@@ -10815,6 +10863,22 @@ require("./test-userdata-isolation");
       !numberCommit.open && (await state()).exact === numberedSource && (await state()).undo === 1 &&
       fs.readFileSync(numberFixture.file, "utf8") === numberingSource && saves.length === sharedSaves,
       { commit: numberCommit, state: await state(), expected: numberedSource });
+    await cancel();
+
+    const nbspFixture = await fresh("shared-number-column-nbsp", rawAdoptionSource, { tableHeader: "Rank" });
+    await open(0);
+    await mouse("tableCellSession.rows[1].cells[0].input");
+    await confirmNumbering("Replace all data values in Column 1: Rank with sequential numbers 1 through 1? " +
+      "The document changes only after you choose Update the document.", "number");
+    check("NBSP numbering fixture changes only the draft before Update",
+      await exec(`tableCellSession.rows[1].cells[0].engine.readSource()==='1'`) &&
+      (await state()).exact === rawAdoptionSource && (await state()).undo === 0);
+    await screenshot("number-column-nbsp-draft");
+    const nbspCommit = await update(), nbspAfter = await state();
+    check("Update with the last raw fence removed preserves the exact NBSP source without saving",
+      !nbspCommit.open && nbspAfter.exact === rawAdoptionNumbered && nbspAfter.undo === 1 &&
+      fs.readFileSync(nbspFixture.file, "utf8") === rawAdoptionSource && saves.length === sharedSaves,
+      { commit: nbspCommit, after: nbspAfter, expected: rawAdoptionNumbered });
     await cancel();
 
     const numberingInsertSource = "# Numbering insert\n\n";
