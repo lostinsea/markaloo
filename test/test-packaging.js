@@ -6460,15 +6460,37 @@ async function main() {
     if (fs.existsSync(noticesPath)) {
       let regenerated = null;
       let genErr = null;
+      let buildThrew = false;
       let gen = null;
       try {
         gen = require("../scripts/generate-notices");
         regenerated = gen.build();
       } catch (e) {
         genErr = e;
+        buildThrew = true;
       }
-      check("the notices generator runs", regenerated !== null, genErr && genErr.message);
-      if (regenerated) {
+      // PF parses every stdout line as a protocol record and retains only the FAIL line.
+      // Put the verdict first and keep thrown text on that same line.
+      const notRun = "guarded packaging checks NOT RUN: ";
+      const returnedText = typeof regenerated === "string";
+      const hasText = returnedText && regenerated.length > 0;
+      let runDetail;
+      if (buildThrew) {
+        try {
+          const value = genErr instanceof Error ? genErr.message : genErr;
+          runDetail = `${notRun}generator threw: ${String(value).replace(/\r\n|\r|\n/g, "\\n")}`;
+        } catch {
+          runDetail = `${notRun}generator threw: unprintable (${typeof genErr})`;
+        }
+      } else if (!returnedText) {
+        runDetail = `${notRun}build() did not return a string (${typeof regenerated})`;
+      }
+      check("the notices generator runs", returnedText, runDetail);
+      if (returnedText) {
+        check("generated notices contain text for the packaging checks", hasText,
+          notRun + "build() returned a zero-length string");
+      }
+      if (hasText) {
         const committed = fs.readFileSync(noticesPath, "utf8");
         // The evidence has to survive the case where the two differ WITHOUT
         // differing in length - a version bump like 3.4.12 -> 3.4.14 keeps the
