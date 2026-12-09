@@ -396,7 +396,7 @@ function stallVerdict(name, report, expected) {
   }
 }
 
-function inspectStallVerdict(name, report, expected) {
+function inspectStallVerdict(name, observed, expected) {
   const fail = (detail) => [name, false, stallDetail(detail)];
   const format = (value) => {
     try {
@@ -407,12 +407,14 @@ function inspectStallVerdict(name, report, expected) {
       return `<formatting failed: ${stallErrorDetail(error)}>`;
     }
   };
-  if (report === null || typeof report !== "object") return fail(`invalid report: ${format(report)}`);
-  const { hits, stalls } = report;
+  if (observed === null || typeof observed !== "object") return fail(`invalid report: ${format(observed)}`);
+  const { hits, stalls } = observed;
   if (!Array.isArray(hits) || !Array.isArray(stalls)) {
-    const show = (key, value) => key in report ? format(value) : "<missing>";
+    const show = (key, value) => key in observed ? format(value) : "<missing>";
     return fail(`invalid report: hits=${show("hits", hits)}; stalls=${show("stalls", stalls)}`);
   }
+  // The anchor reads only this snapshot, so one validated read decides the verdict.
+  const report = { stalls };
   const noStalls = Array.isArray(report.stalls) && report.stalls.length === 0;
   return noStalls === expected ? [name, true, ""] : fail(`stalls=${format(stalls)}`);
 }
