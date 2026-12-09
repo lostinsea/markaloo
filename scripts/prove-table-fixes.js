@@ -7146,6 +7146,37 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
   },
   {
+    id: "TABLE-RAW-ADOPTION-WHITESPACE", what: "compare raw neighbors only against Unicode-trimmed native cells",
+    file: path.join(SRC, "table-cell-editor.js"),
+    from: "    const rawToNative = before.hasRaw && actual.token.type === 'table';\n" +
+      "    if (actual.rows.length !== expected.length || actual.rows.some((row, r) =>\n" +
+      "      row.cells.length !== expected[r].length || row.cells.some((cell, c) => {\n" +
+      "        const text = expected[r][c];\n" +
+      "        if (cell.text === text) return false;\n" +
+      "        // Native text trims Unicode whitespace; only the candidate receipt can\n" +
+      "        // prove those source characters survived the loss of the last fence.\n" +
+      "        return !rawToNative || cell.text !== text.trim() ||\n" +
+      "          row.syntax.cells.length !== row.cells.length ||\n" +
+      "          checked.view.offsets[row.start] !== row.syntax.span.start ||\n" +
+      "          cell.syntax?.kind !== 'inline' ||\n" +
+      "          candidate.slice(cell.syntax.content.start, cell.syntax.content.end).replace(/\\\\\\|/g, '|') !== text;\n" +
+      "      }))) fail('tableCells.invalid');",
+    to: "    if (JSON.stringify(actual.rows.map(row => row.cells.map(cell => cell.text))) !== " +
+      "JSON.stringify(expected)) fail('tableCells.invalid');",
+    suite: "test:table-cells-source",
+    expect: [
+      /^numbering the last fence preserves the exact NBSP neighbor in native source$/,
+      /^deleting the last fenced row preserves the exact NBSP in the surviving row$/,
+    ],
+    mustPass: [
+      /^raw adoption fixture owns the fence and the exact NBSP neighbor$/,
+      /^numbering the last fence also preserves ASCII tab padding$/,
+      /^numbering one of two fences preserves the NBSP neighbor and remaining raw row$/,
+      /^plain numbering also collapses vertical padding when it commits a moved column$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
     id: "R1187", what: "accept a changed column identity value after confirmation",
     file: RENDERER,
     from: "      item.id === id && item.originalIndex === originalIndex) &&",
@@ -33858,7 +33889,7 @@ function proveCompanionTranscriptRoles() {
         "R1499,R1500,R1501,R1490,R1491,R1492,R1493,R1494,R1495,R1477,R1478,R1479,R1480,R1397," +
         "R1329," +
         "R1223,R1224,R1225,R1226,R1227,R1228,R1229,R1230,R1231,R1232,R1233,R1234,R1235,R1236,R1237,R1238,R1239,R1240,R1241,R1242,R1243,R1244,R1245,R1246,R1247,R1248,R1249,R1250,R1251,R1252,R1253,R1254,R1255,R1548,R1549,R1256,R1257,R1258,R1259,R1260,R1261,R1262,R1263,R1264,R1265,R1266,R1267,R1268,R1269,R1270,R1271,R1272,R1273,R1274,R1275,R1276,R1277,R1278,R1279,R1280,R1281,R1282,R1283,R1284,R1285,R1286,R1287,R1288,R1289,R1290,R1291,R1292,R1293,R1294,R1295,R1296,R1297,R1298,R1222,R1216,R1217,R1218,R1219,R1220,R1221,R1215,R1212,R1213,R1214,R1199,R1198,R1197,R1196,R1195,R1524,R1194,R1193,R1190,R1191,R1192,R1189,R1185,R1186," +
-        "TABLE-COLUMN-NUMBERING,TABLE-COLUMN-NUMBERING-PADDING,R1187,R1188,R1169,R1170,R1171,R1172,R1173,R1174,R1175,R1176,R1177,R1178,R1179,R1181,R1182,R1183,R1184,R1164,R1165,R1166,R1167,R1168,R1160,R1161,R1162,R1163," +
+        "TABLE-COLUMN-NUMBERING,TABLE-COLUMN-NUMBERING-PADDING,TABLE-RAW-ADOPTION-WHITESPACE,R1187,R1188,R1169,R1170,R1171,R1172,R1173,R1174,R1175,R1176,R1177,R1178,R1179,R1181,R1182,R1183,R1184,R1164,R1165,R1166,R1167,R1168,R1160,R1161,R1162,R1163," +
         "R1146,R1136,R1137,R1138,R1139,R1140,R1141,R1116,R1117,R1118,R1119,R1120,R1121,R1122,R1123,R1124,R1125,R1115,R1111,R1112,R1113," +
         "R68,R72,R88,R89,R91,R94,R101,R449,R451,R452,R454,R455,R456,R457,R458,R459,R460,R467,R469,R947,R504,R1521,R450,R185," +
         "R1557,R1558,R1561,R1562,R1563,R1564,R1565,R1566,PREVIEW-TABLE-UPDATE,PREVIEW-TABLE-EXACT,R1567,R1568,R1569,R1570,R1571,R1572,R1573,R1574,R1575,R1576,R1577,R1559,R1560,R220," +
