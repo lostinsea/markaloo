@@ -3597,6 +3597,18 @@ const SAVED_TABLE_CODE_REVERTS = [
 
 const REVERTS = [
   {
+    id: "R1595",
+    what: "discard all but the first line of a collected NOTICE attribution",
+    file: NOTICES_GEN,
+    from: '      text: fs.readFileSync(path.join(dir, found[0]), "utf8").replace(/\\r\\n/g, "\\n").trim(),',
+    to: '      text: fs.readFileSync(path.join(dir, found[0]), "utf8").replace(/\\r\\n/g, "\\n").trim().split("\\n", 1)[0],',
+    suite: "test:packaging",
+    expect: [/^the NOTICE collector preserves the complete multiline attribution$/],
+    mustPass: [/^the NOTICE collector detects a NOTICE file and ignores a licence-only package$/,
+      /^no dependency ships a NOTICE file that the notices omit$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "R1594",
     what: "return no notices text after successfully collecting the components",
     file: NOTICES_GEN,
@@ -33844,7 +33856,7 @@ function proveCompanionTranscriptRoles() {
     REVERTS.filter((r) => Number.isSafeInteger(r.expectedFailureCount) && !SYNTAX_REVERT_IDS.includes(r.id))
       .map((r) => r.id)
       .join(",") ===
-        "R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
+        "R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +

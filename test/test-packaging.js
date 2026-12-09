@@ -7654,6 +7654,19 @@ async function main() {
         fs.writeFileSync(path.join(withoutNotice, "LICENSE"), "MIT\n");
         const hit = gen.readNoticeText(withNotice);
         const miss = gen.readNoticeText(withoutNotice);
+        // Compare first: the old detector can throw on a return that needs a named NOT RUN.
+        // Independent authority: the collector trims the file's terminal newline, not the LF between lines.
+        const expected = "Example Corp\nDerived from X.";
+        const actual = hit && hit.text;
+        const reason = !hit ? "no NOTICE hit" :
+          typeof actual !== "string" ? `hit.text is not a string (${typeof actual})` :
+          miss !== null ? "licence-only control was not null" : null;
+        const limit = expected.length + 1;
+        const detail = reason ? `complete NOTICE attribution comparison NOT RUN: ${reason}` :
+          `expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual.slice(0, limit))}` +
+          (actual.length > limit ? "..." : "");
+        check("the NOTICE collector preserves the complete multiline attribution",
+          reason === null && actual === expected, detail);
         check(
           "the NOTICE collector detects a NOTICE file and ignores a licence-only package",
           Boolean(hit) && hit.text.includes("Example Corp") && miss === null,
