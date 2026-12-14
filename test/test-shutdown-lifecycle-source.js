@@ -160,7 +160,7 @@ async function activeCloseLayoutContracts() {
     const tabs = [1, 2].map(id => ({ id, filename: `owned-${id}.md`, filePath: `owned-${id}.md`,
       scrollPosition: 0, anchor: null }));
     const documentState = new WeakMap(tabs.map(tab =>
-      [tab, { admission: { entryId: `entry-${tab.id}`, ref: `ref-${tab.id}` } }]));
+      [tab, { sourceRevision: 0, admission: { entryId: `entry-${tab.id}`, ref: `ref-${tab.id}` } }]));
     let durableLayout = null, switching = false;
     const context = vm.createContext({
       tabs, activeTabId: 2, activeTabForMutations: tabs[1], documentState,
@@ -196,12 +196,13 @@ async function activeCloseLayoutContracts() {
             throw new Error("Controlled Main refuses a retired reference");
           }
           durableLayout = layout;
+          return true;
         } },
       },
     });
     const api = vm.runInContext(actual +
       "\n({ closeTab, saveTabs, settleSessionLayout });", context);
-    return { ...api, context, calls, errors, retired, durable, replacement,
+    return { ...api, context, calls, errors, retired, durable, replacement, tabs, documentState,
       durableLayout: () => durableLayout, switching: () => switching };
   }
   const active = layoutFixture();
@@ -222,6 +223,7 @@ async function activeCloseLayoutContracts() {
       assert.deepEqual(JSON.parse(JSON.stringify(active.calls[1])), {
         entries: [{ id: "entry-1", documentRef: "ref-1", scrollPosition: 0, anchor: null }],
         activeEntryId: null,
+        layoutRevision: 3,
       });
       assert.equal(active.errors.length, 0);
       assert.equal(active.context.activeTabId, 2);
@@ -250,6 +252,31 @@ async function activeCloseLayoutContracts() {
   await backgroundClose;
   await background.settleSessionLayout();
   assert.equal(background.durableLayout().activeEntryId, "entry-2");
+
+  const aba = layoutFixture();
+  const savedTab = aba.tabs[0], savedState = aba.documentState.get(savedTab);
+  const settled = deferred();
+  let pending = true, waited = false;
+  aba.context.window.getPendingSaveStatus = () => ({ pending });
+  aba.context.window.waitForPendingSaves = () => { waited = true; return settled.promise; };
+  const waitingClose = aba.closeTab(savedTab.id);
+  assert.equal(waited, true);
+  savedTab.content = "B";
+  savedState.sourceRevision++;
+  savedTab.content = "A";
+  savedState.sourceRevision++;
+  pending = false;
+  settled.resolve();
+  await waitingClose;
+  const retained = aba.tabs.includes(savedTab) && !aba.retired.has("ref-1");
+  await aba.closeTab(savedTab.id);
+  aba.durable.resolve();
+  await aba.settleSessionLayout();
+  check("a same-byte edit while Save was pending requires a fresh tab close", () => {
+    assert.equal(retained, true, "the old clean assumption cannot close the changed revision");
+    assert.equal(savedTab.content, "A");
+    assert.equal(aba.retired.has("ref-1"), true, "a new close can attest the current clean revision");
+  });
 }
 
 async function largeRenderChoiceContracts() {
@@ -678,7 +705,38 @@ async function mermaidAdmissionContract() {
   });
 }
 
+function checkR594Anchor() {
+  const mainPath = path.join(__dirname, "..", "src", "main.js");
+  const main = fs.readFileSync(mainPath, "utf8").replace(/\r\n/g, "\n");
+  const harness = fs.readFileSync(path.join(__dirname, "..", "scripts", "prove-table-fixes.js"), "utf8");
+  // Read the real record without loading the mutation runner or its suites.
+  const records = [...harness.matchAll(/^  \{\r?\n    id: "R594",\r?\n[\s\S]*?^  \},/gm)];
+  assert.equal(records.length, 1, "The original R594 record must be present exactly once");
+  const record = vm.runInNewContext(`(${records[0][0].slice(0, -1)})`, { MAIN: mainPath });
+  const callback = "  const onDeclined = intent && intent.onDeclined;";
+  const cancellation = "  intent?.cancelQueuedDeferralDeadline?.();";
+  const target = ["function declineIntent(intent, why) {", cancellation, callback].join("\n");
+  const start = main.indexOf(target);
+  assert.notEqual(start, -1, "Main must contain the actual decline callback and timer cancellation");
+  assert.equal(main.lastIndexOf(target), start, "The decline target must be unique");
+
+  check("R594 locates the exact decline callback after timer cancellation", () => {
+    assert.equal(record.file, mainPath);
+    assert.equal(main.indexOf(record.from), start, "R594 must find the real Main decline target");
+    assert.equal(main.lastIndexOf(record.from), start, "R594 must locate the target uniquely");
+    assert.equal(record.from.length, target.length, "R594 must anchor through the exact callback line");
+  });
+  check("R594 replacement preserves the real decline timer cancellation", () => {
+    // Apply just the payload at the known target so this control survives a stale locator.
+    const projected = main.replace(target, () => record.to);
+    assert.equal(projected, main.replace(target, () => target.replace(callback,
+      "  const onDeclined = null; /* reverted for proof: a declined intent is never told */")));
+  });
+}
+
 async function main() {
+  // test:tabs runs this companion before checking R594's deliberately mutated Main.
+  if (!companion) checkR594Anchor();
   await activeCloseLayoutContracts();
   await largeRenderChoiceContracts();
   await ownedReadPathContracts();

@@ -748,9 +748,14 @@ if (!isElectron) {
     }
     fs.writeFileSync(path.join(batch, "boundary-paints.json"), JSON.stringify(receipts, null, 2));
     await exec("openMermaidTemplateDialog(MERMAID_TEMPLATES.sequence);true");
-    await wait("styled template preview", "!!mermaidTemplatePreviewEl.querySelector('svg line.actor-line')");
+    const previewArtwork = "mermaidTemplatePreviewEl.firstElementChild?.shadowRoot";
+    await wait("styled template preview", `!!${previewArtwork}?.querySelector('svg line.actor-line')`);
     check("dark template preview shares stronger participant borders and lifelines",
-      await exec("[...mermaidTemplatePreviewEl.querySelectorAll('rect.actor')].length>=4&&[...mermaidTemplatePreviewEl.querySelectorAll('rect.actor')].every(e=>parseFloat(getComputedStyle(e).strokeWidth)===1.5)&&[...mermaidTemplatePreviewEl.querySelectorAll('line.actor-line')].every(e=>parseFloat(getComputedStyle(e).strokeWidth)===2)&&[...mermaidTemplatePreviewEl.querySelectorAll('.messageLine0,.messageLine1')].length>=2&&[...mermaidTemplatePreviewEl.querySelectorAll('.messageLine0,.messageLine1')].every(e=>parseFloat(getComputedStyle(e).strokeWidth)===1.5)"));
+      await exec(`(()=>{const root=${previewArtwork};
+        const withWidth=(selector,count,width)=>{const nodes=[...root.querySelectorAll(selector)];
+          return nodes.length>=count&&nodes.every(e=>parseFloat(getComputedStyle(e).strokeWidth)===width)};
+        return withWidth('rect.actor',4,1.5)&&withWidth('line.actor-line',2,2)&&withWidth('.messageLine0,.messageLine1',2,1.5)
+      })()`));
     await capture("boundaries-preview");
     await exec("mermaidTemplateClose.click();viewer.querySelectorAll('.mermaid-maximize-btn')[1].click();true");
     let popup;
@@ -780,13 +785,16 @@ if (!isElectron) {
       const state = await exec(`(async()=>{
         const original=mermaid.render,seen=[];let release,entered;
         const parked=new Promise(r=>release=r),started=new Promise(r=>entered=r);
-        const observer=new MutationObserver(()=>seen.push(mermaidTemplatePreviewEl.textContent));
+        const artwork=()=>${previewArtwork};
+        const diagramText=()=>artwork()?.querySelector('svg')?.textContent ?? '';
+        const observer=new MutationObserver(()=>seen.push(diagramText()));
         observer.observe(mermaidTemplatePreviewEl,{childList:true,subtree:true});
         mermaid.render=async function(...args){
           if(args[1].includes('Slow old')){entered();await parked}
           return original.apply(this,args);
         };
         try{
+          openMermaidTemplateDialog('');
           mermaidTemplateCode.value='flowchart LR\\n A[Slow old] --> B[Parked]';
           const older=updateMermaidPreview();await started;
           const current='sequenceDiagram\\n participant Current\\n participant Reader\\n Current->>Reader: Latest request';
@@ -798,11 +806,11 @@ if (!isElectron) {
             mermaidTemplateCode.value=current;newer=updateMermaidPreview();
           }
           release();await older;if(newer)await newer;await queueMermaidWork(async()=>true);
-          return {current:mermaidTemplatePreviewEl.textContent.includes('Latest request'),
+          return {current:diagramText().includes('Latest request'),
             stale:seen.some(text=>text.includes('Slow old')),
             dark:document.body.classList.contains('dark-mode'),
-            widths:[...mermaidTemplatePreviewEl.querySelectorAll('rect.actor')].map(e=>parseFloat(getComputedStyle(e).strokeWidth))};
-        }finally{release();mermaid.render=original;observer.disconnect()}
+            widths:[...artwork().querySelectorAll('rect.actor')].map(e=>parseFloat(getComputedStyle(e).strokeWidth))};
+        }finally{release();mermaid.render=original;observer.disconnect();closeMermaidTemplateDialog()}
       })()`);
       check(`queued Mermaid preview ${scenario} discards the older result`,
         state.current && !state.stale && state.widths.length >= 4 &&
@@ -842,14 +850,13 @@ if (!isElectron) {
         mixed.widths.length === 2 && mixed.widths.every(widths => widths.length >= 1 && widths.every(width => width === 1.5)), mixed);
       const preview = await exec(`(async()=>{
         openMermaidTemplateDialog(${JSON.stringify(oversized)});await updateMermaidPreview();
-        return !!mermaidTemplatePreviewEl.querySelector('svg')&&
-          mermaidTemplatePreviewEl.textContent.includes('Maximum text size in diagram exceeded');
+        return !!${previewArtwork}?.querySelector('svg')?.textContent.includes('Maximum text size in diagram exceeded');
       })()`);
       check("Mermaid preview keeps its native maximum-size warning", preview);
       const fast = await exec(`(async()=>{
         const before=window.__boundaryParsed.length;
         openMermaidTemplateDialog(MERMAID_TEMPLATES.sequence);await updateMermaidPreview();
-        return {calls:window.__boundaryParsed.length-before,drawn:!!mermaidTemplatePreviewEl.querySelector('svg line.actor-line')};
+        return {calls:window.__boundaryParsed.length-before,drawn:!!${previewArtwork}?.querySelector('svg line.actor-line')};
       })()`);
       check("ordinary Mermaid previews avoid redundant metadata parsing", fast.drawn && fast.calls === 0, fast);
       const missing = await exec(`queueMermaidWork(async()=>{
@@ -861,7 +868,7 @@ if (!isElectron) {
       const plainLimit = await exec(`(async()=>{
         const source='flowchart LR\\nA['+'x'.repeat(50010);
         openMermaidTemplateDialog(source);await updateMermaidPreview();
-        const svg=mermaidTemplatePreviewEl.querySelector('svg');
+        const svg=${previewArtwork}?.querySelector('svg');
         const native=await queueMermaidWork(()=>mermaid.render('boundary-limit-native',source));
         const stage=document.createElement('div');stage.style.cssText='position:fixed;visibility:hidden';
         stage.style.font=getComputedStyle(mermaidTemplatePreviewEl).font;

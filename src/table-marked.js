@@ -23,7 +23,9 @@
     return before < 0 || text[before] === '\n' || before === 0 && text[0] === '\uFEFF';
   };
 
-  const mayHaveRaw = text => /(?:^|\n)\uFEFF?\|[^\r\n]*(?:\r?\n[ \t]*)*`{3}/.test(text);
+  // The range reader normalizes lone CR too; preflight must not hide a
+  // possible raw opener before that normalization.
+  const mayHaveRaw = text => /(?:^|[\r\n])\uFEFF?\|[^\r\n]*(?:[\r\n][ \t]*)*`{3}/.test(text);
 
   function observeBlocks(parser, input, frames) {
     const spans = [];
@@ -510,6 +512,9 @@
 
   function protectedRanges(text, marked, rawHtmlFence) {
     if (!mayHaveRaw(text)) return [];
+    // An inline opener can protect an unfinished cell; a vertical opener
+    // only counts if the source reader can find a column-zero pipe closer.
+    if (!/\|[ \t]*`{3}|[\r\n]`{3,}[ \t\r\n]*\|/.test(text)) return [];
     const offsets = [], parts = [];
     for (let i = 0; i < text.length; i++) {
       offsets.push(i);

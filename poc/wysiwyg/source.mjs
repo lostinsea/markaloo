@@ -1,0 +1,1261 @@
+import { Lexer } from 'marked';
+import { Fragment, Schema } from 'prosemirror-model';
+import { EditorState, TextSelection } from 'prosemirror-state';
+import { imageMarkdown, standaloneImage } from './images.mjs';
+
+export const schema = new Schema({
+  nodes: {
+    doc: { content: '(section|opaque)+' },
+    section: {
+      attrs: { id: { default: -1 } }, content: 'block+', isolating: true,
+      toDOM: () => ['section', 0],
+    },
+    opaque: {
+      attrs: { label: {}, excerpt: {} }, atom: true,
+      toDOM: ({ attrs }) => ['aside', { class: 'opaque', contenteditable: 'false' },
+        ['strong', `${attrs.label} - read only`], ['pre', attrs.excerpt]],
+    },
+    paragraph: { group: 'block', content: 'text*', toDOM: () => ['p', 0] },
+    heading: {
+      group: 'block', attrs: { level: {} }, content: 'text*', defining: true,
+      toDOM: ({ attrs }) => [`h${attrs.level}`, 0],
+    },
+    bullet_list: { group: 'block', content: 'list_item+', toDOM: () => ['ul', 0] },
+    ordered_list: {
+      group: 'block', attrs: { order: { default: 1 } }, content: 'list_item+',
+      toDOM: ({ attrs }) => ['ol', { start: attrs.order }, 0],
+    },
+    list_item: { content: 'paragraph', defining: true, toDOM: () => ['li', 0] },
+    code_block: {
+      group: 'block', attrs: { lang: { default: '' } }, content: 'text*',
+      marks: '', code: true, defining: true,
+      toDOM: () => ['pre', ['code', 0]],
+    },
+    text: {},
+  },
+  marks: {
+    strong: { toDOM: () => ['strong', 0] },
+    em: { toDOM: () => ['em', 0] },
+    code: { code: true, excludes: '_', inclusive: false, toDOM: () => ['code', 0] },
+  },
+});
+
+const { nodes, marks } = schema;
+const entity = /&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/gi;
+const invalidText = /[\u0000-\u0009\u000b-\u001f\u007f]/;
+const eols = /\r\n?|\n/g;
+const blockGap = '\n\n';
+const recordIndex = records => records?.map(({ from, to, token }) => ({ from, to, type: token.type }));
+
+// Marked sees LF. Only CRLF changes offset width; all positions still refer to
+// the original, including a BOM and gaps between lexer-owned blocks.
+function scan(source) {
+  const bom = source.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const body = source.slice(bom);
+  const text = body.replace(/\r\n?/g, '\n');
+  let offsets;
+  if (body.length !== text.length) {
+    offsets = new Uint32Array(text.length + 1);
+    for (let i = 0, raw = bom; i <= text.length; i++, raw++) {
+      offsets[i] = raw;
+      if (source[raw] === '\r' && source[raw + 1] === '\n') raw++;
+    }
+  }
+  const at = i => offsets ? offsets[i] : bom + i;
+  const records = [];
+  let cursor = 0;
+  for (const token of Lexer.lex(text, { gfm: true })) {
+    if (!token.raw || !text.startsWith(token.raw, cursor)) return null;
+    const start = cursor;
+    cursor += token.raw.length;
+    if (token.type !== 'space') {
+      const raw = token.raw.replace(/\n+$/, '');
+      records.push({ from: at(start), to: at(start + raw.length), raw, token });
+    }
+  }
+  return cursor === text.length ? records : null;
+}
+
+function inline(tokens, active = [], out = []) {
+  for (const token of tokens) {
+    if (token.type === 'strong' || token.type === 'em') {
+      if (!inline(token.tokens, marks[token.type].create().addToSet(active), out)) return null;
+    } else if (token.type === 'codespan') {
+      if (active.length || !token.text.isWellFormed() || invalidText.test(token.text) ||
+          codeSpan(token.text) !== token.raw) return null;
+      out.push(schema.text(token.text, [marks.code.create()]));
+    } else if (token.type === 'text' || token.type === 'escape') {
+      const value = token.type === 'text' ? token.text.replace(/&#32;/g, ' ') : token.text;
+      if (!value.isWellFormed() || invalidText.test(value) ||
+          (token.type === 'text' && (token.text.replace(/&#32;/g, '').match(entity) || token.escaped))) return null;
+      if (value) out.push(schema.text(value, active));
+    } else return null;
+  }
+  return out;
+}
+
+function block(token) {
+  if (token.type === 'paragraph' || token.type === 'heading') {
+    const body = inline(token.tokens);
+    if (!body) return null;
+    return token.type === 'heading' ? nodes.heading.create({ level: token.depth }, body) :
+      nodes.paragraph.create(null, body);
+  }
+  if (token.type === 'list' && !token.loose) {
+    const items = [];
+    for (const item of token.items) {
+      if (item.task || item.tokens.length > 1 ||
+          (item.tokens.length && item.tokens[0].type !== 'text')) return null;
+      const body = inline(item.tokens[0]?.tokens ?? []);
+      if (!body) return null;
+      items.push(nodes.list_item.create(null, nodes.paragraph.create(null, body)));
+    }
+    return token.ordered ? nodes.ordered_list.create({ order: token.start }, items) :
+      nodes.bullet_list.create(null, items);
+  }
+  if (token.type === 'code' && /^[\w+-]*$/.test(token.lang ?? '') && !/^mermaid$/i.test(token.lang)) {
+    return nodes.code_block.create({ lang: token.lang ?? '' }, token.text ? schema.text(token.text) : null);
+  }
+  return null;
+}
+
+function codeSpan(text) {
+  const length = (text.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length + 1), 1);
+  const delimiter = '`'.repeat(length);
+  const pad = /^`|`$/.test(text) || /^ .* $/.test(text) && /[^ ]/.test(text) ? ' ' : '';
+  return delimiter + pad + text + pad + delimiter;
+}
+
+function escapeProse(text) {
+  let escaped = text.replace(/[\\`*_[<~]/g, '\\$&').replace(entity, '\\$&');
+  if (!/(?:https?|ftp):\/\/|www\.|\S@\S/i.test(escaped)) return escaped;
+  // An escaped link can expose a shorter one. Allow more passes on short
+  // runs without multiplying work on long paragraphs. Residual links fail
+  // exact parsing instead of being silently adopted.
+  for (let pass = 0, extra = 4096; pass < 4 || extra >= escaped.length; pass++) {
+    if (pass >= 4) extra -= escaped.length;
+    const next = Lexer.lexInline(escaped, { gfm: true }).map(token => {
+      if (token.type !== 'link') return token.raw;
+      return token.href.startsWith('mailto:') ? token.raw.replace('@', '\\@') :
+        token.raw.replace(/^(?:(?:https?|ftp):\/\/|www\.)/i, trigger => trigger.replace(/[:.]/, '\\$&'));
+    }).join('');
+    if (next === escaped) break;
+    escaped = next;
+  }
+  return escaped;
+}
+const escapeParagraphStart = body => body.replace(/^(#{1,6}(?= |$)|[-+](?= |$)|>|-(?=(?: *-){2,} *$))/, '\\$&')
+  .replace(/^(\d{1,9})([.)])(?= |$)/, '$1\\$2');
+
+function serializeInline(node, paragraphStart = true) {
+  let previous = [];
+  const frames = [{ body: '' }];
+  function close() {
+    const { mark, body, nestedStrong } = frames.pop();
+    const parent = frames.at(-1);
+    if (mark.type === marks.code) {
+      parent.body += codeSpan(body);
+      return;
+    }
+    let marker = mark.type === marks.strong ? '**' : '*';
+    if (nestedStrong && mark.type === marks.em) {
+      // Asterisks bordering an intraword inner run can swallow the outer
+      // italic. Change only this wrapper, and use the same rule on reopen.
+      const isItalic = delimiter => {
+        const raw = delimiter + body + delimiter;
+        const tokens = Lexer.lexInline(raw, { gfm: true });
+        return tokens.length === 1 && tokens[0].type === 'em' && tokens[0].raw === raw;
+      };
+      if (!isItalic('*') && isItalic('_')) marker = '_';
+    }
+    parent.body += marker + body + marker;
+    if (mark.type === marks.strong) parent.nestedStrong = true;
+  }
+  const runEnds = [];
+  let following = new Map();
+  for (let i = node.childCount - 1; i >= 0; i--) {
+    following = new Map(node.child(i).marks.map(mark => [mark.type, following.get(mark.type) ?? i]));
+    runEnds[i] = following;
+  }
+  node.forEach((part, offset, index) => {
+    // Keep continuing outer marks open; when marks start together, put the
+    // longer run outside so a contained mark doesn't split its neighbor.
+    const active = previous.filter(mark => mark.isInSet(part.marks));
+    const opening = part.marks.filter(mark => !mark.isInSet(active))
+      .sort((a, b) => runEnds[index].get(b.type) - runEnds[index].get(a.type));
+    const stack = active.concat(opening);
+    let shared = 0;
+    while (shared < stack.length && previous[shared]?.eq(stack[shared])) shared++;
+    while (frames.length > shared + 1) close();
+    for (const mark of stack.slice(shared)) frames.push({ mark, body: '' });
+    if (marks.code.isInSet(part.marks)) {
+      frames.at(-1).body += part.text;
+      previous = stack;
+      return;
+    }
+    let text = escapeProse(part.text);
+    const next = node.maybeChild(index + 1)?.marks ?? [];
+    if (!offset || shared < stack.length) text = text.replace(/^ +/, spaces);
+    if (!node.maybeChild(index + 1) || stack.some(mark => !mark.isInSet(next))) {
+      const trailing = edgeRun(text, ' ', true);
+      if (trailing) text = text.slice(0, -trailing) + '&#32;'.repeat(trailing);
+    }
+    frames.at(-1).body += text;
+    previous = stack;
+  });
+  while (frames.length > 1) close();
+  const body = frames[0].body;
+  return paragraphStart ? escapeParagraphStart(body) : body;
+}
+
+function spaces(value) {
+  return '&#32;'.repeat(value.length);
+}
+
+const spaceEntity = '&#32;';
+
+function edgeRun(text, unit, end = false) {
+  let length = 0;
+  while (length + unit.length <= text.length && (end ?
+    text.endsWith(unit, text.length - length) : text.startsWith(unit, length))) length += unit.length;
+  return length;
+}
+
+function spellEdgeCounts(canonical, leftLimit, rightLimit) {
+  const left = Math.min(leftLimit, edgeRun(canonical, spaceEntity) / spaceEntity.length);
+  const right = Math.min(rightLimit, edgeRun(canonical, spaceEntity, true) / spaceEntity.length,
+    Math.floor(canonical.length / spaceEntity.length) - left);
+  return ' '.repeat(left) + canonical.slice(left * spaceEntity.length, canonical.length - right * spaceEntity.length) +
+    ' '.repeat(right);
+}
+
+function spellEdges(raw, canonical, keepStart = true, keepEnd = true) {
+  return spellEdgeCounts(canonical, keepStart ? edgeRun(raw, ' ') : 0, keepEnd ? edgeRun(raw, ' ', true) : 0);
+}
+
+function canonicalParagraph(raw) {
+  // Splitting a selected range can leave literal spaces that the author did
+  // not select. Only equivalent prose can reopen with that spelling.
+  const left = edgeRun(raw, ' '), right = Math.min(edgeRun(raw, ' ', true), raw.length - left);
+  return spaceEntity.repeat(left) + raw.slice(left, raw.length - right) + spaceEntity.repeat(right);
+}
+
+export function partialListRange({ $from, $to }, type) {
+  if ($from.depth !== 2 || $to.depth !== 2 || $from.sameParent($to) ||
+      $from.node(1) !== $to.node(1) ||
+      !$from.parentOffset && $to.parentOffset === $to.parent.content.size) return undefined;
+  const section = $from.node(1);
+  let first = $from.index(1), last = $to.index(1);
+  if ($from.parentOffset === $from.parent.content.size) first++;
+  if (!$to.parentOffset) last--;
+  if (first > last) return null;
+  const items = [];
+  let prefix = null, suffix = null;
+  for (let i = first; i <= last; i++) {
+    const paragraph = section.child(i);
+    if (paragraph.type !== nodes.paragraph) return null;
+    const start = i === $from.index(1) ? $from.parentOffset : 0;
+    const end = i === $to.index(1) ? $to.parentOffset : paragraph.content.size;
+    if (start) prefix = paragraph.copy(paragraph.content.cut(0, start));
+    if (end < paragraph.content.size) suffix = paragraph.copy(paragraph.content.cut(end));
+    const item = paragraph.copy(paragraph.content.cut(start, end));
+    if (item.textContent.includes('\n')) return null;
+    items.push(nodes.list_item.create(null, item));
+  }
+  const list = type.create(null, items);
+  return { first, last, prefix, suffix, list,
+    blocks: Fragment.fromArray([prefix, list, suffix].filter(Boolean)) };
+}
+
+function serializeBlock(node) {
+  switch (node.type.name) {
+    case 'paragraph': return serializeInline(node);
+    case 'heading': return `${'#'.repeat(node.attrs.level)} ${serializeInline(node)}`;
+    case 'bullet_list':
+    case 'ordered_list': {
+      const lines = [];
+      const order = node.type === nodes.ordered_list ? node.attrs.order : null;
+      node.forEach((item, _, i) => {
+        const marker = order === null ? '-' : `${order + i}.`;
+        const body = serializeInline(item.firstChild);
+        lines.push(body ? `${marker} ${body}` : marker);
+      });
+      return lines.join('\n');
+    }
+    case 'code_block': {
+      const length = (node.textContent.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length + 1), 3);
+      const fence = '`'.repeat(length);
+      return `${fence}${node.attrs.lang}\n${node.textContent}\n${fence}`;
+    }
+    default: throw new Error(`Unexpected section block: ${node.type.name}`);
+  }
+}
+
+function label(record) {
+  const { token } = record;
+  if (token.type === 'table') return 'Table';
+  if (token.type === 'code' && /^mermaid(?:\s|$)/i.test(token.lang ?? '')) return 'Mermaid';
+  if (token.type === 'html') return 'Raw HTML/CSS';
+  if (token.type === 'def') return 'Link definition';
+  if (standaloneImage(record)) return 'Image';
+  return `Unsupported ${token.type}`;
+}
+
+function opaque(name, raw) {
+  return nodes.opaque.create({ label: name, excerpt: raw.length > 240 ? `${raw.slice(0, 240)}...` : raw });
+}
+
+function open(source, opaqueRanges) {
+  const records = scan(source);
+  const protectedSource = opaqueRanges?.(source) ?? [];
+  const owners = [];
+  let children;
+  if (!records) {
+    children = [opaque('Unmapped document', source)];
+  } else if (!records.length) {
+    const from = source.charCodeAt(0) === 0xfeff ? 1 : 0;
+    owners.push({ from, to: from, first: 0, count: 0 });
+    children = [nodes.section.create({ id: 0 }, nodes.paragraph.create())];
+  } else {
+    children = records.map((record, id) => {
+      const original = source.slice(record.from, record.to);
+      if (protectedSource.some(range => range.from < record.to && range.to > record.from)) {
+        return opaque('Protected Markaloo source', original);
+      }
+      const projected = block(record.token);
+      const serialized = projected && serializeBlock(projected);
+      if (projected && (serialized === record.raw ||
+          projected.type === nodes.paragraph && serialized === canonicalParagraph(record.raw)) &&
+          new Set(original.match(eols)).size <= 1) {
+        owners[id] = { from: record.from, to: record.to, first: id, count: 1 };
+        return nodes.section.create({ id }, projected);
+      }
+      return opaque(label(record), original);
+    });
+  }
+  return { source, records: recordIndex(records), owners,
+    state: EditorState.create({ doc: nodes.doc.create(null, children) }) };
+}
+
+function sameRecords(before, after, oldStart, newStart, length, delta) {
+  for (let i = 0; i < length; i++) {
+    const old = before[oldStart + i], next = after[newStart + i];
+    if (!next || old.from + delta !== next.from || old.to + delta !== next.to ||
+        old.type !== next.token.type) return false;
+  }
+  return true;
+}
+
+function minimalSplice(from, original, replacement) {
+  let start = 0, end = 0;
+  while (start < original.length && original[start] === replacement[start]) start++;
+  while (end < original.length - start && end < replacement.length - start &&
+      original[original.length - end - 1] === replacement[replacement.length - end - 1]) end++;
+  // Do not publish half a surrogate or half of a CRLF as a splice boundary.
+  const splits = (text, index) => /[\ud800-\udbff]/.test(text[index - 1]) &&
+    /[\udc00-\udfff]/.test(text[index]) || text[index - 1] === '\r' && text[index] === '\n';
+  if (splits(original, start) || splits(replacement, start)) start--;
+  if (splits(original, original.length - end) || splits(replacement, replacement.length - end)) end--;
+  return { from: from + start, to: from + original.length - end,
+    insert: replacement.slice(start, replacement.length - end) };
+}
+
+const plainLine = /^(?:&#32;)*[A-Za-z][A-Za-z0-9 ,'.:;?()/-]*(?:&#32;)*$/;
+const blankBefore = /(?:\r\n|\r(?!\n)|\n){2}$/;
+const blankAfter = /^(?:\r\n|\r(?!\n)|\n){2}/;
+
+function blankBounded(source, from, to, allowTerminalEol = false) {
+  const bom = Number(source.charCodeAt(0) === 0xfeff);
+  return (from === bom || blankBefore.test(source.slice(Math.max(bom, from - 4), from))) &&
+    (to === source.length || blankAfter.test(source.slice(to, to + 4)) ||
+      allowTerminalEol && source.length - to <= 2 && /^(?:\r\n|[\r\n])$/.test(source.slice(to)));
+}
+
+function rebaseSingleRecord(records, first, delta, type = records[first].type) {
+  return delta === 0 && records[first].type === type ? records : records.map((record, index) => index < first ? record :
+    index === first ? { ...record, type, to: record.to + delta } :
+      { ...record, from: record.from + delta, to: record.to + delta });
+}
+
+function validateLocal(current, owner, changed, original, replacement) {
+  const { source, records } = current;
+  const { from, to, first, count } = owner;
+  if (count !== 1 || changed.childCount !== 1) return null;
+  const { type } = records[first];
+  const nextType = changed.firstChild.type.name;
+  const marker = (kind, raw) => kind === 'heading' ? /^#{1,6} /.exec(raw)?.[0] : kind === 'paragraph' ? '' : null;
+  const before = marker(type, original), after = marker(nextType, replacement);
+  if (before == null || after == null) return null;
+  const originalText = original.slice(before.length), replacementText = replacement.slice(after.length);
+  if (!plainLine.test(originalText) || !plainLine.test(replacementText) ||
+      before !== after && originalText !== replacementText ||
+      !blankBounded(source, from, to, type === 'heading')) return null;
+  // Blank boundaries isolate ordinary edits and marker-only Style changes;
+  // neither spelling can introduce a reference or consume adjacent blocks.
+  const local = scan(replacement);
+  if (local?.length !== 1 || local[0].token.type !== nextType ||
+      local[0].from !== 0 || local[0].to !== replacement.length ||
+      !block(local[0].token)?.eq(changed.firstChild)) return null;
+  return rebaseSingleRecord(records, first, replacement.length - original.length, nextType);
+}
+
+function plainTokenOffset(token, offset) {
+  if (token.type === 'escape') return offset === 0 ? 0 : offset === token.text.length ? token.raw.length : null;
+  if (token.type !== 'text' || token.raw !== token.text) return null;
+  let at = 0;
+  for (; offset > 0 && at < token.raw.length; offset--) {
+    at += token.raw.startsWith(spaceEntity, at) ? spaceEntity.length : 1;
+  }
+  return offset ? null : at;
+}
+
+function inlineCodeReplacement(parsed, original, start, end) {
+  if (parsed.token.text !== original) return null;
+  let raw = 0, visible = 0, left, right, wrap, unwrap;
+  for (const token of parsed.token.tokens) {
+    const parts = inline([token]);
+    if (!parts || !original.startsWith(token.raw, raw)) return null;
+    const text = parts.map(part => part.text).join('');
+    const next = visible + text.length;
+    if (start < next && end > visible) {
+      if (token.type === 'codespan') {
+        if (wrap || unwrap || start < visible || end > next) return null;
+        unwrap = { left: raw, right: raw + token.raw.length, remove: true };
+      } else {
+        if (unwrap) return null;
+        const a = plainTokenOffset(token, Math.max(start - visible, 0));
+        const b = plainTokenOffset(token, Math.min(end - visible, text.length));
+        if (a === null || b === null) return null;
+        left ??= raw + a;
+        right = raw + b;
+        wrap = true;
+      }
+    }
+    raw += token.raw.length;
+    visible = next;
+  }
+  return raw === original.length && end <= visible ? unwrap ?? (wrap ? { left, right } : null) : null;
+}
+
+function validateWhole(current, owner, changed, candidate, replacement, delta, leading = 0, trailing = 0) {
+  const { records } = current;
+  const { from, first, count } = owner;
+  const next = scan(candidate);
+  const suffix = records.length - first - count;
+  const nextEnd = (next?.length ?? 0) - suffix;
+  if (!next || nextEnd < first || !sameRecords(records, next, 0, 0, first, 0) ||
+      !sameRecords(records, next, first + count, nextEnd, suffix, delta)) return null;
+  const affected = next.slice(first, nextEnd);
+  if (replacement && (affected[0]?.from !== from + leading ||
+      affected.at(-1)?.to !== from + replacement.length - trailing)) return null;
+  const parsed = replacement ? affected.map(record => block(record.token)) : [nodes.paragraph.create()];
+  if (parsed.some(node => !node) || !Fragment.fromArray(parsed).eq(changed.content)) return null;
+  return { records: recordIndex(next), count: affected.length };
+}
+
+function shortcodePositions(serialized, expandShortcodes) {
+  const positions = new Map();
+  let offset = 0;
+  for (const raw of serialized) {
+    if (raw.includes(':')) {
+      expandShortcodes(raw, (alias, _emoji, at) => positions.set(offset + at, alias));
+    }
+    offset += raw.length + blockGap.length;
+  }
+  return positions;
+}
+
+function keptParagraphEndings(source, record, { parent, parentOffset }, keepPrefix) {
+  const raw = source.slice(record.from, record.to);
+  const endings = raw.match(eols) ?? [];
+  const text = parent.textContent;
+  if (endings.length === 0 && !text.includes('\n')) return [];
+  if (canonicalParagraph(raw).replace(eols, '\n') !== serializeBlock(parent) ||
+      endings.length !== (text.match(/\n/g)?.length ?? 0)) return null;
+  const preceding = text.slice(0, parentOffset).match(/\n/g)?.length ?? 0;
+  return keepPrefix ? endings.slice(0, preceding) : endings.slice(preceding);
+}
+
+function exactParagraphEdge(node, raw, paragraph, cut, prefix, balanceCut = true) {
+  const eol = raw.match(eols)?.[0] ?? '\n';
+  const before = paragraph.childBefore(cut), after = paragraph.childAfter(cut);
+  const crossing = before.node?.marks.filter(mark => mark.isInSet(after.node?.marks ?? [])) ?? [];
+  const balance = crossing.reduce((length, mark) => length + (mark.type === marks.strong ? 2 : 1), 0);
+  const matches = text => prefix ? raw.startsWith(text) : raw.endsWith(text);
+  const tryEdge = (piece, added = '') => {
+    // At the cut a prose space can stay literal, even if it originally had
+    // no reason to be written as an entity. Keep the outside edge spelling too.
+    const left = prefix ? edgeRun(raw, ' ') : 0, right = prefix ? 0 : edgeRun(raw, ' ', true);
+    let match = spellEdgeCounts(piece, left, right);
+    if (!matches(match)) match = spellEdgeCounts(piece, prefix ? left : Infinity, prefix ? Infinity : right);
+    if (!matches(match)) return null;
+    return !balanceCut ? match : prefix ? match + added : added + match;
+  };
+  const prove = paragraphStart => {
+    const canonical = serializeInline(node, paragraphStart).replace(/\n/g, eol);
+    if (!balance) return tryEdge(canonical);
+    // Only the balancing delimiters inserted at the cut are absent from the
+    // original. The retained fragment must otherwise match the adjacent bytes.
+    const added = prefix ? canonical.slice(-balance) : canonical.slice(0, balance);
+    if (!/^[*_]+$/.test(added)) return null;
+    return tryEdge(prefix ? canonical.slice(0, -balance) : canonical.slice(balance), added);
+  };
+  // An interior suffix never needed a paragraph-opening escape. A prefix can
+  // appear to need one only because it was cut short (e.g. "#" from "#Alpha").
+  // Try the exact escaped spelling first; a join may never erase a retained slash.
+  return prove(prefix || cut === 0 || balanceCut) ??
+    (prefix && !balanceCut ? prove(false) : null);
+}
+
+function keepsParagraphJoinEdges(joined, prefix, suffix) {
+  const end = joined.content.size - suffix.size;
+  return end >= prefix.size && joined.content.cut(0, prefix.size).eq(prefix) &&
+    joined.content.cut(end).eq(suffix);
+}
+
+function exactSpelledSpaceJoin(left, right, $from, $to, joined, eol, canonical) {
+  const prefix = $from.parent.content.cut(0, $from.parentOffset);
+  const suffix = $to.parent.content.cut($to.parentOffset);
+  if (!keepsParagraphJoinEdges(joined, prefix, suffix)) return null;
+  const leftRaw = prefix.size ? exactParagraphEdge($from.parent.copy(prefix), left,
+    $from.parent, $from.parentOffset, true, false) : '';
+  const rightRaw = suffix.size ? exactParagraphEdge($to.parent.copy(suffix), right,
+    $to.parent, $to.parentOffset, false, false) : '';
+  if (leftRaw == null || rightRaw == null) return null;
+  const endings = new Set([...(leftRaw.match(eols) ?? []), ...(rightRaw.match(eols) ?? [])]);
+  if (endings.size > 1) return null;
+  // Serialize with the final mark context, not two balanced list fragments.
+  // The actual raw bytes on either side of the edit must still be there.
+  const raw = spellEdgeCounts(canonical, edgeRun(leftRaw, ' '), edgeRun(rightRaw, ' ', true))
+    .replace(/\n/g, endings.values().next().value ?? eol);
+  return raw.length >= leftRaw.length + rightRaw.length && raw.startsWith(leftRaw) && raw.endsWith(rightRaw) ?
+    raw : null;
+}
+
+// Space entities can also be significant at an inline mark boundary.
+const hasSpelledSpaces = raw => raw.startsWith(' ') || raw.endsWith(' ') || raw.includes(spaceEntity);
+
+function exactReplacement(source, records, owner, before, changed, rendered, ending, selection, partialList) {
+  const { from, to, first, count } = owner;
+  const at = index => records[first + index];
+  if (partialList) {
+    const split = partialListRange(selection, partialList);
+    if (!split || count !== before.childCount) return null;
+    const { first: left, last: right, prefix, suffix, list, blocks } = split;
+    if (!before.content.cutByIndex(0, left).append(blocks)
+      .append(before.content.cutByIndex(right + 1, count)).eq(changed.content)) return null;
+    const start = at(left).from, end = at(right).to;
+    const leftRaw = prefix && exactParagraphEdge(prefix, source.slice(start, at(left).to),
+      before.child(left), selection.$from.parentOffset, true);
+    const rightRaw = suffix && exactParagraphEdge(suffix, source.slice(at(right).from, end),
+      before.child(right), selection.$to.parentOffset, false);
+    if (prefix && !leftRaw || suffix && !rightRaw) return null;
+    const eol = source.slice(at(left).to).match(eols)?.[0] ?? ending;
+    const listRaw = serializeBlock(list).replace(/\n/g, eol);
+    return { text: source.slice(from, start) +
+      [leftRaw, listRaw, rightRaw].filter(Boolean).join(eol + eol) + source.slice(end, to) };
+  }
+  if (count < 2 || count !== before.childCount) {
+    if (count === 1 && before.firstChild.type === nodes.paragraph && rendered.length) {
+      const raw = source.slice(from, to);
+      if (changed.firstChild.type === nodes.paragraph) {
+        rendered[0] = spellEdges(raw, rendered[0], true, rendered.length === 1);
+      }
+      if (rendered.length > 1 && changed.lastChild.type === nodes.paragraph) {
+        rendered[rendered.length - 1] = spellEdges(raw, rendered.at(-1), false, true);
+      }
+    }
+    return { text: rendered.join(blockGap).replace(/\n/g, ending) };
+  }
+  if (count === rendered.length) {
+    const text = rendered.map((raw, index) => {
+      const record = at(index), next = index + 1 < count ? at(index + 1) : null;
+      const exact = source.slice(record.from, record.to);
+      const own = exact.match(eols)?.[0] ?? source.slice(record.to).match(eols)?.[0] ?? ending;
+      const previous = before.child(index), nextBlock = changed.child(index);
+      const spelled = previous.type === nodes.paragraph && nextBlock.type === nodes.paragraph ?
+        spellEdges(exact, raw) : raw;
+      const block = previous.eq(nextBlock) ? exact : spelled.replace(/\n/g, own);
+      return block + (next ? source.slice(record.to, next.from) : '');
+    }).join('');
+    return { text };
+  }
+  let left = 0, right = 0;
+  while (left < count && left < rendered.length && before.child(left).eq(changed.child(left))) left++;
+  while (right < count - left && right < rendered.length - left &&
+      before.child(count - 1 - right).eq(changed.child(rendered.length - 1 - right))) right++;
+  // Keep the outside separators of a later structural edit inside a formerly
+  // merged section. A list wrap must not normalize the gap to a trailing block.
+  if (left + right >= count) return null;
+  if (left + right === rendered.length && rendered.length) {
+    const { $from, $to } = selection;
+    if (selection.empty || $from.depth !== 2 || $to.depth !== 2 ||
+        $from.parent.type !== nodes.paragraph || $to.parent.type !== nodes.paragraph) return null;
+    // Identify erased records from the selected edges, not text equality:
+    // either neighboring paragraph may have exactly the same displayed text.
+    left = $from.index(1) + Number($from.parentOffset === $from.parent.content.size);
+    right = count - $to.index(1) - Number($to.parentOffset !== 0);
+    if (left + right === rendered.length &&
+        changed.content.eq(before.content.cutByIndex(0, left).append(before.content.cutByIndex(count - right, count)))) {
+      const start = at(left).from, end = at(count - 1 - right).to;
+      // Keep the separators in source without claiming them as part of the resulting section.
+      return {
+        text: source.slice(from, start) + source.slice(end, to),
+        leading: left ? 0 : at(count - right).from - end,
+        trailing: right ? 0 : start - at(left - 1).to,
+      };
+    }
+    // A join can produce text identical to a neighboring block. Rewrite only
+    // the selected paragraph span, after proving the untouched edges agree.
+    left = $from.index(1);
+    right = count - 1 - $to.index(1);
+    const joined = changed.maybeChild(left);
+    if (left + right + 1 !== rendered.length || joined?.type !== nodes.paragraph ||
+        !changed.content.cutByIndex(0, left).eq(before.content.cutByIndex(0, left)) ||
+        !changed.content.cutByIndex(left + 1, rendered.length).eq(before.content.cutByIndex(count - right, count)) ||
+        !keepsParagraphJoinEdges(joined, $from.parent.content.cut(0, $from.parentOffset),
+          $to.parent.content.cut($to.parentOffset))) return null;
+    const startRecord = at(left), endRecord = at(count - 1 - right);
+    const prefix = keptParagraphEndings(source, startRecord, $from, true);
+    const suffix = keptParagraphEndings(source, endRecord, $to, false);
+    if (!prefix || !suffix) return null;
+    const endings = prefix.concat(suffix);
+    const leftRaw = source.slice(startRecord.from, startRecord.to);
+    const rightRaw = source.slice(endRecord.from, endRecord.to);
+    const exact = hasSpelledSpaces(leftRaw) || hasSpelledSpaces(rightRaw) ?
+      exactSpelledSpaceJoin(leftRaw, rightRaw, $from, $to, joined,
+        endings[0] ?? '\n', rendered[left]) : rendered[left];
+    // Keep the new paragraph reopenable: Visual cannot own mixed EOLs within
+    // one block. Never infer a surviving line ending from the erased text.
+    if (exact == null || new Set(endings).size > 1 || endings.length !== (exact.match(eols)?.length ?? 0)) return null;
+    return { text: source.slice(from, startRecord.from) + exact.replace(eols, endings[0] ?? '\n') +
+      source.slice(endRecord.to, to) };
+  }
+  const start = at(left).from, end = at(count - 1 - right).to;
+  const own = source.slice(start, end).match(eols)?.[0] ?? source.slice(end).match(eols)?.[0] ?? ending;
+  const { $from, $to } = selection;
+  if (!selection.empty && $from.depth === 2 && $to.depth === 2 && !$from.sameParent($to) &&
+      $from.index(1) === left && $to.index(1) === count - 1 - right &&
+      $from.parent.type === nodes.paragraph && $to.parent.type === nodes.paragraph &&
+      rendered.length - left - right === 1 && changed.child(left).type === nodes.paragraph) {
+    const leftRaw = source.slice(start, at(left).to);
+    const rightRaw = source.slice(at(count - 1 - right).from, end);
+    if (hasSpelledSpaces(leftRaw) || hasSpelledSpaces(rightRaw)) {
+      const exact = exactSpelledSpaceJoin(leftRaw, rightRaw, $from, $to, changed.child(left), own, rendered[left]);
+      if (exact == null) return null;
+      return { text: source.slice(from, start) + exact + source.slice(end, to) };
+    }
+  }
+  const interior = rendered.slice(left, rendered.length - right).join(blockGap).replace(/\n/g, own);
+  return { text: source.slice(from, start) + interior + source.slice(end, to) };
+}
+
+function rewrite(current, owner, before, changed, fullValidation, expandShortcodes, partialList) {
+  const { source, records } = current;
+  const { from, to, first, count } = owner;
+  const original = source.slice(from, to);
+  const ending = original.match(eols)?.[0] ?? source.slice(to).match(/\r\n?|\n/)?.[0] ??
+    source.match(/\r\n?|\n/)?.[0] ?? '\n';
+  const rendered = [];
+  changed.forEach(block => rendered.push(serializeBlock(block)));
+  const normalized = rendered.join(blockGap);
+  if (expandShortcodes && normalized.includes(':')) {
+    const after = shortcodePositions(rendered, expandShortcodes);
+    if (after.size) {
+      const previous = [];
+      before.forEach(block => previous.push(serializeBlock(block)));
+      const prior = previous.join(blockGap);
+      const beforePositions = shortcodePositions(previous, expandShortcodes);
+      const edit = minimalSplice(0, prior, normalized);
+      const shift = normalized.length - prior.length;
+      // Only aliases outside the changed span may expand in the rendered draft.
+      for (const [at, alias] of after) {
+        const oldAt = at + alias.length <= edit.from ? at :
+          at >= edit.from + edit.insert.length ? at - shift : -1;
+        if (beforePositions.get(oldAt) !== alias) return { shortcode: true };
+      }
+    }
+  }
+  const exact = exactReplacement(source, records, owner, before, changed, rendered, ending,
+    current.state.selection, partialList);
+  if (!exact) return null;
+  const { text: replacement, leading = 0, trailing = 0 } = exact;
+  if (!replacement.isWellFormed() || (!replacement && records.length !== count)) return null;
+  let splice = minimalSplice(from, original, replacement);
+  let candidate = source.slice(0, splice.from) + splice.insert + source.slice(splice.to);
+  let delta = replacement.length - original.length;
+  const local = !fullValidation && validateLocal(current, owner, changed, original, replacement);
+  let validated = local ? { records: local, count } :
+    validateWhole(current, owner, changed, candidate, replacement, delta, leading, trailing);
+  if (!validated) {
+    const oldList = before.lastChild, newList = changed.lastChild;
+    const following = records[first + count];
+    const gap = following && source.slice(to, following.from);
+    if (!gap || !/^(?:\r\n|\r|\n)$/.test(gap) ||
+        (oldList.type !== nodes.bullet_list && oldList.type !== nodes.ordered_list) ||
+        newList.type !== oldList.type || newList.childCount !== oldList.childCount - 1 ||
+        oldList.lastChild.textContent ||
+        !before.copy(before.content.replaceChild(before.childCount - 1, newList)).eq(changed) ||
+        !oldList.copy(oldList.content.cut(0, oldList.content.size - oldList.lastChild.nodeSize)).eq(newList)) return null;
+
+    // The empty marker can be what ends a list before a single-newline neighbor.
+    // Keep its preceding newline outside the owned section; a lone CR must not absorb the following LF.
+    const separator = ending === '\r' && gap === '\n' ? '\r\n' : ending;
+    splice = minimalSplice(from, original, replacement + separator);
+    candidate = source.slice(0, splice.from) + splice.insert + source.slice(splice.to);
+    delta += separator.length;
+    validated = validateWhole(current, owner, changed, candidate, replacement, delta, leading, trailing);
+  }
+  if (!validated) return null;
+  const recordDelta = validated.count - count;
+  const owners = !delta && !recordDelta && replacement.length === original.length ? current.owners :
+    current.owners.map(entry => entry === owner ?
+      { ...entry, from: from + leading, to: from + replacement.length - trailing, count: validated.count } : entry.first < first ? entry :
+        { ...entry, from: entry.from + delta, to: entry.to + delta, first: entry.first + recordDelta });
+  return { source: candidate, records: validated.records, owners, splice, validation: local ? 'local' : 'whole' };
+}
+
+export function decodeMarkdown(bytes) {
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+}
+
+export function createSession(source, {
+  fullValidation = false, acceptChange, opaqueRanges, expandShortcodes, keepsSpecialBlocks,
+} = {}) {
+  let current = open(source, opaqueRanges);
+  const undo = [], redo = [];
+  const reject = reason => ({ status: 'rejected', reason });
+  const rejectStale = () => reject('The document changed before this edit could be applied. Try again.');
+  const rejectShortcode = () => reject('Type the emoji itself, or use Advanced for emoji shortcodes.');
+  function readBlock({ from, to }) {
+    const raw = current.source.slice(from, to);
+    const records = scan(raw);
+    return records?.length === 1 && records[0].from === 0 && records[0].to === raw.length ? records[0] : null;
+  }
+  function readFence(record) {
+    if (record?.type !== 'code') return null;
+    const parsed = readBlock(record);
+    if (parsed?.token.type !== 'code' || parsed.token.codeBlockStyle === 'indented') return null;
+    const opening = /^( {0,3}(?:`{3,}|~{3,})[ \t]*)([^ \t\r\n]*)/.exec(parsed.raw);
+    const info = parsed.token.lang ?? '';
+    if (!opening || /^mermaid(?:\s|$)/i.test(info)) return null;
+    const [, prefix, language] = opening;
+    const from = record.from + prefix.length, to = from + language.length;
+    return { from, to, language, info, text: parsed.token.text };
+  }
+  function admit(update, splice, state, explicitGuard, viewportMutation, expected) {
+    const { from, to, insert } = splice;
+    // Include enough context to catch an edit to the word after the ticks,
+    // not just edits to a delimiter. Avoid scanning the document on ordinary typing.
+    const nearbyTicks = keepsSpecialBlocks &&
+      [current.source.slice(Math.max(0, from - 10), to + 10),
+        update.source.slice(Math.max(0, from - 10), from + insert.length + 10)].some(raw => raw.includes('```'));
+    const guard = explicitGuard ?? (nearbyTicks ? keepsSpecialBlocks : null);
+    if (guard && !guard(current.source, update.source, splice)) {
+      return reject('This change would reinterpret neighboring Markdown. Use Advanced.');
+    }
+    if (expected && current !== expected) return rejectStale();
+    if (acceptChange) {
+      if (!acceptChange(current.source, update.source, update.validation, splice, viewportMutation)) {
+        return reject('The edit could not be applied to this document. Use Advanced for protected source.');
+      }
+      if (expected && current !== expected) return rejectStale();
+    } else {
+      undo.push(current);
+      if (undo.length > 16) undo.shift();
+      redo.length = 0;
+    }
+    current = { ...update, state };
+    return { status: 'changed', splice };
+  }
+  function replaceAtBoundary(first, count, from, to, insert, expected, failure = 'This is not a safe Markdown block boundary.',
+    fallbackInsert = null, viewportMutation, base) {
+    const { source, records } = current;
+    const candidate = source.slice(0, from) + insert + source.slice(to);
+    const delta = insert.length - (to - from);
+    const next = scan(candidate);
+    const added = Number(!!expected);
+    const record = next?.[first];
+    const image = typeof expected === 'string';
+    if (!next || next.length !== records.length - count + added ||
+        !sameRecords(records, next, 0, 0, first, 0) ||
+        !sameRecords(records, next, first + count, first + added, records.length - first - count, delta) ||
+        expected && (!record || record.from < from || record.to > from + insert.length ||
+          (image ? record.raw !== expected || !standaloneImage(record) : !block(record.token)?.eq(expected)))) {
+      return fallbackInsert === null ? reject(failure) :
+        replaceAtBoundary(first, count, from, to, fallbackInsert, expected, failure, null, viewportMutation, base);
+    }
+    const update = open(candidate, opaqueRanges);
+    if (base && current !== base) return rejectStale();
+    if (image && update.state.doc.child(first).attrs.label !== 'Image') return reject('This image would be in protected Markdown.');
+    if (expected && !image && !update.owners[first]) return reject('This paragraph cannot be edited safely here.');
+    return { ...admit({ ...update, validation: 'whole' }, { from, to, insert }, update.state, undefined, viewportMutation, base),
+      ...(expected ? image ? { imageStart: record.from } : { paragraphStart: record.from } : {}) };
+  }
+  function insertAtLiteralOrdinaryGap(first, at, before, raw, after, paragraph) {
+    const base = current;
+    const { source, records, owners, state: { doc } } = base;
+    const left = records[first - 1], right = records[first];
+    if (!opaqueRanges || !keepsSpecialBlocks || left?.type !== 'heading' || right?.type !== 'paragraph' ||
+        doc.childCount !== records.length || !Number.isInteger(at) || at <= left.to || at > right.from || at > 1024 ||
+        before || after !== (at === right.from ? blockGap : '') || !/^[A-Za-z]$/.test(raw) ||
+        source.charCodeAt(0) === 0xfeff || source.includes('\r') || /[<:\x60]/.test(source.slice(0, at))) return null;
+
+    const prior = records[first - 2], end = records[first + 1]?.from;
+    const start = prior?.to ?? 0;
+    const separator = /^\n{2,}$/;
+    if (end === undefined || end - start > 1024 || !separator.test(source.slice(left.to, at)) ||
+        (prior ? !separator.test(source.slice(start, left.from)) : left.from !== 0) ||
+        !separator.test(source.slice(right.to, end)) || !separator.test(after + source.slice(at, right.from))) return null;
+
+    const heading = source.slice(left.from, left.to), sentence = source.slice(right.from, right.to);
+    const headingText = /^#{1,6} ([A-Za-z][A-Za-z0-9 ]*)$/.exec(heading)?.[1];
+    const literalChild = (i, type, expected) => {
+      const section = doc.child(i), block = section.firstChild, text = block?.firstChild;
+      return !!owners[i] && section.type === nodes.section && section.attrs.id === i && section.childCount === 1 &&
+        block.type === type && block.childCount === 1 && text.isText && !text.marks.length && text.text === expected;
+    };
+    if (!headingText || headingText.endsWith(' ') || !/^[A-Za-z][A-Za-z0-9 ,'.:;?()/-]*$/.test(sentence) ||
+        sentence.endsWith(' ') || !literalChild(first - 1, nodes.heading, headingText) ||
+        !literalChild(first, nodes.paragraph, sentence)) return null;
+
+    // Isolated root separators keep the single letter from changing the
+    // parser state at the unchanged suffix. Both whole-change witnesses still run.
+    const insert = raw + after, shift = insert.length;
+    const candidate = source.slice(0, at) + insert + source.slice(at);
+    const emptyInventory = value => Array.isArray(value) && value.length === 0;
+    for (const exact of [source, candidate]) {
+      const inventory = opaqueRanges(exact);
+      // A failed proof may fall back only while its original boundary is live.
+      if (current !== base) return rejectStale();
+      if (!emptyInventory(inventory)) return null;
+    }
+
+    const nextRecords = records.slice(0, first), nextOwners = [], children = [];
+    for (let i = 0; i < records.length; i++) {
+      const { from, to, type } = records[i];
+      const owner = owners[i], section = doc.child(i);
+      if (owner && (owner.first !== i || owner.count !== 1 || owner.from !== from || owner.to !== to ||
+          section.type !== nodes.section || section.attrs.id !== i)) return null;
+      if (i === first) {
+        nextRecords.push({ from: at, to: at + 1, type: 'paragraph' });
+        nextOwners[first] = { from: at, to: at + 1, first, count: 1 };
+        children.push(nodes.section.create({ id: first }, paragraph));
+      }
+      const ordinal = children.length;
+      if (i >= first) nextRecords.push({ from: from + shift, to: to + shift, type });
+      if (owner) nextOwners[ordinal] = i < first ? owner :
+        { from: from + shift, to: to + shift, first: ordinal, count: 1 };
+      children.push(owner && ordinal !== i ? nodes.section.create({ id: ordinal }, section.content) : section);
+    }
+    const state = EditorState.create({ doc: nodes.doc.create(null, children) });
+    const result = admit({ source: candidate, records: nextRecords, owners: nextOwners, validation: 'whole' },
+      { from: at, to: at, insert }, state, keepsSpecialBlocks, undefined, base);
+    return { ...result, paragraphStart: at };
+  }
+  function insertionBoundary(at, reuseGap) {
+    const { source, records } = current;
+    const bom = Number(source.charCodeAt(0) === 0xfeff);
+    if (!records || at < bom || at > source.length ||
+        !reuseGap && source[at - 1] === '\r' && source[at] === '\n') return null;
+    const next = records.findIndex(record => reuseGap ? record.from >= at : record.from === at);
+    const first = at === source.length || reuseGap && next < 0 ? records.length : next;
+    const previous = records[first - 1], following = records[first];
+    if (first < 0 || previous?.to > at) return null;
+    let ending = source.slice(at).match(eols)?.[0] ?? source.match(eols)?.at(-1) ?? '\n';
+    if (ending === '\n' && source[at - 1] === '\r') ending = '\r\n';
+    // At EOF an indented blank needs its own terminator before the new block.
+    const needsLineEnd = at === source.length && /[ \t]/.test(source[at - 1] ?? '');
+    const before = ending.repeat(Math.max(Number(needsLineEnd), previous ? 2 -
+      (source.slice(previous.to, at).match(eols)?.length ?? 0) : 0));
+    const after = following ? ending.repeat(Math.max(0, 2 -
+      (source.slice(at, following.from).match(eols)?.length ?? 0))) : '';
+    return { first, before, after };
+  }
+  function submitEdit(base, tr, keepsSpecialBlocks, viewportMutation) {
+    if (tr.doc.eq(base.state.doc)) {
+      if (base === current) current = { ...base, state: base.state.apply(tr) };
+      return { status: 'unchanged' };
+    }
+    if (tr.doc.childCount !== base.state.doc.childCount) return reject('Edit inside writable Markdown.');
+    const edits = [];
+    base.state.doc.forEach((node, offset, i) => {
+      if (!node.eq(tr.doc.child(i))) edits.push({ i, offset, end: offset + node.nodeSize });
+    });
+    if (edits.length !== 1) return reject('Edit inside writable Markdown.');
+    const { i, offset, end } = edits[0];
+    const changed = tr.doc.child(i), owner = base.owners[i];
+    const { from, to } = base.state.selection;
+    if (!owner || changed.type !== nodes.section || changed.attrs.id !== i || from <= offset || to >= end) {
+      return reject('Edit inside one writable section.');
+    }
+    const update = rewrite(base, owner, tr.before.child(i), changed, fullValidation, expandShortcodes,
+      tr.getMeta('partialList'));
+    if (update?.shortcode) return rejectShortcode();
+    if (!update) return reject('This Markdown change is ambiguous. Use Advanced in Markaloo.');
+    const { splice, ...snapshot } = update;
+    return admit(snapshot, splice, base.state.apply(tr), keepsSpecialBlocks, viewportMutation);
+  }
+  return {
+    get state() { return current.state; },
+    get source() { return current.source; },
+    get dirty() { return current.source !== source; },
+    get canUndo() { return undo.length > 0; },
+    get canRedo() { return redo.length > 0; },
+    get validation() { return current.validation; },
+    save() { return new TextEncoder().encode(current.source); },
+    renderedBlocks() {
+      const blocks = [];
+      let first = 0;
+      current.state.doc.forEach((section, offset, i) => {
+        const owner = current.owners[i];
+        if (owner) {
+          section.forEach((node, local, j) => {
+            const record = current.records[first + j];
+            if (record && j < owner.count) {
+              blocks.push({ ...record, kind: 'writable', node, position: offset + local + 1 });
+            }
+          });
+          first += owner.count;
+        } else {
+          const record = current.records?.[first++];
+          if (record) blocks.push({ ...record, kind: section.attrs.label });
+        }
+      });
+      return blocks;
+    },
+    replaceContextualBlock({ from, to, kind, localTableCell = false }, candidate, guard, viewportMutation) {
+      const { source, records, owners, state } = current;
+      if (!records || !['Table', 'Mermaid'].includes(kind) || candidate === source ||
+          !candidate.isWellFormed() || !Number.isInteger(from) || !Number.isInteger(to)) return null;
+      const delta = candidate.length - source.length;
+      const end = to + delta;
+      if (end <= from || candidate.slice(0, from) !== source.slice(0, from) ||
+          candidate.slice(end) !== source.slice(to)) return null;
+      const first = records.findIndex(record => record.from === from && record.to === to);
+      if (first < 0) return null;
+      let index = 0, target = null;
+      state.doc.forEach((node, at, i) => {
+        const owner = owners[i];
+        if (index === first && !owner && node.type === nodes.opaque && node.attrs.label === kind) {
+          target = { at, i, node };
+        }
+        index += owner?.count ?? 1;
+      });
+      if (!target) return null;
+      const original = source.slice(from, to), raw = candidate.slice(from, end);
+      const splice = minimalSplice(from, original, raw);
+      let nextRecords;
+      if (localTableCell && kind === 'Table' && records[first].type === 'table' &&
+          blankBounded(source, from, to, true) &&
+          !/[\r\n]/.test(source.slice(splice.from, splice.to) + splice.insert) &&
+          !/@@@|`{3}/.test(original) && !/@@@|`{3}/.test(raw)) {
+        // A single physical line in an isolated, ordinary GFM table cannot
+        // consume neighbors or introduce a document-level reference/fence.
+        const table = scan(raw);
+        if (table?.length === 1 && table[0].from === 0 && table[0].to === raw.length &&
+            table[0].token.type === 'table') nextRecords = rebaseSingleRecord(records, first, delta);
+      }
+      const validation = nextRecords ? 'local' : 'whole';
+      if (!nextRecords) {
+        const next = scan(candidate);
+        const changed = next?.[first];
+        if (next?.length !== records.length || changed?.from !== from || changed.to !== end ||
+            changed.token.type !== records[first].type || label(changed) !== kind ||
+            !sameRecords(records, next, 0, 0, first, 0) ||
+            !sameRecords(records, next, first + 1, first + 1, records.length - first - 1, delta)) return null;
+        nextRecords = recordIndex(next);
+      }
+      const { at, i, node } = target;
+      const replacement = opaque(kind, raw);
+      const updatedState = state.apply(state.tr.replaceWith(at, at + node.nodeSize, replacement));
+      const update = { source: candidate, records: nextRecords, validation,
+        owners: owners.map((owner, position) => owner && position > i ?
+          { ...owner, from: owner.from + delta, to: owner.to + delta } : owner) };
+      return admit(update, splice, updatedState, guard, viewportMutation);
+    },
+    insertParagraph(at, text, reuseGap = false) {
+      if (!current.records || !text || !text.isWellFormed() || invalidText.test(text) || text.includes('\n')) {
+        return reject('Enter a line of plain text.');
+      }
+      const base = current;
+      // An erase can bring an old CR and LF together. Only the erased-gap path
+      // may reopen that seam; the full rescan still checks both neighbors.
+      const boundary = insertionBoundary(at, reuseGap);
+      if (!boundary) return reject('This is not a safe Markdown block boundary.');
+      const { first, before, after } = boundary;
+      const paragraph = nodes.paragraph.create(null, schema.text(text));
+      const raw = serializeBlock(paragraph);
+      if (expandShortcodes && expandShortcodes(raw) !== raw) return rejectShortcode();
+      if (current !== base) return rejectStale();
+      const separated = before + raw + after;
+      if (reuseGap && separated !== raw) {
+        return replaceAtBoundary(first, 0, at, at, raw, paragraph, undefined, separated, undefined, base);
+      }
+      const local = !fullValidation && insertAtLiteralOrdinaryGap(first, at, before, raw, after, paragraph);
+      if (local) return local;
+      return replaceAtBoundary(first, 0, at, at, separated, paragraph, undefined, null, undefined, base);
+    },
+    imageTarget(block) {
+      return block.kind === 'Image' ? standaloneImage(readBlock(block)) : null;
+    },
+    codeTarget(block) {
+      const fence = readFence(block);
+      if (!fence) return null;
+      const protectedSource = opaqueRanges?.(current.source);
+      return { language: fence.language, editable: !protectedSource?.some(range =>
+        range.from < block.to && range.to > block.from) && fence.language === fence.info };
+    },
+    toggleInlineCode(anchor, head, { composing = false, keepsSpecialBlocks } = {}) {
+      const { state, source, records, owners } = current;
+      const refuse = () => reject('Select part of one plain paragraph line or one inline code span. Use Advanced for other code changes.');
+      if (composing || ![anchor, head].every(pos => Number.isInteger(pos) && pos > 0 && pos < state.doc.content.size) ||
+          anchor === head) return refuse();
+      const selection = TextSelection.between(state.doc.resolve(anchor), state.doc.resolve(head));
+      const { $from, $to } = selection;
+      const owner = owners[$from.index(0)];
+      const paragraph = $from.parent;
+      if (selection.anchor !== anchor || selection.head !== head || $from.depth !== 2 ||
+          !$from.sameParent($to) || paragraph.type !== nodes.paragraph || !owner ||
+          (!$from.parentOffset && $to.parentOffset === paragraph.content.size)) return refuse();
+      const first = owner.first + $from.index(1);
+      const record = records?.[first];
+      if (record?.type !== 'paragraph' || first >= owner.first + owner.count) return refuse();
+      const { from, to } = record;
+      const original = source.slice(from, to), text = paragraph.textContent;
+      const start = $from.parentOffset, end = $to.parentOffset, selected = text.slice(start, end);
+      if (/[\r\n]/.test(original) || original.includes('@@@') || !selected.isWellFormed() ||
+          expandShortcodes && expandShortcodes(original) !== original) return refuse();
+      const parsed = readBlock({ from, to });
+      const edit = parsed?.token.type === 'paragraph' && inlineCodeReplacement(parsed, original, start, end);
+      if (!edit) return refuse();
+      const { left, right, remove } = edit;
+      const tr = state.tr.setSelection(selection);
+      if (remove) tr.removeMark(selection.from, selection.to, marks.code);
+      else tr.addMark(selection.from, selection.to, marks.code.create());
+      const nextParagraph = tr.doc.resolve(selection.from).parent;
+      const canonical = serializeBlock(nextParagraph);
+      const prefix = original.slice(0, left), suffix = original.slice(right);
+      let insert = codeSpan(selected);
+      if (remove) {
+        // A newly unmarked run can join adjacent prose and become a link or
+        // paragraph delimiter. Serialize in context, but never respell either neighbor.
+        const unwrapped = spellEdges(original, canonical, !!prefix, !!suffix);
+        if (unwrapped.length < prefix.length + suffix.length ||
+            !unwrapped.startsWith(prefix) || !unwrapped.endsWith(suffix)) return refuse();
+        insert = unwrapped.slice(prefix.length, unwrapped.length - suffix.length);
+      }
+      const replacement = prefix + insert + suffix;
+      if (replacement.includes('@@@')) return refuse();
+      if (expandShortcodes && expandShortcodes(replacement) !== replacement) return rejectShortcode();
+      const changed = nodes.section.create(null, nextParagraph);
+      const [local, ...extra] = scan(replacement) ?? [];
+      if (extra.length || local?.token.type !== 'paragraph' || local.from !== 0 || local.to !== replacement.length ||
+          !block(local.token)?.eq(nextParagraph) || canonical !== canonicalParagraph(replacement)) return refuse();
+      const splice = { from: from + left, to: from + right, insert };
+      const candidate = source.slice(0, splice.from) + insert + source.slice(splice.to);
+      const delta = insert.length - (right - left);
+      // Only a blank-bounded single paragraph can use the cheap witness.
+      // Longer backtick runs can also change the renderer's Mermaid prepass.
+      const longTicks = original.includes('```') || replacement.includes('```');
+      const localProof = !fullValidation && !longTicks && blankBounded(source, from, to);
+      const next = localProof ? rebaseSingleRecord(records, first, delta) :
+        validateWhole(current, { from, first, count: 1 }, changed, candidate, replacement, delta)?.records;
+      if (!next) return refuse();
+      const rebased = !delta ? owners : owners.map(entry => entry === owner ? { ...entry, to: entry.to + delta } :
+        entry.first > first ? { ...entry, from: entry.from + delta, to: entry.to + delta } : entry);
+      return admit({ source: candidate, owners: rebased, records: next, validation: localProof ? 'local' : 'whole' },
+        splice, state.apply(tr), longTicks ? keepsSpecialBlocks : undefined);
+    },
+    updateCodeLanguage(from, to, language, guard, viewportMutation) {
+      const { source, records, owners, state } = current;
+      const first = records?.findIndex(record => record.from === from && record.to === to) ?? -1;
+      const record = records?.[first], fence = readFence(record);
+      if (!fence || fence.language !== fence.info ||
+          opaqueRanges?.(source)?.some(range => range.from < to && range.to > from) || typeof language !== 'string' ||
+          !/^[\w-]*$/.test(language) || /^mermaid$/i.test(language)) {
+        return reject('Use Advanced to change this fence.');
+      }
+      if (language === fence.language) return { status: 'unchanged' };
+      // Body text can be read-only even when the opening label has an exact splice.
+      const splice = { from: fence.from, to: fence.to, insert: language };
+      const candidate = source.slice(0, splice.from) + language + source.slice(splice.to);
+      const delta = language.length - (fence.to - fence.from);
+      const end = to + delta;
+      const original = source.slice(from, to), replacement = candidate.slice(from, end);
+      const openLine = /^```[\w-]+(?:\r\n|\r|\n)/;
+      const closeLine = /(?:\r\n|\r|\n)```$/;
+      const matchesFence = (changed, start, stop) => changed?.from === start && changed.to === stop &&
+        changed.token.type === 'code' && (changed.token.lang ?? '') === language && changed.token.text === fence.text;
+      let local;
+      // A nonempty bare label cannot become a raw-table closer, a Mermaid
+      // opener or a reference definition. Both fenced boundaries and every
+      // body byte stay fixed. Keep full validation for other spellings.
+      if (!fullValidation && openLine.test(original) && openLine.test(replacement) &&
+          closeLine.test(original) && blankBounded(source, from, to, true)) {
+        const next = scan(replacement);
+        if (next?.length === 1 && matchesFence(next[0], 0, replacement.length)) {
+          let index = 0;
+          state.doc.forEach((section, at, i) => {
+            const owner = owners[i];
+            if (index === first && (!owner || owner.count === 1)) {
+              const projected = block(next[0].token);
+              const writable = projected && serializeBlock(projected) === next[0].raw &&
+                new Set(replacement.match(eols)).size <= 1;
+              if (!!writable === !!owner) {
+                const changed = owner ? section.copy(Fragment.from(projected)) : opaque(label(next[0]), replacement);
+                local = { source: candidate, records: rebaseSingleRecord(records, first, delta), validation: 'local',
+                  owners: delta ? owners.map((entry, j) => !entry || j < i ? entry :
+                    { ...entry, from: entry.from + (j === i ? 0 : delta), to: entry.to + delta }) : owners,
+                  state: state.apply(state.tr.replaceWith(at, at + section.nodeSize, changed)) };
+              }
+            }
+            index += owner?.count ?? 1;
+          });
+        }
+      }
+      if (viewportMutation?.code) Object.assign(viewportMutation.code, { from, to, end, splice, text: fence.text, language });
+      if (local) return admit(local, splice, local.state, guard ?? false, viewportMutation);
+      const next = scan(candidate);
+      const changed = next?.[first];
+      if (next?.length !== records.length || !sameRecords(records, next, 0, 0, first, 0) ||
+          !sameRecords(records, next, first + 1, first + 1, records.length - first - 1, delta) ||
+          !matchesFence(changed, from, end) ||
+          opaqueRanges?.(candidate)?.some(range => range.from < changed.to && range.to > changed.from)) {
+        return reject('The language would change more than the code fence. Use Advanced.');
+      }
+      const update = open(candidate, opaqueRanges);
+      if (viewportMutation?.code && language === 'javascript' && splice.from === from + 3 && splice.to === splice.from &&
+          /^```(?:\r\n|\r|\n)/.test(original) && closeLine.test(original) && blankBounded(source, from, to, true)) {
+        // A whole-source proof can still replace just the mounted PRE. Do not
+        // promote label insertion to local source validation.
+        viewportMutation.code.projectWholeRelabel = true;
+      }
+      return admit({ ...update, validation: 'whole' }, splice, update.state, guard ?? keepsSpecialBlocks, viewportMutation);
+    },
+    insertImage(at, fields, reuseGap = false, viewportMutation) {
+      const boundary = insertionBoundary(at, reuseGap);
+      if (!boundary) return reject('Choose a paragraph gap or another safe block boundary.');
+      const raw = imageMarkdown(fields);
+      if (!raw) return reject('Enter an HTTPS URL or local path and plain, single-line image text.');
+      if (expandShortcodes && expandShortcodes(raw) !== raw) return rejectShortcode();
+      const { first, before, after } = boundary;
+      const separated = before + raw + after;
+      return reuseGap && raw !== separated
+        ? replaceAtBoundary(first, 0, at, at, raw, raw, undefined, separated, viewportMutation)
+        : replaceAtBoundary(first, 0, at, at, separated, raw, undefined, null, viewportMutation);
+    },
+    updateImage(from, to, fields, viewportMutation) {
+      const first = current.records?.findIndex(record => record.from === from && record.to === to) ?? -1;
+      const record = current.records?.[first];
+      const protectedSource = opaqueRanges?.(current.source);
+      const target = record && !protectedSource?.some(range => range.from < to && range.to > from) &&
+        standaloneImage(readBlock(record));
+      if (!target) return reject('This image is not directly editable. Use Advanced.');
+      if (!fields) return replaceAtBoundary(first, 1, from, to, '', null, undefined, null, viewportMutation);
+      const raw = imageMarkdown(fields, target);
+      if (!raw) return reject('Enter an HTTPS URL or local path and plain, single-line image text.');
+      if (raw === target.raw) return { status: 'unchanged' };
+      if (expandShortcodes && expandShortcodes(raw) !== raw) return rejectShortcode();
+      return replaceAtBoundary(first, 1, from, to, raw, raw, undefined, null, viewportMutation);
+    },
+    removeSoleEmptyList(at) {
+      const { source, records } = current;
+      const first = records?.findIndex(record => record.from === at) ?? -1;
+      const selected = this.renderedBlocks().find(record => record.from === at);
+      if (first < 0 || !selected?.node || selected.node.childCount !== 1 || selected.node.textContent ||
+          (selected.type !== 'list')) return reject('The list is not an empty writable list.');
+      // Remove only the list marker, not an adjacent block's separator.
+      return replaceAtBoundary(first, 1, selected.from, selected.to, '', null);
+    },
+    removeParagraphs(at, last = at) {
+      const first = current.records?.findIndex(record => record.from === at) ?? -1;
+      const selected = this.renderedBlocks().filter(record => at <= record.from && record.from <= last);
+      if (first < 0 || selected.at(-1)?.from !== last || selected.some(record => record.node?.type !== nodes.paragraph)) {
+        return reject('This is not a writable paragraph range.');
+      }
+      return replaceAtBoundary(first, selected.length, at, selected.at(-1).to, '', null,
+        'Erasing this text would change neighboring Markdown. Use Advanced to remove it.');
+    },
+    replaceEmptyListItem(at, index, text) {
+      const selected = this.renderedBlocks().find(record => record.from === at);
+      const list = selected?.node;
+      if (selected?.type !== 'list' || !list || !Number.isInteger(index) || index < 0 ||
+          index >= list.childCount - 1 || list.child(index).textContent) {
+        return reject('The list item is not an empty writable boundary.');
+      }
+      if (!text || !text.isWellFormed() || invalidText.test(text) || text.includes('\n')) {
+        return reject('Enter a line of plain text.');
+      }
+      const items = [];
+      list.forEach(item => items.push(item));
+      const left = index ? list.copy(Fragment.fromArray(items.slice(0, index))) : null;
+      const attrs = list.type === nodes.ordered_list ? { order: list.attrs.order + index + 1 } : list.attrs;
+      const right = list.type.create(attrs, items.slice(index + 1));
+      const paragraph = nodes.paragraph.create(null, schema.text(text));
+      const position = selected.position + (left?.nodeSize ?? 0);
+      const transaction = current.state.tr.replaceWith(selected.position, selected.position + list.nodeSize,
+        left ? [left, paragraph, right] : [paragraph, right]);
+      transaction.setSelection(TextSelection.create(transaction.doc, position + 1 + text.length));
+      const result = this.submit(transaction);
+      if (result.status !== 'changed') return result;
+      return { ...result, paragraphStart: this.renderedBlocks().find(block => block.position === position).from };
+    },
+    sectionRange(index) {
+      if (!current.records || !current.state.doc.maybeChild(index)) return null;
+      const owner = current.owners[index];
+      if (owner) return { from: owner.from, to: owner.to, kind: 'writable' };
+      let first = index;
+      for (let i = 0; i < index; i++) first += (current.owners[i]?.count ?? 1) - 1;
+      const record = current.records[first];
+      if (!record) return null;
+      return { from: record.from, to: record.to, kind: current.state.doc.child(index).attrs.label };
+    },
+    submit(tr, composing = false, keepsSpecialBlocks, viewportMutation) {
+      if (composing || tr.getMeta('composition') != null) return reject('IME is deferred in this prototype.');
+      if (tr.before !== current.state.doc) return reject('This edit belongs to a stale view.');
+      return submitEdit(current, tr, keepsSpecialBlocks, viewportMutation);
+    },
+    submitRange(anchor, head, command, keepsSpecialBlocks) {
+      const { doc } = current.state;
+      const a = doc.resolve(anchor), b = doc.resolve(head);
+      if (!a.parent.isTextblock || !b.parent.isTextblock) return reject('Select writable text.');
+      const first = Math.min(a.index(0), b.index(0)), last = Math.max(a.index(0), b.index(0));
+      if (first === last) {
+        this.submit(current.state.tr.setSelection(TextSelection.create(doc, anchor, head)));
+        let result;
+        command(current.state, tr => { result = this.submit(tr, false, keepsSpecialBlocks); });
+        return result ?? { status: 'unchanged' };
+      }
+      const blocks = [], children = [], owners = [];
+      let merged;
+      for (let i = first; i <= last; i++) {
+        const owner = current.owners[i];
+        if (!owner) return reject('Use Advanced to edit across protected Markdown.');
+        merged = merged ? { ...merged, to: owner.to, count: merged.count + owner.count } : owner;
+        doc.child(i).forEach(block => blocks.push(block));
+      }
+      doc.forEach((node, _, i) => {
+        if (i > first && i <= last) return;
+        const id = children.length;
+        children.push(i === first ? nodes.section.create({ id }, blocks) :
+          current.owners[i] && node.attrs.id !== id ? nodes.section.create({ id }, node.content) : node);
+        if (i === first || current.owners[i]) owners[id] = i === first ? merged : current.owners[i];
+      });
+      const combined = nodes.doc.create(null, children);
+      const map = point => point.pos - 2 * (point.index(0) - first);
+      const selection = TextSelection.create(combined, map(a), map(b));
+      const state = EditorState.create({ doc: combined, selection });
+      let result;
+      command(state, tr => { result = submitEdit({ ...current, owners, state }, tr, keepsSpecialBlocks); });
+      return result ?? { status: 'unchanged' };
+    },
+    history(direction) {
+      const [past, future] = direction === 'undo' ? [undo, redo] : [redo, undo];
+      if (!past.length) return false;
+      future.push(current);
+      current = past.pop();
+      return true;
+    },
+  };
+}

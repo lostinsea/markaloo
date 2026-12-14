@@ -630,6 +630,8 @@ const cases = [
       let shutdownTimingRecords = null;
       let shutdownTimingCompletedCount = 0;
       let deletionEvidenceCapacityLatched = false;
+      const saveQueuePendingCount = 0;
+      const saveReceipts = { hasPending: () => false };
       let updaterContinuationEpoch = 0, shutdownRequestSeq = 1, shutdownContinuationEpoch = 0;
       let shutdownPendingContinuationCount = 0;
       const startupClosingState = { ordinaryGeneration: 0 };

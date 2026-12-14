@@ -50,6 +50,14 @@ window.MarkalooInlineFormatting = (() => {
   const cellPartAttribute = 'data-markaloo-cell-part';
   const inlineTags = new Set(['A', 'B', 'STRONG', 'I', 'EM', 'DEL', 'S', 'CODE', 'SPAN',
     'SUB', 'SUP', 'BR', 'IMG', 'KBD', 'MARK', 'U', 'SMALL', 'ABBR', 'Q', 'CITE']);
+  const cellListTags = new Set(['UL', 'OL', 'LI']);
+  const isCellList = node => node?.tagName === 'UL' || node?.tagName === 'OL';
+  function checkCellListNode(node, root, attributes) {
+    if (attributes(node).length || (node.tagName === 'LI'
+      ? !isCellList(node.parentNode) || node.parentNode.parentNode !== root || !node.hasChildNodes()
+      : node.parentNode !== root || !node.hasChildNodes() ||
+        [...node.childNodes].some(child => child.tagName !== 'LI'))) fail('tableCells.cellType');
+  }
   const inlineAttributes = ['href', 'src', 'alt', 'title', 'style', 'class', 'width', 'height',
     'data-note-id', 'data-note-title', 'data-note-content', 'data-note-color'];
   const immutable = record => {
@@ -425,20 +433,29 @@ window.MarkalooInlineFormatting = (() => {
     }
     renderer.html = token => {
       if (/^<!--[\s\S]*-->$/.test(token.text)) {
+        const range = sourceRange(ranges.get(token));
         return '<span ' + cellPartAttribute + '="' + register({ kind: 'comment', raw: original(token),
-          ...sourceRange(ranges.get(token)) }) + '"></span>';
+          content: text.slice(range.sourceStart + 4, range.sourceEnd - 3), ...range }) + '"></span>';
       }
       const opening = /^<([a-z][\w-]*)\b/i.exec(token.text);
       const closing = /^<\/([a-z][\w-]*)\s*>$/i.exec(token.text);
       if (closing) {
         const fragment = stack.pop();
         if (!fragment || fragment.tag !== closing[1].toUpperCase()) fail('tableCells.cellType');
+        if (cellListTags.has(fragment.tag) && token.text !== '</' + fragment.tag.toLowerCase() + '>') {
+          fail('tableCells.cellType');
+        }
         fragment.closing = original(token);
         fragment.closingRange = sourceRange(ranges.get(token));
         return token.text;
       }
-      if (!opening || !inlineTags.has(opening[1].toUpperCase())) fail('tableCells.cellType');
-      const fragment = { kind: 'html', tag: opening[1].toUpperCase(),
+      const tag = opening?.[1].toUpperCase();
+      if (cellListTags.has(tag)) {
+        const parent = stack.at(-1)?.tag;
+        if (token.text !== '<' + tag.toLowerCase() + '>' || /[\r\n]/.test(raw) ||
+            (tag === 'LI' ? parent !== 'UL' && parent !== 'OL' : stack.length)) fail('tableCells.cellType');
+      } else if (!inlineTags.has(tag)) fail('tableCells.cellType');
+      const fragment = { kind: 'html', tag,
         opening: original(token), closing: '', openingRange: sourceRange(ranges.get(token)) };
       const id = register(fragment);
       if (!['BR', 'IMG'].includes(fragment.tag)) stack.push(fragment);
@@ -461,6 +478,7 @@ window.MarkalooInlineFormatting = (() => {
     for (const node of element.querySelectorAll('[' + cellPartAttribute + ']')) {
       const fragment = fragments.get(node.getAttribute(cellPartAttribute));
       if (!fragment || fragment.initial !== undefined) fail('tableCells.cellType');
+      if (cellListTags.has(node.tagName)) checkCellListNode(node, element, attributes);
       fragment.initial = node.outerHTML;
       fragment.initialText = node.textContent;
       fragment.attributes = JSON.stringify(attributes(node));
@@ -1018,11 +1036,16 @@ window.MarkalooInlineFormatting = (() => {
     }
     const visit = node => {
       if (node.nodeType === Node.COMMENT_NODE) return [];
-      if (node.nodeType !== Node.ELEMENT_NODE || !inlineTags.has(node.tagName)) fail('tableCells.cellType');
+      if (node.nodeType !== Node.ELEMENT_NODE ||
+          (!inlineTags.has(node.tagName) && !cellListTags.has(node.tagName))) fail('tableCells.cellType');
       if ([...node.attributes].some(attr => /^on/i.test(attr.name))) fail('tableCells.cellType');
       const part = provenance ? node.getAttribute(provenance.partAttribute || cellPartAttribute) : null;
       const fragment = part ? provenance?.fragments.get(part) : null;
       if (part && !fragment) fail('tableCells.cellType');
+      if (cellListTags.has(node.tagName)) {
+        if (sourceMode && (raw || fragment?.kind !== 'html' || fragment.tag !== node.tagName)) fail('tableCells.cellType');
+        checkCellListNode(node, element, provenance?.attributes ?? (item => item.attributes));
+      }
       if (raw && !fragment) {
         if (node.tagName === 'SPAN' && !node.attributes.length) return children(node);
         if (node.tagName === 'BR' && !node.attributes.length) return [{ source: '\n' }];
@@ -1100,7 +1123,7 @@ window.MarkalooInlineFormatting = (() => {
       locate(pieces, 0, { origin: provenance.origin, from: 0, to: provenance.sourceLength });
       return { entries, seams, source: pieces.map(piece => piece.source).join('') };
     };
-    if (raw) return details ? mapping(pieces) : result;
+    if (raw || (details && !escapeBoundary)) return details ? mapping(pieces) : result;
     if (escapeBoundary && provenance) {
       let map = mapping(pieces);
       let repair = provenance.repairSource(map.source, map.entries, map.seams);
@@ -1192,6 +1215,434 @@ window.MarkalooInlineFormatting = (() => {
       if (alternate !== serialized && alternate !== bounded && matches(alternate)) return alternate;
     }
     fail('tableCells.cellType');
+  }
+
+  function visualCellSource(raw) {
+    if (raw !== raw.trim() || /[\r\n]|(?<!\\)(?:\\\\)*\|/.test(raw)) fail('tableCells.mapping');
+    const offsets = [0];
+    let text = '';
+    for (let i = 0; i < raw.length; i++) {
+      if (raw[i] === '\\' && raw[i + 1] === '|') i++;
+      text += raw[i];
+      offsets.push(i + 1);
+    }
+    return { text, offsets };
+  }
+
+  function visualCellShape(element, provenance, captureOffsets = false) {
+    const points = new WeakMap(), groups = [];
+    const root = document.createElement('template').content;
+    let position = 0;
+    const walk = (node, parent, carrier) => {
+      const start = position;
+      const fragment = node.nodeType === Node.ELEMENT_NODE &&
+        provenance?.fragments.get(node.getAttribute(provenance.partAttribute));
+      if (['text', 'escape', 'emoji'].includes(fragment?.kind)) {
+        if (captureOffsets && fragment.units && (node.childNodes.length !== 1 || node.firstChild.nodeType !== Node.TEXT_NODE)) {
+          fail('tableCells.mapping');
+        }
+        const offsets = [position];
+        for (const child of node.childNodes) {
+          walk(child, parent, captureOffsets ? fragment.units : undefined);
+          offsets.push(position);
+        }
+        points.set(node, offset => offsets[offset]);
+        return;
+      }
+      if (node.nodeType === Node.TEXT_NODE) {
+        const copy = root.ownerDocument.createTextNode(node.data);
+        position += node.length;
+        points.set(node, offset => offset >= 0 && offset <= node.length ? start + offset : undefined);
+        parent.copy.append(copy);
+        if (node.length) parent.children.push({ start, end: position, copy, units: carrier });
+        return;
+      }
+      if (fragment?.kind === 'comment' || node.nodeType === Node.COMMENT_NODE) {
+        const copy = fragment ? root.ownerDocument.createComment(fragment.content) : node.cloneNode();
+        parent.copy.append(copy);
+        parent.children.push({ start, end: ++position, copy });
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) fail('tableCells.mapping');
+      const copy = node.cloneNode(false);
+      if (provenance) {
+        copy.removeAttribute(provenance.partAttribute);
+        copy.removeAttribute(provenance.codeAttribute);
+      }
+      parent.copy.append(copy);
+      const group = { node, copy, fragment, start, innerStart: ++position, children: [] };
+      parent.children.push(group);
+      groups.push(group);
+      descend(group);
+      group.end = ++position;
+    };
+    const descend = group => {
+      const offsets = [position];
+      for (const node of group.node.childNodes) {
+        walk(node, group);
+        offsets.push(position);
+      }
+      group.innerEnd = position;
+      points.set(group.node, offset => offsets[offset]);
+    };
+    // Count markup edges as well as text so a BR, image, or empty authored
+    // frame cannot be skipped just because it adds no Range.toString() text.
+    const top = { node: element, copy: root, children: [], start: 0, innerStart: 0 };
+    descend(top);
+    top.end = position;
+    return { root, top, groups, point: (node, offset) => points.get(node)?.(offset) };
+  }
+
+  const sameVisualCellShape = (first, second, ignoreComments = false) => {
+    const a = first.cloneNode(true), b = second.cloneNode(true);
+    if (ignoreComments) {
+      for (const root of [a, b]) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_COMMENT);
+        const comments = [];
+        for (let node; (node = walker.nextNode());) comments.push(node);
+        for (const comment of comments) comment.remove();
+      }
+    }
+    a.normalize();
+    b.normalize();
+    return a.isEqualNode(b);
+  };
+
+  const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+  function planVisualCellInput(shape, start, end, type, data, encode) {
+    const { top, root, groups } = shape;
+    const items = groups.filter(group => group.copy.nodeName === 'LI' &&
+      isCellList(group.copy.parentElement) && group.copy.parentElement.parentNode === root &&
+      group.copy.parentElement.attributes.length === 0 && group.copy.attributes.length === 0);
+    const item = items.find(group => group.innerStart <= start && end <= group.innerEnd);
+    const container = item || top;
+    const inline = groups.findLast(group => ['STRONG', 'EM', 'DEL'].includes(group.copy.nodeName) &&
+      container.copy.contains(group.copy) && group.innerStart <= start && end <= group.innerEnd);
+    const group = inline || container;
+    const tail = group.children.at(-1);
+    const br = tail?.copy.nodeName === 'BR' && tail;
+    const placeholder = !!(br && item && group.children.length === 1 && br.fragment?.opening === '<br>');
+    if (type === 'insertText' && (!data || !data.isWellFormed() || /[\r\n]/.test(data))) return null;
+    let node, from, to, newSource, caretNode, caretOffset;
+    if (!group.children.length && group === top && start === 0 && end === 0 && type === 'insertText') {
+      from = to = 0;
+      caretNode = root.ownerDocument.createTextNode(data);
+      root.append(caretNode);
+      newSource = encode(data, from, to);
+      caretOffset = data.length;
+    } else if (br && start === end && type === 'insertText' && (start === br.end || placeholder && start === br.start)) {
+      ({ from, to } = visualFrameSource(br.fragment));
+      caretNode = root.ownerDocument.createTextNode(data);
+      if (placeholder) br.copy.replaceWith(caretNode);
+      else {
+        from = to;
+        br.copy.after(caretNode);
+      }
+      newSource = encode(data, from, to);
+      caretOffset = data.length;
+    } else {
+      const part = group.children.find(child => child.copy.nodeType === Node.TEXT_NODE &&
+        child.units?.length && child.start <= start && end <= child.end &&
+        (start !== end || (type !== 'deleteContentBackward' || start > child.start) &&
+          (type !== 'deleteContentForward' || end < child.end)));
+      if (!part) return null;
+      node = part.copy;
+      let a = start - part.start, b = end - part.start;
+      if (a === b && (type === 'deleteContentBackward' || type === 'deleteContentForward')) {
+        const segment = graphemes.segment(node.data).containing(type === 'deleteContentBackward' ? a - 1 : a);
+        if (!segment) return null;
+        a = segment.index;
+        b = a + segment.segment.length;
+      }
+      const sourcePoint = at => part.units.find(unit => unit.from === at)?.sourceStart ??
+        part.units.find(unit => unit.to === at)?.sourceEnd;
+      from = sourcePoint(a);
+      to = sourcePoint(b);
+      if (!Number.isInteger(from) || !Number.isInteger(to)) return null;
+      const prefix = node.data.slice(0, a), suffix = node.data.slice(b);
+      if (type === 'insertText' || type === 'deleteContentBackward' || type === 'deleteContentForward') {
+        const inserted = type === 'insertText' ? data : '';
+        if (typeof inserted !== 'string' || /[\r\n]/.test(inserted) || !inserted && a === b) return null;
+        node.data = prefix + inserted + suffix;
+        if (group === item && group.children.length === 1 && !node.data) {
+          caretNode = root.ownerDocument.createElement('br');
+          node.replaceWith(caretNode);
+          newSource = '<br>';
+        } else {
+          newSource = encode(inserted, from, to);
+          caretNode = node;
+          caretOffset = prefix.length + inserted.length;
+        }
+      } else if (type === 'insertLineBreak' || type === 'insertParagraph') {
+        if (type === 'insertParagraph') {
+          if (!item || group !== item || part !== item.children.at(-1) || a !== b || !prefix.trim()) return null;
+          const itemEnd = visualFrameSource(item.fragment).bodyTo;
+          if (itemEnd !== sourcePoint(node.length)) return null;
+          const next = root.ownerDocument.createElement('li');
+          node.data = prefix;
+          if (suffix) {
+            next.textContent = suffix;
+            newSource = '</li><li>';
+          } else {
+            next.append(root.ownerDocument.createElement('br'));
+            newSource = '</li><li><br>';
+          }
+          item.copy.after(next);
+          caretNode = next.firstChild.nodeType === Node.TEXT_NODE ? next.firstChild : next;
+          caretOffset = 0;
+        } else {
+          const lineBreak = root.ownerDocument.createElement('br');
+          node.data = prefix;
+          node.after(lineBreak);
+          if (suffix) lineBreak.after(root.ownerDocument.createTextNode(suffix));
+          caretNode = lineBreak;
+          newSource = '<br>';
+        }
+      } else return null;
+    }
+    if (!Number.isInteger(from) || !Number.isInteger(to)) return null;
+    const caret = root.ownerDocument.createRange();
+    if (caretOffset == null) caret.setStartAfter(caretNode);
+    else caret.setStart(caretNode, caretOffset);
+    caret.collapse(true);
+    root.normalize();
+    const path = [];
+    for (let cursor = caret.startContainer; cursor !== root; cursor = cursor.parentNode) {
+      path.unshift([...cursor.parentNode.childNodes].indexOf(cursor));
+    }
+    return { from, to, newSource, caret: { path, offset: caret.startOffset } };
+  }
+
+  function visualFrameSource(fragment) {
+    if (!fragment) return {};
+    if (fragment.kind !== 'html') return { from: fragment.sourceStart, to: fragment.sourceEnd,
+      bodyFrom: fragment.bodyRange?.sourceStart, bodyTo: fragment.bodyRange?.sourceEnd };
+    return { from: fragment.openingRange.sourceStart,
+      to: (fragment.closingRange || fragment.openingRange).sourceEnd,
+      bodyFrom: fragment.openingRange.sourceEnd, bodyTo: fragment.closingRange?.sourceStart };
+  }
+
+  /**
+   * Format one proven selection within the supplied rendered TD/TH or a cell
+   * draft with provenance. `range` is a noncollapsed Range in that witness. `raw` is the
+   * exact unpadded source span; `text` is its GFM-unescaped cell text. `links`
+   * is the table's reference map; supply the shipping Marked, emoji transform
+   * and table sanitizer. `command` is bold, italic, code, bullet, or number.
+   * Returns replacement raw cell Markdown, or null on refusal/no change.
+   * Does not modify the witness or selection, or establish document authority.
+   */
+  function formatVisualCellSelection({ cell, range, text, raw, command, marked, links = {}, transform, sanitize,
+    witnessProvenance, input }) {
+    const tag = { bold: 'strong', italic: 'em', code: 'code', bullet: 'ul', number: 'ol' }[command];
+    if ((!input && typeof tag !== 'string') || !cell?.matches?.(witnessProvenance ? '[data-table-cell]' : 'td,th') ||
+        !range || !input && range.collapsed ||
+        typeof raw !== 'string') return null;
+    try {
+      const { text: current, offsets } = visualCellSource(raw);
+      if (current !== text) return null;
+      const holder = document.createElement('div');
+      const provenance = prepareCell(holder, text, raw, marked, links, transform, sanitize);
+      if (serializeCell(holder, provenance, false, undefined, true).source !== raw) return null;
+      const shape = visualCellShape(holder, provenance, true);
+      const witness = visualCellShape(cell, witnessProvenance);
+      const start = witness.point(range.startContainer, range.startOffset);
+      const end = witness.point(range.endContainer, range.endOffset);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start > end ||
+          !sameVisualCellShape(shape.root, witness.root)) return null;
+
+      const list = tag === 'ul' || tag === 'ol';
+      const textOutside = selection => {
+        const before = selection.cloneRange(), after = selection.cloneRange();
+        before.selectNodeContents(shape.root);
+        after.selectNodeContents(shape.root);
+        before.setEnd(selection.startContainer, selection.startOffset);
+        after.setStart(selection.endContainer, selection.endOffset);
+        return Boolean(before.toString().trim() || after.toString().trim());
+      };
+      const significant = shape.top.children.filter(item => item.copy.nodeType !== Node.TEXT_NODE ||
+        item.copy.data.trim());
+      if (significant.length === 1 && significant[0].copy.nodeName === 'CODE') return null;
+      const sourceSlice = (from, to) => raw.slice(offsets[from], offsets[to]);
+      const candidate = (from, to, source) => raw.slice(0, offsets[from]) + source + raw.slice(offsets[to]);
+      const matches = value => {
+        if (value === raw) return false;
+        try {
+          const { text } = visualCellSource(value);
+          const lexer = new marked.Lexer({ ...marked.defaults, tokenizer: null });
+          lexer.tokens.links = links;
+          const rendered = document.createElement('template');
+          rendered.innerHTML = sanitize(marked.Parser.parseInline(lexer.inlineTokens(transform(text))));
+          // Sanitized rendering does not display comments; the separate
+          // provenance comparison below still compares their exact content.
+          if (!sameVisualCellShape(shape.root, rendered.content, true)) return false;
+          // The same bytes must also reopen in the shared cell grammar.
+          const reopened = prepareCell(holder, text, value, marked, links, transform, sanitize);
+          return serializeCell(holder, reopened, false, undefined, true).source === value &&
+            sameVisualCellShape(shape.root, visualCellShape(holder, reopened).root);
+        } catch (_) { return false; }
+      };
+      if (input) {
+        const plan = planVisualCellInput(shape, start, end, input.type, input.data, (value, from, to) => {
+          const literal = document.createElement('div');
+          literal.textContent = value;
+          const serialized = serializeSurface(literal, provenance, { marked, transform, sanitize });
+          // A literal edge space is table padding unless it is spelled as an entity.
+          return serialized.replace(/^ +| +$/g, (spaces, at) =>
+            !from && !at || to === text.length && at + spaces.length === serialized.length ?
+              '&#32;'.repeat(spaces.length) : spaces);
+        });
+        if (!plan) return null;
+        const next = candidate(plan.from, plan.to, plan.newSource);
+        if (matches(next)) return { source: next, caret: plan.caret };
+        if (input.type !== 'insertText') return null;
+        const from = offsets[plan.from], to = from + plan.newSource.length;
+        const aliases = new Set();
+        transform(next, alias => aliases.add(alias));
+        const shorthand = /:[\w+-]+:|(?:https?|ftp):\/\/[^\s<>[\]|]*|www\.[^\s<>[\]|]*/gi;
+        // A newly completed autolink or shortcode can begin before the typed
+        // span. Alter only its introducer, then recheck the complete cell.
+        const literal = next.replace(shorthand, (match, at) => {
+          if (at >= to || at + match.length <= from) return match;
+          if (match.startsWith(':')) return aliases.has(match) ? '&#58;' + match.slice(1) : match;
+          return match.replace(/[:.]/, char => char === ':' ? '&#58;' : '&#46;');
+        });
+        return literal !== next && matches(literal) ? { source: literal, caret: plan.caret } : null;
+      }
+      const frameEdge = (frame, point, first) => {
+        while (frame) {
+          if (point === (first ? frame.start : frame.end) ||
+              point === (first ? frame.innerStart : frame.innerEnd)) return true;
+          const child = first ? frame.children?.[0] : frame.children?.at(-1);
+          if (!child?.children?.length) return false;
+          frame = child;
+        }
+        return false;
+      };
+      const entire = frame => frameEdge(frame, start, true) && frameEdge(frame, end, false);
+      const sameMark = node => tag === node.localName ||
+        (tag === 'strong' && node.localName === 'b') || (tag === 'em' && node.localName === 'i');
+      const frame = shape.groups.find(item => (list ? isCellList(item.copy) : sameMark(item.copy)) && entire(item));
+      if (frame) {
+        if (frame.copy.attributes.length || frame.copy.parentElement?.closest('a,code')) return null;
+        if (frame.fragment?.kind === 'html' &&
+            frame.fragment.opening.toLowerCase() !== '<' + frame.copy.localName + '>') return null;
+        const { from, to, bodyFrom, bodyTo } = visualFrameSource(frame.fragment);
+        if (!Number.isInteger(from) || !Number.isInteger(to)) return null;
+        if (list && frame.copy.localName === tag) return null;
+        let body;
+        if (tag === 'code') {
+          if (!frame.copy.firstChild || [...frame.copy.childNodes].some(node => node.nodeType !== Node.TEXT_NODE)) return null;
+          const selection = shape.root.ownerDocument.createRange();
+          selection.selectNode(frame.copy);
+          if (!textOutside(selection)) return null;
+          const plain = document.createElement('div');
+          plain.textContent = frame.copy.textContent;
+          body = serializeCell(plain, provenance);
+        } else {
+          if (!Number.isInteger(bodyFrom) || !Number.isInteger(bodyTo)) return null;
+          body = sourceSlice(bodyFrom, bodyTo);
+        }
+        if (list) {
+          const replacement = frame.copy.ownerDocument.createElement(tag);
+          replacement.append(...frame.copy.childNodes);
+          frame.copy.replaceWith(replacement);
+          body = '<' + tag + '>' + body + '</' + tag + '>';
+        } else frame.copy.replaceWith(...frame.copy.childNodes);
+        const next = candidate(from, to, body);
+        return matches(next) ? next : null;
+      }
+
+      // Only a direct run of proved text/inline frames in one semantic parent
+      // can be moved. BR is a line boundary only for the list commands.
+      const inlineFrame = item => item.copy.matches?.('strong,em,b,i,del,s');
+      const target = (group, lift = false) => {
+        if (group.innerStart > start || end > group.innerEnd ||
+            (group !== shape.top && (list || group.copy.attributes.length ||
+            (!inlineFrame(group) && group.copy.nodeName !== 'LI') || group.copy.closest('code,a') ||
+            (tag !== 'code' && group.copy.closest(tag === 'strong' ? 'strong,b' : 'em,i'))))) return null;
+        let left = start, right = end;
+        for (const child of group.children) {
+          if (!child.node || child.end <= left || right <= child.start) continue;
+          if (lift && inlineFrame(child)) {
+            if (left > child.start && frameEdge(child, left, true)) left = child.start;
+            if (right < child.end && frameEdge(child, right, false)) right = child.end;
+          }
+          if (left > child.start || right < child.end) return null;
+        }
+        return { group, left, right };
+      };
+      const groups = [shape.top, ...shape.groups];
+      const plan = groups.map(group => target(group)).find(Boolean) ??
+        (tag !== 'code' && groups.map(group => target(group, true)).find(Boolean));
+      if (!plan) return null;
+      const { group, left, right } = plan;
+      const selected = group.children.filter(item => item.start < right && left < item.end).map(item => {
+        const first = Math.max(item.start, left) - item.start;
+        const last = Math.min(item.end, right) - item.start;
+        if (item.copy.nodeType === Node.TEXT_NODE) {
+          return { item, first, last, from: item.units?.find(unit => unit.from === first)?.sourceStart,
+            to: item.units?.find(unit => unit.to === last)?.sourceEnd };
+        }
+        const br = list && item.copy.nodeName === 'BR' && !item.copy.attributes.length &&
+          (item.fragment?.kind === 'br' || /^<br(?: ?\/)?>$/i.test(item.fragment?.opening ?? ''));
+        if (!br && (tag === 'code' || !inlineFrame(item))) return { item };
+        return { item, br, ...visualFrameSource(item.fragment) };
+      });
+      if (!selected.length || selected.some((part, i) => !Number.isInteger(part.from) ||
+          !Number.isInteger(part.to) || part.from >= part.to || (i && selected[i - 1].to !== part.from))) return null;
+      const first = selected[0], last = selected.at(-1), from = first.from, to = last.to;
+      const doc = shape.root.ownerDocument, selection = doc.createRange();
+      if (first.item.copy.nodeType === Node.TEXT_NODE) selection.setStart(first.item.copy, first.first);
+      else selection.setStartBefore(first.item.copy);
+      if (last.item.copy.nodeType === Node.TEXT_NODE) selection.setEnd(last.item.copy, last.last);
+      else selection.setEndAfter(last.item.copy);
+      const visible = selection.toString();
+      if (!visible.trim()) return null;
+      const wrapper = doc.createElement(tag);
+      let sources;
+      if (tag === 'code') {
+        if (!textOutside(selection)) return null;
+        const prefix = selection.cloneRange();
+        prefix.selectNodeContents(group.copy);
+        prefix.setEnd(selection.startContainer, selection.startOffset);
+        const at = prefix.toString().length;
+        const body = typingSlice(group.node, provenance, at, at + visible.length);
+        if (!body) return null;
+        const code = document.createElement('code');
+        code.append(body);
+        const source = codeSources(code, provenance);
+        if (source.kind === 'unrepresentable' || source.text !== visible) return null;
+        sources = [source.source];
+      } else if (list) {
+        const items = [];
+        let at = from;
+        for (const part of selected.filter(part => part.br)) {
+          items.push(sourceSlice(at, part.from));
+          at = part.to;
+        }
+        items.push(sourceSlice(at, to));
+        sources = ['<' + tag + '>' + items.map(item => '<li>' + item + '</li>').join('') + '</' + tag + '>'];
+      } else {
+        const body = sourceSlice(from, to), length = tag === 'strong' ? 2 : 1;
+        sources = ['*', '_'].map(marker => marker.repeat(length) + body + marker.repeat(length));
+        sources.push('<' + tag + '>' + body + '</' + tag + '>');
+      }
+      const body = selection.extractContents();
+      if (list) {
+        let item = doc.createElement('li');
+        wrapper.append(item);
+        for (const node of [...body.childNodes]) {
+          if (node.nodeName === 'BR') {
+            item = doc.createElement('li');
+            wrapper.append(item);
+          } else item.append(node);
+        }
+        if ([...wrapper.children].some(item => !item.textContent.trim())) return null;
+      } else wrapper.append(body);
+      selection.insertNode(wrapper);
+      return sources.map(source => candidate(from, to, source)).find(matches) ?? null;
+    } catch (_) { return null; }
   }
 
   function attachDialogContainment({ element, documentEditor, isCurrent }) {
@@ -1338,11 +1789,11 @@ window.MarkalooInlineFormatting = (() => {
       const node = range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement;
       return outsideCode && node.closest('code') ? null : { cell, range, selection };
     };
-    const textPoint = (input, offset) => {
+    const textPoint = (input, offset, stickLeft = false) => {
       const walker = document.createTreeWalker(input, NodeFilter.SHOW_TEXT);
       let last = null;
       for (let node; (node = walker.nextNode());) {
-        if (offset < node.data.length) return { node, offset };
+        if (offset < node.data.length || stickLeft && offset === node.data.length) return { node, offset };
         offset -= node.data.length;
         last = node;
       }
@@ -1591,6 +2042,7 @@ window.MarkalooInlineFormatting = (() => {
       insertInline(ctx, node, replacement, fragments);
     };
     const formatTyped = (ctx, data) => {
+      if (sourcePolicy.formatWithControls) return;
       const code = codeToken(ctx.range, '');
       try {
         if (code) formatCode(ctx, code);
@@ -1728,7 +2180,7 @@ window.MarkalooInlineFormatting = (() => {
       }
       if (!ctx || event.inputType !== 'insertText' || typeof event.data !== 'string') return;
       const { range } = ctx;
-      rememberTyping(range, event.data, range.collapsed);
+      if (!sourcePolicy.formatWithControls) rememberTyping(range, event.data, range.collapsed);
       if (!range.collapsed) {
         try {
           if (replaceCapturedText(ctx, event.data)) {
@@ -1750,7 +2202,7 @@ window.MarkalooInlineFormatting = (() => {
         if (next) formatTyped(next, event.data);
         return;
       }
-      const code = codeToken(range, event.data);
+      const code = !sourcePolicy.formatWithControls && codeToken(range, event.data);
       if (!code) return;
       // Raw-source context refusal must leave the closing text in place.
       if (ownership.policy?.raw) return;
@@ -1777,7 +2229,7 @@ window.MarkalooInlineFormatting = (() => {
       cell.composing = false;
       const revision = cell.compositionRevision = (cell.compositionRevision || 0) + 1;
       queueMicrotask(() => {
-        if (!current() || cell.composing || cell.compositionRevision !== revision) return;
+        if (sourcePolicy.formatWithControls || !current() || cell.composing || cell.compositionRevision !== revision) return;
         const ctx = context({ target: element }, true);
         if (!ctx || typeof event.data !== 'string' || !event.data.length) return;
         if (prefix(ctx.range).endsWith(event.data)) rememberTyping(ctx.range, event.data, false, true);
@@ -1835,6 +2287,126 @@ window.MarkalooInlineFormatting = (() => {
       }
     }, true);
     return {
+      enter(lineBreak) {
+        const ctx = context({ target: element });
+        if (!ctx || cell.composing) return true;
+        const { range } = ctx;
+        const start = range.startContainer, end = range.endContainer;
+        const nearest = (node, tag) => (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest(tag);
+        const item = nearest(start, 'li');
+        if (!lineBreak && !item) return false;
+        try {
+          if (nearest(start, 'a,code') || nearest(end, 'a,code') ||
+              nearest(end, 'li') !== item || !lineBreak && !range.collapsed) fail('tableCells.cellType');
+          if (lineBreak && !range.collapsed) {
+            const removed = document.createTreeWalker(range.cloneContents(),
+              NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT);
+            for (let node; (node = removed.nextNode());) {
+              const fragment = node.nodeType === Node.ELEMENT_NODE &&
+                ownership.fragments.get(node.getAttribute(ownership.partAttribute));
+              if (!['text', 'escape', 'emoji'].includes(fragment?.kind)) fail('tableCells.cellType');
+            }
+          }
+          const edit = range.cloneRange(), br = document.createElement('br');
+          const fragments = new Map();
+          let caret;
+          if (!lineBreak && start.nodeType === Node.TEXT_NODE && range.startOffset > 0 &&
+              range.startOffset < start.length) {
+            const lists = root => [...root.querySelectorAll(':scope > ul,:scope > ol')];
+            const listIndex = lists(element).indexOf(item.parentElement);
+            const itemIndex = [...item.parentElement.children].indexOf(item);
+            if (listIndex < 0) fail('tableCells.cellType');
+            const raw = serializeSurface(element, ownership, dependencies);
+            const plan = formatVisualCellSelection({ ...dependencies, cell: element, range, raw,
+              text: visualCellSource(raw).text, input: { type: 'insertParagraph' },
+              links: ownership.links, witnessProvenance: ownership });
+            if (!plan) fail('tableCells.cellType');
+            const proposed = element.cloneNode(false);
+            const capture = prepareCell(proposed, visualCellSource(plan.source).text, plan.source, marked,
+              ownership.links, transform, sanitize, ownership);
+            const next = lists(proposed)[listIndex]?.children[itemIndex + 1];
+            if (!next || !replaceContents(ctx, proposed, capture.fragments, () => {
+              const caret = document.createRange();
+              caret.setStart(next, 0); caret.collapse(true);
+              caretFrom(proposed, caret);
+            })) fail('tableCells.cellType');
+            return true;
+          }
+          if (!lineBreak) {
+            let node = start, offset = range.startOffset;
+            while (node !== item) {
+              const length = node.nodeType === Node.TEXT_NODE ? node.length : node.childNodes.length;
+              if (offset > 0 && offset < length) fail('tableCells.cellType');
+              const parent = node.parentNode;
+              offset = [...parent.childNodes].indexOf(node) + Number(offset > 0);
+              node = parent;
+            }
+            edit.setStart(node, offset);
+            edit.collapse(true);
+          }
+          const proposed = proposedContents(edit, br, (endpoint, inserted) => {
+            if (lineBreak) {
+              caret = () => {
+                const next = document.createRange();
+                next.setStartAfter(inserted);
+                return next;
+              };
+              return;
+            }
+            const previous = inserted.closest('li'), list = previous.parentElement;
+            if (!isCellList(list) || list.parentElement !== previous.closest('[data-table-cell]') ||
+                previous !== inserted.parentElement) fail('tableCells.cellType');
+            const tail = endpoint.cloneRange();
+            tail.setEnd(previous, previous.childNodes.length);
+            const holder = document.createElement('div');
+            const generated = prepareGenerated(holder, `<${list.localName}><li><br></li></${list.localName}>`);
+            const next = holder.querySelector('li');
+            const moved = tail.extractContents();
+            if (moved.hasChildNodes()) next.replaceChildren(moved);
+            for (const [part, fragment] of generated.fragments) fragments.set(part, fragment);
+            inserted.remove();
+            if (!previous.hasChildNodes()) previous.append(document.createElement('br'));
+            previous.after(next);
+            caret = () => {
+              const range = document.createRange();
+              range.setStart(next, 0);
+              return range;
+            };
+          });
+          if (!replaceContents(ctx, proposed, fragments, () => {
+            const range = caret();
+            range.collapse(true);
+            caretFrom(proposed, range);
+          })) fail('tableCells.cellType');
+        } catch (error) { reportError(error); }
+        return true;
+      },
+      formatSelection(command) {
+        const original = context({ target: element });
+        if (!original || original.range.collapsed || cell.composing || ownership.policy?.raw) return false;
+        const { selection, range } = original;
+        const raw = serializeSurface(element, ownership, dependencies);
+        const { text } = visualCellSource(raw);
+        const next = formatVisualCellSelection({ ...dependencies, cell: element, range, text, raw, command,
+          links: ownership.links, witnessProvenance: ownership });
+        if (!next) return false;
+        const start = prefix(range).length, end = start + range.toString().length;
+        const forward = selection.anchorNode === range.startContainer && selection.anchorOffset === range.startOffset;
+        const proposed = element.cloneNode(false);
+        const capture = prepareCell(proposed, visualCellSource(next).text, next, marked, ownership.links,
+          transform, sanitize, ownership);
+        const retained = range.cloneRange();
+        element.focus({ preventScroll: true });
+        if (!current() || !element.contains(retained.commonAncestorContainer)) return false;
+        selection.removeAllRanges();
+        selection.addRange(retained);
+        return replaceContents({ selection, range: retained }, proposed, capture.fragments, () => {
+          const first = textPoint(element, start), last = textPoint(element, end, true);
+          if (!first || !last) fail('tableCells.mapping');
+          const [a, b] = forward ? [first, last] : [last, first];
+          selection.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
+        });
+      },
       readSource() {
         if (!current()) fail('tableCells.stale');
         return serializeSurface(element, ownership, dependencies);
@@ -1847,5 +2419,6 @@ window.MarkalooInlineFormatting = (() => {
 
   return { normalise, sourceView, projectContainer, spliceInput, serializeCell,
     prepareCell, markdownCode, codeSources, codeDelimiters, typingSlice,
-    attachInlineEditor, attachLiteralEditor, attachDialogContainment, serializeSurface, rawMarkdownPolicy, documentFrames };
+    formatVisualCellSelection, attachInlineEditor, attachLiteralEditor, attachDialogContainment,
+    serializeSurface, rawMarkdownPolicy, documentFrames };
 })();

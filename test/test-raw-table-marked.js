@@ -7,7 +7,7 @@ const { cases } = require('./fixtures/table-code-literals');
 let passed = 0, failed = 0;
 const test = (name, body) => {
   try { body(); passed++; console.log('PASS ' + name); }
-  catch (error) { failed++; console.error('FAIL ' + name + '  -> ' + error.stack); }
+  catch (error) { failed++; console.log('FAIL ' + name + '  -> ' + error.stack); }
 };
 const ticks = '`'.repeat(4);
 const snippet = (body, language = 'rust', eol = '\n') =>
@@ -19,6 +19,30 @@ const decode = text => text.replace(/&(amp|lt|gt|quot);/g,
   (match, entity) => ({ amp: '&', lt: '<', gt: '>', quot: '"' })[entity]);
 const bodies = html => [...html.matchAll(/<code class="table-fenced-code[^"]*">([\s\S]*?)<\/code>/g)]
   .map(match => decode(match[1]));
+
+test('ordinary tables next to code fences do not construct a protected-range lexer', () => {
+  const text = require('../bench/corpus').generate('dense', 1024 * 1024);
+  assert.match(text, /(?:^|\n)\|[^\r\n]*(?:\r?\n[ \t]*)+`{3}/);
+  const noLexer = { Marked: class {
+    constructor() { throw new Error('ordinary corpus reached the protected-range lexer'); }
+  } };
+  assert.deepEqual(tables.protectedRanges(text, noLexer), []);
+});
+
+test('unfinished inline raw cell keeps its exact literal extent without a pipe closer', () => {
+  const text = '\uFEFF| header |   ```rust\r\nbody | data\n\n# still protected\r\n';
+  assert.equal(tables.create(marked).lexer(text)[0].syntax.kind, 'literal');
+  assert.deepEqual(tables.protectedRanges(text, marked), [{ start: 1, end: text.length }]);
+});
+
+test('raw protection recognizes a table after lone CR in mixed-BOM source', () => {
+  const fenced = '```txt\rLiteral body words\r```';
+  const text = '\uFEFF# Before\r\n\r| Field |\r| --- |\r| ' + fenced + ' |\r\r# After\n';
+  assert.equal(tables.create(marked).lexer(text).find(token => token.type === 'markalooRawTable')?.syntax.kind,
+    'complete', 'the Markdown lexer recognizes the raw table after normalizing line endings');
+  const start = text.indexOf(fenced);
+  assert.deepEqual(tables.protectedRanges(text, marked), [{ start, end: start + fenced.length }]);
+});
 
 for (const fixture of cases) for (const eol of ['\n', '\r\n']) test(
   fixture.id + (eol === '\n' ? ' LF' : ' CRLF'), () => {
@@ -510,5 +534,5 @@ test('bound readers reject changed Snapshots and analyse a full input only once'
   assert.throws(() => read(0), /Snapshot changed/);
 });
 
-console.log(passed + ' passed, ' + failed + ' failed');
+console.log(`=== ${passed} passed, ${failed} failed ===`);
 if (failed) process.exitCode = 1;

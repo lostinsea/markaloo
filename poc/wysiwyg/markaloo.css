@@ -1,0 +1,204 @@
+#wysiwyg-surface { color-scheme: light; }
+body.dark-mode #wysiwyg-surface { color-scheme: dark; }
+
+#wysiwyg-surface:not([hidden]) {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--header-bg);
+  border-bottom: 1px solid var(--border-color);
+}
+
+#wysiwyg-surface .wysiwyg-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: .25rem .8rem;
+  padding: .25rem .5rem;
+}
+
+#wysiwyg-surface .wysiwyg-toolbar-group {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: .25rem;
+}
+
+#wysiwyg-surface .wysiwyg-toolbar-group[data-separated]::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -.4rem;
+  border-inline-start: 1px solid var(--border-color);
+}
+
+#wysiwyg-surface .wysiwyg-toolbar :is(button, select) {
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 2px 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+#wysiwyg-surface .wysiwyg-toolbar [data-action="strong"] { font-weight: bold; }
+#wysiwyg-surface .wysiwyg-toolbar [data-action="em"] { font-style: italic; }
+#wysiwyg-surface .wysiwyg-toolbar button {
+  display: inline-grid;
+  place-items: center;
+}
+#wysiwyg-surface .wysiwyg-toolbar svg { width: 24px; height: 24px; }
+#wysiwyg-surface .wysiwyg-toolbar :is([data-action="bullet"], [data-action="ordered"],
+  [data-action="Table"], [data-action="code"], [data-action="Mermaid"], [data-action="Image"], [data-action="advanced"]) {
+  color: color-mix(in srgb, var(--accent-main) 55%, var(--text-primary));
+}
+#wysiwyg-surface .wysiwyg-toolbar [data-action="save"] {
+  color: color-mix(in srgb, var(--success-bg) 55%, var(--text-primary));
+}
+#wysiwyg-surface .wysiwyg-toolbar [data-action="done"] {
+  color: color-mix(in srgb, var(--danger-fg) 55%, var(--text-primary));
+}
+#wysiwyg-surface .wysiwyg-toolbar :is(button, select):hover:not(:disabled) { background: var(--accent-tint); }
+#wysiwyg-surface .wysiwyg-toolbar :is(button, select):focus-visible { outline: 2px solid currentColor; }
+#wysiwyg-surface .wysiwyg-toolbar :is(button, select):disabled {
+  color: var(--text-secondary);
+  cursor: not-allowed;
+  opacity: .6;
+}
+
+/* Keep native select semantics, but paint both the face and picker in the app,
+   rather than letting an OS popup paint before it has the app palette. */
+#wysiwyg-surface select,
+#wysiwyg-surface select::picker(select) { appearance: base-select; }
+#wysiwyg-surface select::picker(select) {
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px var(--panel-shadow);
+  max-height: min(22rem, 55dvh);
+  overflow: auto;
+}
+#wysiwyg-surface option {
+  min-height: 2rem;
+  padding-inline: .5rem;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+#wysiwyg-surface option:is(:hover, :focus-visible) { background: var(--accent-tint); }
+
+#wysiwyg-surface .wysiwyg-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#wysiwyg-surface .wysiwyg-notice [role="status"]:not(:empty) { padding: .25rem .5rem; }
+#wysiwyg-surface .wysiwyg-notice button:not([hidden]) {
+  display: grid;
+  place-items: center;
+  flex: 0 0 2rem;
+  min-height: 2rem;
+  margin-inline-end: .5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+#wysiwyg-surface .wysiwyg-notice button:hover { background: var(--accent-tint); }
+#wysiwyg-surface .wysiwyg-notice button svg { width: 1.25rem; height: 1.25rem; }
+
+#wysiwyg-surface .wysiwyg-fields {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: 420px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  color: var(--text-primary);
+}
+.wysiwyg-fields::backdrop { background: rgba(0, 0, 0, .45); }
+.wysiwyg-fields .note-dialog-header { font-size: 18px; }
+.wysiwyg-fields label {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.wysiwyg-field-rows > * + * { margin-top: 12px; }
+.wysiwyg-field-rows > .wysiwyg-field-description {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.wysiwyg-browse-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.wysiwyg-browse-field button { min-height: 36px; }
+.wysiwyg-browse-field button:disabled { opacity: .6; }
+.wysiwyg-fields .note-dialog-input {
+  min-width: 0;
+  width: 100%;
+  min-height: 36px;
+  font-size: 14px;
+}
+.wysiwyg-fields [role="alert"] { color: var(--edit-error-fg); font-size: 13px; overflow-wrap: anywhere; }
+.wysiwyg-fields [role="alert"]:empty { display: none; }
+.wysiwyg-fields .note-dialog-btn.primary {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--primary-color) 20%, var(--bg-secondary));
+  box-shadow: inset 0 0 0 1px var(--primary-color);
+}
+.wysiwyg-fields .note-dialog-btn.primary:hover {
+  background: color-mix(in srgb, var(--primary-color) 30%, var(--bg-secondary));
+}
+.wysiwyg-fields .note-dialog-btn.secondary { color: var(--text-primary); }
+.wysiwyg-fields .note-dialog-btn.danger {
+  color: var(--edit-error-fg);
+  background: var(--bg-secondary);
+  box-shadow: inset 0 0 0 1px var(--edit-error-fg);
+}
+.wysiwyg-fields .note-dialog-btn.danger:hover {
+  background: var(--bg-secondary);
+  box-shadow: inset 0 0 0 2px var(--edit-error-fg);
+}
+.wysiwyg-fields :is(input, select, button):focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+#viewer img[data-wysiwyg-image-selected] { outline: 2px solid var(--secondary-color); }
+
+.content-wrapper:has(> #wysiwyg-surface:not([hidden])) {
+  scroll-padding-top: calc(20px + var(--wysiwyg-toolbar-height, 0px));
+}
+
+.content-wrapper:has(> #wysiwyg-surface:not([hidden])) > #viewer [contenteditable="true"] {
+  outline: none;
+  cursor: text;
+}
+.content-wrapper:has(> #wysiwyg-surface:not([hidden])) > #viewer :not(code)[contenteditable="true"] {
+  white-space: break-spaces;
+}
+#viewer ::highlight(markaloo-visual-drag) {
+  background-color: var(--primary-color);
+  color: var(--on-accent-fg);
+}
+
+body:has(.wysiwyg-editing) :is(#notesSearchToggle, #notesSearchBar) { display: none; }
+
+/* Preserve the native list counter while the empty item's caret is prose. */
+#viewer li.wysiwyg-list-gap-item {
+  height: 0;
+  margin: 0;
+  overflow: hidden;
+  visibility: hidden;
+}

@@ -477,16 +477,18 @@ async function main() {
     const request = {
       filePath: "C:\\f22-correlation.md", content: "F22_CURRENT_BYTES",
       requestId: 17, saveRequestSession: "f22-correlation-page",
+      saveSlot: 0, saveToken: "11111111-1111-4111-8111-111111111111",
       saveRequest: {
         requestId: 17, sequence: 13, pageSession: "f22-correlation-page",
         rendererGeneration: 23, tabId: 7, documentGeneration: 9,
         pathKey: "f22-correlation-key", documentRef: "a".repeat(64),
-        selectionGeneration: 11,
+        selectionGeneration: 11, sourceLength: "F22_CURRENT_BYTES".length, sourceRevision: 19,
       },
     };
     const response = {
       path: request.filePath, requestId: request.requestId,
       saveRequestSession: request.saveRequestSession,
+      saveSlot: request.saveSlot, saveToken: request.saveToken,
       saveRequest: { ...request.saveRequest },
     };
     const both = (sent, received, expected) =>
@@ -507,9 +509,11 @@ async function main() {
     foreign.push(
       { ...response, requestId: response.requestId + 1 },
       { ...response, saveRequestSession: response.saveRequestSession + "-foreign" },
+      { ...response, saveSlot: response.saveSlot + 1 },
+      { ...response, saveToken: "foreign" },
     );
     check("F22 Save result oracles reject every foreign correlation field in both realms",
-      foreign.length === 11 && foreign.every(reply => both(request, reply, false)));
+      foreign.length === 15 && foreign.every(reply => both(request, reply, false)));
     const rejectsMatchingInvalid = (field, values) => values.every(value => {
       const sent = { ...request, saveRequest: { ...request.saveRequest, [field]: value } };
       const received = { ...response, saveRequest: { ...response.saveRequest, [field]: value } };
@@ -1259,6 +1263,25 @@ async function main() {
       packaged: isPackaged(files, "test/test-preload.js"),
     }),
   );
+  // Release macros can depend on target or environment; an identity expander
+  // cannot prove exclusion if the manifest takes either dependency.
+  const macroEntries = files.filter(entry => typeof entry === "string" && entry.includes("${"));
+  check("Visual POC exclusion requires macro-free build.files", macroEntries.length === 0,
+    `${macroEntries.length} entries require macro expansion`);
+  // The simplified matcher above does not expand bare directory entries.
+  const { FileMatcher } = require("app-builder-lib/out/fileMatcher");
+  const buildFilesFilter = new FileMatcher(ROOT, ROOT, value => value, files).createFilter();
+  for (const entry of ["poc/wysiwyg/markaloo.mjs", "poc/wysiwyg/markaloo.css"]) {
+    const source = path.join(ROOT, entry);
+    const stat = fs.statSync(source, { throwIfNoEntry: false });
+    const exists = stat?.isFile() === true;
+    const packaged = exists && buildFilesFilter(source, stat);
+    check(
+      `${entry} exists but is intentionally excluded from build.files`,
+      exists && !packaged,
+      JSON.stringify({ exists, packaged }),
+    );
+  }
   check(
     "main windows always load the packaged production bridge, including marked tests",
     fs.existsSync(path.join(SRC, "main-preload.js")) &&
@@ -1285,16 +1308,21 @@ async function main() {
     diagnosticArguments[0]?.includes("--markaloo-newline-alignment-diagnostics") === true &&
       diagnosticArguments[1]?.includes("--markaloo-newline-alignment-diagnostics") === false);
   const diagnosticBridges = [];
-  for (const [argv, reply] of [[[], true],
+  for (const [argv, reply, visual] of [[[], true],
     [["--markaloo-newline-alignment-diagnostics"], true],
     [["--markaloo-newline-alignment-diagnostics"], false],
-    [["--markaloo-newline-alignment-diagnostics"], "invalid"]]) {
+    [["--markaloo-newline-alignment-diagnostics"], "invalid"],
+    [[], true, true],
+    [["--markaloo-newline-alignment-diagnostics"], true, true]]) {
     const calls = [];
     const preloadEvents = new EventEmitter();
-    preloadEvents.invoke = async channel => { calls.push(channel); return reply; };
+    preloadEvents.invoke = async channel => {
+      calls.push(channel);
+      return channel === "visual-pick-image-path" ? "C:/images/Selected.png" : reply;
+    };
     let api;
     require("vm").runInNewContext(read("src/main-preload.js"), {
-      process: { isMainFrame: true, argv },
+      process: { isMainFrame: true, argv, env: visual ? { MARKALOO_WYSIWYG_POC: "1" } : {} },
       require(name) {
         if (name !== "electron") throw new Error(`Unexpected preload import: ${name}`);
         return { contextBridge: { exposeInMainWorld(_name, value) { api = value; } },
@@ -1304,7 +1332,8 @@ async function main() {
     let enabled, error;
     try { enabled = await api.getNewlineAlignmentDiagnosticsEnabled(); }
     catch (failure) { error = failure.message; }
-    diagnosticBridges.push({ enabled, error, calls });
+    const imagePath = await api.pickVisualImagePath?.();
+    diagnosticBridges.push({ enabled, error, calls, visualEnabled: api.wysiwygPocEnabled, imagePath });
   }
   check("SEC-08 packaged diagnostics capability returns false without invoking absent development IPC",
     diagnosticBridges[0].enabled === false && diagnosticBridges[0].calls.length === 0);
@@ -1315,6 +1344,59 @@ async function main() {
   check("SEC-08 development diagnostics capability rejects malformed replies",
     /Invalid diagnostics response/.test(diagnosticBridges[3].error) &&
       diagnosticBridges[3].calls.join(",") === "newline-alignment-diagnostics-enabled");
+  check("Visual image Open is absent unless both dev diagnostics and the Visual opt-in are present",
+    diagnosticBridges.slice(0, 5).every(value => !value.visualEnabled && value.imagePath === undefined &&
+      !value.calls.includes("visual-pick-image-path")) &&
+      diagnosticBridges[5].visualEnabled && diagnosticBridges[5].imagePath === "C:/images/Selected.png" &&
+      diagnosticBridges[5].calls.at(-1) === "visual-pick-image-path");
+  const imagePickerSource = mainJs.slice(mainJs.indexOf("const imageOpenOptions = {"),
+      mainJs.indexOf("\n// Handle image insert dialog"));
+  const imagePickerMain = (isPackaged, optIn, platform = "win32") => {
+      const handlers = new Map();
+      const context = {
+        app: { isPackaged }, process: { env: { MARKALOO_WYSIWYG_POC: optIn }, platform },
+        ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+        approvalRendererState: "ready", shutdownCommitIngressBlocked: false,
+        approvalRendererGeneration: 1, approvalRendererPageSession: "first",
+        isApprovalSender: () => true, mainWindow: {},
+        __dirname: SRC, path, pathToFileURL: require("url").pathToFileURL,
+        trackUpdateDialog: result => result,
+        dialog: { showOpenDialog: () => null },
+      };
+      require("vm").runInNewContext(imagePickerSource, context);
+      return { select: handlers.get("visual-pick-image-path"), context };
+  };
+  const { select, context: imageContext } = imagePickerMain(false, "1");
+  check("Visual image Open is not registered in packaged Main even with the opt-in set",
+      typeof select === "function" && imagePickerMain(true, "1").select === undefined &&
+      imagePickerMain(false, undefined).select === undefined &&
+      (mainJs.match(/ipcMain\.handle\("visual-pick-image-path"/g) || []).length === 1);
+  if (select) {
+      const event = { senderFrame: { url: imageContext.pathToFileURL(path.join(SRC, "index.html")).href } };
+      let releasePicker;
+      imageContext.dialog.showOpenDialog = () => new Promise(resolve => { releasePicker = resolve; });
+      const retiredPicker = select(event);
+      if (releasePicker) {
+        imageContext.approvalRendererGeneration++;
+        releasePicker({ canceled: false, filePaths: ["C:\\images\\Selected.png"] });
+      }
+      let retired, retiredError;
+      try { retired = await retiredPicker; }
+      catch (error) { retiredError = error.message; }
+      imageContext.dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: ["C:\\images\\Selected.png"] });
+      check("Visual image Open drops a pending result after renderer retirement and releases the picker",
+        !!releasePicker && retired === null && !retiredError && await select(event) === "C:/images/Selected.png");
+      const { select: posixSelect, context: posixContext } = imagePickerMain(false, "1", "linux");
+      for (const [encoded, spelling] of [["%20", "a literal URL escape"], ["\n", "a line feed"],
+        ["\r", "a carriage return"], ["&copy", "a semicolonless HTML entity"]]) {
+        posixContext.dialog.showOpenDialog = () => Promise.resolve({ canceled: false,
+          filePaths: [`/images/Logo${encoded}Final.png`] });
+        let rejected = false;
+        try { await posixSelect(event); }
+        catch (error) { rejected = /one local absolute path/.test(error.message); }
+        check(`Visual image Open refuses ${spelling} rather than loading a different local file`, rejected);
+      }
+  }
   const preloadSource = stripJsComments(read("src/main-preload.js"));
   check("SEC-08 production preload publishes only contextBridge and imports only Electron",
     preloadSource.includes('contextBridge.exposeInMainWorld("markaloo", api);') &&
@@ -1817,7 +1899,8 @@ async function main() {
       reloadRenderer.includes("throw new Error('The reload request module must load before the renderer');") &&
       (reloadRenderer.match(/MarkalooReloadRequest\.create\(/g) || []).length === 1 &&
       reloadRenderer.includes("latestByPath: latestReloadRequestByPath,") &&
-      reloadRenderer.includes("return reloadRequests.dispatch({"));
+      reloadRenderer.includes("const requested = reloadRequests.dispatch({") &&
+      /return requested;\r?\n}/.test(reloadRenderer));
   check("ordinary tabs runs actual-code contract checks before Electron with failure propagation",
     pkg.scripts["test:tabs"] ===
       "npm run test:actor-contracts && node test/test-reload-transport-contract.js && node test/test-owned-transport-contract.js && electron test/test-tab-refresh.js" &&
@@ -1851,7 +1934,8 @@ async function main() {
   ];
   const actorContractCommand = actorContractCommands.join(" && ");
   const preservedOrdinaryGroups = [
-    "packaging", "profile", "profile-entry", "legacy-install", "corpus", "startup", "document-session", "features",
+    "save-receipts", "open-bom-preservation", "packaging", "profile", "profile-entry",
+    "legacy-install", "corpus", "startup", "document-session", "features",
     "tabs", "reload-dialog", "owned-dialogs", "dialogs", "security", "popups",
     "visual", "search", "toc", "reading", "zoom", "responsive", "mermaid",
     "patch", "tables", "theme",
@@ -1941,7 +2025,7 @@ async function main() {
     };
   }
   const defaultFixtureSourceSummary =
-    "1221 source/VM controls passed; 0 groups failed; native execution NOT RUN";
+    "1218 source/VM controls passed; 0 groups failed; native execution NOT RUN";
   const defaultFixtureSourcePassed = (output, error) =>
     !error && output.trim() === defaultFixtureSourceSummary;
   check("default fixture source controls preserve SPLIT admission and original failure evidence",
@@ -1949,9 +2033,9 @@ async function main() {
     JSON.stringify(defaultFixtureSourceError || { stdout: defaultFixtureSourceOutput }));
   check("default fixture source gate rejects zero partial duplicate and failed control results",
     defaultFixtureSourcePassed(defaultFixtureSourceSummary, null) &&
-      [defaultFixtureSourceSummary.replace("1221 ", "0 "),
-        defaultFixtureSourceSummary.replace("1221 ", "1220 "),
-        defaultFixtureSourceSummary.replace("1221 ", "1213 "),
+      [defaultFixtureSourceSummary.replace("1218 ", "0 "),
+        defaultFixtureSourceSummary.replace("1218 ", "1217 "),
+        defaultFixtureSourceSummary.replace("1218 ", "1210 "),
         defaultFixtureSourceSummary + "\n" + defaultFixtureSourceSummary,
         defaultFixtureSourceSummary.replace("0 groups failed", "1 groups failed")]
         .every(output => !defaultFixtureSourcePassed(output, null)) &&
@@ -2007,7 +2091,7 @@ async function main() {
       const body = source.slice(start, end + 2);
       return body.includes(tail) ? body : "";
     };
-    const open = bodyOf(rendererSource, "function openTableCellEditor(mode, menu)",
+    const open = bodyOf(rendererSource, "function openTableCellEditor(mode, menu, visualSelection = null)",
       "console.error('Table cell editor could not open:', error)");
     const create = bodyOf(rendererSource, "function startTableCellCreation()",
       "showTableCellError(error)");
@@ -2021,10 +2105,10 @@ async function main() {
     const rows = bodyOf(rendererSource, "function changeTableCellRows(action)", "showTableCellError(error)");
     const columns = bodyOf(rendererSource, "function changeTableCellColumns(action)", "showTableCellError(error)");
     const confirmColumn = bodyOf(rendererSource, "function confirmTableCellColumnRemoval(session, cell)",
-      "confirmTableCellRemoval(session, cell, 'column')");
+      "confirmTableCellDraftAction(session, cell, 'column')");
     const confirmRow = bodyOf(rendererSource, "function confirmTableCellRowRemoval(session, cell)",
-      "confirmTableCellRemoval(session, cell, 'row')");
-    const confirmRemoval = bodyOf(rendererSource, "async function confirmTableCellRemoval(session, cell, kind)",
+      "confirmTableCellDraftAction(session, cell, 'row')");
+    const confirmRemoval = bodyOf(rendererSource, "async function confirmTableCellDraftAction(session, cell, kind)",
       "tableCellGrid.inert = false");
     const removeColumn = bodyOf(rendererSource, "function removeTableCellColumnDraft(session, cell)",
       "session.sizing.removeColumn");
@@ -2039,11 +2123,11 @@ async function main() {
         modelStructure.includes("return candidate;") &&
         bodyOf(rendererSource.replace("session.cells[0]?.input.focus();", ""),
           "function populateTableCellGrid(session, displayRows)", "session.cells[0]?.input.focus()") === "" &&
-        bodyOf("", "function openTableCellEditor(mode, menu)", "console.error") === "");
+        bodyOf("", "function openTableCellEditor(mode, menu, visualSelection = null)", "console.error") === "");
     check("column-removal contracts extract the actual shared confirmation transaction and attribute-only labeler",
       [confirmColumn, confirmRow, confirmRemoval, removeColumn, iconLabel].every(body => body !== "") &&
       bodyOf(rendererSource.replace(confirmRemoval, confirmRemoval.replace("tableCellGrid.inert = false;", "")),
-        "async function confirmTableCellRemoval(session, cell, kind)", "tableCellGrid.inert = false") === "" &&
+        "async function confirmTableCellDraftAction(session, cell, kind)", "tableCellGrid.inert = false") === "" &&
       !/\.(?:innerHTML|textContent)\s*=/.test(iconLabel) &&
       /button\.setAttribute\('aria-label', label\);/.test(iconLabel));
     check("the shipped table model exports one frozen mode set used by the renderer",
@@ -2060,7 +2144,7 @@ async function main() {
         (shell.match(/\bid="tableCellDialog"/g) || []).length === 1 &&
         /const tableCellDialog = document\.getElementById\('tableCellDialog'\);/.test(rendererSource) &&
         /ctxInsertTable && ctxInsertTable\.addEventListener\('click', \(\) => \{\s*hideContextMenu\(\);\s*openTableCellEditor\(TableCellMode\.INSERT, tableMenuSelection\);\s*\}\);/.test(rendererSource) &&
-        /ctxEditTable\?\.addEventListener\('click', \(\) => openTableCellEditor\(TableCellMode\.UPDATE_TABLE\)\);/.test(rendererSource) &&
+        /ctxEditTable\?\.addEventListener\('click', \(\) => \{\s*const table = rightClickTarget\?\.closest\('table'\);\s*if \(!visualSurface\?\.openContextual\('Table', table\)\) openTableCellEditor\(TableCellMode\.UPDATE_TABLE\);\s*\}\);/.test(rendererSource) &&
         /ctxEditSelectedRows\?\.addEventListener\('click', \(\) => openTableCellEditor\(TableCellMode\.UPDATE_ROWS\)\);/.test(rendererSource) &&
         /MarkalooTableCells\.validateMode\(mode\);/.test(open) &&
         !/\b(?:tableInsert\w*|openTableInsertDialog|insertTableFromDialog|buildTableMarkdown|renderTableInDOM)\b|table-insert-(?:dialog|overlay|preview|error)/.test(
@@ -2116,13 +2200,13 @@ async function main() {
       /<div\b[^>]*\bid="tableCellRowActions"[^>]*>[\s\S]*?<\/div>/) || [])[0] || "";
     const iconButtons = [...structureGroup.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
     const structureIds = ["tableCellInsertAbove", "tableCellInsertBelow", "tableCellRemoveAdded",
-      "tableCellInsertLeft", "tableCellInsertRight", "tableCellDeleteColumn"];
+      "tableCellInsertLeft", "tableCellInsertRight", "tableCellDeleteColumn", "tableCellNumberColumn"];
     const structureNames = ["Insert row above", "Insert row below", "Remove row",
-      "Insert column left", "Insert column right", "Delete column"];
-    const structureKeys = ["insertAbove", "insertBelow", "removeAdded", "insertLeft", "insertRight", "deleteColumn"];
+      "Insert column left", "Insert column right", "Delete column", "Number column"];
+    const structureKeys = ["insertAbove", "insertBelow", "removeAdded", "insertLeft", "insertRight", "deleteColumn", "numberColumn"];
     const labelLoop = (rendererSource.match(
       /for \(const \[button, key\] of \[\[tableCellInsertAbove,[\s\S]*?\]\]\) \{\s*labelTableCellAction\(button, key\);\s*\}/) || [])[0] || "";
-    check("shared structure toolbar ships six visible native named static-SVG buttons in the accepted order",
+    check("shared structure toolbar ships seven visible native named static-SVG buttons in the accepted order",
       /role="group"/.test(structureGroup) &&
       iconButtons.length === structureIds.length &&
       iconButtons.every(([whole, attrs, content], index) =>
@@ -2145,7 +2229,11 @@ async function main() {
       columns.includes("confirmTableCellColumnRemoval(session,") &&
       columns.includes("'remove'") && columns.includes("'tableCells.minimumColumns'") &&
       actions.includes("session.mode === TableCellMode.UPDATE_ROWS") &&
-      rendererSource.includes("Columns change every row. Edit the whole table to insert, delete or move a column."));
+      rendererSource.includes("Edit the whole table to insert, delete, move or number a column."));
+    check("Number column registers exactly one command and requires a selection and editable data",
+      (rendererSource.match(/tableCellNumberColumn\.addEventListener\('click', \(\) => changeTableCellColumns\('number'\)\);/g) || []).length === 1 &&
+      /tableCellNumberColumn\.disabled = disabled \|\| session\.mode === TableCellMode\.UPDATE_ROWS \|\|\s*!session\.selectedCell \|\| !session\.rows\.some\(row => row\.editable && !row\.header\);/.test(actions) &&
+      columns.includes("confirmTableCellDraftAction(session, selected, 'number')"));
     check("column deletion uses explicit original accounting and the shared sizing removal transaction",
       /deletedColumns = \[\]/.test(modelStructure) && modelStructure.includes("deletedColumns") &&
       /deletedColumns: new Set\(\)/.test(open) && removeColumn.includes("session.deletedColumns") &&
@@ -2291,7 +2379,7 @@ async function main() {
     "app-updates": { onUpdateStatus: 1, getUpdateState: 2, checkForUpdates: 1,
       openUpdateRelease: 1, dismissUpdateNotice: 1, getUpdateReleaseNotes: 1 },
     "custom-tabs": { getQuitApprovalGeneration: 1, announceQuitApprovalReady: 1,
-      respondToQuitApproval: 3, respondToQuitCommit: 1, respondToQuitVerification: 1,
+      respondToQuitApproval: 4, respondToQuitCommit: 1, respondToQuitVerification: 1,
       requestQuitApprovalRetry: 1, reportQuitApprovalOverflow: 1,
       onQuitApprovalRequest: 1, onQuitApprovalCommit: 1, onQuitApprovalVerification: 1,
       onQuitApprovalThaw: 1, getNewlineAlignmentDiagnosticsEnabled: 1,
@@ -3987,8 +4075,9 @@ async function main() {
       "test:editor-fixtures": "node test/test-document-editor-fixture-controls.js",
       "test:editor-history": "node test/test-editor-history-controls.js",
       "test:editor-scroll": "node test/test-editor-scroll-state.js --companion && node --check src/editor-scroll.js && node --check test/test-editor-scroll.js && electron test/test-editor-scroll.js",
-      "test:table-cells": "npm run test:table-cells-source && npm run test:table-cells-ui",
+      "test:table-cells": "npm run test:table-cells-source && npm run test:raw-table-protection && npm run test:table-cells-ui",
       "test:table-cells-source": "node --check src/table-cell-editor.js && node --check test/test-table-cell-editor.js && node test/test-table-cell-editor.js --source",
+      "test:raw-table-protection": "node test/test-raw-table-marked.js",
       "test:table-cells-ui": "electron test/test-table-cell-editor.js --partition=input && electron test/test-table-cell-editor.js --partition=remaining && electron test/test-table-cell-editor.js --partition=shared",
       "test:reading-panels": "node --check test/test-reading.js && node test/test-reading.js --panels",
     };
@@ -4059,7 +4148,8 @@ async function main() {
       !beforeLegacy(orderedCalls({ ...fixtureScripts, "test:features": "npm run test:missing" }, "test")) &&
       !beforeLegacy(orderedCalls({ ...fixtureScripts, "test:features": "npm test" }, "test")));
     const nestedCellRoutes = { ...fixtureScripts, ...featureCommands,
-      "test:features": featureScripts.filter(name => ![...editorCompanions, "test:table-cells-source", "test:table-cells-ui"].includes(name))
+      "test:features": featureScripts.filter(name => ![...editorCompanions, "test:table-cells-source",
+        "test:raw-table-protection", "test:table-cells-ui"].includes(name))
         .map(name => "npm run " + name).join(" && ") };
     check("feature gate follows the real cell source and UI subroutes and rejects omissions or duplication",
       beforeLegacy(orderedCalls(nestedCellRoutes, "test")) &&
@@ -5085,7 +5175,8 @@ async function main() {
         },
       };
       try {
-        require("vm").runInNewContext(body, { fs: fakeFs, Buffer, content,
+        const exactBody = require("../src/save-receipts").exactSaveBody(content);
+        require("vm").runInNewContext(body, { fs: fakeFs, body: exactBody, writeStarted: false,
           opened: { handle: { fd } }, handleStats: { size: Buffer.byteLength(initial, "utf8") } },
         { timeout: 1000 });
       } catch (failure) { error = failure.message; }
@@ -6460,15 +6551,37 @@ async function main() {
     if (fs.existsSync(noticesPath)) {
       let regenerated = null;
       let genErr = null;
+      let buildThrew = false;
       let gen = null;
       try {
         gen = require("../scripts/generate-notices");
         regenerated = gen.build();
       } catch (e) {
         genErr = e;
+        buildThrew = true;
       }
-      check("the notices generator runs", regenerated !== null, genErr && genErr.message);
-      if (regenerated) {
+      // PF parses every stdout line as a protocol record and retains only the FAIL line.
+      // Put the verdict first and keep thrown text on that same line.
+      const notRun = "guarded packaging checks NOT RUN: ";
+      const returnedText = typeof regenerated === "string";
+      const hasText = returnedText && regenerated.length > 0;
+      let runDetail;
+      if (buildThrew) {
+        try {
+          const value = genErr instanceof Error ? genErr.message : genErr;
+          runDetail = `${notRun}generator threw: ${String(value).replace(/\r\n|\r|\n/g, "\\n")}`;
+        } catch {
+          runDetail = `${notRun}generator threw: unprintable (${typeof genErr})`;
+        }
+      } else if (!returnedText) {
+        runDetail = `${notRun}build() did not return a string (${typeof regenerated})`;
+      }
+      check("the notices generator runs", returnedText, runDetail);
+      if (returnedText) {
+        check("generated notices contain text for the packaging checks", hasText,
+          notRun + "build() returned a zero-length string");
+      }
+      if (hasText) {
         const committed = fs.readFileSync(noticesPath, "utf8");
         // The evidence has to survive the case where the two differ WITHOUT
         // differing in length - a version bump like 3.4.12 -> 3.4.14 keeps the
@@ -6690,8 +6803,25 @@ async function main() {
             unvendorable.push(t.pkg);
             continue;
           }
-          if (!fs.existsSync(dst) || !fs.readFileSync(src).equals(fs.readFileSync(dst))) {
-            staleVendored.push(`libs/vendor/${t.dest} != node_modules/${t.pkg}/${t.file}`);
+          let expected = fs.readFileSync(src);
+          if (t.pkg === "mermaid") {
+            // Derive the expected bytes from npm without calling the vendor
+            // transform. Require the local binding and forbid unrelated edits.
+            const upstream = expected.toString("utf8");
+            const architectureHelper =
+              /(function VDt\([^;]*?let u=ut\("body"\)\.append\("div"\))\.attr\("id","cy"\)(\.attr\("style","display:none"\),h=Ll\(\{container:)document\.getElementById\("cy"\),/g;
+            const coseBilkentHelper =
+              /(function YTe\(e\)\{return new Promise\(t=>\{let r=ut\("body"\)\.append\("div"\))\.attr\("id","cy"\)(\.attr\("style","display:none"\),n=Ll\(\{container:)document\.getElementById\("cy"\),/g;
+            if ([...upstream.matchAll(architectureHelper)].length !== 1 ||
+                [...upstream.matchAll(coseBilkentHelper)].length !== 1) {
+              staleVendored.push("Mermaid Cytoscape helper source shape changed; re-audit the vendor patch");
+              continue;
+            }
+            expected = Buffer.from(upstream.replace(architectureHelper, '$1$2u.node(),')
+              .replace(coseBilkentHelper, '$1$2r.node(),'));
+          }
+          if (!fs.existsSync(dst) || !expected.equals(fs.readFileSync(dst))) {
+            staleVendored.push(`libs/vendor/${t.dest} differs from installed ${t.pkg}/${t.file} (including any required patch)`);
           }
           const installed = JSON.parse(fs.readFileSync(meta, "utf8")).version;
           const recorded = recordedVendorVersions ? recordedVendorVersions[t.pkg] : undefined;
@@ -7632,6 +7762,19 @@ async function main() {
         fs.writeFileSync(path.join(withoutNotice, "LICENSE"), "MIT\n");
         const hit = gen.readNoticeText(withNotice);
         const miss = gen.readNoticeText(withoutNotice);
+        // Compare first: the old detector can throw on a return that needs a named NOT RUN.
+        // Independent authority: the collector trims the file's terminal newline, not the LF between lines.
+        const expected = "Example Corp\nDerived from X.";
+        const actual = hit && hit.text;
+        const reason = !hit ? "no NOTICE hit" :
+          typeof actual !== "string" ? `hit.text is not a string (${typeof actual})` :
+          miss !== null ? "licence-only control was not null" : null;
+        const limit = expected.length + 1;
+        const detail = reason ? `complete NOTICE attribution comparison NOT RUN: ${reason}` :
+          `expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual.slice(0, limit))}` +
+          (actual.length > limit ? "..." : "");
+        check("the NOTICE collector preserves the complete multiline attribution",
+          reason === null && actual === expected, detail);
         check(
           "the NOTICE collector detects a NOTICE file and ignores a licence-only package",
           Boolean(hit) && hit.text.includes("Example Corp") && miss === null,

@@ -137,6 +137,7 @@ function fixture() {
   vm.runInContext(between(renderer, "const MAX_UNDO_HISTORY = 100;", "\nlet isEditMode"), context);
   vm.runInContext(between(renderer, "function captureDocumentEditor()", "\nfunction cancelEditorDeferredWork()"), context);
   vm.runInContext(between(renderer, "function cancelEditorDeferredWork()", "\nfunction retainCurrentDocumentEditor()"), context);
+  vm.runInContext(between(renderer, "const PENDING_SAVE_STATUS_EVENT = ", ";") + ";", context);
   vm.runInContext(between(renderer, "function captureExactInput(", "\n// Live preview with fast debounce"), context);
   vm.runInContext(between(renderer, "// Live preview with fast debounce",
     "\n// Sync editor textarea content with originalMarkdown"), context);

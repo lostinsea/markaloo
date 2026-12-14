@@ -148,8 +148,7 @@ async function run() {
     ${section("toggleEditBtn.addEventListener('click'", "// Editor/viewer splitter")}
     ${section("function _blockHash(", "// Longest common subsequence")}
     ${declaration("_lcsPairs")}
-    ${declaration("slugifyHeading")}
-    ${declaration("assignHeadingIds")}
+    ${section("function slugifyHeading(", "let tocEntries =")}
     const collapsedHeaders = new Map();
     ${declaration("_collapseKey")}
     ${declaration("makeHeadersCollapsible")}

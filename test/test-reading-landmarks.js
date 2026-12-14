@@ -2471,6 +2471,7 @@ function producerFixture({ tables = false, markdown = null, beforeImages = null,
   };
   Object.assign(s, { viewer: f.preview, editorScroll: f.controller,
     fileOpenSequence: 7, renderGeneration: 4, readingPresentationRevision: 1,
+    mermaidDialogStages: new Set(),
     readingDisplay: null, readingAttributeRecords: new WeakMap(),
     readingGeneratedContainers: new WeakMap(), readingPatchBodies: new WeakMap(),
     readingPseudoRecords: new WeakMap(), readingCollapsibleSections: new WeakMap(),
@@ -2484,7 +2485,9 @@ function producerFixture({ tables = false, markdown = null, beforeImages = null,
   s.window.CustomTabs = { getActiveTab: () => tab };
   for (const name of ["readingPresentationContext", "readingSourceIdentity", "noteReadingAttribute", "readingAttributeSignature",
     "readingBodyAssociation", "readingFinalAssociation", "publishReadingPresentation", "refreshReadingPresentation",
-    "_collapseKey", "setHeadersCollapsed", "flattenCollapsibleSections", "makeHeadersCollapsible", "expandToHeader",
+    "_collapseKey", "setHeadersCollapsed", "flattenCollapsibleSections", "makeHeadersCollapsible",
+    "isMermaidDialogScratch", "getDocumentElementById",
+    "expandToHeader",
     "addTableMaximizeButtons", "applyTableBreakout", "applyWideContentLayout", "applyMermaidBreakout", "initImageZoom"])
     vm.runInContext(producerDeclaration(renderer, name), s);
   for (const name of ["collapseAll", "expandAll"])

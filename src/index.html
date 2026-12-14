@@ -1816,6 +1816,12 @@
             <path d="M9 3v18M15 3v18M3 9h6M3 15h6M15 9h6M15 15h6M10 12h4"></path>
           </svg>
         </button>
+        <button id="tableCellNumberColumn" class="note-dialog-btn secondary" type="button"
+          aria-describedby="tableCellColumnScope">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M5 6l2-2v6M5 10h4M5 15a2 2 0 1 1 4 0c0 2-4 3-4 5h4M13 7h6M13 17h6"></path>
+          </svg>
+        </button>
       </div>
       <div id="tableCellMoveActions" class="table-cell-row-actions table-cell-move-actions" role="group">
         <span data-i18n="tableCells.moveActions">Move</span>
@@ -1840,6 +1846,24 @@
           </svg>
         </button>
       </div>
+      </div>
+      <div id="tableCellFormatActions" class="table-cell-toolbar table-cell-format-toolbar" role="group" hidden>
+        <span data-i18n="tableCells.formatActions">Cell formatting</span>
+        <div class="table-cell-row-actions">
+          <button type="button" class="note-dialog-btn secondary" data-table-cell-format="bold"><strong>B</strong></button>
+          <button type="button" class="note-dialog-btn secondary" data-table-cell-format="italic"><em>I</em></button>
+          <button type="button" class="note-dialog-btn secondary" data-table-cell-format="code"><code>&lt;/&gt;</code></button>
+          <button type="button" class="note-dialog-btn secondary" data-table-cell-format="bullet">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1"></path>
+            </svg>
+          </button>
+          <button type="button" class="note-dialog-btn secondary" data-table-cell-format="number">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M9 6h12M9 12h12M9 18h12M3 5l2-1v6M3 10h4M3 14c0-2 4-2 4 0 0 2-4 3-4 5h4"></path>
+            </svg>
+          </button>
+        </div>
       </div>
       <p id="tableCellCounts" class="table-cell-counts" aria-live="polite"></p>
       <p id="tableCellColumnScope" class="table-cell-column-scope" hidden></p>

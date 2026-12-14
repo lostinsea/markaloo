@@ -66,7 +66,7 @@ async function layoutDiagnosticContracts() {
       anchor: { scrollTop: 21, text: "PRIVATE HEADING", ordinal: 2, delta: -3 } };
     return { context, sender, entry, ref, record, logs, writes, initial, layout,
       save: data => handlers.get("save-document-session-layout")({ sender }, data),
-      data: { entries: [layout], activeEntryId: entry.id } };
+      data: { entries: [layout], activeEntryId: entry.id, layoutRevision: 1 } };
   }
   async function refusal(state) {
     await assert.rejects(state.save(state.data),

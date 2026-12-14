@@ -19,6 +19,8 @@ function saveResultEchoesRequest(request, result) {
     request.saveRequest.selectionGeneration > 0 &&
     Number.isSafeInteger(request.saveRequest?.sequence) &&
     request.saveRequest.sequence > 0 &&
+    typeof request.saveToken === "string" && request.saveToken === result.saveToken &&
+    request.saveSlot === result.saveSlot &&
     result.requestId === request.requestId &&
     result.saveRequestSession === request.saveRequestSession &&
     result.saveRequest &&
@@ -27,6 +29,8 @@ function saveResultEchoesRequest(request, result) {
     result.saveRequest.pageSession === request.saveRequest.pageSession &&
     result.saveRequest.rendererGeneration === request.saveRequest.rendererGeneration &&
     result.saveRequest.tabId === request.saveRequest.tabId &&
+    result.saveRequest.sourceLength === request.saveRequest.sourceLength &&
+    result.saveRequest.sourceRevision === request.saveRequest.sourceRevision &&
     result.saveRequest.documentGeneration === request.saveRequest.documentGeneration &&
     result.saveRequest.pathKey === request.saveRequest.pathKey &&
     result.saveRequest.documentRef === request.saveRequest.documentRef &&

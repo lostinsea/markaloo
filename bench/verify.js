@@ -2114,6 +2114,25 @@ for (const [profile, want] of Object.entries(CORPUS_DIGEST)) {
     app: { exit() {} },
   });
   vm.runInContext(functions, context);
+  const outcomes = [];
+  const ack = { requestId: 7, saveRequestSession: "owner" };
+  const sample = { kind: "save", commandStartedAt: 900, saveRequestedAt: 950,
+    saveRequest: { requestId: ack.requestId, session: ack.saveRequestSession },
+    resolveSaveAck: result => outcomes.push(result) };
+  context.observeSaveActionReply(sample, "save-markdown-result-ack", { ...ack, requestId: 8 }, true);
+  const unrelatedAckIgnored = outcomes.length === 0;
+  context.observeSaveActionReply(sample, "save-markdown-result-ack", ack, true);
+  check("native Save comparison completes legacy samples on the correlated ACK",
+    unrelatedAckIgnored && outcomes.length === 1 && outcomes[0] === true &&
+    sample.saveRequestToAckMs === 50 && sample.saveAckCommandRelativeMs === 100);
+  outcomes.length = 0;
+  sample.saveRequest.token = "receipt";
+  context.observeSaveActionReply(sample, "save-markdown-result-ack", { ...ack, saveToken: "receipt" }, true);
+  context.observeSaveActionReply(sample, "release-markdown-save", { ...ack, saveToken: "other" }, { witness: "released" });
+  const receiptStillPending = outcomes.length === 0;
+  context.observeSaveActionReply(sample, "release-markdown-save", { ...ack, saveToken: "receipt" }, { witness: "released" });
+  check("native Save comparison waits for the matching receipt release after ACK",
+    receiptStillPending && outcomes.length === 1 && outcomes[0] === true);
   const expected = "# Original heading\n\nEntire edited body.\nNative action Save settlement.\n";
   let accepted = false;
   try { context.assertSavedContent(expected, expected); accepted = true; }

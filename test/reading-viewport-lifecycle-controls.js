@@ -125,6 +125,7 @@ module.exports = async function lifecycleControls(check) {
     let release, started;
     const held = new Promise(resolve => { release = resolve; });
     const begun = new Promise(resolve => { started = resolve; });
+    const signature = body("async function renderMarkdownFull(", "\n  const scrollSource = editorScroll.source(content);");
     const reset = body("    // Scroll to top (skip during undo/redo", "\n    // Empty or already-highlighted documents");
     Object.assign(f.c, {
       _lastRenderedContent: null, renderGeneration: 0, undoRedoRendering: false, tableCellSession: null,
@@ -136,8 +137,7 @@ module.exports = async function lifecycleControls(check) {
       renderLightFormat() { throw new Error("Unexpected light render"); },
     });
     f.viewer.parentElement = f.wrapper;
-    vm.runInContext("async function renderMarkdownFull(content, generation, viewportPermit, preservePosition = false) {\n" +
-      "await held;\n" + reset + "\n}\n" +
+    vm.runInContext(signature + "\nawait held;\n" + reset + "\n}\n" +
       body("function renderMarkdown(", "\n// Full render pipeline"), f.c);
     release.started = begun;
     return release;
@@ -719,6 +719,7 @@ module.exports = async function lifecycleControls(check) {
       currentSaveDocumentIdentity: () => ({ documentGeneration: 3 }), pendingSaveFor: () => null,
       confirmUnsavedAction: async () => ({ approved: true, isCurrent: () => true }),
       i18n: value => value, hasPendingSaveFor: () => false,
+      editorHistoryComposing: () => false, visualSurface: null, mermaidTemplateOverlay: null,
       setEditorPresentation: open => { f.c.isEditMode = open; f.api.invalidate(); },
       applyTableBreakout() {}, previewDebounceTimer: null, cancelEditorDeferredWork() {},
       historyRestore: history => { f.state.history = history; },
@@ -743,6 +744,7 @@ module.exports = async function lifecycleControls(check) {
       return { status: "captured", value: { fixture: true }, receipt: { scroller, nested: [] } };
     };
     vm.runInContext(body("function createModeReadingHandoff(", "\nasync function restoreReadingLocation("), f.c);
+    vm.runInContext(body("function prepareOwnedEditorRead(", "\nwindow.prepareOwnedEditorRead ="), f.c);
     vm.runInContext(body("function readingLocationResult(", "\n// Classic-script declarations") +
       "var changeCurrentDocumentEditor = " +
       body("return async function changeCurrentDocumentEditor(", "\n})();").slice("return ".length), f.c);

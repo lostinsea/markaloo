@@ -11159,6 +11159,504 @@ stated count pinned by the packaging suite so it cannot rot silently; **and the
 two entry points that make this file discoverable (see the note at the top), so
 a rewrite that drops it re-opens the gap that was closed on 2026-09-02.
 
+### `test-infra` — harden qualification infrastructure · P0 LANDED · U1, U1-lean and U2 STOPPED · RESTARTED · nonblocking for `w2-release`
+
+The 0.15 qualification churn came from test infrastructure, not the product
+change under test. Whole-file source pins rejected unrelated diagnostic edits;
+hand-staged guests lacked runtime assets and Git objects; stale renderer APIs
+stopped benchmarks. Fail-fast chains hid independent failures, readiness and
+teardown lacked consistent ownership and settlement witnesses, and benchmark
+oracles and timing were interleaved. A proof/export overlap also let a temporary
+mutant escape into an exported patch.
+
+**Status (2026-12-08).** Restarted after 0.15.0 shipped from `main`
+`1a4d9f011016ce24c75eb45fbaddd18f9fdf2219`; the stream branch was rebased onto
+it. P0 LANDED: this registration and the manual I12 rule below. Nothing was
+pushed; `main`, the release branch and `origin` are untouched. Every follow-on
+unit stopped at its design gate, measured line budget, review cap or Sandbox
+acceptance under the Stopping rule, and those stops stand.
+**U1**, derived whole-file teardown pins in the revert harness (see the first
+limitation below), stopped on its line budget. Its smaller successor
+**U1-lean** stopped at Sandbox acceptance; see *U1-lean evidence* below.
+The coordinator did not amend U1-lean's acceptance ruling and opened a
+separate unit, **U2** (2026-12-08), which stopped at its design line budget;
+see *U2 evidence* below. The coordinator then recorded R543 as a documented
+limitation (see *Documented limitations*) instead of starting a successor or
+amending the budget, and paused the stream.
+The coordinator restarted it on 2026-12-08, after 0.15.0 was published. The
+branch still descends from `1a4d9f01`; everything above it is this register,
+so no further rebase was needed. A fresh inventory of the released tree
+changed none of the stops. R543 stays a documented limitation; the restart
+does not reopen it. The first unit selected is **U1-lean-Q**: requalify the
+unchanged U1-lean candidate. The coordinator granted ruling D-1 on
+2026-12-08, and substitutes R849 and R910 are frozen (see *U1-lean-Q
+substitute freeze (2026-12-08)*). The Sandbox qualification ran, but
+the final sign-off found a freeze gap and two missing receipts that cannot
+be supplied after the run, so U1-lean-Q is BLOCKED and nothing landed (see
+*U1-lean-Q qualification and sign-off block (2026-12-08)*). The coordinator
+declined a waiver and opened the successor **U1-lean-Q2** under ruling (c).
+U1-lean stays unlanded.
+Neither is in [Counting](#counting), which the release integration owner
+maintains; reconcile that snapshot when this branch integrates.
+
+Units that tried to vouch for arbitrary existing state faced an open class of
+failures. So did units that tried to verify by construction everything a guest
+depends on: Git metadata, historical objects, the Node/Electron runtime,
+builder caches and offline network. Each review round surfaced a new instance,
+or the implementation outgrew its budget. Folding those checks into one unit
+moved the size problem; it did not close the class.
+
+A successor is admissible only as a new, smaller, closed-scope decision with a
+measured line budget. No stopped unit is retried as-is. P6 stays deferred until
+`w2-f22` is recorded closed, because it audits and edits the benchmark files F22
+was changing; that entry belongs to its own owner.
+
+**Subtasks** (steps within `test-infra`, not separate items):
+
+| Subtask | What it covered | Outcome | Status |
+|---|---|---|---|
+| `P1.0`, `P1.0r`, `P1.0s` | Byte-trust and child-process capture security design | Each stopped on a new capture failure (stdout completeness, retained backing, launch envelope); child-process capture permanently descoped, preflight exit code advisory only | STOPPED |
+| `P1.1a`, `P1.1a-r` | Receipt core | P1.1a: typed-array prototype/proxy spoofing after three code rounds; P1.1a-r: exemplar matrix missed changed key order, an `undefined` exit and a near-miss status | STOPPED |
+| `P1.1b` | Atomic receipt publisher | Retired with the receipt core | RETIRED |
+| `P1.2`, `P1.2r`, `P1.2s` | Git/index and historical-object preflight | Metadata authority stayed open: symlinked index, redirected HEAD ref, 8.3 names, stat-cache false clean | STOPPED |
+| `P1.3a`, `P1.3b`, `P1.4a`, `P1.4b` | Native, builder-cache and composer preflight; qualifying regime | Folded into P2; stopped with it | RETIRED |
+| `P3-a`, `P3` runner | Receipt record and fail-collecting runner | Both over measured line budgets before review; receipt/collector class closed | STOPPED |
+| `P2` | Hermetic Windows Sandbox provisioning | Measured guest draft exceeded its STOP line while still incomplete | STOPPED |
+| `P2b`, `P3b` | Proof-workspace isolation/export; independent mutant scan | Depend on P2; manual I12 stays in force | BLOCKED |
+| `P3` dual-run, `P5`, `P5b`, `P7` | Runner qualification, native contracts, partitions, CI adoption | Depend on the P2/P3 chain | BLOCKED |
+| `P4` | Fragment manifests replacing whole-file teardown pins | Extraction without lexical context gave false accepts and false rejects; a correct fix needs a JavaScript tokenizer | STOPPED |
+| `P6` | Separate benchmark oracles from timing | Deferred until `w2-f22` is recorded closed; paired runner also depends on P2 | DEFERRED |
+| `U1` | Derive the whole-file `main`/`suite` teardown pins inside `scripts/prove-table-fixes.js` from each record's mutated text; fragment pins and the consumer unchanged | Design cleared review; the integrated diff measured +162/−1 (163 changed lines) against a 150-line STOP | STOPPED |
+| `U1-lean` | U1's 81-line production overlay plus a minimal self-check; `scripts/prove-table-fixes.js` only, +118/−1 | Host checks, I12 and three independent reviews passed; Sandbox R543 after-verdict was UNUSABLE, not healthy | STOPPED |
+| `U2` | R543 measurability: find why the suite stops with a fatal once R543 un-holds the native close, and design the smallest test-fixture correction that keeps every production expectation and clean-run precondition; stacks on U1-lean for proof | Two design review rounds; the amended design's honest estimate was 119 changed lines (range 107–131) against a 110-line STOP, so the final round was not run and nothing was implemented | STOPPED |
+| `U1-lean-Q` | Requalify the U1-lean candidate with zero new code. Ruling (a)'s R543 after-verdict cannot be met by any unit now that R543 is a documented limitation, so the coordinator's ruling D-1 (2026-12-08) replaces it with two derived-`main` substitute records, R849 and R910, frozen before any run. No derived-`main` record has yet reached a healthy Sandbox verdict | D-1 granted 2026-12-08; design final (three reviews clear); substitutes R849/R910 frozen before any Sandbox run. The one Sandbox run gave the expected verdicts, but final sign-off round 1 was blocking: the freeze gave failure counts, not the names Step 0 required, and two required receipts were never taken. Not landed; ruling (c) declined a waiver and opened `U1-lean-Q2` | BLOCKED |
+| `U1-lean-Q2` | Requalify the same Q bytes and frozen pair under ruling (c): exact assertion names frozen before the run, a raw staged-file manifest, a pre-delete manifest and `*.mid-run-edit` scan of the negatives clone, exact I12 counts, and retained guest start/network evidence; fresh Sol/Luna/Sonnet reviews, max three rounds; exactly one new Sandbox qualification | Opened 2026-12-08. Design final: round 3 clear from all three reviewers. Before any code, an independent itemised estimate put the tooling at 1,173 added lines (low 780, high 1,716; 1,113 after gate-preserving sharing) against a 420-line STOP, so nothing was implemented, frozen or run. Coordinator ruling (B), 2026-12-08: the cap is not raised and the unit stays stopped permanently | STOPPED |
+| `U3` | Patch final sentinel stall veto. On an otherwise clean `test:patch`, a non-empty stall list from the suite's last error sentinel becomes a named failure. The tables suite and an earlier patch checkpoint already reject stalls; the patch terminal checks hits only, and the register records a green tabs run that reported a stall. Test-only: `test/test-render-patch.js` and one new revert record in `scripts/prove-table-fixes.js`. No receipts, no new tooling, existing commands for qualification | Selected 2026-12-08 under ruling (B) from a fresh released-tree inventory. Astra design estimates 63 added lines (low 40, high 91) against a 120-line target and 150-line STOP. Three design review rounds. Round 3 (final) was blocking: Sol found that the owner-added whole-inventory proof makes the adopted I12 known-mutant scan (step 5) unsatisfiable, because some legacy `test:patch` records have an empty `to` or a `to` already present in clean source. Luna and Sonnet cleared with amendments, and all three judged the sentinel design sound. The latest estimate is about 109 lines (high 146–149). Nothing implemented or run; reported to the coordinator. The same step-5 defect affects any full or release proof cycle that includes those records, independent of U3 (unit `I12-S5`). Coordinator ruling 2026-12-08 (option 1): drop the whole-inventory proof; the qualification scope is exactly the new stall record plus R1329. Keep corrections C8–C12 and Sonnet's round-3 amendments A2, and A3 limited to those two records. Exactly one fresh Sol pre-code re-estimate and review comes before implementation; STOP above 150 lines, on any blocker, or on any scope change. Residual: an existing `test:patch` record whose mutation stalls the restarted final sentinel would now also fail the new no-stalls check; U3 does not prove those records. Implemented by Sol on isolated branch `lostinsea-u3-stall-veto` with new revert record R1593. Final review round 1: Luna and Sonnet cleared; Sol blocked on a double read of a getter. The correction is candidate `4864399b7ad15e4deae4609c7aa514cd55ecd472` (tree `9a562495facbe5c332eadb2c877ec817b402b215`). Round 2: all three cleared with no findings, so there was no round 3. The final size is 142 added lines, over the 120 target and under the 150 STOP. One formal Windows Sandbox qualification ran on 2026-12-08: network off, with guest offline evidence retained. Its results: (1) bundle verify and connectivity `fsck` were clean. (2) Baseline `test:patch` at the parent `4600af07` passed; `1a4d9f01..4600af07` differs only in this file. (3) Pre-run and post-proof I12 were identical: patch SHA-256 `C31B9B87…1A18`, `git apply --index` on the parent gives write-tree `9a562495`, exactly the two files with candidate blobs, and the scan was clean. (4) Candidate `--anchors` resolved all. (5) Candidate `test:patch` gave 44/44 and 370/370, with the baseline names plus exactly the three new contract checks once each. (6) R1593 PROVEN, whose sole FAIL is the rejection check. (7) R1329 PROVEN, whose sole FAIL is the visible-error check. Its 367 total is intrinsic to the mutation, which replaces `verifyNotesEditorUndo`. (8) `test:patch` on the staged I12 bytes matched the candidate name-for-name. (9) `test:packaging` gave 548 passed, 0 failed, 2 SKIPPED (no dist build). (10) Original screenshots viewed: six are byte-identical to baseline, and the note-undo capture differs only by a toast and TOC-highlight frame. No `patch-error` capture appeared except R1329's expected one, and no stall was reported. Provisioning deviation: Electron was extracted with `tar.exe` from the checksum-verified cached zip, because the extractor's native binding needs the VC++ runtime the Sandbox lacks. Host evidence is in `D:\Devs\Marakaloo\u3\evidence\formal` (manifest SHA-256 `066F9BF9…2A32`). Coordinator approved local landing on 2026-12-08. Both candidate commits were cherry-picked, in order, onto this integration branch as `0fc3a9bd` and `d46a086c`. Code blobs are identical to the candidate's, and the landed tree differs from `9a562495` only in this file. Host `--anchors` and `test:packaging` (548 passed, 0 failed, 2 SKIPPED) passed on the landed tree. `main`, release and origin are unchanged, and nothing was pushed. `I12-S5` and R543 remain open, documented limitations | LANDED (local) |
+| `I12-S5` | Legacy-wide I12 step 5 defect. Some proved records cannot pass the known-mutant scan on clean bytes: R526's `to` is already present at its locus in `src/renderer.js`, R1562's `to` is empty, and R417 has both. R515's decoded `to` equals its own unescaped catalogue text in `scripts/prove-table-fixes.js`, so step 5 always finds it (found 2026-12-08 by U7 design v1). So a full or release proof cycle that includes them cannot satisfy step 5 as written | Found 2026-12-08 by U3 round-3 review. Separate unit, not started: no waiver and no broad legacy scan has been approved. Until a unit changes step 5, a cycle that proves these records must report the step-5 result for them as not satisfiable rather than passing it | OPEN |
+| `U4` | Reload-dialog navigation-consent attribution. At the single navigation-consent site in `test/test-reload-dialog.js` (about lines 571–578), the old page's approval is credited as refused by navigation when `accepted === false`. Main returns that refusal whether or not it has bound the replacement page, so the check cannot tell navigation cancellation from an unbound Main. Test-only: that one site plus one revert record in `scripts/prove-table-fixes.js`. The other handshake is out of scope | Opened 2026-12-08, after U3 landed locally at `45ac33e9` with code unchanged from candidate `4864399b`; `I12-S5` and R543 remain open. Coordinator ruling: design-only estimation first, by a fresh Astra, as an itemised low/expected/high count of added lines, each scaled by U3's drift (142 actual ÷ 63 expected). STOP with a register note, and no implementation or reviews, if the calibrated expected count exceeds 120 or the calibrated high exceeds 150. Within bounds: design, then fresh Sol/Luna/Sonnet reviews, at most three rounds, on one isolated branch. No push, `main` or release. **Gate result, 2026-12-08: STOP.** Fresh Astra estimate of added lines, low/expected/high: raw 46/68/91; calibrated 104/154/206. Both limits are exceeded (expected > 120, high > 150). The largest item is telling a retained consent apart from one that navigation deleted. Main refuses a stale envelope before reading the consent map (`src/main.js` 9000–9006), and the map itself is private (`src/main.js` 658). So a test-only change has no read-only witness that navigation removed the consent. The only test-only route is a state-changing transaction, which expiry or abandonment could imitate. What Main does expose is the bound page: `__shutdown.state()` returns `rendererGeneration` and `rendererPageSession` (`src/main.js` 15520–15522). Not started, as ruled: no implementation, no reviews, no qualification, and no branch created. R1594 was never allocated. Neither handshake was changed. This is a test-coverage limitation, not a diagnosed product race. A narrower, binding-only unit would fit at calibrated 66/93/122. It would prove only that the refusal was observed after Main bound the new page, not that the consent was deleted, so it would not close U4. It has not been designed. **Coordinator ruling, 2026-12-08:** close U4 as a documented limitation (see *Navigation refusal attribution* below). Do not design the binding-only surrogate: it would not prove consent deletion, and it would give partial assurance. Design record: session `files/u4/design.md` | CLOSED (documented limitation) |
+| `U5` | Empty generated notices must not turn packaging green. `test/test-packaging.js` 6460–6471 credits `the notices generator runs` when `regenerated !== null`, then guards every notices content check behind `if (regenerated)`. A generator that returns `""` or `undefined` therefore passes the run check and skips the freshness, dependency-coverage, vendored-library and licence-text checks. Those skips are never registered, so even strict packaging stays green. The planned fix is test-only, in `test/test-packaging.js`: require a primitive string, and fail a new named check, `generated notices contain text for the packaging checks`, on a zero-length result, with an explicit NOT RUN detail. One revert record is added to `scripts/prove-table-fixes.js`: it makes the real generator return `""` after a successful collection (`scripts/generate-notices.js` 830). R133 is the compatibility proof: a generator whose output is not empty but is wrong | Opened 2026-12-08, after U4 closed. Fresh Astra inventory of the current tree (`873295dc`): of the candidates checked, only this one fits the gate. `I12-S5` limited to R1562 would also fit (calibrated 50/75/102) but was deferred as lower value. All three `I12-S5` records together come to 82/127/172. The tables pre-Main dialog guard comes to 154/230/323. Coordinator approved design reviews only. R1: Sol BLOCKED (thrown-value diagnostic could itself throw or push NOT RUN off the FAIL line); Luna and Sonnet CLEAR; corrections C1–C5 gave v2. R2: Sol BLOCKED (a multiline thrown message emits continuation lines that PF counts as FAIL records, which in memory turned R131 WRONG-GUARD into PROVEN); Luna and Sonnet CLEAR (Sonnet judged the continuation lines harmless; Sol's demonstration governs); corrections D1–D3 gave v3, escaping CR/LF so the diagnostic is one FAIL line. R3 FINAL on `design.v3.md` (SHA-256 D88AA41A…578E): Sol, Luna and Sonnet all CLEAR, no blocking findings; all three agreed with Sol's R2 finding. Final estimate of added lines, low/expected/high: raw 38/38/41; calibrated (×142/63) 86/86/93, within both limits (independently confirmed by all three). Proposed revert record `R1594` exists only in the design. Nothing is implemented or qualified and no implementation branch exists. `test:packaging` is Node-only and has no screenshots; the revert proofs will run in an isolated Windows Sandbox. Session `files/u5/`: `selection.md`, `design.v3.md`, `corrections-r1.md`, `corrections-r2.md`, briefs, and receipts `review-r3-sol.md` F6879A2D…1A90, `review-r3-luna.md` 66B38D2D…B33A, `review-r3-sonnet.md` 9B87DBA3…9B38. **Coordinator authorization, 2026-12-08:** one Sol-high isolated implementation cycle touching exactly `test/test-packaging.js` and `scripts/prove-table-fixes.js` (R1594), CRLF-clean, budget target ≤120 with STOP above 150; then exactly one formal Sandbox qualification per design steps 1–6 (baseline and candidate `test:packaging`, `--anchors`, R1594 and R133 each in its own isolated clone, I12 before and after). Qualification base B = `991169ea3b0801879030af69e796f396229dae0e` (differs from `473df49b` only in this file). No further review rounds; any implementation discrepancy is a STOP. Report COMMIT-READY or the exact blocker; no landing or push. **Implementation and qualification, 2026-12-08:** Sol (high) implemented in isolated branch `lostinsea-u5-notices-guard`: candidate `4d2dc48b83459134d1bc7380a539c008070604db`, tree `8c16fc931ba067434e2a77229068eebb7a422776`, parent B. The diff against B is exactly the two authorized files (`scripts/prove-table-fixes.js` +14/-1, `test/test-packaging.js` +24/-2), CRLF-clean; 38 added lines, calibrated 86 (target ≤120). Host: anchors resolve; `test:packaging` 549 passed, 0 failed, 2 SKIPPED (B: 548/0/2). One formal Windows Sandbox run with network off (no adapter; DNS and TCP refused), offline toolchain hash-matched to U3's, each check in its own fresh clone from a verified bundle: (1) baseline B `test:packaging` exit 0, 548/0/2, new name absent, run before any candidate checkout; (2) pre-run I12: quiescent, staged B plus exported commit patch (SHA-256 `D66C9046…82EA`) whose write-tree equals the candidate tree, exact paths and blobs, scanner clean with decoded R1594/R133 needles exact, no tree or added-run hits, positive and real-locus controls live, no `*.mid-run-edit`; (3) candidate `--anchors` resolve, R1594 and R133 included; `test:packaging` exit 0, 549/0/2, name sequence equal to baseline plus the new name once, immediately after the generator check, freshness still running, skips unchanged; (4) R1594 PROVEN with exactly one failure, `generated notices contain text for the packaging checks  -> guarded packaging checks NOT RUN: build() returned a zero-length string`, no unlisted or mustPass marks, clone then quiescent and clean with `scripts/generate-notices.js` back at HEAD blob `7eaae454…`; (5) R133 PROVEN with exactly its three existing failures (notices not stale, dompurify elected text, dompurify rejected limb), the election-naming and generator checks not failed, no unlisted marks, restore verified; (6) post-run I12 identical to pre-run and clean; final `test:packaging` on the staged bytes exit 0, 549/0/2, name sequence identical to the clean candidate. No Electron, dist, asar, screenshot or performance claim: the suite is Node-only. Deviations: (a) the implementation brief was corrected after Sol's literal-grep stop (the register's R1594 prose is not an ID collision; B's highest ID was R1593); (b) design step 1 put the baseline before implementation, but implementation came first by coordinator order and the baseline ran first in the guest on a pinned B clone; (c) Electron provisioning omitted as unnecessary for packaging; (d) U3's generic `env.ps1` reused at its pinned hash; (e) guest helper scripts are environment-only, not repository tooling. Host evidence `D:\Devs\Marakaloo\u5\evidence\formal` (guest and host manifests identical, SHA-256 `7BCB71AB…F0BF`); stage manifest `7C89DC47…D508`. Not landed, not pushed; `main`, release and origin unchanged. `I12-S5` and R543 remain open, documented limitations. **Landing, 2026-12-08:** the coordinator approved local landing. The candidate was cherry-picked onto this integration branch as `c4a2193a93bd1983effb7d5d4bafe834acb670ba` (tree `b0aec792cce0da6e04c8bd1b9a75f9f9132bd85a`). Its two blobs equal the candidate's (`652fcf0c…` and `e994526a…`), its patch-id equals the candidate's, its binary patch is byte-identical to the qualified one (`D66C9046…82EA`), and the landed tree differs from `8c16fc93` only in this file. Host I12 scan of the landed tree is clean. Host `--anchors` resolve, R1594 and R133 included, and `test:packaging` gives 549 passed, 0 failed, 2 SKIPPED, with a name sequence identical to the formal candidate run. Landing evidence is in `D:\Devs\Marakaloo\u5\evidence\landing` (manifest SHA-256 `606752F8…FB8D`). Nothing was pushed; `main`, release and origin are unchanged | LANDED (local) |
+| `U6` | Truncated NOTICE attribution must not pass packaging. `test/test-packaging.js` 7653–7665 writes a two-line NOTICE (`Example Corp` / `Derived from X.`) but only checks that the collector result includes `Example Corp`, so a shipping collector (`scripts/generate-notices.js` 291–298, rendered at 808–819) that returns only the first line passes. The downstream package walk (7752–7768) uses the same reader and searches only its first 120 characters, the committed notices carry no attribution block, and no FAIL or SKIP is emitted. Candidate fix, test-only: add `the NOTICE collector preserves the complete multiline attribution`, comparing against the independently authored body, with a one-line escaped diagnostic and a NOT RUN detail on invalid setup. One revert record, proposed unallocated `R1595`: the real collector truncates to its first line (`scripts/generate-notices.js` 295). Its decoded `to` is absent from the clean tracked tree. R1594 is the compatibility proof, since it owns the existing detector as a mustPass | Opened 2026-12-08 after U5 landed. Fresh Astra read-only inventory of `f4a48817`. Raw estimate, low/expected/high: 24/31/43. Calibrated (×142/63): 55/70/97, within both limits. U5 calibration point: selection raw expected 27, actual 38. Deferred contenders: unreadable NOTICE walk credited clean (64/91/127); rendered NOTICE body loss (66/93/127, a different boundary); `I12-S5` R1562 singleton (50/75/102, needs explicit reopening). Excluded: the README version table (R497 I12 conflict), plus U4, R543, the tables pre-Main guard and the visual snapshot (R216). The integration owner verified the anchor is unique, the `to` is absent and R1594 owns the detector name. No whole-file pin covers either file. Session `files/u6/selection.md` (SHA-256 `8344CDF7…FBEF`). Design cleared 2026-12-08 on base `ab33eb92`. Astra v1 (a probe rewrite, calibrated 118/118/127) was rejected for leaving no correction headroom. v2 (insertion after the detector) was blocked because the unchanged detector throws on `{text:42}`, `{}` or a BigInt/circular miss before any named verdict. v3 inserts the comparison between `const miss` and the existing detector: insertion-only in the suite, plus one PF record and the ordered inventory edit `R1594,R1593,` to `R1595,R1594,R1593,`. Raw 26/26/30, calibrated 59/59/68. Round 1, fresh Sol/Luna/Sonnet: all CLEAR with no blocking findings and identical independent estimates. Non-blocking, not adopted: PF compares assertion names, so the exact R1595 detail is enforced by qualification step 4 rather than the record; a throwing getter or Proxy stays loud through the suite exception handler, a documented limit. Session `files/u6/design.v3.md` (SHA-256 `44792117…CDF1`) and `files/u6/review-r1-*.md`. Implementation authorized 2026-12-08 by the coordinator: base B `a8adc4f4`, exactly `test/test-packaging.js` plus the PF R1595 record and inventory edit, CRLF-clean, STOP above 150 calibrated. One Sol-high isolated cycle, then one offline Windows Sandbox qualification following design steps 1–6: baseline and candidate packaging, anchors, I12 before and after, R1595, R1594 and R133 each in a separate fresh clone, and a final staged-bytes run. No landing, push, main, release or origin without later explicit approval. **Implementation and qualification, 2026-12-08:** Sol (high) implemented on isolated branch `lostinsea-u6-notice-body`: candidate `f5f93de6034960d92e5cb1f1d7925cd719f4816d`, tree `b759d23099ec3e9b5cdd89404a4e357af4cb6ee5`, parent B `a8adc4f4`. The diff is exactly the two authorized files (`test/test-packaging.js` +13/−0, `scripts/prove-table-fixes.js` +13/−1), CRLF-clean and byte-identical to the design oracle: 26 added lines, calibrated 59 (target ≤120). Blobs: suite `3524d5a7…`, PF `37cac227…`; `scripts/generate-notices.js` unchanged at `7eaae454…`. Host: anchors resolve; `test:packaging` 550 passed, 0 failed, 2 SKIPPED. One formal Windows Sandbox run with network off (adapters not present, loopback only, DNS and TCP refused), offline toolchain hash-pinned, and the 23-file stage manifest (SHA-256 `F275E801…2D2C`) matched in the guest as a set. Each check ran in its own fresh clone from a verified bundle: (1) baseline B `test:packaging` exit 0, 549/0/2, new name absent; (2) pre-run I12: quiescent; staged B plus the exported commit patch (SHA-256 `138D1D68…38DF`) gives a write-tree equal to the candidate tree, with exact paths, status and blobs; CRLF clean; scanner clean with positive and real-locus controls live; no `*.mid-run-edit`; (3) candidate `--anchors` resolve, R1595, R1594 and R133 once each; `test:packaging` exit 0, 550/0/2, name sequence equal to the baseline plus the new name once, immediately before the existing detector, skips unchanged; (4) R1595 PROVEN with exactly one failure, the new check, with detail `expected "Example Corp\nDerived from X.", got "Example Corp"`; both mustPass green, no unlisted marks; the clone was then quiescent and clean, with the generator back at its HEAD blob and SHA-256; (5) R1594 PROVEN with exactly its one existing failure (`generated notices contain text for the packaging checks`, NOT RUN detail), and R133 PROVEN with exactly its three existing failures (notices not stale, dompurify elected text, dompurify rejected limb), each in its own clone with restore verified; (6) post-run I12 identical to pre-run (same patch SHA-256) and clean; final `test:packaging` on the staged bytes exit 0, 550/0/2, name sequence identical to the clean candidate; final guest state quiescent with no `*.mid-run-edit`. The suite is Node-only: no Electron, dist, asar, screenshot or performance claim. Deviations: (a) by coordinator order, implementation preceded the baseline; the guest baseline still ran first, on a fresh B clone; (b) the host baseline ran at `7f837043`, a docs-only diff from B; (c) the guest helper scripts are environment-only and were rewritten: a host dry run found PS 5.1 inheriting PS 7's module path, so file hashing uses .NET SHA-256 instead of `Get-FileHash`; (d) U3's `env.ps1` was reused at its pinned hash; (e) "549/0" in the authorization is read as baseline 549 and candidate 550 (one new assertion); (f) before the run, host checker controls found and fixed one vacuous control in scratch tooling; (g) the first baseline setup was an operator error: `-Job` was given without a path, so no command ran (exit 1 in 0.1 s). The failed log is retained, the clone was verified untouched (clean status, HEAD at B, nothing running), and setup reran under a new log name. No test was rerun. Host evidence is in `D:\Devs\Marakaloo\u6\evidence\formal` (guest and host manifests identical, 70 files, SHA-256 `5EA10A50…8F4B`); host checkers independently re-verified all three proofs and all four name comparisons. COMMIT-READY: not landed, not pushed; `main`, release and origin unchanged. `I12-S5` and R543 remain open, documented limitations. **Landing, 2026-12-08:** the coordinator approved local landing onto this branch only. The candidate was cherry-picked as `7d5b671db9e60e821bb26c2fea40ce80f781fc6e` (tree `fa9adf8b900216ca1f86e5c0c7a87bb0f041e73c`). It changes exactly the two files, and its blobs equal the candidate's (`37cac227…` and `3524d5a7…`). Its patch-id equals the candidate's, its binary patch is byte-identical to the qualified one (`138D1D68…38DF`), and the landed tree differs from `b759d230` only in this file. Blobs are LF-normalized like the base's, and the working-tree copies have no bare LF. A first landing check wrongly demanded CRLF inside the blobs; it is kept as `landing-attempt1-wrong-criterion`, and the code was not touched. Host I12 scan of the landed tree is clean: needles decode exactly, there are no tree or patch hits, the controls are live, and each anchor is unique. Host `--anchors` resolve, R1595, R1594 and R133 included. `test:packaging` gives 550 passed, 0 failed, 2 SKIPPED, with a name sequence identical to the formal candidate run. All seven qualification deviations above stand as recorded. Landing evidence is in `D:\Devs\Marakaloo\u6\evidence\landing` (manifest SHA-256 `361D2772…083C`). Nothing was pushed; `main`, release and origin are unchanged. `I12-S5` and R543 remain open, documented limitations | LANDED (local) |
+| `U7` | A NOTICE attribution must not lose its body when rendered. The notices renderer (`scripts/generate-notices.js` 808–820) writes the label, the opening fence, the body (819) and the closing fence separately, so a renderer that kept only the first body line would still emit a plausible labelled block. The synthetic render fixture in `test/test-packaging.js` (7365–7386) supplies no `noticeText`, so its assertions (7387–7413) never reach line 819. U6 covers the collector's return value only, and the committed notices carry no attribution block, so the freshness comparison cannot catch this either. Candidate fix, test-only: give the existing fixture a NOTICE file name and an authored two-line body. Then add `the notices renderer preserves the complete multiline attribution`, an exact full-body comparison of the single rendered block, with a named NOT RUN on invalid setup. The existing conjunctive-entry assertions are kept. One revert record, proposed unallocated `R1596`: the renderer emits only the first body line (`scripts/generate-notices.js` 819). Its decoded `to` is absent from the clean tracked tree. Compatibility re-proof is the minimal set the design justifies, starting with R1595, R1594 and R133. Out of scope: `src/`, CI, tooling and package changes | Opened 2026-12-08 after U6 landed. Fresh Astra read-only inventory of `fbf29df1`. Raw estimate, low/expected/high: 23/30/42. Calibrated (×142/63): 52/68/95, within both limits. U6 calibration point: selection raw expected 31, actual 26. Deferred: the unreadable NOTICE walk credited clean (64/91/127; it needs walk-completion evidence). `I12-S5` stays stopped until the coordinator reopens it. The integration owner verified: the anchor is unique, the `to` is absent, `R1596` is unallocated, both mustPass names exist verbatim, and the fixture has no `noticeText`. No whole-file pin covers either file. Session `files/u7/selection.md` (SHA-256 `937CB63A…A4AB`). Coordinator 2026-12-08: approved for Astra design and fresh Sol, Luna and Sonnet reviews only, at most three rounds. Implementation and Sandbox qualification wait for a separate coordinator go. Nothing is pushed; `main`, release and origin are unchanged. Design v1 (fresh Astra, 2026-12-08) was STOP: its compatibility criterion, every generator-mutating record, included R515, whose decoded `to` already occurs in clean catalogue text, so I12 step 5 could not be satisfied. An in-memory probe showed R515 leaves the NOTICE block byte-identical and the U7 predicate passing in both runs. Design v2 (fresh Astra, targeted correction) uses the authorized R1595/R1594/R133 set, excludes R515 with that evidence and files it under `I12-S5`; calibrated estimate 93/93/102. Session `files/u7/design.md` (SHA-256 `15CEB15A…942C`) and `design.v2.md` (`AF71DDC3…83EE`). Coordinator strategy revision, 2026-12-08: redesign and feature work wait for milestone `RM`, so U7 is parked at design v2 with no reviews started | PARKED (design v2; reviews not started) |
+| `RM` | Release-reliability minimum. Closed scope taken from the proven churn causes: (1) I12 export isolation as one tracked checker with a differential step 5 (M1); (2) a tracked Windows Sandbox staging recipe and checklist for locked dependencies, vendor libraries, fonts, Git history, Electron and builder caches (M2a, M2b); (3) diagnostic-edit-safe teardown pins: drop the whole-file `suite`/`main` keys, keep the fragment pins and add an explicit `--update` (M3); (4) a fail-collecting runner over the existing `npm test` steps with a per-step JSON receipt, its exit code authoritative (M4). `npm test`, CI, thresholds and `src/` unchanged; receipts are diagnostic only | Coordinator 2026-12-08: no feature parallelism until RM lands and passes a release rehearsal from a fresh guest in which one feature change is qualified with no ad hoc repair. Proposed serial order M0, M1, M2a, M3, M4, M2b, rehearsal; each unit at most one AI-day; estimate 31.5 active AI-hours (low 20.5, high 45). Plan: session `files/minimum/plan.md` (SHA-256 `CB8E887D…6E5A`). Approved by the user 2026-12-08: the order above; M3's fragment-boundary scope; U7 stays parked; the rehearsal feature is the user's next real feature; each unit auto-lands locally only after exactly green gates with zero deviations; at most one AI-day per unit, concurrent Sol/Luna/Sonnet reviews capped at two rounds, targeted checks first, cached guest reuse, self-tests outside `npm test` and CI. M1 design cleared 2026-12-08 after two review rounds: Astra v3 (session `files/m1/design.v3.md`, SHA-256 `20322B5B…455A`) plus owner addendum D1-D5 (`files/m1/design.v3-owner-addendum.md`, SHA-256 `F87EB444…D324`). Review narrowed M1 to the step-5 checker only: staging steps 3-4 move to M2a, and step 5 became a known-mutant gate read from the candidate's objects, not a differential no-leak proof. Its residuals are named in the design. Sol's round-2 blocker (a clean target that already holds a wrap edit's replacement) was closed by Sol's own minimal correction: a recipe precondition, not a new rule. Estimate 349 expected / 446 high added lines, 6.9 active AI-hours; STOP above 475 lines or 8 hours. M1 candidate `42b587c9` (464 lines, branch `lostinsea-m1-i12-check`) took round-1 code review: Luna CLEAR, Sonnet CLEAR-WITH-AMENDMENTS, Sol BLOCKED. B1: a non-UTF-8 tree path and a distinct U+FFFD path decode to one key, so one can overwrite the reverted target and give a false CLEAN. B2: a linked-worktree stage passes the root check, and `write-tree` then writes into an object store outside the stage. The smallest honest correction measured 508 lines (B1 +17, B2 +24, A4 +3), so M1 hit its 475-line STOP. The coordinator granted one explicit cap exception: M1 may reach 510 lines, only for the verified B1, B2, A3 and A4 corrections. It allows no Sonnet extras, no scope growth and no other cleanup, and is followed by one final fresh Sol/Luna/Sonnet round and exactly one Sandbox qualification. Any remaining blocker, more than 510 lines or a scope change stops M1 and switches to M2a. The corrected candidate `f3c262d6` (508 lines, branch `lostinsea-m1-i12-check`) took that final round on 2026-12-09: Sonnet CLEAR, verifying B1, B2, A3 and A4 with mutants; Sol BLOCKED twice and Luna BLOCKED once. Sol: only the object-store root is resolved, so a junction on one fan-out directory such as `.git/objects/ab` still lets `write-tree` write outside the stage; and a recipe target with an NTFS stream suffix (`::$DATA`) names the same file as a tracked path but is classified `NOT_TRACKED`, a false CLEAN. Luna: the store-containment check lower-cases both paths, so in a case-sensitive Windows directory a sibling `Stage` store counts as inside `stage`. The owner confirmed all three by reading the code. Sonnet rated the fan-out junction a residual outside the threat model; that disagreement is left to the coordinator. Under the cap exception any remaining blocker stops M1, so M1 STOPPED unlanded. The formal Sandbox qualification was not run. The candidate, its branch and the re-frozen Sandbox kit (host dry run 37/37) are preserved. `I12-S5` stays OPEN under its current rule. Reopening M1 needs a new coordinator ruling on its threat model or its cap. Work switches to M2a. The coordinator accepted the M1 stop on 2026-12-09 and put four routes in scope for the M2a hermetic stage: NTFS streams, junctions on any path component, case-sensitive directories, and object-store containment checked before any Git write. A fresh Astra design (session `files/m2a/design.md`, SHA-256 `5211076D…53DC`) estimated the full M2a at 539 expected / 786 high added lines and 8.15 / 12.10 active AI-hours, against a bound of about 300 expected / 400 high; even its uncalibrated estimate (390 / 455) is over. M2a therefore STOPPED before design review. The design proposes a split, not fewer checks: M2a-S, the contained I12 stage builder for steps 3-4 with all four controls (265 / 390 lines, 4.95 / 7.40 hours), then a separately estimated M2a-P for host staging, guest provisioning, the checklist and the two-guest acceptance. M2a stays incomplete until both pass. A coordinator ruling is pending on that split, and on whether a fresh standalone repository filled by `git bundle unbundle` and a detached checkout counts as the "fresh clone at B" of I12 step 4. The coordinator ruled on 2026-12-09. First, the split is approved: only M2a-S starts now, with all four containment controls kept, no cap raise and no check deleted; M2a is complete only when the later M2a-P also passes. Second, a hand-built standalone repository counts as the fresh clone at B only if the stage is created empty before the containment walk, `.git` is created and walked with no reparse point, stream or alias, the bundle's SHA-256 is verified before `git bundle unbundle`, the detached checkout is of exactly B, and no checkout work happens before containment passes. That recipe must be documented, with negative controls for a premature `.git` and for a Git write before the walk passes. M2a-S design starts against 265 expected / 390 high lines, with three fresh concurrent Sol/Luna/Sonnet reviews (two-round cap) before any code and exactly one Sandbox qualification. Astra's M2a-S design (session `files/m2a-s/design.md`, SHA-256 `14C6B246…EE4B`) estimated 261 expected / 387 high added lines; the owner verified its frozen subject (B `4ef4d439` to C `c8a60236`, 18 no-renames changes, bundle SHA-256 `3A39BD66…8B8D` containing C). Round-1 design review on 2026-12-09 was unanimous BLOCKED on the estimate: Sol 465 / 700, Luna 295 / 439, Sonnet 632 / 889 (about 440 / 620 after a 30% terse-code discount). Sol and Sonnet found that the cuts which keep every check (drop `export`, collapse the claim fixtures, one path-parser table: about 120-180 lines) cannot close the gap. M2a-S therefore STOPPED before code under its design stop rule; no second round was spent re-estimating the same scope. The protocol itself held: host probes with MinGit 2.56.1 confirmed `git bundle unbundle` is the first Git write and that B to C reproduces tree `5f334aa8`. Findings to carry into any successor design: pin `core.fileMode=false`, because B tracks `scripts/post-upstream-merge.sh` as 100755 and the checkout is otherwise dirty; reject only a component exactly equal to `.git`, because `.gitattributes`, `.github/` and `.gitignore` are tracked; decode UTF-8 keeping a leading BOM; back the ordering witness with a ban on any second exec route and a filesystem-state witness; define the allowed `.git` shape after each writer; preflight elevation for the case-sensitivity fixture; and `stream-unobservable` has no real construction yet. Reviews: session `files/m2a-s/review-r1-{sol,luna,sonnet}.md`. The coordinator ruled on 2026-12-09 (option A): automated I12 containment is a documented limitation. There is no further M2a-S split and no cap raise. I12 steps 3-4 stay manual, in an owned disposable Sandbox guest, following the strict checklist added to the I12 interim procedure below. M1 evidence and every M2a-S finding stay preserved, and `I12-S5` stays OPEN. M2a-P starts now: host prerequisite staging, guest environment and prep; lock-keyed npm cache, Electron zip, vendor libraries and fonts, and Git history; the checklist receipt and smoke; and the offline toolchain inputs (Node, npm, MinGit). The electron-builder cache, `build-all` and strict packaging stay in M2b. Its bound is the RM's original M2a allocation, 300 expected / 400 high added lines, with a bottom-up per-function line table; STOP above that before review, or at runtime above 8 active hours or 500 added lines. It gets three concurrent design reviews (two-round cap) and exactly one guest qualification; the rehearsal's fresh guest supplies the second reproduction. After M2a-P: M3, M4, M2b. M2a-P stopped before review on its own estimate (2026-12-09). The bottom-up design costs the full scope at 864 expected / 1,317 high calibrated lines and 9.73 / 15.25 active hours. A lean variant still costs 740 / 1,125 lines and 8.62 / 13.54 hours. It keeps every checklist row, but adds negative controls only where a false PASS would get past the exit-code and smoke gate. The largest single item is the guest checklist script, at 175 / 271. A host-only transfer slice would cost 260 / 394, but it is not M2a-P acceptance. The calibration's U3 drift multiplier puts any guest checklist with real negative controls over the 400 high bound, so the gap is systemic rather than one oversized function. Nothing was implemented or run. The coordinator ruled C+D on 2026-12-09, with no bound raise. M2a-P continues as unit C: the host-transfer slice, sized at 260 expected / 394 high, plus a strict manual guest checklist in `docs/BUILD.md`. The checklist covers the exact `npm ci --offline`, the three smoke commands, the npm cache, vendor, fonts and history checks, offline networking, and no ad hoc edits. The guest checklist has no automated negative controls, which is recorded as a documented limitation; no self-proving guest framework is built. C gets its design, estimate and three concurrent reviews first. M3 and M4 then start as independent units, under the same speed rules, once the C documentation and integration plan clear. C stopped before review on its own estimate (2026-12-09): 572 expected / 878 high calibrated lines, 6.80 / 10.97 active hours. The five host scripts alone cost 243 / 368. The drafted manual guest checklist measures 218 physical lines, which calibrates to 318 / 492 in `docs/BUILD.md`. No check could be dropped or moved within the ruling. Nothing was implemented or run. Ruling, option 1 (2026-12-09): the full C landing is stopped, and C narrows to C1, which lands only the five host-staging scripts plus a five-line `docs/BUILD.md` pointer, within 300 / 400. The fully drafted manual checklist is kept unchanged as the authoritative manual runbook and is used verbatim for C1's single guest qualification and for the rehearsal. It is the session artifact `files/m2a-p/design-c.md`, lines 19-238, SHA-256 `05E0F1634DC649BFC8998846E0A8201E53F5F3EA414D1FCCE481D89556C2E5A4`, and the owner retains a byte-identical copy outside the session. Promoting it into `docs/BUILD.md` may be reconsidered later as a docs-only change, priced without the code multiplier. Because staging is now manual, the owner reads the rehearsal's "zero manual commands" as "the transcript equals the runbook exactly, with zero commands outside it". M3 and M4 designs start now in parallel; neither implements until its estimate and reviews clear. Executor ruling (2026-12-09): the agent runs the stock Windows Sandbox through Computer Use only, background-first, so the user does not execute it by hand. Typed console commands, clipboard text, a clipboard FILE copy of the stage directory (with its exact source and paste destination logged), one dedicated C1-owned host PS5.1 console and the C1 evidence Explorer window are allowed. Shared-folder or MCP transport, host filesystem injection, PowerShell in-host file bridges and unrelated host UI are forbidden. If focus or input is interrupted, the run stops and the receipt is kept. No credentials or secrets may be staged. C1 STOPPED at binding review (2026-12-09). The host kit plus pointer fits, at 126 / 256 / 387 calibrated lines and 5.55 / 8.74 projected active hours; the high figure exceeds 8. The pinned runbook's line 175, however, cannot run verbatim. It pipes `package-lock.json` into `ConvertFrom-Json` under the required Windows PowerShell 5.1, which rejects npm's empty root package key `""`. The owner reproduced this on WinPS 5.1.26100.10068 (`Argument,Microsoft.PowerShell.Commands.ConvertFromJsonCommand`; lock SHA-256 `7A6230A7...ED2B` unchanged). Lines 176-184 depend on it. The runbook's other JSON reads (lines 65, 160, 176, 177) are unaffected, and a one-line `JavaScriptSerializer` read returns Electron `43.4.1` on the same shell. A second question is still open: the guest evidence (`C:\w\ev`) must come back to the host by a reverse clipboard FILE copy. No C1 implementation, guest or qualification has happened; design SHA-256 `34C2C26E2BB37027F6F379BA06DD2391C674DA03CCE6C1B2933B0ED4F0F0701B`. Ruling, option 1 (2026-12-09): runbook v1 is corrected at line 175 only and re-pinned as v2, with v1 kept unchanged. v2 is the session artifact `files/m2a-p/design-c-v2.md`, SHA-256 `22E8D7446AF1330D04F92276478E92A8416B2643A63D9F34D9EC00193D96536D`, held with v1 and the one-line diff in an owner copy outside the session. The new line 175 reads the lock through `System.Web.Script.Serialization.JavaScriptSerializer` (`MaxJsonLength` set to `[int]::MaxValue`, matching what `ConvertFrom-Json` allows) and keeps `$lock`, `$v`, `$ep` and `$dist`. On WinPS 5.1.26100.10068 it returned the string `43.4.1`. Only the failure path differs: a missing lock key now throws, where v1 would set `$v` to null and stop later on the visible mismatch; both fail closed. The 8.74-hour high estimate is accepted for C1, but only within unchanged scope. The reverse clipboard FILE copy of the guest's `C:\w\ev` into a new owned host evidence directory is permitted, with its source, destination, byte count, hash and commands logged; no shared folders or other host bridge. The C1 design reopens against v2, then its reviews and its single qualification follow. M3 design STOPPED (estimate), 2026-12-09. Full scope is 42 / 79 / 121 calibrated added lines and 4.70 / 7.10 active hours, against 45 / 60 lines. The smallest lossless layout, sharing the comparison and footer paths, is 38 / 70 / 108 at 4.50 / 6.85 hours. Two reduced variants fit, but neither is full M3. Reduced A, at 16 / 34 / 53, drops the new persistent revert record that proves an in-fragment edit fails exactly its pin, and replaces it with a manual probe. R102 and R766 only keep the bindings file in step and do not prove that sensitivity. Reduced B, at 7 / 15 / 23, also drops `--update`. Design SHA-256 `B796374D2EEE3FC7F8DAD73D8F01252B0797FBB0A713D6B9E03049610CCD00CF`. M4 design STOPPED (estimate), 2026-12-09. Full scope is 165 / 355 / 549 calibrated lines and 6.70 / 10.97 active hours, against 220 / 290 lines and 8 hours. Most of the cost lies in safely telling a finished npm tree from one that left a descendant running after a timeout. The lossless option is two serial packages: A, ordinary collection, 87 / 185 / 285, and B, bounded termination plus the one joint qualification, 78 / 171 / 265, with 13.30 combined high hours. Two reduced options fit. R1, ordinary exits only, is 88 / 188 / 289 at 3.80 / 6.40 hours; a hung step stalls the run as `npm test` does today. R2, where a timeout always aborts, keeps a minimal receipt and is 81 / 182 / 281 at 4.30 / 7.15 hours. Design SHA-256 `AE6A3DF6DFC49C18903D4C6710CE98B93767D193C11187A50474D1E3B709F34B`. Neither unit has been implemented or reviewed. Rulings, 2026-12-09. M3 takes the lossless layout: its bound is now explicitly 70 / 108 expected / high calibrated lines, and it keeps the persistent revert proving that an in-fragment edit fails exactly its pin. M4 takes R1, ordinary exits only, at 188 / 289 lines and 3.8 / 6.4 hours. R1 writes a durable receipt after every step, with footer, output tails and metadata. It runs through every step that exits normally, failed or not, and has no timeout kill. If a step hangs, the operator discards the guest; the receipt still names the last running step exactly. The core receipt is neither split nor removed. For both units, an expected or high figure that crosses its bound during the estimate or the code stops the unit, with no cap waiver. Both now go through the three concurrent reviews, then the single Sandbox qualification. C1 design review round 1, 2026-12-09: Sol blocked, Luna clear, Sonnet clear with amendments. Every blocker concerned how the pinned runbook is driven, not a C1 script defect. Rulings, the same day. Each labelled long or polling block, and each displayed line joining several statements, is one pasted submission followed by one status line; a throw ends the block. Explorer is launched window-bound and given the address directly. Computer Use may take its brief foreground lease only on the owned Sandbox window and the owned C1 Explorer windows; any interruption or escalation stops the run and preserves its evidence, and the transport is never switched. One disposable probe guest, network off and holding no repository bytes, must report GO before the single qualification guest; it is never a qualification claim. If the probe projects the guest past 36 of its 45 minutes, a new runbook revision changes only that deadline, and the previous revision is kept with its exact delta and hash. Two documented limitations are accepted. First, the reverse copy does not guard the byte-completeness of the guest transcript or extra copied directories. Second, the font check guards exactly five regular files, not directories that carry the same names. An owner audit after the run compares the full evidence roster with a roster frozen before boot, and requires the copy record to match it in count and to be nonempty. C1 design revision 3 follows, then the final review round. M4 stopped at design review round 1, the same day. All three reviewers estimated its expected size above the 188-line bound, and two also put the high above 289. One reviewer built the design twice and measured the self-test at nearly twice its planned size. Under the standing ruling there is no cap waiver. Nothing was implemented, and the correctness findings are kept with the review receipts for any successor. Among them, a spawn error followed by close, or an empty package script, could make an unrun step look complete; and on Windows a receipt cannot be renamed over while another handle holds it open. The test command keeps its existing fail-fast chain, and the pinned runbook transcript remains the durable step record in qualification. How M4 is disposed of awaits a coordinator ruling. M3 design review round 1, the same day: Luna blocked, and Sol and Sonnet cleared with amendments. All three agree on the fix. A malformed or missing pin must be rejected as a setup failure before any comparison, in both modes, so that it cannot imitate the caller mutation and prove its revert vacuously. The invalid update and manifest inputs must also be shown to be refused without a byte changing. All three estimates stay within 70 / 108. M3 design revision 2 follows, then the final review round. Rulings, the same day. M4 is closed and not delivered. The minimum asked for per-suite receipts only where that is already simple. Every estimate exceeded the bound, and the remaining correctness issues, the process lifecycle and the Windows rename, need a larger unit than this one. The test command keeps its fail-fast chain, and the pinned runbook transcript remains the record of each step in qualification. The M3 fix is approved as stated. In both modes, before any comparison, the manifest must hold exactly the six keys, each a lowercase 64-hex digest. The invalid inputs are refused in a matrix kept outside the tracked suites, and nothing is written. M3 stays within 70 / 108 and goes to a fresh final review round. No new cap is set, and the receipt is not split. M3 then stopped before its final round. Revision 2 applied every approved correction without dropping a check, a witness or an exact proof. Re-estimated with the calibration formula, it came to 84 expected and 128 high against 70 / 108. The reviewers had counted raw lines, which the formula has to scale up, so their apparent fit did not carry over. Nothing was implemented, reviewed, run or landed, and the design is kept. The C1 count rule for the post-run audit is now explicit. The copy index must list exactly the indexed evidence files, and there must be at least one. The copied folder must hold those files plus the two envelope files and nothing else. A perfect run therefore shows two more entries than the index. Ruling, the same day. M3 is closed and not delivered, with no cap waiver and no reduced variant. The teardown pins stay whole-file, so a diagnostic edit to a pinned file still needs an explicit re-pin in the same commit; this is a documented limitation. The revision 2 design and its evidence are kept for any successor. The C1 count rule above is accepted, and the C1 final review continues. C1 final review round, the same day. Sol, Luna and Sonnet all cleared with amendments; no finding met a blocking rule, so there is no third round. The owner applied eight amendments in design revision 3.1, none of which adds a tracked line. The estimate stays 126 / 256 / 387 and the runbook is byte-unchanged. First, the one dummy capability guest now runs before any implementation spend, and it must also prove two sequential typed answers to pending prompts, a long typed line of shell punctuation and full-sized pasted blocks. Second, before the formal guest boots, the projected run plus the measured time for the remaining normal steps after the last long step must fit inside the selected deadline; otherwise it stops. The deadline is checked before every normal step, not only at the last long one; one reviewer read it otherwise, and the owner rejected that reading against the runbook text. Third, the approval record must show that the host build, the Sandbox client, the automation facility and the Sandbox settings are the same as when the dummy guest ran; any change stops and escalates. Each command on the failure branch is its own step with its own status. The owner checked the revision independently: every changed span matches its delta, the new probe text parses in Windows PowerShell 5.1, and a dry run on the host with stubbed prompts showed each control passing and each wrong input refused. That dry run is not a capability result. Next is the dummy guest; a no-go stops C1 before any code. Dummy guest, the same day: NO-GO, so C1 is STOPPED. The coordinator approved a new owned probe root; its parent did not yet exist, so the owner created it empty and checked that nothing on its path redirects. A read-only check showed no running Sandbox. The user approved the one discard of the probe guest before anything was launched. The design makes typing into a dedicated host console, in the background, a condition of going ahead. The automation facility refused to open that console: its built-in safety policy blocks actions on that application. The contract forbids retrying, escalating or switching route, and trying a different console host to get round a safety refusal would be a bypass, so none was tried. Nothing else happened: the probe root was never created, no guest booted, the clipboard was not used, no window was brought to the front and no files were moved, so there was nothing to discard and the discard approval was not used. Whether the facility would accept the Sandbox or Explorer windows was deliberately not probed: typing commands into a guest shell through the Sandbox window would do what the policy just blocked. No C1 code, host trials, deadline worksheet or formal guest; C1 is not delivered and nothing is landed or qualified. The receipt, the read-only check and the extracted probe text are kept outside the repository. Any other way to run C1 needs a new coordinator or user decision. Coordinator ruling, the same day: option A. C1 is CLOSED and not delivered: no retry, no escalation, no other console host and no change to the transport rules. The dummy-guest evidence and the C1 design stay preserved outside the repository. M2a therefore stays incomplete: M2a-S closed with a documented limitation, and M2a-P's host staging was not delivered, so no tracked staging script exists for M2b to extend. Next is M2b's design and estimate; it must not depend on the console action the automation refused. M2b design, the same day. Astra's first design fitted: 191 expected and 295 high calibrated lines, 4.75 and 7.75 active hours. In the first review round Sol blocked on two false-pass paths in reused U6 kit scripts, and the owner confirmed both: `start.ps1` reported a broken network probe as offline, and `setup.cmd` let `npm run vendor` hide a negative `npm ci` status. Luna cleared the design. Sonnet cleared it with amendments: strict result-row anchors, one environment rule that also denies the npm config aliases, exact lowercase checksum bytes, naming the rejected checksums alternative, and a descope order. Design v2 applied all eight owner corrections without dropping a control. With the corrected offline gate and exact-zero job gating, it forecasts 298 expected and 462 high calibrated lines, and 5.55 expected and 8.85 high active hours. Expected lines fit 300, but high lines exceed 400 and high hours exceed 8, and this also holds against Sol's independent view. M2b therefore STOPS at design: no implementation, warm or guest. The final review round was not spent on a design already over the bound, and no cap waiver is assumed. The design, corrections and review receipts are preserved outside the repository, and the coordinator decides what happens next. Coordinator ruling, the same day: option A. M2b is CLOSED and not delivered, with no cap raise and no rescope to a narrower offline proof. The design, corrections and review receipts stay preserved outside the repository. Staging and rehearsal limitation: neither M2a-P nor M2b delivered tracked staging, so no checked-in recipe stages the guest dependencies, the Electron and builder caches or an offline `build-all`. The acceptance rehearsal, which this plan made the gate for feature parallelism, therefore cannot run as defined. Guests stay hand-staged per unit (see *Hand-staged Sandbox guests*). `I12-S5` and R543 remain open | APPROVED; M1 STOPPED; M2a-S CLOSED (documented limitation); M2a-P C1 CLOSED (not delivered: dummy guest NO-GO); M2b CLOSED (not delivered: v2 NOT FIT); M3 CLOSED (not delivered); M4 CLOSED (not delivered); rehearsal BLOCKED (no tracked staging) |
+| `U8` | An unreadable or empty NOTICE walk must not be credited clean. `test/test-packaging.js` 7752–7776 walks the real `node_modules` to find dependencies that ship a NOTICE file. Its `readdirSync` sits in `try { … } catch { continue; }` (7759–7764), so an enumeration failure at any directory, the root included, is skipped silently. The walk is also skipped when the notices file or `node_modules` is missing (7754). The check `no dependency ships a NOTICE file that the notices omit` (7778–7782) then passes on an empty result, with no evidence that the walk enumerated anything, and emits no FAIL or SKIP. That check is a mustPass of R1595, which must stay PROVEN. Candidate fix, test-only: walk completeness becomes part of the verdict, so an enumeration failure or an empty walk is a named failure with a `NOT RUN` detail, proven deterministically rather than by an environmental unreadable directory. One revert record, proposed unallocated `R1597` (`R1596` stays reserved for parked U7). Its decoded `to` must be absent from the clean tracked tree. Out of scope: `src/`, CI, tooling, package changes and receipts | Selected 2026-12-09 under the coordinator ruling that closed M2b: a genuinely small standalone unit from the released-tree inventory, only within the fixed bounds and without receipt-heavy tooling. The U7 inventory of `fbf29df1` is still current: nothing outside this register changed since. Excluded: U7 (parked), `I12-S5` (open, not reopened) and the tables pre-Main guard (154/230/323). Raw estimate, low/expected/high: 28/40/56. Calibrated (×142/63): 64/91/127, within 120/150. RM calibration: E 59, H 91. The integration owner verified the cited lines, that the check name is R1595's mustPass, that `R1597` is unallocated, and that no whole-file pin covers the suite. Session `files/u8/selection.md` (SHA-256 `80C10976…3FD3`). Next: a fresh Astra design with an itemised estimate. STOP if calibrated expected exceeds 120, high exceeds 150 or high active hours exceed 8. Then fresh Sol, Luna and Sonnet reviews, at most two rounds, and a coordinator ruling before any code. Design v1 (fresh Astra, 2026-12-09) is NOT FIT and STOPPED at design, with no reviews started. Itemised raw additions, low/expected/high: 69/75/82. Calibrated (×142/63): 156/170/185, over 120/150. RM calibration: E 110, H 170. Active hours 2.95/5.15/7.85. The selection estimate did not itemise the missing-prerequisite owner, the empty-walk discrimination, the bounded never-throwing diagnostics or the owned fixture that injects one failed listing through the same walk. A path-only variant (raw 65/71/78, calibrated 147/161/176) is also NOT FIT. Deleting the setup witnesses is not a cheaper equivalent. Session `files/u8/design.md` (SHA-256 `4DB8EC10…BF75`). No other inventory candidate is eligible (U7 parked, `I12-S5` not reopened, tables pre-Main guard over bound), so the redesign is paused per the 2026-12-09 ruling. The defect stays open: a missing or unreadable `node_modules` walk is still credited clean. Coordinator 2026-12-09 confirmed: the redesign stays PAUSED, the U8 bound is not raised and its requirements are not weakened. The current inventory has no fitting small unit, so work waits for a new explicit feature or redesign scope. The U5 and U6 local lands (`c4a2193`, `7d5b671`) and the U8 stop evidence are preserved. Nothing is pushed; `main`, release and origin are unchanged | STOPPED (design v1 NOT FIT); redesign PAUSED |
+
+**Documented limitations (in force until a landed unit replaces them).**
+
+- **Whole-file teardown pins.** `test/teardown-question-current-bindings.json`
+  keeps whole-file SHA-256 keys `suite` for `test/test-tab-refresh.js` and `main`
+  for `src/main.js`. `test/test-teardown-question-source.js` checks them before
+  its fragment checks. Any edit to either file, even a comment or diagnostic
+  log line, fails `pinned suite` or `pinned main` until the keys are refreshed.
+  Records such as R102 in `scripts/prove-table-fixes.js` substitute literal
+  `main` digests (current and mutated Main) in `also` entries. An edit to
+  `src/main.js` must refresh those literals in the same commit, then run
+  `node scripts/prove-table-fixes.js --anchors`.
+  The same pins also leave revert records unprovable. `test:tabs` runs
+  `test:actor-contracts` first, and its last step is this consumer, so a record
+  that mutates either file without such a literal fails `pinned main` or
+  `pinned suite` before Electron starts. It
+  is reported UNUSABLE and stops the batch; a no-argument run stops at R543.
+  Found on 2026-12-07 with an `--anchors`-only probe. CI cannot see it: it runs
+  only explicit records whose literals are current, `--anchors`, and the
+  unmutated `--expects` audit. Until a derived-pin unit lands with Sandbox
+  evidence, `fullrun` cannot complete as defined. Records that also change a
+  pinned fragment stay UNUSABLE after such a unit, by design. Deriving the pin
+  is not sufficient on its own: U1-lean showed R543 then reaches Electron and
+  stops on a later fixture fatal, so `fullrun` also needs that record/fixture
+  interaction resolved (see the next limitation).
+- **R543 is not provable by revert (coordinator, 2026-12-08).** R543 deletes
+  Main's `event.preventDefault()` for a window Close. On base the whole-file
+  pin stops it before Electron starts. With derived pins (U1-lean) its
+  shutdown assertions fail as intended, but the run then ends in a suite
+  fatal, so the verdict is UNUSABLE rather than PROVEN. The clean `test:tabs`
+  run still asserts the behaviour; only the revert proof is missing. U2's
+  fixture correction exceeded its line budget, so this was recorded as a
+  limitation instead. Do not cite R543 as PROVEN, and do not weaken the F22
+  seed or the close assertions to make it pass. Reopen it only on new
+  evidence, as a separately planned unit. A no-argument `fullrun` still
+  stops at R543.
+- **Navigation refusal attribution (coordinator, 2026-12-08).** With
+  read-only observation, a navigation refusal cannot distinguish a retained
+  consent from an unbound replacement page. In `test/test-reload-dialog.js`,
+  "navigation cancels an open question and refuses its old page approval"
+  credits `accepted === false` for the old page's approval after a reload.
+  Main refuses a stale envelope before it reads its private consent map
+  (`src/main.js` 658, 9000–9006). So the refusal is the same whether
+  navigation deleted the consent, Main still holds it, or Main has not yet
+  bound the replacement page. The clean suite still asserts the refusal; it
+  does not prove the reason. U4 estimated a test-only fix as over budget, and
+  a binding-only surrogate was rejected because it would give partial
+  assurance. Do not cite that check as proof of consent deletion. Reopen only
+  if a supported read-only Main surface for pending replacement consents
+  exists, or the scope is explicitly changed.
+- **Hand-staged Sandbox guests.** There is no checked-in provisioning path.
+  A guest needs an `electron_config_cache` holding the locked Electron zip
+  (see [BUILD.md](BUILD.md), *Building behind a restrictive network*, section 2,
+  *The Electron binary*), because portable-Node `npm ci` otherwise produces no
+  Electron binary; `npm run vendor`, because `libs/vendor/` and `fonts/` are
+  gitignored outputs; and full Git history including
+  `4bbde83aa92a1c1a360925b183308b477254667b` (`test/test-theme.js`
+  `BASELINE_COMMIT`) and `790c1bc9267f4b794700a8eede506bb48e8be189`
+  (`bench/clean-refresh/run.js` `BASELINE_REVISION`). Record Sandbox start and
+  ready times by hand. Guest-ready time has no baseline yet.
+  Builder caches are hand-staged too (RM M2b closed undelivered, 2026-12-09).
+  An offline guest `npm run build-all` needs electron-builder's 7-Zip and NSIS
+  archives in its cache, and also a checksum source for the cached Electron zip,
+  because the builder's downloader re-fetches `SHASUMS256.txt` even on a cache
+  hit. No tracked recipe provides either, so `PACKAGING_STRICT=1` in a guest
+  needs a hand-staged build. The reused U6 kit scripts, kept outside the
+  repository, have two false-pass paths: `start.ps1` reports a network probe
+  that throws as offline, and `setup.cmd` lets a negative `npm ci` status fall
+  through to `npm run vendor`. Run `npm ci` and `npm run vendor` as separate
+  steps, each required to exit exactly 0, and do not cite `start.ps1` alone as
+  offline evidence.
+- **No machine receipt; fail-collecting by batch.** Collect independent failures
+  by running suites in separate per-suite batches. `npm test` and the tabs
+  suite stop at their first failure. Record per-batch exit codes and footers
+  by hand.
+- **`bench:f22` launches the Electron binary directly.**
+  `bench/run-f22-shutdown.js` constructs the path
+  `node_modules/electron/dist/electron.exe` and spawns it, so
+  `ELECTRON_OVERRIDE_DIST_PATH` does not affect it. Treat `npm run bench:f22`
+  as a native Electron run: Sandbox only, never on the host. Any future host
+  guard must refuse it explicitly rather than rely on the override variable.
+
+**Invariants** (each needs a self-test and revert record). O5 is adopted:
+P1.2/P1.3a/P1.3b return frozen, primitive-only records and do not depend on
+P1.0 or the receipt core.
+
+- **I1** Keep `npm test`, every existing `test:*` script, `bench`, `bench:f22`, `PACKAGING_STRICT=1 npm run test:packaging`, the `prove-table-fixes` CLI (including `--anchors`/`--expects`), `ci.yml` and `release.yml` unchanged in command and semantics until decision-gated adoption. `npm test` remains the release gate.
+- **I2** Never upgrade a status: PASS requires exit 0, a consistent footer if emitted, and clean post-leaf isolation. FAIL, TIMED-OUT, UNAVAILABLE (exit 2), BLOCKED, NOT-RUN or SETUP-FAILED all fail the aggregate.
+- **I3** Every planned leaf gets one terminal status; a runner crash leaves `complete:false` with the pending leaves listed.
+- **I4** Preflight and bootstrap are read-only against the tree and fail closed, naming missing prerequisites without skipping or repairing them.
+- **I5** Native leaves run only in `sandbox-guest` or `ci`; only those regimes can qualify, with no host override.
+- **I6** Verify all staged artifacts against checked-in pins or lockfile integrity; guest offline, no credentials staged, and copy-out allowlisted.
+- **I7** Pin only the intended source fragment, except established integrity/provenance freezes (Prism, Electron executable, corpus manifest, clean-refresh worker).
+- **I8** Manifest updates require `--update --reason`, show fragment-local diffs and refuse CI; the check is Git-free.
+- **I9** Teardown orders save results and ACKs → restore settled → `__shutdown.reset` → destroy windows → sweep → footer last → exit; name timeouts before the footer and report writer settlement as witnessed or not witnessed, never inferred.
+- **I10** Attribute functional and performance verdicts separately; keep thresholds, gate statistics, sample counts and warm-up exclusion unchanged, and retain raw warm-ups marked `phase:"warmup"`.
+- **I11** Infrastructure units never modify `src/**`, threshold constants or `bench/BASELINE.md` numbers; enforce per-phase diff allowlists.
+- **I12** No proof mutant reaches an exported or qualifying tree: isolate proofs, require quiescence, export from commit objects and verify fresh staging, and independently scan for known mutants.
+
+**Decision gates (coordinator relay, 2026-12-05).** The user delegated internal
+design decisions to this stream. D1/D3/D4/D5/D7 have recorded dispositions:
+
+- **D1:** for this stream, Astra designs; Sol (high) writes code and docs; Terra writes self-tests and fixtures; fresh Sol, Luna and Sonnet review, with a three-round cap.
+- **D3:** decide any intra-script `&&` reclassification case by case in P3 and record why.
+- **D4:** decide whether to partition tabs only after the P5b pilot meets assertion parity, runtime and injected-failure isolation criteria.
+- **D5:** record real latent defects as separate product items and pause the affected suite migration; do not suppress the finding.
+- **D7:** the user approved (i), proof isolation/export and independent scan with no harness change; (ii) harness-enforced workspace leasing and (iii) native mutant emission are deferred.
+- **D2** is decided at P7 on dual-run evidence; **D6** is stop-and-report on a bench distribution shift, not authority to re-baseline.
+
+**I12 interim procedure — ADOPTED, in force now for every proof cycle,
+including releases.** Manual until P2b/P3b land. It adds to `fullrun`'s
+clean-tree and no-review-diff preconditions and to
+[Machine-level exclusivity](#machine-level-exclusivity): keep the exclusive
+machine lock and never edit the proof tree during the run. The integration
+worktree still owns the gate; only proof execution moves to a throwaway tree.
+
+This is the only mutation-isolation mechanism while the stream is paused.
+
+1. **Throwaway workspace only.** Run mutating proofs (full or explicit-ID `prove-table-fixes.js`, and any `mutate.js`) only in a throwaway detached worktree or clone at the exact candidate SHA, or in the Sandbox guest clone at that SHA. Never mutate an authoring or staging tree.
+2. **Quiescence before export.** Use `Get-CimInstance Win32_Process` to confirm no harness, mutation-tool, npm, Node or Electron process whose executable or command line is under the proof workspace is alive, and no descendants of the proof root remain, even if the parent exited. If in doubt, wait; never export on timeout.
+3. **Commit-object export.** Use only `git diff --binary --full-index <base> <candidate>`; never export from a worktree or index.
+4. **Fresh staging and tree-OID check.** In a fresh clone at the exact base, apply that patch with `git apply --index`. The staged OID from `git write-tree` must equal `git rev-parse <candidate>^{tree}`, and the staged changed-file set relative to base must match the intended set exactly.
+5. **Independent known-mutant scan.** Before qualification, separately from export, search the staged tree and the patch's added (`+`) lines for every proved record's `to` text from that cycle (LF-normalise text files), and check for any `*.mid-run-edit` file. Any hit blocks qualification; report the record ID or the rescue file.
+
+**Steps 3-4 stay manual (coordinator ruling 2026-12-09).** Automated containment
+(M2a-S) stopped over its bound, so nothing checks that the stage is free of
+junctions on any path component, NTFS named streams, case-only siblings in
+case-sensitive directories, or redirected Git stores. That is a documented
+limitation; the mitigation is that steps 3-4 run only in an owned, disposable,
+network-off Sandbox guest that is discarded afterwards. Strict checklist, each
+item observed and logged, any miss stops qualification:
+
+- the bundle's SHA-256 matches the host-frozen digest before it is used;
+- the stage is a newly created empty directory, never a reused one;
+- no `GIT_*` variable is set in the environment that runs Git;
+- the stage's local config pins `core.fileMode=false` and `core.autocrlf=true`
+  (frozen B tracks `scripts/post-upstream-merge.sh` as 100755, so without
+  `fileMode=false` the checkout reads as dirty);
+- `HEAD` is detached at exactly B, and `git diff --quiet` exits 0 before apply;
+- the patch's SHA-256 matches the frozen value and is applied with
+  `git apply --index`;
+- `git write-tree` equals `<candidate>^{tree}`, and
+  `git diff --cached --raw --no-renames --no-abbrev <base>` equals, byte for
+  byte, the host-frozen `git diff --raw --no-renames --no-abbrev <base> <candidate>`;
+- after apply, `git diff --quiet` still exits 0.
+
+**U1-lean evidence (2026-12-07).** Candidate `69ace8cb77ce02f57bf63a497d8ea0d17c281165`
+on the isolated branch `lostinsea-u1-lean-overlay`, parent `1501deeb`. It
+changes `scripts/prove-table-fixes.js` only (+118/−1). It was not landed.
+Raw logs are in `D:\Devs\Marakaloo\u1-lean-sandbox\evidence\`.
+
+- **Coordinator rulings.** (a) A Sandbox-only exception for revert records:
+  R543 must move from UNUSABLE on `pinned main` (base) to a healthy verdict
+  (candidate); the R588 relative-path case runs; R102 and R655 run as
+  controls; the self-check injects an exact fault while its controls survive;
+  no fake or vacuous catalogue record. (b) I12 for U1: each proved record's
+  authored `to` has zero hits in added lines, and its per-file staged count
+  equals base; each U1-derived digest has zero hits anywhere; the raw-byte and
+  mid-run-edit checks stay.
+- **Review.** Round 1 found the EOL-flip self-check fixture vacuous; it was
+  corrected. Round 2: fresh Sol, Luna and Sonnet reported no blocking findings.
+- **I12: clean.** The staged tree OID equals the candidate tree, and the only
+  changed file is the allowlisted one. Five authored `to` values have zero
+  added-line hits and staged counts equal to base. The three derived digests
+  have zero hits; there are no `*.mid-run-edit` files. A positive control flagged
+  exactly its four planted mutants.
+- **Sandbox (network off, guest clone at the candidate).** Every step left no
+  file modified, no mid-run edit and a clean status. `--anchors` passed. R588
+  is PROVEN via its derived suite digest, R102 via its declared literal, and
+  R655 is PROVEN too. `test:packaging` reported 548 passed, 0 failed and 2
+  SKIPPED (no dist build). The negatives were exact: the injected fault failed
+  only `both-paths`, with no OK line; a stale R102 literal was SETUP-FAILED
+  while R655 resolved; the control exited 0.
+- **R543: not healthy.** On base it is UNUSABLE on `pinned main` before
+  Electron starts. On the candidate the consumer accepted the derived Main
+  digest, and R543's shutdown assertions failed as the record intends. Each
+  run then ended in a harness fatal, so the verdict is still UNUSABLE. The two
+  runs ended at different sites:
+  - the ordinary-shutdown `AggregateError` in `test/test-tab-refresh.js`;
+  - "F22 replacement page did not answer its own Close to seed the frozen
+    fixture", which that suite throws when the native close is not prevented
+    — exactly the guard R543 removes.
+
+  The second run only recovered the transcript; the guest runner had dropped
+  the first one. It was not an acceptance retry.
+- **Disposition.** Ruling (a) is unmet, so U1-lean is STOPPED. The fatal
+  predates U1; the whole-file pin hid it. Under D5 it is a separate item, not
+  something to suppress. A successor needs a coordinator decision. One option
+  is to qualify (a) with another derived-Main record. The other is a separate
+  unit that makes R543 measurable without weakening the fixture's
+  preconditions.
+
+**U2 evidence (2026-12-08).** Design only: no repository code changed and
+nothing ran natively. The design and the reviews are kept in the integration
+owner's session files.
+
+- **Root cause.** R543 removes Main's `event.preventDefault()` for a window
+  Close, so the suite's synthetic `win.emit("close", guardEvent())` ends with
+  `defaultPrevented:false`. A static reading of Electron 43.4.1 shows that its
+  own `close` listener then arms a 5 s `unresponsive` watchdog. Whether that
+  causes the ordinary-shutdown `AggregateError` is unknown, because the nested
+  errors were lost. The F22 seed's `!cursorClose.prevented ||` short-circuit
+  makes its throw fatal.
+- **Design.** A window-scoped tail `close` listener marks fixture-held events,
+  so Electron's watchdog sees them as prevented, while `.prevented` stays
+  Main's own answer. The F22 seed fails closed, using synchronous request
+  enrolment, a commit-only `send` hold, a `win.close` tripwire, exact
+  retirement and one named check that R543 fails. One new revert record
+  covers the containment.
+- **Review.** Round 1: Sol blocked; Luna and Sonnet cleared with amendments.
+  Round 2: Sol blocked on the seed's enrolment, because the snapshot was stale
+  across an await and Main reissues a navigation-successor Close under a new
+  ID; Sonnet independently flagged the same enrolment fragility. Luna cleared.
+- **Stop.** The amended design's honest estimate was 119 changed lines (range
+  107–131) against a target of 85 and a STOP of 110. Under the Stopping
+  rule, U2 stopped before its final review round. No safety check was trimmed
+  and the cap was not widened.
+- **Effect.** R543 stays unmeasurable on the derived-pin path, U1-lean stays
+  STOPPED, and `fullrun` stays blocked, so the first limitation above still
+  applies. On 2026-12-08 the coordinator recorded R543 as a documented
+  limitation (see *Documented limitations*). No successor was started and
+  the budget was not amended. The design, the reviews and the U1-lean
+  evidence are kept for any future reopening.
+
+**U1-lean-Q substitute freeze (2026-12-08).** Committed before any Sandbox
+invocation, setup and preflight included, as D-1 requires. This is a register
+record, not a proof input: B and Q stay exactly as the design defines them.
+
+- **Ruling D-1, GRANTED 2026-12-08 (verbatim).** "Amend ruling (a) for
+  U1-lean-Q: replace the impossible R543 after-verdict with exactly two
+  derived-Main substitute records selected and committed to the register
+  before any Sandbox run. Each must be MAIN-owned, have no authored bindings
+  also, reach the consumer, avoid close/quit/unresponsive/F22 seed paths, and
+  preferably use different suite routes. Required proof: on exact base each is
+  UNUSABLE/pinned-main; on exact candidate each is PROVEN healthy. No swapping
+  after run. Keep R102/R588/R655 controls, fault injection, ruling (b), all I12
+  checks unchanged. Complete Astra design, 3 reviews max3, cherry-pick/verify
+  exact U1 bytes, host checks, one Sandbox qualification. Code budget remains
+  zero added beyond candidate; any difference STOP. No push/main/release."
+- **Design.** Astra's requalification design, SHA-256
+  `e5515770e1f105a744e39608517a892dbc0b88565d56a196ccfb9640ba29d466`;
+  design review round 2 clear from Sol, Luna and Sonnet.
+- **Refs.** B = `549eb5bbf38506e8870387b19a65a519183590fb`;
+  O = `69ace8cb77ce02f57bf63a497d8ea0d17c281165` (U1-lean, unchanged);
+  Q = O cherry-picked once onto B. `scripts/prove-table-fixes.js` must stay
+  byte-identical to O's (raw SHA-256
+  `04d5e385e93ada087b1dd546e3c061612dc11f679910cbc3388796536aa2b88c`);
+  any difference is STOP.
+- **Frozen pair, in order: R849, then R910.** Both are `file: MAIN`, carry
+  no authored bindings `also`, reach the teardown consumer, mutate outside
+  the close/quit/`unresponsive`/F22-seed paths, and use different suite
+  routes (`test:sec08-owned-read-core-evidence` and
+  `test:sec08-browser-isolation-evidence`, both through `npm run test:tabs`).
+- **R718 rule.** R718 is the only replacement, static-only and for R849
+  only. Using it needs a new reviewed and approved freeze commit giving the
+  reason, the revised pair and the expectations. There is no second
+  alternate: if R910 is statically ineligible, STOP. Nothing is substituted
+  after the first Sandbox invocation.
+- **Digests** (SHA-256 of LF-normalised `src/main.js`):
+  - base, the bindings `main` value:
+    `a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf`;
+  - R849 mutated:
+    `730ffaa2553aae421d6802d8111a2f2bf8a37a196573bc1035fa440354ab9e97`;
+  - R910 mutated:
+    `fa56cd7d48a8b4688be697662925a411fa9711fb85765d5b93fec973f48dc764`;
+  - R718 mutated, **INACTIVE**:
+    `e3cf07473469c274d551917433582dbf02426be39f9e9a90cdf86d574c87a2fe`.
+- **Expected verdicts.** On B, each record exits 1 and is UNUSABLE at
+  `pinned main`, with the same-run digest pair (its mutated digest above and
+  the base digest). On Q, each exits 0 and is PROVEN: R849 fails exactly its
+  2 `expect` assertions and R910 exactly its 4, every `mustPass` passes, and
+  nothing else fails.
+- **Attribution.** The harness prints only a short UNUSABLE tail, so both of
+  these are required and neither replaces the other: the same-run digest
+  pair, and a Node-only corroboration that runs the unchanged
+  `test/test-teardown-question-source.js` against B's materialised Main
+  projection (digest verified, disposable space) and retains
+  `AssertionError [ERR_ASSERTION]: pinned main` with the identical pair. A
+  missing, truncated or mismatched digest means STOP.
+- **Main-reader inventory.** The earlier Main readers in
+  `test:actor-contracts` (the default-save, security-actor, portable-update,
+  installed-update, ordinary-shutdown-source and main-question-consumer
+  contracts) extract no slice overlapping either mutation site, and neither
+  authored `from` occurs in any test file. Any earlier-step failure on B
+  other than `pinned main` means STOP.
+- **R849 note.** The mutation itself avoids close and quit, but the
+  unmodified leaf controls in its suite exercise tab close and an owned
+  quit/freeze. R849 needs NTFS file-symlink capability.
+- **R910 note.** Up to 8 s of absent-call waits; the 90 s watchdog is
+  unchanged, and its expiry means STOP.
+- **EPERM and substitution.** If the guest symlink preflight fails with
+  EPERM, STOP. EPERM is never a reason to switch to R718, and nothing is
+  substituted after any run.
+- **Unchanged.** The R102, R588 and R655 controls, fault injection, ruling
+  (b) and every I12 check. R543 stays UNUSABLE and a documented limitation;
+  U1, U1-lean and U2 stay STOPPED.
+
+**U1-lean-Q qualification and sign-off block (2026-12-08).** The one
+Sandbox qualification ran after the freeze above, in a fresh guest started
+with network `off` (id `1a5e8808-428c-4082-96c0-9649e5923e45`). Q
+`bbac71390df70134eaeeffc720ae1d22c323e239` is **not landed**. Evidence is in
+`D:\Devs\Marakaloo\u1-lean-q\evidence\`; the Sandbox files are listed in
+`sandbox-evidence.sha256.txt` (SHA-256
+`18614aec357c7f3d4dcc29d912d11ed081e9d2ff0ca5901cd511ef16d01365af`).
+
+- **Observed results.** These are recorded, not qualified, because of the
+  gaps below.
+  - B R849 and B R910 each exited 1, UNUSABLE at `pinned main` with the
+    frozen digest pair, and the unchanged verifier corroborated both.
+  - Q R849 and Q R910 each exited 0, PROVEN, failing exactly their named
+    `expect` assertions with no collateral.
+  - The R102, R588 and R655 controls were PROVEN.
+  - The negatives and packaging matched their expected signatures.
+- **Adjudicated deviation.** From Q R910 on, the runner printed
+  `QUIESCENCE FAILED`. The only cause was the untracked
+  `.context-viewport-evidence/` directory that tracked test code writes, and
+  the line is kept verbatim. Three fresh reviewers adjudicated it before the
+  next leaf (`sandbox\step9-R910-adjudication.txt`, SHA-256
+  `e21f0ead775e89601097933a6742977ab83543e64844338d8f9f224a6c64bf82`).
+- **Final sign-off, round 1: BLOCKING from Sol (5), Luna (3) and Sonnet
+  (1).** Verbatim reviews are in `signoff-r1\`, hashed in
+  `signoff-r1.sha256.txt`. Three gaps cannot be supplied after the run:
+  1. The freeze gave the expected failure counts (2 and 4), not the exact
+     names that design Step 0 required. The names are fixed by the pinned
+     `scripts/prove-table-fixes.js` bytes and match what was observed.
+     Sonnet judged this non-blocking; Sol judged that a pre-run gate cannot
+     be completed afterwards.
+  2. Step 3 (I12) recorded the patch hash, staged tree OID, changed set and
+     H blob of the fresh staging clone. It did not record the raw file
+     manifest the design required, and the clone was then removed.
+  3. For the negatives leaf, Step 9 recorded the sacrificial clone's empty
+     `git status` and the raw restoration of H. No raw tracked manifest of
+     that clone was taken before it was deleted, and the `*.mid-run-edit`
+     search ran only after deletion. `*.mid-run-edit` is not ignored, so
+     the empty status would have shown one.
+
+  The remaining findings were register wording, plus a missing receipt for
+  the offline guest. That receipt was later extracted from the
+  contemporaneous session event log (`supp-sandbox-start-events.jsonl`,
+  SHA-256 `46ec0baf96bf67df2ca204a47ba1d8b0e8136165cc50470e4e963304cc14fa0d`).
+- **State.** U1-lean-Q is BLOCKED and unlanded. Q stays on its isolated
+  branch and the evidence is retained. Nothing here qualifies U1-lean or any
+  DERIVABLE record. R543 stays UNUSABLE, ruling (b) is unamended, and U1,
+  U1-lean and U2 stay STOPPED.
+- **Ruling (c), 2026-12-08 (verbatim).** "Ruling: choose (c), not (b).
+  U1-lean-Q remains BLOCKED and unlanded; do not waive S1-S3. Create a new
+  requalification unit that preserves the validated derived-Main logic but
+  adds before-run exact assertion-name freeze, raw staged-file manifest,
+  negative-clone pre-delete manifest + *.mid-run-edit scan, exact I12 counts,
+  and retained guest start/network evidence. Then run fresh Sol/Luna/Sonnet
+  max3 and exactly one new Sandbox qualification. Keep P0/docs-only local
+  state, no push/main/release. If any receipt-form gate is missing, stop; no
+  retroactive cure or success-shaped fallback."
+- **Successor: `U1-lean-Q2`, STOPPED before code.** It requalifies the same
+  Q bytes with the same frozen pair, R849 then R910. Its receipts are designed
+  before its freeze, and its freeze precedes its one Sandbox run. No
+  U1-lean-Q run or receipt counts towards it.
+  - The design cleared its third and final review round with all three
+    reviewers. One reviewer warned that the tooling would probably overrun
+    its line budget.
+  - The prospective implementer, read-only, then estimated the tooling item
+    by item, counted as the budget requires: new files in full, replacements
+    as additions, test code included.
+  - The estimate exceeds the STOP line even in its low case. Its dominant
+    costs are the exact checker modes and their replay, OS containment and
+    isolation, the self-tests, and the Git wrapper with the resumable start
+    collector.
+  - No safety gate, receipt or self-test may be trimmed to fit. So no code
+    was written, nothing was frozen and the Sandbox run was not used.
+  - **Coordinator ruling (B), 2026-12-08:** the cap is not raised and the
+    unit stays stopped permanently. U1-lean-Q and U1-lean-Q2 are both
+    closed. Q, the U1-lean candidate, stays unlanded, and R543 stays a
+    documented limitation. Their designs, reviews and evidence are kept.
+  - The next redesign unit must deliver value on its own within a 120-line
+    target and a 150-line STOP, and must not need receipt-class machinery.
+    It gets a fresh Astra design, reported before any implementation.
+
+**Recorded 0.15 baselines.** Source: `D:\Devs\Marakaloo\ci-collector-evidence\`
+`ROUND-SUMMARY.json` files (E1 `18563e9…`, E7 `7de9d4a…`, E9 `9435e90…`);
+the extraction did not read large logs or collector source.
+
+- **Guest-ready time: UNKNOWN** — no Sandbox start/ready timestamps; P2 must record them and cannot claim a relative improvement.
+- **Manual interventions: at least 5 recorded** — vendor twice, theme rerun after attaching exact HEAD, a hand-injected corpus VM shim and a corrective staging run; Electron copies and Git object fetches were not logged per round.
+- **Reruns:** E7 had 7 Sandbox rounds, 8 host-offline batches and 1 CI run. In E1, 5 of 9 one-shot rounds stopped before the focused slice, exposing one blocker each.
+- **Localization:** about 4 of 9 E1 failure records manually named the suite and first failing assertion; kills/timeouts had no last checkpoint.
+- **Receipt completeness:** 6 E1 gates were inconclusive after the guest wedged; E7 had `bench` exit null and `shared-supplemental=NOT-RUN`.
+- **Fail-fast:** per-suite batches continued; `npm test` and tabs setup stopped on first failure.
+- **Flakiness evidence:** at least 3 discrepancies — hosted versus Sandbox table-cells menu, F22 reaching 12 versus 20 samples, and E9 `bench` exit 3 then 0.
+- **Runner overhead: UNKNOWN** — no wall times were recorded.
+- **Mutant capture:** at least 1 incident reported by the coordinator; none archived in the evidence store.
+
+**Integration.** Units use isolated branches based on `1a4d9f01` (0.15.0).
+The integration
+owner lands them serially only into local `lostinsea-test-reliability-plan`,
+reruns affected checks and updates this register as single writer. Nothing goes
+to `main`, `feat/editor-preview-ux`, `origin` or any release branch without a
+coordinator integration window. No Electron/UI on the host; a "quiet host"
+request pauses node-only jobs until released. F22 retains priority on the guest.
+Unit landing requires design and independent review, a green targeted test,
+exact negative controls and isolated proofs, packaging, the diff allowlist and
+a CRLF audit. Node-only host checks are development evidence, not qualification.
+The host may run only `--anchors` and explicitly verified node-only record IDs;
+`--expects`, the full revert harness, `npm test`, native suites and any Electron
+launch run only in the Sandbox.
+
+**Stopping rule.** Compare each phase with its baseline. Stop, record the
+outcome and do not expand the phase if:
+
+- the metric does not measurably improve, or the revert misses its exact expected failures;
+- it needs a product/threshold change, or adds more update churn than it removes;
+- a new blocker class appears in round two or three, or blockers remain after the third round.
+
+A stopped phase reverts cleanly or stays additive and unused; never leave a
+half-migrated suite. The stream plan holds the detailed unit specs, allowlists
+and gates; this entry is the repository's authoritative register for the work.
+A stopped unit is never retried as-is; a successor needs a new, smaller,
+closed-scope decision with a measured line budget.
+
 ### `fullrun` — the complete revert harness from a clean tree · PENDING · blocks `w2-release`
 
 Account for every record in `scripts/prove-table-fixes.js` from a clean

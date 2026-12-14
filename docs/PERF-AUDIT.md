@@ -3027,3 +3027,2137 @@ established. Actual no-visible-slowdown acceptance remains unmet.
 - **D2 and KaTeX are not active runtime paths in this fork.**
   - D2: repository search found only comments mentioning D2, not a renderer implementation to benchmark.
   - KaTeX: found in `package-lock.json`, but not in the actual `renderer.js` / `index.html` runtime path.
+
+## Visual Markdown POC 2
+
+Run `node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --profile`
+in Windows Sandbox after the two locked dependency installs in the
+[POC README](../poc/wysiwyg/README.md). Offline Windows 11 build 26100,
+Electron 43.4.1 / Chromium 150.0.7871.224, foreground at the final probe.
+The real Markaloo open and tab owner loaded the 1,049,279-byte dense corpus.
+The runner inserted `z` (local) and `!` (whole-document fallback) near the
+start and asserted the resulting rendered text and selected validator.
+Each typing probe retained seven edits after one warm-up; the idle two-frame
+control retained 21 samples after three warm-ups.
+
+| Path | Input to source commit, p50 / p95 (ms) | Input to second frame, p50 / p95 (ms) |
+|---|---:|---:|
+| Idle, no edit | — | 62.5 / 62.9 |
+| Local validation | 53.9 / 57.9 | 331.0 / 332.6 |
+| Whole-document fallback | 1064.2 / 1367.4 | 1348.4 / 1649.7 |
+
+Commit is observed through the DOM marker after exact adoption; the second
+animation frame is a paint opportunity, not observed pixel presentation.
+These are diagnostic single-location runs, not a comparison on identical
+runtimes with standalone POC 1. The idle control lacks headroom, and even
+local adoption alone missed the 50 ms shipping criterion. In the earlier
+integration trial, before the app-specific opaque-source check, whole-path
+p95 was 335.8 ms to commit and 659.7 ms to the second frame. This comparison
+is a profiling lead, not causal attribution. Do not subtract the idle
+control from edit timings. Keep the original typing, idle and fallback
+gates for shipping qualification.
+
+### Hardening: retain the admitted opaque-source witness
+
+The same corpus's raw-table protected-range reader returned no ranges but
+took roughly 475–616 ms per isolated scan over five repetitions each on the
+original, a one-character variant, and a variant with a raw HTML fence
+(Node 24.14.1; Windows host; no UI). POC 2 ran it on both strings for every
+whole-validation edit. The follow-up retains the baseline keyed to exact
+source, scans every whole candidate, and advances the witness only after
+the tab adopts it. Certified interior word splices shift verified ranges
+without rescanning and refuse overlap. The original source oracle is
+unchanged.
+
+Under the same Windows Sandbox procedure as above, the hardened run measured:
+
+| Path | Input to source commit, p50 / p95 (ms) | Input to second frame, p50 / p95 (ms) |
+|---|---:|---:|
+| Idle, no edit | — | 62.5 / 62.7 |
+| Local validation | 54.6 / 58.0 | 328.5 / 334.9 |
+| Whole-document fallback | 583.3 / 619.8 | 860.2 / 900.0 |
+
+This removes a repeated full scan from fallback edits but does not qualify
+either edit path for shipping. The next performance experiment should first
+distinguish a real raw table fence from the dense corpus's false-positive
+admission to that remaining scan, then isolate the native view/layout cost
+still visible after fast commits. Qualifying frame latency requires an idle
+control with headroom; these results do not relax that constraint.
+
+### Hardening: skip irrelevant raw-table protection scans
+
+Ordinary fenced code near pipe-led rows matched the coarse raw-table admission
+check on the dense corpus. The protected-range scan now additionally needs
+either a pipe followed by a possible inline opener, or a possible column-zero
+closing fence followed by whitespace and a pipe. The source reader can protect
+an unfinished inline cell, but never recognizes a vertical opener without a
+closer. A positive preflight still uses the unchanged lexer and exact-offset
+mapping. `TABLE-PROTECTED-RANGE-PREFLIGHT` proves ordinary dense source skips the
+lexer while malformed inline and real padded cells retain protection.
+
+Same freshly provisioned offline Windows Sandbox, corpus and procedure as
+above. Baseline `821c2d7` and candidate each ran in a fresh profile with seven
+scored local and whole-path edits and 21 idle samples. The diagnostic budget
+was lower whole-path p95 with no local p95 regression; the 50 ms production
+endpoint was unchanged.
+
+| Path | Baseline commit / second frame p50; p95 (ms) | Candidate commit / second frame p50; p95 (ms) |
+|---|---:|---:|
+| Idle | — / 62.5; — / 62.9 | — / 62.5; — / 62.8 |
+| Local validation | 56.1 / 338.8; 59.1 / 342.2 | 53.8 / 330.3; 58.3 / 334.5 |
+| Whole-document fallback | 605.3 / 885.7; 736.2 / 1018.5 | 115.1 / 392.7; 166.5 / 446.5 |
+
+This removes a synchronous scan from the measured fallback; it does not
+isolate the local frame cost or qualify either edit path. Documents with
+plausible raw cells still pay for the full protection scan.
+
+### Hardening: contain paint within the editable surface
+
+With `--profile-detail --trace`, the uncontained renderer spent 240.2 ms
+(local) and 240.0 ms (whole) in `RunPaintLifecyclePhase` between the two frame
+markers of the unscored edits. Local tab-cache adoption and ProseMirror
+`updateState` were only 2.8 and 2.3 ms p50 in the scored samples. Removing or
+batching either call would not remove that paint interval. Containing the
+outer scrolling shell alone did not help (347.7 ms local frame p95).
+
+`contain: paint` on the editable root drops the corresponding sampled paint
+phases to 5.3 and 4.2 ms. It keeps all nodes and does not estimate heights or
+skip layout. `--geometry` toggles containment off on the same loaded
+document and checks equal scroll dimensions and rectangles of the first,
+middle and last blocks. Scroll height was 486,575 px in both states. This
+is a bounded geometry check, not full selection and viewport qualification.
+The final Visual, Advanced and two-owner captures were inspected.
+
+Before and after use the same offline guest, corpus, typing probes, sample
+counts and endpoint described above. The ordinary `--profile` run above
+gives the uncontained baseline; the geometry check completes before the
+contained run's timing samples.
+
+| Path | Uncontained commit / second frame p50; p95 (ms) | Contained commit / second frame p50; p95 (ms) |
+|---|---:|---:|
+| Idle | — / 62.5; — / 62.8 | — / 62.5; — / 63.6 |
+| Local validation | 53.8 / 330.3; 58.3 / 334.5 | 54.5 / 85.0; 59.9 / 90.5 |
+| Whole-document fallback | 115.1 / 392.7; 166.5 / 446.5 | 119.9 / 152.0; 255.4 / 296.2 |
+
+Paint containment does not speed up source validation. The whole-path commit
+tail was noisy: the separate traced runs scored 269.8 ms uncontained and
+243.4 ms contained. An uninstrumented four-run check alternated containment
+off/on/on/off in the same guest. Local second-frame p95 was 340.3-349.6 ms
+off and 90.1-122.9 ms on; whole-path p95 was 555.1-576.6 ms off and
+261.3-312.5 ms on. These are ranges of run-level p95s, not pooled samples.
+Idle p95 was 62.7-63.6 ms. Neither path meets the unmodified 50 ms criterion.
+
+The ordered-list gutter was widened in Visual after review identified that
+outside markers could cross the new paint clip. A Windows fixture measured an
+88 px marker with 88 px available, and both nine-digit numbers were visible
+in the inspected capture. Reverting only the gutter left 48 px and failed the
+marker check. With the wider gutter, the same-corpus geometry comparison still
+matched and the final traced diagnostic measured p95 commit / second frame of
+58.1 / 90.3 ms for local and 297.4 / 337.0 ms for whole validation, with
+62.7 ms idle. That run does not change the production conclusion.
+
+### Hardening: measure start, middle and end of the contained editor
+
+Run `--profile --location=start`, `--profile --location=middle`, and
+`--profile --location=end` in separate guest runs. The runner locates an
+eligible plain paragraph in the requested region and checks that it maps to
+one unique source slice. It centers the target before measuring, then checks
+that each real text insertion keeps the caret in the target, advances it one
+character, and leaves its viewport-relative vertical position and the
+scroll offset unchanged at the post-edit sample. It does not measure
+intermediate-frame caret positions. A run with any focus or visibility loss is
+rejected. The final owner draft must
+match the original except for that one edited paragraph. In these runs the
+target offsets were 40, 523,764, and 1,048,079 UTF-16 code units. The inspected
+captures show the typed text near the start, block 372, and block 744.
+
+| Location | Idle second frame p95 (ms) | Local commit / second post-commit frame p95 (ms) | Whole commit / second post-commit frame p95 (ms) |
+|---|---:|---:|---:|
+| Start | 62.8 | 60.1 / 88.8 | 243.6 / 285.9 |
+| Middle | 62.7 | 65.4 / 94.2 | 269.5 / 312.7 |
+| End | 63.5 | 73.5 / 104.7 | 241.2 / 279.9 |
+
+Same 1,049,279-byte corpus, sample counts, guest and POC 2 diagnostic clock
+as above. This clock starts at `beforeinput` and queues animation frames
+after observing the commit marker. The standalone benchmark queues them at
+`beforeinput`; the clocks are not interchangeable. In
+separate instrumented runs, local `adoptExactEditorContent` and `updateState`
+remained about 3.1–3.4 and 2.0–2.7 ms p50 across those locations. The local
+near-end commit cost was higher in both runs; these measurements do not
+isolate a cause or establish that the higher whole-path tails at earlier
+locations are repeatable. Caret and scroll are geometry checks, not a TOC
+or physical keyboard qualification. The original 50 ms production endpoint
+is unchanged and remains unqualified: even source commit p95 exceeds it at
+each location, and the same guest still has no idle headroom.
+
+A separate temporary guest probe attributed about 15 ms p50 to synchronously
+mirroring the exact draft into the hidden textarea and 8.4–10.6 ms p50 to
+dirty-state handling on local edits at start/end. Tab-cache adoption and view
+updates each remained near 3 ms or less. Neither measurement explains the
+whole near-end increase, and neither permits skipping writes to the hidden
+textarea: existing snapshot, history, and contextual readers still rely on it.
+A separate isolated hidden-textarea probe compared full `value` assignment
+with `setRangeText` on the LF-normalized corpus. Both mirrored each edit
+exactly, but the interleaved two-block runs did not establish a consistent
+gain: p50 was 15.7 ms for assignment and 17.8 ms for the range write (14
+retained samples each). This is only the native write cost, without Visual
+adoption, mixed-EOL offset mapping, or undo. No mirror changes were made.
+
+An isolated Node replay put the existing pure local source submission at
+0.5–0.8 ms p50 across the three offsets. A separate dirty-comparison replay
+found that a hypothetical cached folded-length mismatch could avoid about
+1 ms on LF inserts and 2.2 ms on mixed-EOL inserts; equal-length edits and
+returning to the baseline still needed the existing comparison. These
+isolated results do not account for the full native dirty-handling cost.
+No new baseline cache or dirty-state shortcut was introduced.
+
+An exploratory Node 24.14.1 worker-thread run on the Windows host passed the
+same dense source with an interior punctuation insertion to the existing
+`scan` function. It returned packed offsets, token kinds and the edited
+token (one warm-up, seven scored, no GUI). Worker lexing was 101.5 / 124.6 ms
+p50/p95. Building the compact result and moving it between threads did not
+lower the 103.4 / 126.8 ms round trip below the typing budget. This is not a
+browser-worker integration or a complete fallback receipt. A worker could
+improve responsiveness, but cannot publish provisional Markdown: it needs
+an exact owner/source/revision check on the reply and a policy for input,
+Save, and Undo while validation is pending. No worker or delayed adoption
+was enabled by this change.
+
+The selected-card toolbar correction resolves the current ProseMirror
+selection only when Table or Mermaid is activated. It adds no work to
+typing, validation, or view updates. The Windows Sandbox keyboard and
+contextual checks verify behavior, not latency; the 50 ms production typing
+gate is unchanged and remains unqualified.
+
+On a candidate combining toolbar theme changes with the unmerged selection
+lifetime patch, a middle-location diagnostic on the same 1,049,279-byte
+corpus measured idle two-frame p95 at 62.7 ms.
+Local and whole paths measured 66.5 and 130.8 ms p95 to commit, and 97.0
+and 169.1 ms p95 to the second post-commit frame, respectively. All selected
+source-slice, caret, and scroll checks passed. This single run is not a
+matched improvement comparison or an alternate shipping clock.
+
+The multiline fenced-code exit guard runs for toolbar Text and H1-H6
+commands only. It adds no work to typing or source validation. In offline
+Windows Sandbox (Electron 43.4.1, Chromium 150.0.7871.224), native keyboard
+activation of Text and H2 showed fresh Advanced guidance while preserving
+both literal code lines, the exact draft, and populated Undo and Redo
+history before and after the Advanced round trip. Single-line conversion,
+list editing, and exact Save still worked. Restoring the old command failed
+the Text guidance check; skipping H2 activation failed its separate
+freshness check. The original code capture was viewed. The default Visual
+integration and `--advanced-save` scenarios also passed. This is behavioral
+evidence, not a new performance measurement or a shipping qualification.
+
+The separate Korean IME repair changes Visual's refusal boundary, not the
+cost or scope of source validation. In the same offline guest, a Windows
+WinForms control with Microsoft Korean IME (`0x04120412`) established
+`G, K, S, Enter` for completion and `G, Backspace` for cancellation.
+With the old Visual module (`4c01d8c`), the completion sequence sent
+trusted `deleteContentBackward` and `insertText` with `isComposing=false`
+and no trusted `compositionend`. It changed `Sozme words.` to
+`Soz하e words.`, grew Undo from one entry to three, and cleared Redo; disk
+was unchanged. The fixed Visual guard retained the same exact draft, Undo,
+Redo and disk for both OS sequences, refused Save and Advanced before
+recovery, and accepted ordinary input, Undo, Advanced and exact Save
+after a real focus move. A second native episode followed window-blur
+recovery and was retired by switching tabs; both owners retained their
+own exact source and history. The separate Chromium test reproduces
+missing ends on this runtime and confirms ordinary input and synthetic ends
+do not release a guarded view. Host Undo/Redo also honor the guard; a
+non-composing native keydown can reach the document even when the editor
+prevents the default action. With two eligible navigation directions,
+neither arrow key can navigate away during the refusal. If focus returns
+before the recovery frame, the remount preserves it; if it stays on
+another control, recovery leaves it there. Individual reverts triggered
+the guarded Undo, unwanted navigation, and lost-focus checks after the
+earlier controls passed. In Advanced, the Hangul toggle after
+`G, K, S` settled `한` without Enter's newline. The final `compositionend`
+was untrusted; the preceding Korean preedit events were trusted and the
+exact source, Undo/Redo, correlated Save and Visual return proved the edit.
+The original refusal, recovery, tab-switch and Advanced captures were
+viewed. The keyboard follow-up verified that delivered Tab and Shift+Tab
+reach and retain focus on the stable Advanced button without opening it.
+Native Tab after Korean completion passed the same focus check, then
+ordinary editing, Undo, and exact Save. The original captured focus ring
+and unchanged paragraph were viewed. Removing only the focus transfer
+failed `Tab must reach a stable recovery control` after the setup checks
+passed. The one authorized final round (`gpt-6.2-sol`, `gpt-6-luna`,
+`claude-sonnet-5.5`) cleared the isolated tree `56052a1` without blockers.
+Sol and Sonnet noted that the test does not directly exercise composing
+or Ctrl/Alt/Meta Tab; those exclusions were reviewed by inspection.
+The IME slice was committed separately as `ec0f094`. None of these checks
+changes the 1 MiB typing gate or establishes a latency result.
+
+### Hardening: correlate source commit with compositor output
+
+On the IME review candidate, a separate `--profile --location=middle`
+run on the unchanged 1,049,279-byte corpus measured a 62.9 ms idle
+two-frame p95. The local and whole-document commit markers were 68.7 and
+128.8 ms p95; their second post-commit frame measurements were 101.5 and
+159.4 ms p95. This ordinary run had no screencast instrumentation.
+
+A separate ten-edit calibration used the same middle source offset
+(523,764 UTF-16 code units). It recorded trusted `beforeinput`, the
+authoritative source adoption callback, and the first observed Chromium
+compositor sample whose caret-excluded text crop matched the edited
+reference. It checked the exact edited source, focus and scroll, and
+undid each edit back to the same authored source. The original compositor
+capture was viewed. The clock joins the renderer epoch clock to the
+screencast swap timestamp; it does not prove that the stream delivered every
+frame, or measure physical display latency.
+
+| Span | p50 (ms) | p95 (ms) |
+|---|---:|---:|
+| Beforeinput to exact adoption | 48.5 | 60.8 |
+| Exact adoption to observed edited frame | 32.8 | 51.4 |
+| Beforeinput to observed edited frame | 85.3 | 112.2 |
+| Synchronous tab-strip rebuild inside adoption | 1.6 | 2.1 |
+
+These are paired spans measured during the same ten local edits; their
+percentiles are not additive. The calibration does not establish a
+production paint clock, but even its exact-source p95 exceeds the 50 ms
+budget. The measured tab rebuild alone is not large enough to close this
+gap. No changes were made to mirroring, source validation, document
+geometry, or the release allowlist.
+
+Two earlier 20-edit local runs hit the 100 s watchdog and were not scored.
+A retry on the final keyboard candidate extended only the diagnostic
+watchdog to 240 s and completed all planned samples. It verified that the
+live stream matched the pre-edit reference and that every timed edit
+matched the edited frame, kept focus and scroll, and undid to the exact
+starting draft. The three original edited compositor captures were viewed.
+The dirty runs started from a draft with an existing interior letter
+insertion. The local edit inserted a second letter; the whole path inserted
+punctuation at the same caret. All cases used the same dense corpus, target
+paragraph and viewport.
+
+| Case | Edits | To exact adoption p50/p95 (ms) | To observed edited frame p50/p95 (ms) | Adoption to observed frame p50/p95 (ms) |
+|---|---:|---:|---:|---:|
+| Clean draft, local | 20 | 51.5 / 60.8 | 103.2 / 119.0 | 52.5 / 59.2 |
+| Dirty draft, local | 20 | 49.9 / 252.6 | 91.5 / 310.1 | 44.6 / 57.5 |
+| Dirty draft, whole | 10 | 118.4 / 414.7 | 158.8 / 470.9 | 43.0 / 59.1 |
+
+These are nearest-rank p95s from each run, not pooled results; the
+whole-path p95 is that run's maximum. The longer tails were visible before
+exact adoption, not confined to the subsequent paint interval. The
+measurements do not identify their cause. The clean-path adoption p95
+matches the calibration and still exceeds the unchanged 50 ms
+`beforeinput`-to-first-accepted-frame budget. Visual stays dev-only.
+
+A separate UI-free Node replay on the dirty midpoint draft alternated
+the interior letter and punctuation edits (two warm-up rounds; twelve
+scored pairs; exact adoption and Undo checked each time). Local source
+submission took 0.6/1.2 ms p50/p95; whole-source submission took
+92.3/126.5 ms. Separate calls to the stock Markdown lexer on the same
+punctuation candidate took 81.3/95.8 ms. The host opaque-range witness
+took 1.1/1.3 ms and never invoked its raw-table parser on this corpus.
+This isolates the primary fallback cost on the dense sample; it does not
+qualify documents with raw-cell syntax or include renderer or paint work.
+
+The next performance candidate needs a smaller proof of edit locality or
+a faster full validator; moving the same full parse to a worker would
+not, by itself, reduce the accepted-edit latency to 50 ms. Any later
+worker design must reject replies for retired owners or revisions and
+leave exact draft, Save and Undo unchanged until validation succeeds.
+Even the existing local path needs less renderer work before paint.
+Neither switching the measurement to a commit marker nor removing the
+hidden source mirror without replacing its readers qualifies the feature.
+
+### Dev-only release readiness
+
+**Canonical dev-only stack.** Rows and commits within each row are in
+dependency order. The first Visual commit is `c1cac31`, on parent
+`adf9825`; commits through that parent are pre-existing, not part of this
+delivery. Do not merge a whole branch into a target missing that unrelated
+ancestry without first agreeing how to bring in its prerequisites.
+
+| Branch | Commits in order | Integration role |
+|---|---|---|
+| `lostinsea-wysiwyg-core-poc-1` | `c1cac31`, `8e1fbe1`, `6886c35`, `8114391` | Exact-source core, local validator, and standalone performance evidence. `6886c35` and `8114391` are diagnostics/documentation, not shipping optimizations. |
+| `lostinsea-wysiwyg-poc-2-integration` | `5803c4e`, `821c2d7`, `6208f71`, `55d389e`, `2312b51`, `669309d`, `768560b`, `88a7f9d` | Host ownership, validation, containment, dialog safety, and Save. `669309d` and `88a7f9d` are timing evidence, not product optimizations. |
+| same POC 2 branch | `2f5fbf9`, `93aff01`, `3545dbd`, `d68bfeb`, `f03d0be`, `3d24a9f`, `a099440`, `4c01d8c` | Underline and early IME evidence, empty input, contextual toolbar, theme/keyboard, list Backspace, multiline code, and packaging exclusion guard. The guard checks the existing allowlist; it does not enable Visual. |
+| same POC 2 branch | `ec0f094c6234e772f5f980a7e4b767a0e170756b` | Independently reviewed fail-closed IME behavior and keyboard escape; parent `4c01d8c`. |
+| `lostinsea-wysiwyg-dialog-focus-repair` | `09bf94a0aecb86c0764585ea65e7be57673206ac` | Separate Table/Mermaid focus repair; sole parent `3d24a9f`. Serialized last for the verified combination. |
+
+Use the integration owner's clean disposable worktree and agreed target.
+First verify the prerequisite ancestry; on the recorded base `adf9825`,
+the POC 1 and POC 2 product line can be fast-forwarded through `ec0f094`.
+On a different compatible target, cherry-pick only the listed commits it
+does not already contain, in order, and stop on conflicts or unexplained
+diffs. Apply only `09bf94a` from the focus branch, not the original staged
+focus trial, and keep the two repairs as separate commits. Apply this
+documentation separately. The preflight
+`git merge-tree --write-tree ec0f094 09bf94a` gives the no-conflict product
+tree `6ea548467ac1e336d91e204a50486b49f8f68029`, the exact combination
+tested below. This is not a guarantee about another integration target;
+rerun the impacted checks after each integration. No merge was performed
+in the delivery worktree.
+
+Roll back combined integration by reverting the applied focus repair
+first, then IME, then any affected POC 2 slices in reverse order. Remove
+POC 2 before its POC 1 foundation if withdrawing the entire experiment.
+Use revert commits, not a history rewrite, and keep the packaging guard
+and allowlist exclusion in place while any Visual code remains.
+Do not roll any scratch probe, generated test runner, mutation archive,
+reduced-surface experiment, or staged focus trial into the tracked product.
+
+**Validation matrix.** Native cases used offline Windows Sandbox with
+Electron 43.4.1 on tree `6ea548467ac1e336d91e204a50486b49f8f68029`,
+unless noted otherwise. `check` below abbreviates
+`node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs` from the
+repository root; the guest used the equivalent staged Electron binary.
+
+| Command or receipt | Verified result and boundary |
+|---|---|
+| `check --dialog-focus`, `--owners`, `--context-toolbar` | Pointer Table and keyboard Mermaid update only the intended duplicate and return focus to its editor. Each change is one exact Undo step; stale/background completions do not change another owner or steal focus. Original Table and Mermaid captures viewed. |
+| `check --composition`, `--advanced-save`, and `check` with no flags | Chromium cancellation/completion and Tab/Shift+Tab recovery; exact mixed-EOL/BOM drafts, Undo/Redo, owner isolation, exact no-op Save, and Save while the Advanced preview is stale. CDP input is not OS IME. |
+| `wysiwyg-combined-verify.ps1`: generated `markaloo-os-ime-check.cjs --os-ime --ime-short=complete`, `cancel`, `repeat-owner`, `advanced` | Microsoft Korean IME `0x04120412`: `G,K,S,Enter` followed by trusted Tab; `G,Backspace` cancellation; repeated episodes across owners; Hangul-toggle composition in Advanced with exact Undo, Redo, and Save. Recovery and Advanced originals viewed. US-layout attempts are not evidence. Composing and Ctrl/Alt/Meta Tab are reviewed-only. Shift+Tab was exercised with Chromium composition, not the Korean sequence; other OS IMEs are unqualified. |
+| `npm --prefix poc\wysiwyg test`; `npm run test:editor-history` | 29 source/integration and 44 history checks passed, run via their underlying Node entry points in the guest. |
+| Local unpublished Windows x64 NSIS build; `$env:PACKAGING_STRICT = '1'; npm run test:packaging` | 569 passed, 0 failed, no skips. Direct archive inspection found no Visual POC paths, ProseMirror or OrderedMap. The packaged renderer matched the staged trial, **not** the combined tree. A clean combined-tree build, strict packaging checks and direct ASAR inspection remain outstanding, as do signing and installed launch. |
+| `check --profile --location=middle`; session `wysiwyg-paint-stage.ps1` and `wysiwyg-paint-retry.ps1` | Timestamps and matched compositor frames from the isolated IME candidate, not the combined tree. The 1 MiB gate remains unmet: clean-path exact adoption was 60.8 ms p95; the first observed edited sample was 119.0 ms p95. A compositor sample is not a guaranteed first presented frame. |
+
+Evidence locations are host-local, not release inputs. The combined
+`visual-ime-focus-combined-proof.zip` is in Sandbox run
+`20261210-212551\out\files`; its `combined-batch.txt` records all 12
+successful exits. `combined-korean-positive-control.txt` beside the ZIP
+records the active Korean layout and `G,K,S,Enter` composition in a
+separate owned control.
+Sandbox run `20261210-193917\out\files` holds
+`visual-ime-final-proof.zip` (isolated final candidate, including the
+keyboard negative control) and `wysiwyg-ime-round3-proof.zip` (earlier
+isolated negative controls). This delivery session's `files` directory
+holds `wysiwyg-combined-offline.tar` (tracked contents match the exact
+proof tree after line-ending normalization), `wysiwyg-combined-runtime.tar`
+(runtime overlay), `wysiwyg-combined-verify.ps1`, `wysiwyg-native-ime-probe.cjs`,
+`wysiwyg-ime-keys.ps1`, `wysiwyg-ime-control.ps1`, and
+`wysiwyg-paint-final-proof.zip`.
+
+The strict packaging receipt is `wysiwyg-packaging-strict.log` in the
+same session directory. The worktree build used `electron-builder
+--win nsis --x64 --publish never`, with `--config.electronDist` pointing
+to local Electron 43.4.1, `--config.npmRebuild=false`, and
+`--config.win.signAndEditExecutable=false`. The inspected output was
+`dist\win-unpacked\resources\app.asar`, SHA-256
+`64c51971f530dc393ebc9b7580a3bec6b26f55dc1fbf9bdfdb4738cb69d2818f`.
+The strict log is separate from the direct archive check; to reproduce
+the latter from the retained worktree artifact, this listing returned
+`[]`:
+
+```powershell
+node -e "console.log(require('@electron/asar').listPackage(process.argv[1]).filter(p => /wysiwyg|prosemirror|orderedmap/i.test(p)))" .\dist\win-unpacked\resources\app.asar
+```
+
+**Next release work.** Keep Visual unpackaged and opt-in. First bound the
+synchronous validation and rendering cost while preserving exact source,
+opaque ranges, owner and revision checks, Save, and Undo. Qualify any
+incremental proof or geometry-preserving rendering change against the
+same 1 MiB corpus and the original **50 ms p95 from `beforeinput` to the
+first frame showing the accepted edit**. Remeasure the actual integrated
+tree; do not promote a commit marker or a second animation frame into a
+substitute endpoint. Reader/TOC parity and broader input/accessibility
+coverage remain UX follow-ups; production vendoring/notices and
+fresh signed and installed artifact verification remain separate gates.
+
+### Visual stress fixture: localized paragraph projection (unqualified)
+
+**Input.** The offline Windows Sandbox reused the read-only, guest-exported
+`wysiwyg-stress-baseline.md` from the session files: 526,366 bytes, SHA-256
+`ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300`.
+The comparison ran with Electron 43.4.1 on `991bdbf` and the uncommitted R2
+projection candidate. It used a separate guest process, file and user profile,
+not the manual demo. This fixture does not replace the 1 MiB release corpus.
+
+**Baseline.** One traced insertion reached the changed DOM at 1,068 ms, the
+first animation-frame callback at 6,191 ms, and compositor feedback for that
+frame at approximately 6,429 ms. The trace attributed approximately 5.09 s to a
+split-pane scroll `flush` callback and 1.03 s to synchronous render dispatch.
+Exact source adoption was about 3–5 ms and history push about 0.1–0.5 ms.
+
+**Candidate.** Keep split-pane scroll sync in Advanced, not the rendered-only
+surface. For a certified isolated plain-paragraph splice, patch the same live
+text node only after exact source adoption and the shared Undo entry. In the
+two varied runs, every measured edit matched the expected exact source and
+retained the paragraph, table and Mermaid SVG without a full render. Three
+paragraphs near the start, middle and end were exercised with letters, spaces
+and punctuation; the second run also had 18 trusted Backspaces. It did not
+qualify arbitrary Markdown delimiters, IME, bursts, or structural edits.
+
+| Sandbox workload | Samples | To changed DOM p95 | To edited frame p50 / p95 / max |
+|---|---:|---:|---:|
+| Insertions with varied timing | 36 | 14.0 ms | 73.7 / 89.0 / 89.1 ms |
+| Insertions and Backspace with varied timing | 36 | 14.8 ms | 72.9 / 88.9 / 89.1 ms |
+| Paint-only control: same paragraphs, no source transaction | 36 | 0.8 ms | 74.0 / 88.8 / 89.2 ms |
+
+DOM p95 excludes the first sample in each series; presentation statistics
+include all 36. Chromium traces join the changed viewer paint to its main-frame
+draw, submitted surface ID, Viz aggregation and presentation feedback. All
+36 frames were matched in each series. The earlier, fixed-timing run joined
+29 of 30 frames (88.95 ms p95 for matched frames only); the trace stopped
+before the final frame's feedback. No animation-frame callback is counted as
+presentation. The retained harness, decoder and decoded summaries are in
+the session files; original traces are in Sandbox run `20261211-144821`.
+
+**Open gates.** The candidate removed the seconds-long stall in these measured
+paragraph edits, but did not meet 50 ms p95 on this guest. Even the color-only
+control, with no source edit, missed that threshold. Repeat on an approved
+Windows Sandbox setup where the same control can meet the target before using
+it to qualify editor latency; do not lower or substitute the endpoint. Code
+Apply still performs a full render and replaces existing Mermaid SVGs: two
+visible conversions reached the first animation-frame callback at about
+0.94–1.04 s with the typing trace stopped. In the profiled series, the two
+conversions incurred about 471 and 577 ms of layout before the changed DOM;
+the exact edited paint was not independently joined to presentation in those
+traces. A separate long conversion near EOF failed the viewport witness. The
+candidate is not reviewed or ready to hand back; broader ownership, Undo/Redo,
+Save, exact-EOL, IME and contextual command qualification remain open.
+
+**Code Apply follow-up (R3).** An accepted one-block plain-paragraph conversion
+or writable fence relabel can replace its single mapped root using the existing
+sanitizer, Prism and Copy decoration. All other shapes keep the normal render
+fallback. The scroller reveals the restored caret line only when needed. Under
+the same traced Sandbox method, three conversions and one relabel reached the
+changed DOM in 75.4–100.4 ms and the first animation-frame callback in
+82.2–107.3 ms. None advanced the document render generation or replaced an
+unchanged table or Mermaid SVG. The same near-EOF action that had drawn the
+caret below the viewport on R2 kept it visible on R3. Exact source was checked
+after each command and after relabel Undo and Redo. These figures are not
+presented-frame percentiles and do not close the typing gate.
+
+On the same candidate, a combined run passed 36 insertions and Backspaces
+before the Code cases, with 14.8 ms changed-DOM p95 and 55.7 ms presented-frame
+p95 (36/36 frame joins). A repeat paint-only control measured 88.1 ms
+presented-frame p95 (36/36 joins); the same guest still does not qualify the
+display path. The forced offscreen EOF probe started with the target outside
+the editor viewport. The restored caret reached y=737.9 in the 755 px viewport;
+removing just the localized reveal left it at y=1305.9. The other two cases
+remained visible, and every case retained exact source, all tables and all
+diagrams without a whole-document render. Both the normal EOF and the forced
+offscreen screenshots were viewed. The existing contextual Code, Image and
+Table cases and rendered acceptance/context suites passed. This guest only
+has the `en-US` input profile; the Korean native IME suite was not rerun here.
+
+**Review corrections (R4).** Before adopting a Code change, compare the
+full renderer's prepared Mermaid matches at their exact source positions.
+This rejects a new fence that would complete an earlier unmatched Mermaid
+opener, even if the local fenced block would parse correctly. Also reveal the
+caret inside the code block's horizontal scroller, without moving unrelated
+content. Native Sandbox runs exercised the Mermaid rejection and the caret at
+offset 1,800 in an unwrapped fence near EOF, including a relabel plus exact
+Undo/Redo. Across the two focused four-command stress runs, changed-DOM
+latency remained below 100 ms and first rAF below 106 ms, with no full
+render or changed table/diagram identities. Both R4 captures were inspected.
+Removing the Mermaid equivalence veto or horizontal reveal independently
+failed only the corresponding native assertion; the runtime files were
+restored and their hashes verified. The focused Code, Image, Table, rendered
+acceptance, and rendered context suites passed against the restored runtime.
+
+The final combined R4 run used the same 526,366-byte fixture. All 36 typing
+samples retained exact source, the edited paragraph, all tables and all
+Mermaid SVGs without a full render: 17.2 ms changed-DOM p95 and 88.449 ms
+presented p95 with all 36 frame joins. The four localized Code commands in
+that run measured 96.8 ms median and 145.9 ms maximum to changed DOM, and
+106.3 ms median and 155.0 ms maximum to first rAF. Those are not Code
+presentation measurements. The 50 ms typing gate remains unmet.
+
+**Zoom correction (R5).** In the second review round, `gpt-6.2-sol` (high)
+found that the caret rectangle and the `PRE` client bounds mixed viewport
+pixels and local CSS pixels. `gpt-6-luna` and `claude-sonnet-5.5` reported no
+blockers. R5 converts both the viewer and `PRE` scrollports and scroll deltas
+using their own effective CSS zoom. The native regression uses the app's 50%
+zoom, opens the language picker and applies a relabel at a deliberately
+clipped caret. On R4, the source and caret offset were correct, but the
+caret was at x=972.89 past the visible right edge x=948, with `scrollLeft=0`.
+R5 put the same offset inside the visible `PRE`; exact source and both Undo
+steps passed, and the original capture was inspected.
+
+The five focused native cases passed again on R5. On the exact stress fixture
+at 100% zoom, the horizontal-offset and forced-offscreen EOF cases passed:
+the caret was visible, relabel Undo/Redo was exact, and no document render
+or table/diagram replacement occurred. Code reached changed DOM in at most
+95.6 ms and first rAF in at most 105.8 ms across these two focused runs.
+
+The third correction review cleared with no blockers from fresh
+`gpt-6.2-sol` (high), `gpt-6-luna`, and `claude-sonnet-5.5` reviewers.
+The host run of `test:rendered-table-code` is not native evidence: the
+script starts its own Electron child. The subsequent Windows Sandbox run
+passed all 31 checks. The control and editor endpoint still need
+qualification on an approved alternate Windows Sandbox display path.
+
+**Display qualification and Visual toolbar.** An offline vGPU-disabled guest
+with only Microsoft Remote Display Adapter at 32 Hz joined all 36 unchanged
+paint-only samples: 63.303 ms presented p95 and 1.0 ms changed-DOM p95. It did
+not qualify the 50 ms presentation endpoint, so no editor measurement was
+taken there. The user accepted continuing functional work despite this
+limitation, not shipping or reporting the target as met.
+
+The dev-only toolbar removes the nonfunctional Underline button, centers its
+icon groups, and shows separators only within a row. The real Style and Code
+select pickers take the app palette before their first open frame; their
+horizontal arrow keys no longer reach file-history navigation. The final
+native Sandbox toolbar, contextual Code and Image, rendered acceptance, and
+default suites passed. Individually reverting centering, picker palette,
+row-start separator suppression, or picker arrow handling failed the
+corresponding native assertion; the runtime files were restored and their
+hashes matched the checkout. The light/dark picker, wrapped toolbar, and
+stress EOF capture originals were viewed. Independent correction review
+cleared with `gpt-6.2-sol` (high), `gpt-6-luna`, and `claude-sonnet-5.5`.
+
+The combined 36-edit toolbar run on the 526,366-byte fixture reached
+14.8 ms changed-DOM p95 and 86.859 ms actual presented p95. A final
+12-edit repeat after the separator and keyboard corrections joined every
+typing presentation: 14.1 ms changed-DOM p95 and 89.010 ms actual
+presented p95. Code Apply reached changed DOM in at most 101.7 ms and
+its first rAF in at most 109.1 ms; its trace did not yield a verified
+edited-viewer paint, so no Code presentation value is reported.
+The source and untouched tables/diagrams remained exact with no full render
+in these measured paths. Neither run qualifies the 50 ms typing target.
+
+**Partial multi-paragraph selection baseline.** The short mixed-EOL and
+526,366-byte canonical fixtures both accepted trusted forward/backward
+interior mouse drags and exact Bold, bullet, and numbered results. Selection
+direction and endpoints survived formatting, and each command was one
+exact Undo. Reverting only the partial-list command produced the old
+whole-paragraph wrap and failed the bullet assertion while the mark and
+Undo controls still passed. The unmutated guest module was restored and
+hash-verified, and the same check passed again.
+
+Before local projection, canonical traced Bold, bullet, and numbered
+commands took 924.2, 993.1, and 1125.4 ms to changed DOM. First rAF was
+950.5, 1018.6, and 1154.0 ms. Each dispatched one document render and
+retained only five of the eleven mounted table and Mermaid SVG nodes; the
+vertical viewport remained at 317 px. There were no verified edited-viewer
+paint joins, so no presentation latency is reported for that baseline.
+
+The independent partial-selection reviews found two source fidelity
+problems in later edits (literal edge spaces were normalized during
+formatting and joins) and quadratic regex work for large edge runs.
+The corrections preserve raw edge spellings and use direct edge scans.
+Host source-only append medians after 10k, 20k, and 40k trailing spaces
+were 1.06, 0.85, and 1.54 ms after the correction. These are not native
+keystroke measurements.
+
+**Local range projection.** Following source validation, Markaloo stages
+only the selected paragraphs and their replacement paragraphs or flat list
+using the normal Markdown renderer and sanitizer. It patches only the
+verified mounted siblings and rebinds their directional selection. A
+projection refusal renders the already-admitted draft once; it never
+replays the command.
+
+On the canonical 526,366-byte fixture in the offline Windows Sandbox,
+the final Bold, bullet and numbered runs each used zero full renders,
+retained all 11 tables and Mermaid SVGs, all four image/object nodes and
+all 27 headings and TOC rows, and kept scrollTop at 317 px. Exact source,
+selection direction and one-step Undo/Redo passed on the short mixed-EOL
+fixture and the canonical fixture. Three traced commands, one per action:
+
+| Action | Changed DOM (ms) | First rAF (ms) | Verified presentation (ms) |
+|---|---:|---:|---:|
+| Bold | 67.7 | 70.2 | 96.607 |
+| Bullet | 49.5 | 60.1 | 133.170 |
+| Numbered | 43.3 | 51.7 | 106.471 |
+
+All three presentations joined. These are individual command samples,
+not a typing p95 or a pass against the 50 ms typing-presentation target.
+Disabling only the projection still applied the exact Bold source and
+selection but failed the zero-render assertion (one render); restoring
+the renderer reproduced its original hash. Short bullet and canonical
+numbered screenshots were inspected. Raw traces, metrics and originals
+are recorded in the session's pre-handoff acceptance checklist.
+
+The R3 source correction verifies that a cross-paragraph join keeps the exact
+retained source bytes in the final inline mark context. It can keep one
+continuous bold span through the seam, but must refuse a join if preserving
+an untouched entity would make the result read-only on reopening.
+The targeted follow-up covers entities inside bold markup, retained suffixes
+that begin with punctuation, and typed joins whose result matches an
+original paragraph. Each regression failed against the frozen R3 candidate.
+
+The final punctuation correction distinguishes a retained prefix inside a
+join from the same fragment serialized as a standalone paragraph. The prior
+guard rejected literal `#`, `##`, `-`, `+`, `1.`, and `1)` prefixes before a
+marked space entity; all six regressions failed on the frozen source and
+pass with the correction. A retained backslash still cannot be discarded.
+In Windows Sandbox, the prior source passed the adjacent selection and
+same-text join controls but rejected the exact `#**Right&#32;**` join.
+The corrected run verified the caret, Undo/Redo, and real Save; the
+punctuation, short bullet, and canonical numbered originals were inspected.
+Independent reviews with `gpt-6.2-sol` (high), `gpt-6-luna`, and
+`claude-sonnet-5.5` found no blockers for this correction.
+
+The corrected canonical replay reached changed DOM in 50.1/36.5/38.0 ms,
+first rAF in 52.4/43.7/45.5 ms, and verified presentation in
+85.721/108.167/109.829 ms (Bold/bullet/numbered, 3/3 joined). All preserved
+the same DOM identities and scroll position above with zero full renders.
+Evidence: offline Sandbox run `20261211-173634`, `visual-prose-r5-canonical`
+trace and metrics, `visual-prose-r5-punctuation-join.png`, and session
+`visual-prose-r5-sha256.txt`. This is not a typing-presentation qualification.
+
+The same 526,366-byte fixture also exercised applying and removing inline
+code with the shared Code button, using a trusted reverse drag into the first
+of two identical paragraphs. The R3 replay reached changed DOM in 22.9/22.5 ms,
+first rAF in 25.4/24.7 ms, and attributable presentation in 46.790/45.105 ms
+(both trace joins verified). Each operation kept scroll at 317 px with zero
+full renders and retained all 11 table/diagram nodes, 4 images/objects, and
+27 headings and TOC rows. The short mixed-EOL fixture and canonical fixture
+both retained the exact reverse selection through Undo and Redo. Disabling
+only the inline projection left exact Apply intact but failed the render
+count assertion. A separate native revert let ordinary typing grow an inline
+delimiter and reinterpret neighboring Mermaid source; the intact guard kept
+both source paragraphs unchanged. The short and canonical originals and
+the light and dark fenced-code dialogs were inspected.
+
+Evidence: offline Windows Sandbox run `20261211-190259`, `visual-inline-r3-canonical`
+trace and metrics, `visual-inline-r3-short`, `visual-inline-r3-context.log`,
+`visual-inline-viewport-negative.err`, and `visual-inline-r2-veto-negative.err`;
+session `visual-inline-r3-presentation.json`.
+These are command samples, not a typing p95 or a full handoff qualification.
+
+The final Code boundary replay preserved inline formatting when native text
+input replaced a selection through the right edge, kept collapsed typing at
+that edge outside the span, and unwrapped literal opening punctuation and
+overlapping URL/email triggers without changing their meaning. Replacing a
+selection that crosses two code spans inserts prose and preserves both surviving
+fragments. Unwrapping a span that adjoins a URL suffix uses the full paragraph
+to choose its literal spelling, but refuses if that would change outside
+bytes. Matching active autolink triggers one at a time leaves unselected npm
+scope paths untouched; a scanned-character budget permits nested redirect links
+without unbounded retries. Disabling the replacement mark rule lost the final
+selected character's code formatting while the ordinary Code command control
+still passed; the prior revision also failed source seams and two-span replacement.
+
+On the canonical fixture, Apply/remove reached changed DOM in 26.1/34.7 ms,
+first rAF in 28.8/37.2 ms, and attributable presentation in 46.671/69.601 ms.
+Both edits retained the same viewport and unaffected nodes with zero full
+renders. Evidence is under `visual-inline-final-budget-*-proof` in Sandbox run
+`20261211-190259`; the session retains `visual-inline-final-budget-presentation.json`,
+`visual-inline-final-budget-sha256.txt`, and `visual-inline-seams-source-negative.tap`.
+
+The canonical contextual media baseline at `2208015` exercises trusted
+Table Update and Mermaid Ctrl+Enter against the second of two identical
+rendered blocks. Both actions changed only the exact target and passed
+Cancel, exact Undo/Redo, focus recovery, and unchanged on-disk fixture
+checks. Table opened at a viewport offset of 253.906 px and settled at
+the newer submission offset of 157.906 px. Invalid Mermaid input left
+the draft and history unchanged.
+
+| Action | Changed DOM | First rAF | Full renders | Untouched diagrams retained |
+|---|---:|---:|---:|---:|
+| Table Update | 1177.5 ms | 1217.9 ms | 1 | 0/6 |
+| Mermaid Update | 1182.2 ms | 1214.1 ms | 1 | 0/5 |
+
+These are individual samples, not percentiles. Neither trace joins an
+edited-viewer paint to presentation. Both runs retained the unrelated table,
+image, heading and TOC nodes, but the SVG replacement and command delay
+block handoff. Evidence: offline Windows Sandbox run `20261211-190259`,
+`visual-canonical-media-r1` logs, raw traces, metrics and originals;
+session `visual-canonical-media-r1-sha256.txt` and
+`visual-canonical-{table,mermaid}-r1-decoded.json`. The updated views
+and settled Mermaid dialog were inspected. The captures labeled Table
+Cancel-dialog and Mermaid error did not show those surfaces and do not
+qualify their appearance.
+
+The bounded R6 path replaces only the mapped Table or Mermaid target.
+On the same fixture in the offline vGPU Windows Sandbox (Electron 43.4.1,
+Chromium 150.0.7871.224, Windows build 26100), the trusted replay measured:
+
+| Action | Changed DOM | First rAF | Full renders | Untouched diagrams retained |
+|---|---:|---:|---:|---:|
+| Table Update | 296.9 ms | 321.8 ms | 0 | 6/6 |
+| Mermaid Update | 401.7 ms | 406.1 ms | 0 | 5/5 |
+| Mermaid wide fence to Gantt, canonical LF | 252.9 ms | 257.7 ms | 0 | 5/5 |
+| Mermaid wide fence to Gantt, one CRLF fence | 273.0 ms | 277.8 ms | 0 | 5/5 |
+
+These are individual command samples. All retained the unrelated tables and
+images, 27 headings and 27 TOC rows. Exact target source, Cancel, Undo/Redo
+and on-disk fixture preservation passed. Table settled at the latest
+submission offset (157.906 px, rather than its opening offset 253.906 px).
+Both Gantt runs settled at the latest submission offset (334.438 px, rather
+than 358.438 px); each new SVG's viewBox width was 386, matching a genuinely
+fresh uncached full render rather than the previous breakout width. The
+CRLF run used a separate 526,482-byte derivative with only the target fence's
+line endings converted; it kept the authored CRLF bytes and matched the live
+LF cache key.
+
+The normal updated Table and Mermaid views and both updated Gantt originals
+were inspected. The normal-path traces still provide no attributable viewer
+paint join; neither first rAF nor a post-update screenshot measures
+presentation. Restoring whole-document redraw, stale viewport renewal,
+unprepared Mermaid emoji, a raw CRLF cache key, or the previous breakout
+width failed the corresponding guest-only controls. R731 and R732 each
+failed only their intended assertion with green controls and restored bytes.
+Independent final runtime reviews (`gpt-6.2-sol` high, `gpt-6-luna`, and
+`claude-sonnet-5.5`) cleared the bounded candidate.
+
+Evidence: offline Windows Sandbox run `20261211-190259`, exports
+`visual-context-projection-r6`, `visual-context-geometry-r6-{canonical,crlf}`,
+`visual-context-short-r6`, `visual-context-short-r6-originals`,
+`visual-context-r6-proof`, and `visual-context-r6-mermaid-{green,R731,R732}`;
+the session's native command log records the pinned diagnostic and fixture.
+This closes the bounded Table/Mermaid redraw check, not the pre-handoff
+matrix or the 50 ms typing-presentation gate.
+
+The canonical Image Apply baseline still reached changed DOM in 1437.5 ms
+and first rAF in 1467.4 ms, with one full render and none of the six
+unaffected diagram SVGs retained. Exact source and history alone did not
+catch the redraw. The bounded Apply and Remove paths reuse the viewer
+sanitizer and the image zoom decorator and replace or remove just the
+mounted image paragraph. Unsupported local projection falls back on the
+already admitted source, with no second history step.
+
+| Action | Changed DOM | First rAF | Full renders | Untouched diagrams retained |
+|---|---:|---:|---:|---:|
+| Image Apply, controlled picker R8 | 129.4 ms | 142.8 ms | 0 | 6/6 |
+| Image Remove, controlled picker R8 | 116.5 ms | 122.7 ms | 0 | 6/6 |
+| Image Apply, real Windows picker R4 | 150.3 ms | 168.7 ms | 0 | 6/6 |
+| Image Remove, real Windows picker R4 | 115.4 ms | 121.0 ms | 0 | 6/6 |
+
+These are individual Windows Sandbox samples on the same canonical bytes.
+Both paths kept the other three images, five tables, 27 heading nodes and
+27 TOC rows. Apply kept 145.094 px at the newer submission offset rather
+than the 225.094 px opening offset. Remove kept the following heading at
+145.281 px as the document shortened, and kept the focused gap visible
+when the removed image filled the viewport. The real chooser's Cancel and
+Open left the draft unchanged until Apply. The exact duplicate target,
+path/title/alt, zoom control, Undo/Redo, and untouched disk fixture were
+verified. The local-render negative still applied the exact source but
+requested a full render; the tall-image negative preserved exact source
+but left the focused gap offscreen.
+
+R4 controlled Apply/Remove traces did not join the edited viewer to a
+presented frame. The visual evidence shows the updated image and visible
+gap, not presentation timing. The pending-image controls also verify that
+fallback binds the newly rendered image, and that newer focus or viewport
+input, including Tab during fallback redraw, invalidates a delayed restore.
+With Mermaid deliberately held pending, trusted Tab or pointer input kept
+focus on the intended link. With a collapsed section, Tab skipped the hidden
+link, and the fresh Gantt rendered at the same width as the visible control.
+That agreement also held after a window resize during the pending render.
+The R9 raw HTML width probe kept a fixed 400 px Gantt at the correct
+366 px viewBox, but resolved percentages against the wrong containing
+block. R10 measures raw HTML in its real containing block and ignores
+the previous SVG's generated breakout width during that measurement.
+The nested `width: 100%` Gantt went from 634 to 394 px and the ordinary
+fence from 786 to 546 px; both collapsed viewBoxes matched newly drawn
+expanded controls. The fixed diagram remained at 366 px, and the
+collapsed-Tab control still passed. R9 reproduces the nested failure;
+disabling only R9's constraint probe reproduces 126 px for the fixed case.
+R11 adds the capped-column case: a raw `50vw` Gantt went from 558 to
+438 px and matched its expanded control while the viewer width stayed
+fixed. R10 reproduced the stale width.
+On the earlier revisions, late wrapping dropped focus, the pending Image
+restore reclaimed pointer focus, and Tab reached the temporarily exposed
+link. Holding only the old Gantt width reproduced the geometry failure.
+An Undo after each corrected fallback restored the exact source.
+
+Canonical Insert's original fallback took 1427.1 ms to changed DOM
+(1455.9 ms first rAF), recreated all six SVGs in one full redraw, and
+left the focused image below the viewport after jumping to the top. A
+second baseline with explicit newer viewport intent preserved that
+viewport and the exact source/history, but still took 1556.4 ms to changed
+DOM (1600.0 ms first rAF) and recreated all six SVGs.
+
+Bounded Insert stages only the new image paragraph. It proves the exact
+source splice and the mounted neighbors before inserting; an unmapped
+opaque seam still redraws once from the already-admitted draft.
+
+| Canonical Insert, controlled picker | Changed DOM | First rAF | Full renders | Untouched SVGs retained |
+|---|---:|---:|---:|---:|
+| Insertion visible at Apply | 128.7 ms | 144.7 ms | 0 | 6/6 |
+| Newer viewport at the middle checkpoint | 129.4 ms | 138.8 ms | 0 | 6/6 |
+| Nearby insertion below the fold | 129.8 ms | 138.6 ms | 0 | 6/6 |
+
+These are individual Windows Sandbox samples on disposable copies of the
+526,366-byte canonical file. All three kept five tables, four other images,
+27 headings and 27 TOC rows; exact Save, Undo, Redo and Advanced round trips
+passed. The visible anchor stayed at 144.609 px. At the middle checkpoint
+the scroll position compensated for 559 px of inserted height, keeping
+the anchor within 0.391 px and the new image offscreen. Near the fold, the
+focused image was visibly revealed. All three originals were inspected;
+none of the traces joined an edited-viewer Paint, so there is no measured
+presentation result. Short prose, heading, Table/Mermaid and EOF seams
+projected locally; the opaque seam took the expected fallback. Removing
+only the Insert projection, the latest-viewport descriptor or the reveal
+step reproduced the corresponding failure in separate guest runs. Two
+short controls passed: a tall paragraph's visible start no longer
+authorizes a scroll to its offscreen end, and an uncached Mermaid fallback
+does not reclaim focus after a trusted wheel gesture. Both failed on the
+earlier candidate despite admitting the exact splice. A separate leading
+HTML fixture proved that a visible mapped block across opaque source cannot
+authorize a jump to the beginning. The prior candidate still jumped after
+the exact splice; the corrected fallback preserves the visible anchor. A
+trusted Page Down from the focused Image toolbar button also preserves the
+newer scroll and focus while Mermaid is pending. On the prior revision,
+the same accepted splice reclaimed focus when that redraw finished.
+Fresh `gpt-6.2-sol` (high), `gpt-6-luna`, and `claude-sonnet-5.5` reviews
+cleared the corrected candidate.
+
+Evidence in Sandbox run
+`20261211-190259`: `visual-image-r8-final`, `visual-image-r7-calibrated`, `visual-image-r7-focus`,
+`visual-image-r6-focus-negatives`, `visual-image-r9-fixed-negative`,
+`visual-image-r9-canonical`, `visual-image-r10-nested-negative`,
+`visual-image-r11-resize`, `visual-image-r11-viewport-negative`, `visual-canonical-image-insert-r6-*`,
+`visual-image-insert-probe-baseline-r2-metrics.json`, `visual-image-insert-projection-r7`,
+`visual-image-insert-proofs`, `visual-image-insert-r5-old`, `visual-image-insert-r6-old`,
+`visual-image-insert-r7-old`,
+`visual-canonical-navigation-r3-fallback-tab-before`,
+`visual-canonical-image-real-picker-owned-r4`,
+`visual-image-projection-negative-r4`, and
+`visual-canonical-image-tall-negative-r4`; the session command log records
+the fixture, raw traces, originals, and the isolated load controls.
+
+### Visual heading typing and composition near EOF
+
+On the 526,366-byte canonical document, TOC navigation and the trusted End
+key both left the caret visible at scrollTop 131817. Typing one letter
+admitted the correct Markdown, but the old redraw moved scrollTop to 131453
+and left the focused caret below the viewport. The same heading's plain ATX
+edits now keep its mounted text node, ID and TOC row. Ordinary typing,
+Backspace and partial selection replacement use no full viewer renders; an
+uncertified spelling or boundary still takes whole-source validation and
+the normal redraw. Short duplicate headings with terminal LF and CRLF
+also retain their viewport at 100% and 50% zoom.
+
+The canonical replay exercised eight headings beside prose, tables,
+Mermaid, lists, images, opaque markup and code. At EOF, typing and
+Backspace held scrollTop at 131817 at 100% and 56313 at 50%; exact source
+and keyboard Undo/Redo passed. Browser-delivered Korean preedit changed
+no source. The old repair moved the same heading from 534.72 px below the
+viewport top to 911.72 px. The corrected repair kept the heading at
+534.72 px (623.44 px at 50%) and left focus on Advanced when Tab was used
+to finish the guarded episode. IME repair still requires one redraw;
+the ordinary typing result does not imply a measured paint time.
+
+Windows Sandbox run `20261211-190259` contains `visual-eof-heading-stage-6cdded2`,
+`visual-heading-caret-r6-direct`, `visual-heading-caret-r7`, and the integrated
+`visual-heading-integrated-r10` replay; the corresponding wrapped layout
+cases are in `visual-heading-layout-r10`. The positive EOF caret and IME
+originals at both zoom levels and the old offscreen result were inspected.
+The source-level handoff replay also checks that trusted Page Down,
+pointer, Space, and wheel input retire an unanchored repair's pending
+caret rather than letting it steal focus.
+
+On the final EOF product revision `6b8a218`, a new paired canonical run
+joined all 36 edited and 36 paint-only control samples to Chromium's
+presentation reporter. Edited/control p95 was 17.8/1.1 ms to changed DOM,
+27.8/27.8 ms to first rAF and 88.312/88.548 ms to presentation. The
+edited arm used six trusted inserts and six Backspaces per position
+(start, middle and end), with no full viewer renders and all guarded
+identities retained. The control also exceeds the 50 ms production
+threshold; the run does not qualify that gate.
+
+The same revision's integrated canonical selection and media traces
+reported the following single-operation timings. A missing presentation
+means the captured trace lacked an attributable viewer Paint, not that
+the operation did not become visible. Every command below used zero
+full viewer renders and retained all expected unrelated media, headings
+and TOC rows.
+
+| Canonical command | Changed DOM (ms) | First rAF (ms) | Presentation (ms) |
+|---|---:|---:|---:|
+| Bold | 57.5 | 59.8 | 86.798 |
+| Bullet list | 38.2 | 45.7 | 107.667 |
+| Numbered list | 40.7 | 49.4 | 109.279 |
+| Inline Code Apply / Remove | 18.5 / 22.1 | 20.6 / 24.1 | 57.687 / 50.030 |
+| Table Update | 193.7 | 207.4 | Not attributed |
+| Mermaid Update | 279.6 | 284.2 | Not attributed |
+| Image Apply / Remove / Insert | 125.4 / 117.2 / 127.2 | 139.0 / 123.1 / 144.1 | Not attributed |
+
+Use the `visual-typing-6b8a218` and `visual-heading-integrated-r10` exports
+from Sandbox run `20261211-190259` for raw traces and originals. The
+session's `visual-pre-handoff-acceptance.md` indexes exact commands,
+SHA-256 receipts, per-position measurements and the inspection limits.
+
+### Visual held selection across editable paragraphs
+
+On the same 526,366-byte fixture in offline Windows Sandbox (Electron 43.4.1),
+36 trusted cross-paragraph moves were interleaved with 36 native same-paragraph
+moves. Cross-paragraph p95 was 29.8 ms to the highlight registry write and
+30.7 ms to first rAF; the native control reached first rAF in 30.6 ms.
+All moves in both arms joined a viewer Paint issued before mouseup to a
+presented Chromium compositor frame: cross-paragraph/native p95
+was 59.558/59.200 ms. That is above 50 ms in both arms; it does not qualify
+the production presentation gate. Exact source and all 15 media nodes
+were retained without a full render.
+
+Short and canonical native runs passed, including reversal and exact
+directional release; the canonical originals were inspected. Removing the
+pointer position captured on mouse-down made only the press-then-scroll case
+land in the original duplicate paragraph. The crossed and within-paragraph
+scroll controls still passed. Logs, screenshots, timing samples and trace are
+in `visual-feedback-r4` from Sandbox run `20261212-005307`.
+
+### Visual Style keeps the active block in view
+
+A trusted H3 click in the canonical 526,366-byte document moved the active
+block by 369.6 px and lost caret focus on the old path. The local Style
+path now retains unrelated media, headings and TOC rows and updates the
+affected fold hierarchy without a full viewer render. After Chromium's
+native picker returns focus to its select, the editor restores the caret
+only if the source, focus and viewport still belong to that transaction.
+Formatted text that cannot use the local path retains its caret through
+the normal redraw.
+
+The isolated Style snapshot passed the short and canonical `--style-anchor`
+replays at 100% and 50% zoom (active block within 2 px of its prior viewport
+offset), and `--style-edgecases` covered closed folds, formatted fallback
+and a backward selection. The canonical originals were inspected. The
+pre-fix control lost the active caret despite the exact H3 change. See
+`visual-feedback-r11` in offline Sandbox run `20261212-005307` for the
+isolated replay and originals.
+
+An earlier combined-candidate profile reached changed DOM in approximately
+18–21 ms and first rAF in approximately 28 ms, versus roughly 396–550 ms
+to changed DOM on the old path. This was not a repeated paired measurement
+of the isolated snapshot and does not qualify the 50 ms presentation gate.
+
+### Visual formatting in a selected table cell
+
+The 526,366-byte canonical fixture exercised Bold, Italic, Inline Code,
+bulleted and numbered lists on the second of two identical tables. The
+bounded path updates the selected cell without rerendering the document.
+The paired replay (`visual-feedback-r22-table-paired-control`, offline
+Sandbox run `20261212-005307`, Electron 43.4.1) joined every edit and
+same-cell color-only control to the first attributable presented frame.
+There were eight samples for each command in each arm.
+
+| Command | Changed DOM p95 (ms) | First rAF p95 (ms) | Presented p95 (ms) | Control presented p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Bold | 45.5 | 47.2 | 91.654 | 57.859 |
+| Italic | 40.4 | 41.9 | 60.797 | 57.939 |
+| Inline Code | 38.5 | 40.1 | 60.627 | 58.035 |
+| Bulleted list | 41.7 | 49.1 | 122.739 | 58.060 |
+| Numbered list | 42.1 | 49.3 | 122.892 | 57.995 |
+
+These timings precede the final contextual caret and reference-cache fixes.
+Changed DOM and first rAF met 50 ms in this replay; presentation did not.
+Both list medians were about 122 ms, so the roughly 58 ms display floor
+does not explain away the list cost. Earlier traces showed a list edit
+repainting an unrelated 24,069 px table. A Visual-only `contain: paint`
+experiment initially looked promising but did not repeat: on the same
+functional snapshot as R22, R20 still measured 122.449/122.513 ms list
+presentation p95. R17 timed out and is not a result; its override was
+explicitly restored. No containment ships with the functional slice.
+
+The final short, canonical and edge replays are in
+`visual-feedback-r28-table-functional`. They cover exact cell source and
+history, cross-cell refusal, stale and duplicate context, and retention of
+the selected row, media, headings and TOC. The edge replay also exercises
+reference links and a neighboring emoji after prose, Style and Image edits,
+and preserves a backward selection that includes an authored line break.
+The inspected originals show the selected list text, disabled toolbar,
+structural Table dialog, fully visible Image dialog and focused Text gap.
+`visual-feedback-r25-table-negatives` and
+`visual-feedback-r29-table-edge-negatives` retain the isolated revert results:
+each required its named failure and an independently passing witness.
+
+### Visual formatting inside one prose paragraph
+
+The two canonical R34 seeded replays hit the last duplicate paragraph under
+End checkpoint. Bullet and Bold each changed the intended source and added
+one history entry, but both bypassed the paragraph-range projection. The full
+render moved the target about 364 px below its previous position and out of
+view. R35 reproduced the defect in offline Windows Sandbox: changed DOM took
+855.4 ms for Bullet and 840.3 ms for Bold (one sample each).
+
+The same-paragraph commands now use the existing bounded projection when it
+can prove the replacement. In R36, seeds `12345` and `7193` each exercised
+15 commands on both a short fixture and the unchanged 526,366-byte stress
+document. All 30 canonical edits retained a focused, visible target without
+a full render. The largest canonical sample was 41.5 ms to changed DOM and
+43.9 ms to first rAF (Bullet; two samples per command, not a qualification
+p95). List formatting added a 13 px line-box offset without moving the
+viewport. No presentation claim follows from these measurements.
+
+R37 checked the final duplicate at exact source offsets for Bold, Italic and
+both lists. All four retained selection direction, viewport, media and TOC
+identity and had one exact keyboard Undo. All four original captures were
+viewed. R37 also checked that a local prose mark leaves the source-reference
+map available for formatting an unrelated table cell. The R38 negative
+controls separately removed the one-paragraph projection and link-map
+retention; each failed its named assertion while its preceding exact-edit
+witness still passed. The canonical file stayed byte-for-byte unchanged.
+
+R39 paired each trusted command with an out-of-viewer CSS rule changing only
+the same paragraph's background. Every edit joined the matching viewer Paint
+to its first attributable presented frame. One numbered-list control could
+not be joined; its matched-only result is not a complete percentile.
+
+| Command | Changed DOM p95 (ms) | First rAF p95 (ms) | Presented p50 / p95 (ms) | Control presented p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Bold | 50.4 | 53.3 | 63.939 / 150.532 | 57.964 / 149.076 |
+| Italic | 40.9 | 43.8 | 58.036 / 58.484 | 57.307 / 58.245 |
+| Bulleted list | 39.8 | 42.4 | 57.755 / 58.538 | 57.392 / 89.054 |
+| Numbered list | 46.7 | 50.1 | 87.206 / 149.757 | Incomplete (7 of 8) |
+
+There were eight samples per command per arm; with eight samples nearest-rank
+p95 is the maximum. Presentation still misses 50 ms. The controls show that
+the display floor alone can miss the gate, not that it explains every edit
+tail. Trace and raw samples are in `visual-feedback-r39-prose-paired` from
+Sandbox run `20261212-005307`. These numbers precede the reference-seam
+follow-up and are not a production qualification.
+
+R41 proved that an ambiguous reference title spanning a preprocessed raw
+fence falls back to the full projection, which resolves the changed
+definition, rather than leaving a stale paragraph and reference map.
+A blank-bounded final paragraph followed by one CRLF stays local, preserves
+the exact newline, and leaves an unrelated table format available. Each
+isolated revert failed the matching assertion after passing its exact-source
+witness; the launcher restored and verified the candidate bytes. The same
+run checked native keyboard focus, the next input after Italic, and list/code
+boundary behavior. See `visual-feedback-r41-reference-seams` for the results;
+the original reference and list-seam captures were inspected.
+
+R42 reran the integrated matrix on product revision `81cbb7342c5d`.
+All 23 cases finished with no unexpected renderer exception and the
+canonical fixture hash stayed unchanged. Both seeds ran on both sizes; the
+separate cases included held drag, contextual media, Table, Style, TOC,
+theme, IME, Save and owner switching. The isolated canonical held-drag run
+passed the post-Redo checkpoint where R40's selection witness had thrown.
+That earlier failure remains recorded; the rerun does not diagnose it.
+Original captures were inspected for held drag during and after selection,
+seeded Bullet and H3, the disabled toolbar and ordered list in a table cell,
+and H3 at 50%. See `visual-feedback-r42-integrated-reference-seams`.
+
+R43 reran the paired prose trace on the same product bytes and fixture.
+All 32 edits and 32 controls joined the matching Paint to their first
+attributable presented frame, with no incomplete control. The original
+Italic and numbered-list captures were inspected.
+
+| Command | Changed DOM p95 (ms) | First rAF p95 (ms) | Presented p50 / p95 (ms) | Control presented p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Bold | 48.8 | 51.4 | 60.569 / 150.678 | 58.081 / 147.901 |
+| Italic | 40.2 | 42.4 | 57.976 / 58.712 | 57.057 / 58.878 |
+| Bulleted list | 38.8 | 41.0 | 57.724 / 58.874 | 57.147 / 89.257 |
+| Numbered list | 46.6 | 49.8 | 87.649 / 147.018 | 87.846 / 150.358 |
+
+The 50 ms presentation gate remains open: even paint-only controls miss
+it, but that does not establish that display scheduling explains every edit
+tail. In round zero, the worst Bold and numbered-list edits painted at
+51.5 and 50.8 ms, but did not submit until 120.4 and 117.1 ms. Their
+paired controls also waited until 117.9 and 120.4 ms to submit despite
+painting at 24.4 and 26.0 ms. This is a prose replay, not a final paired
+measurement for tables, drag, or Style. Trace, raw samples and hashes are in
+`visual-feedback-r43-prose-paired-final` (Sandbox run `20261212-005307`).
+
+A separate Node 24.14.1 experiment retained the entire Marked 18.0.10
+block/definition pass but skipped unrelated inline queues that could not
+change the lexer state. On the same canonical paragraph, the candidate
+block sequence, reference map, and affected token graph matched stock
+Marked for all four commands. The prototype parsed 20 of 4,410 top-level
+inline calls; alternating order after two warm-up pairs, 12 measured pairs
+per command gave 15.0–16.0 ms stock medians versus 4.6–5.2 ms selective.
+That is lexer time only, not a native interaction result. The prototype
+depends on the current Marked phase ordering and mutable inline state;
+it is not integrated. Whole validation remains the exact-source oracle.
+
+R44 tested the other canonical duplicate locations (first, adjacent,
+and middle) and an additional short-fixture seed. All 60 isolated edits
+retained visibility and focus with no render-generation change, exact
+source and history, and an unchanged canonical file. Inspecting the originals
+showed the first ordered list, the adjacent Bold selection, and the middle
+H3. The R44 runner did not emit per-edit timings; its results are
+functional only. See `visual-feedback-r44-seeded-positions`.
+
+R49 reran those four seeds with trusted input-to-DOM and first-rAF
+witnesses. All 60 edits again retained focus and visibility without a
+full render. H1 at the two early canonical duplicates reached
+150.4–156.9 ms to changed DOM and 177.0–184.1 ms to first rAF, one
+sample per location. The middle seed's maxima were 47.8 ms to DOM and
+51.8 ms to first rAF. The early H1 cost predates presentation and remains
+a separate performance blocker. See `visual-feedback-r49-seeded-positions-timed`.
+
+R48 ran four cumulative mixed-EOL/BOM sessions on the same product bytes.
+The seeded runs varied both duplicate indices, dialog Apply/Cancel, theme,
+and 50%/100% zoom; they preserved exact source/Undo/Redo through Advanced
+and disk Save. Chromium's untrusted IME end did not release the guard.
+Trusted Tab settled it without taking focus back, then a pointer action
+placed the exact heading caret and subsequent typing changed only that
+heading. The inspected originals include the heading, table, and Mermaid.
+Two relabels of the second read-only code fence left it offscreen at both
+zooms and left focus on the document body despite the correct source.
+That viewport defect is separate from the passing fidelity results.
+See `visual-feedback-r48-mixed-trusted-reentry`.
+
+R50/R51 replayed the same trusted Code Apply on a BOM/mixed-EOL duplicate,
+a homogeneous-EOL control, and the pristine 526,366-byte stress document.
+R50 (before the fix) changed the correct label at both mixed-fence zooms,
+but performed one full render, focused `BODY`, and moved the target
+2,466 CSS viewport pixels at 100% and 1,052 at 50%. Its exact Undo, Redo,
+Advanced and disk controls still passed, as did the writable and stress
+controls. R51 retained exact `CODE` focus, original body editability, and
+unrelated PRE/media/TOC identity at every endpoint. The mixed targets
+stayed at their original viewport positions; all relabels avoided a
+document redraw. The mixed-fence originals at both zooms were viewed.
+
+| Fence and zoom | Old changed DOM / first rAF (ms) | Bounded relabel changed DOM / first rAF (ms) |
+| --- | ---: | ---: |
+| Mixed-EOL duplicate, 100% | 40.3 / 42.4 | 15.4 / 26.7 |
+| Mixed-EOL duplicate, 50% | 42.7 / 45.6 | 13.9 / 26.1 |
+| Homogeneous-EOL duplicate, 100% | 19.6 / 20.7 | 15.0 / 31.0 |
+| Stress fence, 100% | 146.6 / 153.1 | 70.3 / 75.5 |
+| Stress fence, 50% | 123.7 / 129.8 | 72.0 / 77.6 |
+
+Each cell is one sample, not a percentile or a presented frame. The
+ordinary nonempty bare-label path checks only the fenced slice and
+rebases the admitted record and protected-span offsets. Other spellings
+continue to use whole-source validation. The stress results still miss
+50 ms before presentation; no presentation qualification follows from
+these measurements. See `visual-feedback-r50-fence-baseline` and
+`visual-feedback-r51-fence-candidate`.
+
+R54 uses the focused native suite on the follow-up candidate, after
+preserving PRE horizontal scroll and removing duplicate normalization
+for the dirty-state check. The shared flat source and textarea still
+materialize the candidate. The two native cases use a backward drag in
+a horizontally scrolled, read-only duplicate. The viewed originals show
+the same selected text in the same viewport at both zooms. R1600 removed
+the focus handoff; only the two situated-focus assertions failed. R1601
+forced the same exact relabel through a redraw; only the local-projection
+assertions failed, proving the redraw fallback still restored directional
+selection, both scroll axes, and focus. R1122 continued to detect the
+loss of exact mixed-newline spelling at the tab adoption boundary. The
+harness restored all mutated source bytes. See
+`visual-feedback-r54-fence-reverts`.
+
+R55 passed the contextual Code scenario, render-patch and visual-utils.
+R56 replayed all five fence cases before the final selection and dialog
+corrections. Canonical 100%/50% reached changed DOM in 69.1/71.3 ms and
+first rAF in 74.2/77.3 ms (one native interaction per case, not a
+percentile or presented frame). Both retained the exact target and
+render generation. See `visual-feedback-r55-fence-final-checks` and
+`visual-feedback-r56-fence-pre-r3-replay`.
+
+Independent review found that selecting another read-only fence could
+reuse the previous Code target, and an emoji-shortcode redraw could
+discard the directional selection. Native R57 verifies exact bound
+endpoints and unchanged rendered text; R58 detects each regression
+independently. A further review found that temporary focusability was
+lost when reopening the picker and pressing Escape. R60 reproduced the
+focus loss; R62 passed both Escape and unchanged Apply without source or
+history changes and retained all prior checks. The mixed-EOL originals
+and the emoji redraw original were inspected. The isolated dismissal
+correction cleared fresh `gpt-6.2-sol`, `gpt-6-luna`, and
+`claude-sonnet-5.5` review. The final proof run (`R1600` through `R1605`
+and `R1122`) detected only each mutation's named failures and verified
+that all source bytes were restored. See `visual-feedback-r62-code-picker-fixed`
+and `visual-feedback-r64-code-exact-proofs`. None of this qualifies
+the 50 ms gate.
+
+The broader Code replay in R65 stopped at the next file open because
+the new emoji case left its fixture dirty. R66 undoes both exact
+relabels before continuing and passes the contextual Code suite; no
+product code changed between those runs.
+
+### Visual early H1: fold layout, not a full render
+
+R59 and R67 reproduced the early-duplicate slowdown on the exact
+526,366-byte canonical fixture at 100%. Each position has three trusted
+Style-to-H1 runs and three same-position paint-only controls, joined
+from viewer Paint through the submitted surface to a presented frame.
+The edit replaces the selected duplicate only, leaves render generation
+unchanged, keeps unrelated media and TOC row identities, preserves the
+viewport and caret, and undoes to the exact input. R71 adds real collapse,
+expand and TOC clicks, checks the new fold's ownership, and retains
+anchor and scroll geometry receipts.
+
+| R71 position | Edit p95 DOM / first rAF / presented (ms) | Paint-only p95 presented (ms) |
+| --- | ---: | ---: |
+| First | 176.3 / 204.9 / 273.1 | 85.1 |
+| Adjacent | 162.4 / 191.3 / 242.6 | 131.4 |
+| Middle | 43.0 / 49.9 / 149.4 | 148.8 |
+
+With three samples per arm, p95 is the maximum, not a production-tail
+estimate. TOC work was under 1 ms in R59; source adoption was about
+4-5 ms. R69 measured 18/17/11 existing-node moves in 8.5/7.4/1.1 ms
+in the first round. The `collapsed` class toggle and heading replacement
+were each at most 0.1 ms; reading `::before`'s computed `content` after
+the writes cost 139.5/123.1/27.5 ms. The first R67 edit trace shows
+39.5 ms to update the layout tree and 93.5 ms in layout, dirtying
+12,814 of 13,158 layout objects.
+
+R68 omitted only that computed read in a guest diagnostic. The same
+style/layout work ran later in the same event, so first/adjacent p95
+changed DOM was still 163.6/157.8 ms versus 166.1/158.8 ms in R67;
+presented p95 remained 272.9/242.4 ms versus 273.6/242.3 ms. R72's
+fold-wrapper layout containment was rejected before editing: canonical
+horizontal scroll extent shrank from 1,254 to 868 px. The overlay was
+test-only and no containment or getter removal ships. See the
+`visual-feedback-r59-style-stages`, `visual-feedback-r67-style-pseudo-baseline`,
+`visual-feedback-r68-style-without-pseudo`, `visual-feedback-r69-style-getter-breakdown`,
+`visual-feedback-r71-style-fold-baseline` and `visual-feedback-r72-style-layout-contain`
+receipts. The baseline screenshots and containment failure original
+were inspected. R73 deferred the pseudo read to rAF and repeated the
+R71 fold and TOC checks. The edited geometry ledger matched exactly
+(all sampled heading/media rectangles and both scroll extents). But
+first/adjacent changed-DOM p95 was 162.4/194.2 ms and presented p95
+271.0/302.3 ms. Deferring the getter did not remove the style/layout work
+and gave no consistent end-to-end benefit. The guest renderer was
+restored and its hash verified after each overlay. See
+`visual-feedback-r73-style-deferred-pseudo`. No product optimization
+from this experiment ships.
+
+R74 repeats the R71 baseline at 50%. First/adjacent/middle changed-DOM
+p95 was 152.5/139.7/49.1 ms; joined presented p95 was
+212.3/181.5/87.8 ms versus 56.3/148.9/149.5 ms for the corresponding
+paint-only controls. All 18 joins completed, all exact-source, viewport,
+fold and TOC checks passed, and all three original captures were
+inspected. See `visual-feedback-r74-style-fold-50`. This is a measured
+layout cost of the current fold structure, not a universal Chromium
+minimum. The next performance design needs fold virtualization or a
+different rendering boundary that preserves source authority, fold
+behavior and breakout geometry. The 50 ms presentation gate remains open.
+
+### Visual functional replay after the fence fix
+
+R75 ran 31 independent Windows Sandbox cases on the product bytes of
+`13392119` (`73112ca` changed only this audit). The launcher verified the
+canonical fixture before and after each case and rechecked the hashed
+product and harness files at exit. All cases completed with no unexpected
+uncaught renderer errors. Focused cases kept the H3 target and caret in
+view at 100% and 50%, exercised a closed fold and an inline mark, and kept
+main-toolbar formatting on the selected text of the second duplicate
+table. Forward and backward held drags reversed the painted range live
+and committed the exact selection on release without adopting source or
+redrawing. Table edge cases included reference-bearing cells, contextual
+Image insertion, and a backward marked selection spanning a line break.
+
+Eight seeded decks each performed 15 edits with exact-source, history,
+focus, viewport and render-generation checks. Seeds `12345` and `7193`
+ran on both fixtures; `79901`, `10733`, and `92083` targeted the first,
+adjacent, and middle canonical duplicates, and `28439` ran on the short
+fixture. Four cumulative mixed-EOL/BOM replays (`61399`, `530281`,
+`699032`, `699038`) checked duplicate contextual edits, Advanced, and
+exact disk Save on disposable copies. The IME replay verifies trusted
+Tab exit and pointer re-entry followed by typing, not physical IME input.
+Original captures of both H3 zooms, backward held selection, the ordered
+list in the second table, seeded H3 and Advanced, and the mixed Mermaid
+edit were inspected. See `visual-feedback-r75-post-fence`.
+
+R76 repeated the existing render-patch (370/370) and Visual utilities
+selfcheck (156/156) suites in the same guest. The Visual source suites
+also passed (100/100). See `visual-feedback-r76-post-fence-existing`.
+No product change was needed for these cases. These are functional
+receipts, not new attributable-presentation evidence: early H1, table-list
+presentation, and the overall 50 ms gate remain unqualified.
+
+### Visual interrupted dialog replay
+
+R87 ran six 18-action offline Windows Sandbox decks (`914203`, `2772181`,
+`8179915`, `30711029`, `6632647`, `18077903`) on the R84 Mermaid draft
+isolation candidate, before the late-ID correction. A BOM-prefixed file
+with mixed CRLF/LF held three duplicate scenes; a second file had an
+independent owner. The 108 actions included 83 actual edits, 18 Mermaid
+actions with two invalid preview/Apply and valid recovery cycles apiece,
+and stale Save refusal and reopen for contextual transactions.
+All exact-source, history, disk and
+unrelated-media identity checks passed; none of the 108 final actions
+incremented render generation. Intentional mode, owner, theme and history
+transitions are outside those action-local deltas. No unexpected renderer
+errors were reported. Original Mermaid Advanced and owner-recovery screenshots for
+`8179915` were inspected.
+
+| Final action | Cases | Max action-to-asserted-settlement (ms) |
+| --- | ---: | ---: |
+| Fence | 18 | 86.7 |
+| Image | 18 | 63.5 |
+| IME recovery typing | 18 | 15.2 |
+| Mermaid | 18 | 130.2 |
+| Bold | 18 | 97.2 |
+| Table | 18 | 75.3 |
+
+These are harness timings, not attributed presentation. The held-wheel
+check was isolated after R85 stopped five decks on a selection mismatch and
+one on missing initial cross-host highlight; R87 provides no wheel credit.
+Four R87 Mermaid cancellations ended at BODY. R86 independently reproduced
+that result with a trusted Cancel click and unchanged source, history,
+dirty state and render generation. The original Cancel and R85 selection
+failure captures were inspected. See `visual-feedback-r85-long-recovery`,
+`visual-feedback-r86-mermaid-focus` and `visual-feedback-r87-dialog-recovery`.
+Host-native reviewer output was excluded.
+
+R88 reproduced a separate race: the real Mermaid draw completed, but its
+global cleanup removed a replacement heading published while the scratch
+wrapper was live. R89 kept the exact replacement node and its ID, including
+after reinsertion at the front of the viewer. The native suite passed
+164/164, and `R1606` through `R1611` proved the preview/Apply, host teardown,
+ID reservation, late cleanup and generated-slug controls. The rendered
+context and owner scenarios also exited cleanly. See
+`visual-feedback-r88-mermaid-race-control` and
+`visual-feedback-r89-mermaid-race-proof`.
+
+R96 ran the published SVG isolation and flex sizing changes. Mermaid
+passed 168/168 and Reading borders 246/246; rendered context and owner
+scenarios completed. The original dark sequence preview was inspected:
+labels, lifelines and both arrow directions are visible. `R1612` failed
+only the published-ID isolation assertion. `R1613` matched the control
+at the narrow width but shrank the wider SVG to about 285 px versus
+450 px in the same transformed pane; only the sizing assertion failed.
+See `visual-feedback-r96-preview-final` and
+`r96-boundaries-preview-original.png`. A separate review finding during
+this run showed that a lowercase descendant of an in-flight scratch SVG
+can still reserve a heading slug; the R96 result does not cover that case.
+
+R102 reproduced the collision with native Mermaid output, not a synthetic
+node. The bundled flowchart engine prefixes its node IDs with the draft ID;
+sequence lifelines instead expose lowercase IDs such as `actor23`. The test
+parks the real draw after the line is connected and before serialization and
+teardown. A heading receives the unsuffixed slug when only scratch owns the
+ID. It receives `-1` when a durable element of that exact ID is behind the
+scratch match, even if the durable element uses the scratch CSS class.
+Source, render generation, theme, cache entries and existing SVG identity
+stay unchanged. Mermaid still sees the first global match for its own draw;
+only the document lookup skips the private scratch subtree.
+
+On renderer `AE62CD71F4F7A5ECEE58CB30D2A463FE33774235EB19DFE11496C40D00061ADA`,
+offline Windows Sandbox passed Mermaid 171/171, Reading borders 246/246,
+render-patch 370/370, rendered context and owner scenarios. R1611 restored
+the scratch slug collision. R1614 kept the slug but lost the durable match
+and live heading resolution. R1606 and R1610 also blocked downstream
+publication witnesses that require their removed staging route or ordering;
+publication isolation and width still proved independently in R1612/R1613.
+See `visual-feedback-r102-mermaid-descendant`. The pure Visual source and
+integration suites passed 100/100, the Mermaid companion passed 72/72, and
+the Reader landmark and history-consumer fixtures passed 499/499 and 69/69.
+The separate Reading mode/viewport VM failures were also present on the
+unchanged delivery HEAD; they are not credited as passes or introduced by
+this slice. No attributable-presentation measurement is established here.
+
+R109 ran the per-stage registry on renderer
+`3ACAE996EB8DAEF9EF5DBFFE369E9B2F7FF60AC338AEE2FAA31A8C6F37978636`.
+Mermaid passed 176/176, render-patch passed 370/370, and the rendered
+context and owner scenarios exited cleanly. Real sequence draws were
+parked in both Preview/Apply orders. The older lifeline stayed private
+after the other stage attached, and the newer stayed private after the
+first stage detached. Closing prevented late Preview publication and
+Apply adoption without changing source, history, dirty state, render
+generation, theme or SVG cache. R1615 exposed only the older stage;
+R1616 exposed only the remaining stage; R1617 republished the closed
+preview without adopting source. R1611 and R1614 also proved the slug
+and durable-match controls on those bytes.
+
+R110 drove a trusted click on the actual nested TOC row while a native
+`actor0` lifeline masked the folded parent. It expanded the parent,
+focused the destination and left source and history exact. A Visual
+H2-to-H3 edit changed only the marker and retained the heading ID and
+mounted TOC row. Replacing only the ancestor lookup with the raw DOM
+lookup blocked the intended fold/navigation assertion. The transfer
+lookup control passed the navigation and source assertions and failed
+at the mounted-row assertion. Both original screenshots were viewed;
+the separate manual TOC scenario also passed. The edit-position harness
+failed before assertions with `visualHeadingEdit is not defined`; R113
+reproduced that failure on the unchanged `9cb77985` inputs.
+
+R109's first Reading borders run never completed: the overlap fixture
+called Preview while the dialog was hidden, then waited for a draw that
+the visibility guard had refused. Opening a real dialog for each case
+and closing it during cleanup fixed the fixture, not the product.
+R115 passed 246/246 on the same renderer; the original dark sequence
+preview was viewed, with participant outlines, labels and arrows visible.
+See `visual-feedback-r109-mermaid-overlap`,
+`visual-feedback-r110-mermaid-navigation` and
+`visual-feedback-r115-reading-borders`.
+
+Source review also identified two separate baseline risks outside this
+proof: legacy non-Visual Insert lacks a captured document owner, and
+Mermaid's architecture layout uses a global `cy` lookup for a library-owned
+helper outside the scratch stage. The registry proof covers the app-owned
+draft stages and published preview, not these independent paths.
+
+R119/R120 used the same native `--dialog-focus` witness against the
+registry-only bytes and the dismissal candidate. Without the focus
+change, exactly four checks failed: backdrop, Cancel, close after
+opening with Space on the Mermaid toolbar button, and Cancel after
+Save retired that still-visible button's transaction. The candidate
+passed all four. Successful Ctrl+Enter Apply from the same distinct
+toolbar opener still focused the viewer, not the button. The duplicate
+source, Save bytes, history, owner-switch, background-focus and
+single-diagram-update controls passed with no unexpected renderer error.
+The original candidate captures were inspected; the focus verdicts use
+the exact active element, not screenshot inference. The prior R111/R112
+attempt aborted because the fixture had not routed the keyboard flag and
+is not credited. See `visual-feedback-r119-focus-control` and
+`visual-feedback-r120-focus-candidate`.
+
+### Final Visual dialog replay and held wheel
+
+The first final-byte replay stopped in seed `429208101` on scene 5 Bold:
+exact source, no full render, but 35/36 unrelated media retained. The
+oracle had sampled while Mermaid's idle retheme was still changing SVG
+identity. R121 isolated both causes at the same seed and source offset.
+Releasing the parked dark-to-light catch-up without pressing Bold
+replaced five SVGs, left the Bold target connected, and kept source,
+history and render generation unchanged. Bold with no theme change kept
+all 36 unrelated nodes and the same owner. After the oracle explicitly
+awaited the theme queue and deferred tail before sampling identities,
+the original dark-to-light/Bold sequence kept 36/36. No product change
+was needed.
+
+R122/R123 passed all six 18-action seeds and both 36-action seeds on
+hash-matched registry and dismissal bytes: 180 actions, 140 edits, no
+unexpected renderer error, no final action stranded at BODY, and no
+action-local full render or loss of unrelated media. The seeds include
+the six R87 decks plus `49266688` and `429208101`. Exact source,
+Undo/Redo, owner and final Save assertions completed. The original
+Advanced refusal, Bold recovery and live Mermaid update captures were
+viewed. See `visual-feedback-r121-replay-attribution`,
+`visual-feedback-r122-final-dialog-replay` and
+`visual-feedback-r123-long-dialog-replay`. Independent read-only review
+used `gpt-6.2-sol` (high), `gpt-6-luna` and `claude-sonnet-5.5`.
+
+Diagnostic max action-to-asserted-settlement times over the 180 actions
+were 101.3 ms Fence, 98.5 ms Image, 14.2 ms IME recovery typing,
+106.0 ms Mermaid, 83.9 ms Bold and 99.8 ms Table. Theme catch-up before
+the identity snapshot is not part of those action timings. These are
+not attributed presentation measurements; the 50 ms gate is still
+unqualified.
+
+R105 separately delivered a trusted wheel during a held drag in all
+six short seeds, with a scroll change from 1426 to 1526 and exact
+preservation of the range sampled at trusted pointer-up. Source,
+history and render generation did not change. R99's two blocked runs
+never reached wheel; an extra setup click was followed by a scroll
+reset. Removing that click fixed the fixture, not the product. The
+two previously blocked original captures were inspected. These are
+six repetitions of one drag geometry, not six different geometries
+or a combined replay. See `visual-feedback-r105-held-wheel-revised`.
+
+### Mermaid Insert owner across file changes
+
+On `d567b09`, R125 (Visual off) and R126 (Visual to Advanced) opened an
+Insert draft in A, then used Electron-delivered Ctrl+O to admit B. The
+draft's exact Mermaid fence, SVG, dirty bit and Undo entry appeared in B
+both when the switch preceded submission and while native validation was
+parked. A's source/history and both files on disk stayed unchanged. Reader's
+diagnostic Undo restored B's source and removed the SVG; it left the Reader
+dirty bit set. That diagnostic is not a Reader Undo UI or a new fix.
+
+R129 on the candidate refused both routes, including the same-tab reload
+that changed the admitted generation from 7 to 8 without changing the
+open sequence. Same-owner Insert and toolbar Undo/Redo still reached exact
+source; clean Save after refusal and after Cancel returned the exact
+expected bytes. The original Advanced capture showed B without the diagram
+and with the reopen instruction. See
+`visual-feedback-r125-mermaid-baseline-witnesses`,
+`visual-feedback-r126-advanced-insert-baseline` and
+`visual-feedback-r129-mermaid-candidate-witnesses`.
+
+### Mermaid architecture layout helper collision
+
+R125 independently drew real architecture Preview and parked Apply on
+`d567b09`. Both mounted three Cytoscape canvases inside the exact authored
+`#cy`: its height increased from 23.4 to 69.4 px and the next heading
+moved 46 px. R127's viewed post-Preview capture showed the extra gap;
+some eager captures were stale and are not visual acceptance. No-collision
+controls had no mutation. R129 on the regenerated Mermaid bundle rendered
+the same preview, retired the idless helper and left the authored node
+untouched in both Preview and Apply validation. The heading stayed at
+223 px in all four cases, with no canvas leak, source/history change,
+dirty flag, owner change, or full render. The architecture preview and
+the unchanged document after Cancel were viewed in the original captures.
+See `visual-feedback-r127-architecture-captures` and
+`visual-feedback-r129-mermaid-candidate-witnesses`. This is functional and
+geometry evidence, not qualification of the 50 ms presentation gate.
+
+### Final Mermaid ownership verification
+
+Offline Windows Sandbox R129 passed Reader borders (246/246), rendered
+context, two-tab owner isolation and both 36-action decks (`49266688` and
+`429208101`) on the combined runtime. This reruns the two long decks; it
+does not replace the earlier R122/R123 180-action record. R129's auxiliary
+large-fixture lane stopped before exercising the product because its
+witness was out of scope in JavaScript. R130 reran that lane successfully
+on the same runtime and passed render-patch (370/370).
+
+R130 opened the unchanged 526,366-byte stress fixture
+(`BA45A0489FAA969F040E7B33D0699ADD357F4680438586E255F0A81BE2966300`)
+in Visual, loaded its six diagrams, and opened a real contextual architecture
+preview. The original capture was viewed. Cancel left exact source, history,
+owner and disk unchanged, with no scratch stage or unexpected renderer error.
+This lane covers Preview and Cancel, not Apply or attributable presentation
+latency. See `visual-feedback-r129-mermaid-candidate`,
+`visual-feedback-r130-mermaid-large-witness` and
+`visual-feedback-r130-render-patch`.
+
+R131 passed the final Mermaid suite (188/188). R129 proved R1618 and R1619
+(before submission and after parked validation) and R1620 (architecture
+Preview and Apply); R131 proved R1621 (same-tab admitted reload with the
+open sequence unchanged) and R1622 (A to B to A with the original admitted
+generation). Each revert failed its pinned assertions and preserved its
+controls. See `visual-feedback-r131-mermaid-owner-terms`. The pure source
+and integration suites passed, and packaging verified the exact generated
+vendor bytes; its built-asar checks were skipped because no artifact was
+built. Fresh independent review found no remaining blockers with
+`gpt-6.2-sol` (high), `gpt-6-luna` and `claude-sonnet-5.5`.
+
+Visual remains dev-only. Attributable 50 ms presentation, physical IME and
+release qualification remain open. The architecture fix did not change the
+separate `cose-bilkent` lookup; R133 and R134 cover that path below.
+
+### Extended Visual randomized and edge matrix
+
+R132 used offline Windows Sandbox and matched 78 runtime hashes from
+`6bccd99` before and after testing. The unchanged replay harness ran four
+new 36-action decks (`18631129`, `74503811`, `608439521`, `1677461287`).
+All 144 actions completed (123 edits, 21 cancellations). The receipts
+recorded 32 owner, 32 Advanced and 32 viewport/Save interruptions.
+Table and Mermaid refused save-retired contexts; Image and Code kept
+their current contexts. All 24 simulated compositions recovered on
+blur after Electron-delivered Tab and resumed at the exact caret. The
+decks checked cumulative exact source, Undo/Redo, Advanced round trip
+and disk Save. No action-local
+full render, unrelated media loss, BODY focus, or unexpected renderer
+error was recorded.
+
+Seven targets were offscreen at settlement: six images and one fence.
+In each case the replay deliberately scrolled to the top while the
+dialog was open and settled at that same scroll position, with IMG or
+PRE focus. The other 137 targets overlapped the viewport. Original
+captures of a revised Mermaid, Code Cancel, Advanced Save return, and
+representative intentionally scrolled-away targets were inspected.
+
+Three separate native controls also passed: Save before the Advanced
+preview settled with exact Visual re-entry and Undo; reference-bearing
+table formatting and authored break preservation; and six Image Insert
+seams from the paragraph gap through EOF and opaque source. The highest
+action-to-asserted-settlement sample was 131.8 ms (Mermaid); this is
+not an attributable presentation measurement. The dedicated 50 ms,
+physical IME and release gates remain open; no product files changed.
+See `visual-feedback-r132-visual-extended-matrix` for replay commands,
+receipts and original captures.
+
+### Default Mind Map layout mounted inside authored content
+
+R133 matched 78 runtime hashes on `7708d04` in offline Windows Sandbox.
+The default Mind Map used Mermaid's separate `cose-bilkent` helper with
+no layout override. Both real Visual Preview and parked Apply validation
+mounted three canvases into the authored `#cy`, moving the next heading
+from 223 px to 292 px in Preview and to 269 px in Apply. No-collision
+controls stayed at 223 px. Cancel left exact source, history, owner,
+dirty state and disk unchanged. The viewed baseline Preview capture
+showed the extra gap.
+
+R134 changed only the generated Mermaid bundle among those runtime
+hashes. Mind Map and architecture both rendered and removed their own
+idless helpers; no authored node mutation or leftover stage was
+observed. The heading stayed at 223 px in every lane. A separate genuine
+Mind Map Apply published the new diagram with one exact Undo entry and
+working Undo/Redo. On the 526,366-byte canonical file, Mind Map
+Preview/Cancel kept all six diagrams and exact source and disk bytes.
+The applied diagram and the large preview originals were viewed. An
+eager post-Preview frame did not agree with the DOM geometry and is
+not visual evidence for the fix.
+
+The targeted Mermaid suite passed 192/192. R1620 and R1623 each restored
+their own Preview and Apply collision failures while the other layout
+and no-collision controls passed. Packaging independently matched the
+exact bundle against installed Mermaid plus both patches; no built
+asar was tested. Independent review by `gpt-6.2-sol` (high),
+`gpt-6-luna` and `claude-sonnet-5.5` found no blockers. See
+`visual-feedback-r134-cose-bilkent-candidate`.
+
+The baseline/candidate collision Preview samples were 471.2/454.1 ms
+from starting draft input to observed settled SVG, including debounce and
+polling; the parked Apply draw samples were 45.1/55.2 ms. The canonical
+candidate Preview sample was 658.4 ms. These single diagnostic samples
+do not establish a speed delta or attribute presentation. See
+`visual-feedback-r133-cose-bilkent-baseline` and
+`visual-feedback-r134-cose-bilkent-witnesses`.
+
+### Final Mermaid detector matrix and legacy State boundary
+
+R135 matched all 78 runtime hashes for `94ea462` in offline Windows
+Sandbox and exercised one fixture for each of Mermaid 11.17.0's 38
+registered public detector IDs, including beta and legacy renderers
+but excluding internal error and malformed-input fallbacks. This is
+detector coverage, not coverage of every grammar variant. **37 of 38
+passed end to end.** Each passing type had two actual Previews (one
+followed by Cancel, one by Apply), exact replacement with one Undo
+entry, Undo/Redo, and a settled theme toggle. None of the 37 Applies
+triggered a full viewer render. The forced legacy State case failed
+at Preview; it did not reach Apply, Undo/Redo or theme in this matrix.
+
+The fixtures authored `cy`, `actor0`, `flowchart-A-0` and `classId-A-0`
+in the viewer. Sequence supplied the observed same-ID overlap: the
+preview SVG's `actor0` stayed inside the published ShadowRoot, and
+the authored node stayed unchanged. The oracles watched the authored
+nodes for mutations and checked at settled checkpoints for leftover
+dialog stages and new direct-body SVGs or canvases. They do not rule
+out transient vendor-owned scratch or cover every generated ID.
+
+On the unchanged 526,366-byte canonical file, architecture, Mind Map
+and Sequence Preview/Cancel retained the original six diagrams and
+exact source, history, owner and disk bytes. Original captures of
+Sequence Preview and its themed result, themed Mind Map, and the
+canonical architecture and Sequence Previews were viewed. No
+unexpected renderer errors were recorded in the matrix or canonical
+lanes.
+
+| R135 input-to-observed-settlement endpoint | Samples | Median | Max |
+|---|---:|---:|---:|
+| Small document Preview (includes debounce and polling) | 74 | 444.4 ms | 585.9 ms |
+| Small document Apply | 37 | 47.0 ms | 91.5 ms |
+| Small document theme toggle | 37 | 34.1 ms | 59.4 ms |
+
+The three canonical Preview samples were 646.6 ms (architecture),
+514.5 ms (Mind Map) and 500.9 ms (Sequence). These are diagnostics,
+not attributable presentation measurements.
+
+R136 compared the exact final bundle with the prior architecture-only
+bundle. On both, all four legacy State variants forced through
+`state.defaultRenderer: dagre-d3` parsed as `state` but failed during
+draw with `TypeError: n.db.getRootDoc is not a function`. This held
+with and without the authored IDs, without the initial transition,
+and for a single state. Each failed case canceled without changing
+source, history, owner or disk. The modern `stateDiagram-v2` control
+parsed as `stateDiagram` and rendered on both bundles; it also passed
+end to end in R135. The legacy failure predates the final vendor
+change and was not fixed here. The final bundle was restored
+byte-for-byte and all 78 runtime hashes were rechecked.
+
+R137 confirmed recovery on the same final runtime. Apply of the legacy
+draft displayed the draw error and kept the dialog open, leaving exact
+source, history, owner and disk unchanged. Replacing that draft in the
+same dialog with `stateDiagram-v2` succeeded with one Undo entry; Undo
+restored the exact original flowchart. The Apply refusal original was
+viewed. A separate Sequence case forced real authored collisions with
+both Preview and Apply validation wrapper IDs. Both draws chose new
+IDs, the exact authored nodes stayed unchanged, and no dialog scratch
+remained at either checkpoint. Apply produced the exact replacement
+with one Undo entry and did not write to disk.
+
+See `visual-feedback-r135-mermaid-full-matrix`,
+`visual-feedback-r136-state-boundary` and
+`visual-feedback-r137-mermaid-boundary` for the exported receipts.
+
+### Windows package and shared editor checks
+
+R138 built Windows x64 portable and NSIS artifacts without publishing
+or changing the version in offline Windows Sandbox. The build used
+`npm run build-all` with the local Electron 43.4.1 distribution and
+matched all 78 frozen runtime hashes at `0bb0730`. Both executables
+were verified unsigned. The completed `app.asar` was 11,668,985 bytes
+with SHA-256
+`D83A08FF90D76F52740C96636E347110E3C34F39431D2BD93471981DB31AB923`.
+The first strict oracle run had only the archive, so it correctly
+refused the skipped update-feed check. With the unmodified
+`app-update.yml` from the same completed build, `PACKAGING_STRICT=1`
+passed 576/576 with no skips. Independent archive inspection found no
+Visual POC or ProseMirror payload and matched the exact bytes of
+the archived source, assets, fonts and vendored libraries to the
+checkout.
+
+The smoke run opened the real packaged `win-unpacked/Markaloo.exe`
+with `MARKALOO_WYSIWYG_POC=1` and a fresh owned profile. The Reader
+showed the table and Mermaid SVG from `app.asar`; Open Editor showed
+the ordinary two-pane Source editor with exact text. The Visual
+preload flag stayed false, its image picker and toolbar were absent,
+and the fixture bytes were unchanged. The verified run waited for all
+test app processes to exit; both of its originals were viewed.
+This verifies the packaged mode boundary, not NSIS installation,
+portable-wrapper startup, upgrade, or live update delivery.
+
+R139 passed the native Document Editor suite (226/226) and Table
+cell editor shared partition (184/184) on the same frozen runtime
+in offline Windows Sandbox. The restored Alpha two-pane editor
+and narrow-toolbar originals were viewed. Separately, the pure
+Reading mode and viewport suites still failed (122/138 and
+194/201); fixture failures include missing renderer bindings, and
+the viewport run additionally threw on a missing `notify` binding.
+These are not native failure counts or a full-suite pass.
+
+Evidence: `visual-feedback-r138-windows-package`,
+`visual-feedback-r138-packaged-smoke`, `r138-source-oracles` and
+`visual-feedback-r139-native-editor`. Visual remains dev-only.
+The 50 ms attributable-presentation gate, final-tip physical IME,
+full-suite and release qualification remain open. The current
+guest exposed only an en-US input profile; neither the native
+editor suites nor the packaged Source smoke exercised physical IME.
+
+### Reading VM fixture follow-up
+
+R141 passed Reading mode (138/138) and viewport lifecycle (201/201)
+without changing product code or assertions. The Reading mode fixture
+now initializes the real patcher's Visual heading state and preserves
+the DOM token-list operations used by Prism. The viewport fixture
+uses the production render function signature, including its default
+for `visualEdit`, instead of reconstructing the argument list. With
+the reset path working again, the delayed Discard probe completes
+without reaching the error notifier; the fixture does not mute it.
+
+Independent fixture reversions reproduced the missing heading state,
+missing token membership check, and missing viewport argument, with
+unrelated controls passing in each run. Reading history consumers,
+mode producers and navigation controls also passed. Independent
+Sol (`gpt-6.2-sol`), Luna (`gpt-6-luna`) and Sonnet
+(`claude-sonnet-5.5`) reviews found no blockers. These are controlled
+source tests, not additional native Reading coverage or a full-suite
+pass. Evidence: `r141-reading-green` and `r141-reading-fixture-proofs`.
+
+### Windows portable and NSIS upgrade smoke
+
+R140 exercised the exact unsigned R138 Windows x64 portable and NSIS
+wrappers in offline Windows Sandbox. The portable executable opened
+the fixture in Reader and two-pane Source and exited with code 0
+after its verified app window closed. It did not change the existing
+per-user registration or installed baseline ASAR. Both candidate
+launches kept Visual off even with `MARKALOO_WYSIWYG_POC=1`.
+
+The published v0.14.10 NSIS installer ran silently into an explicit,
+owned per-user directory. Before upgrading, v0.14.10 opened the
+fixture, closed normally and restored it with no file argument.
+The R138 v0.15.0 setup then ran silently without a destination
+override and reused the same per-user uninstall key and directory,
+with no machine registration. The installed executable and ASAR
+matched the R138 hashes. The session manifest and fixture were
+byte-identical before and after setup; v0.15.0 restored the same
+document without a file argument, showed its table and Mermaid
+diagram, and opened its exact text in Source. After close, the
+manifest and fixture still matched. All eight original Reader and
+Source captures were viewed; no test app or installer was left live.
+
+The first attempt reached the portable UI but timed out waiting for
+the `Browser.close` reply. The registry check then assumed NSIS
+provided `InstallLocation`; it did not, so that attempt stopped
+after baseline installation and did not run the upgrade. The retry
+used the verified native window close and matched the per-user
+uninstall command, registry key and on-disk location.
+
+Evidence: `visual-feedback-r140-first-attempt` and
+`visual-feedback-r140-windows-wrappers`. This is a bounded silent
+per-user upgrade with one clean document, not a qualification of
+the interactive installer, all-users or elevated install, live
+updates, dirty drafts, physical IME, 50 ms attributable
+presentation, the full suite, or release.
+
+### Remaining Visual release gates
+
+The package checks above qualify the existing Reader and Source editor,
+not shipping Visual. The production gate and package exclusions are
+unchanged. Use the following boundaries when deciding what evidence
+still needs to be collected; do not count source fixtures, screenshots
+or settlement timing as substitutes for native behavior or presentation.
+
+| Gate | Verified so far | Evidence still required |
+| --- | --- | --- |
+| Attributable presentation | On the 526,366-byte canonical file, 36 edited and 36 control typing observations joined Paint to presentation. p95 was 88.312 ms edited and 88.548 ms control; changed DOM and first rAF were faster but are different endpoints. The early-H1 trials traced the stall to 123–140 ms of Chromium style/layout. | Keep the 50 ms p95 criterion. Test fold virtualization or a materially different rendering boundary, with paired controls, exact source/history, and preserved viewport/media. Retain missing viewer-Paint joins for fenced and media edits as unqualified. |
+| Physical Korean IME | Earlier scoped Windows runs demonstrated OS-mediated composition, and later Chromium preedit and recovery controls kept source authority. The final offline guest exposed only en-US. | Use a guest with an active Korean IME profile and real key input. Rerun commit, cancellation, focus, owner switch and Advanced recovery on the final tip; keep synthetic composition separate. |
+| Native visual matrix | Bounded functional, layout, dialog, media and navigation checks passed across the staged candidates. The packaged Reader and Source captures were viewed. | Final-tip evidence remains missing for first Windows-presented dialog frames and the full native chooser replay. Reuse the recorded canonical fixture and inspect the original captures. |
+| Windows installer and updater | R140 verified the exact portable wrapper and a silent per-user v0.14.10-to-v0.15.0 upgrade. R144 read the exact candidate's interactive license page through UI Automation. | The guest refused both capture and invocation as noninteractive, so the wizard stopped before installation; the owned install hashes and registry matched afterward. UAC was disabled and the guest token already high integrity. Complete the wizard and elevated flow in an interactive UAC-enabled guest, separately from live update and signed release checks. |
+| Windows aggregate | R148 passed all 25 stages in one offline `npm test` on `8c60878`, including strict Packaging against the freshly built archive. | Closed for this Windows x64 candidate. This does not qualify the dev-only Visual editor for production. |
+| Production release | Visual remains dev-only and was absent from the verified archive. The forced legacy Mermaid State renderer failed on both baselines; the supported `stateDiagram-v2` path and exact refusal/recovery were verified. | No production enablement, publication or cross-platform qualification follows from these bounded checks. The legacy renderer result is an existing dependency limit, not a reason to reopen the vendor patch. |
+
+R142 attempted the aggregate at `37a5e45`. It stopped at the pure
+Shutdown response companion (4/14): the fixture rejected the real
+Visual editor class query. Independent diagnostics found a missing
+Notes-list query at deletion-fixture startup, a missing wrapper in the
+Table menu fixture, and stale whole-Main teardown hashes after the
+image picker change. The repairs in `2fa501b` make no product or
+assertion changes. The full source actor chain, Table source
+(1013/1013) and teardown source (18/18) passed. The exact `from`/`to`
+digests for the existing proof records were independently rederived
+and their static anchors resolved. Fresh Sol, Luna and Sonnet reviews
+cleared the final diff after limiting the Notes query to startup.
+
+The R142 guest diagnostic also refused strict Packaging because the
+imported ASAR predated the new checkout's lockfile timestamp, and
+profile entry refused Node 24.14.1 because production pins 24.18.1.
+Neither refusal is a passed suite or evidence of a product regression.
+The later diagnostic entries were not run after the runner stopped on
+its own checkout guard for the Startup report directory.
+
+R143 rebuilt Windows x64 portable and NSIS packages offline on exact
+`2fa501b`, with the real Git history required by Theme, verified Node
+24.18.1, npm 11.16.0, Electron 43.4.1, and 78 matched runtime hashes.
+The fresh `app.asar` matched R138 byte-for-byte, and strict Packaging
+passed 576/576 without skips. The rebuilt wrapper executables differed
+from R138; the portable and upgrade results above apply only to the
+original R138 executables.
+
+The exact R143 `npm test` run exited 1 at Tabs (789/791). Every earlier
+stage completed, including the Reading and viewport controls and all
+Table partitions. Both failures were in the exact renderer bridge
+inventory: it omitted the existing `wysiwygPocEnabled` Boolean. No
+later npm-test stage ran. The guest finished with no native test
+processes and no tracked changes. The Table, TOC toolbar and
+end-of-Tabs captures were viewed; the last records the suite's final
+fixture state, not the cause of the failed bridge assertions.
+
+The test-only correction in `1e9d3d0` expects the existing status key
+to be exactly `false` in both unmarked windows and still requires
+their exact bridge key set, so the opt-in image picker is not allowed.
+The normalized Tabs binding and its single R659 variant were
+recomputed without changing the proof. R145's focused native lane
+passed 92/92 and the corrected source preflight passed. Fresh Sol
+(`gpt-6.2-sol`), Luna (`gpt-6-luna`) and Sonnet (`claude-sonnet-5.5`)
+reviewed the final fixture and digest changes.
+
+R145 also ran the 15 previously unexecuted stages independently on
+the unchanged checkout. Fourteen passed, including Mermaid (192/192)
+and renderer security (540/540). Theme was 459/460, missing only the
+two historical declarations moved into the Mermaid Preview's shadow
+root. The Mermaid companion and native preview sizing controls
+passed. The Tabs retry staged before the digest refresh stopped at
+the source preflight and never launched Electron. These are separate
+results, not a passing aggregate. The original Split/200% TOC and
+note Undo captures were viewed.
+
+R146 rebuilt the exact `1e9d3d0` checkout offline, again matching
+R138's ASAR and passing strict Packaging (576/576). Tabs passed
+791/791, including both bridge inventories. `npm test` reached its
+last stage and exited 1 only on the same Theme ledger check (459/460);
+no native processes or tracked changes remained.
+
+R147 reran Theme in that checkout with only the ledger correction now
+committed as `f1ac4db`. It records exactly the two declarations
+removed from document CSS. The Mermaid companion still checks their
+replacement in the shadow root, and R146's native Mermaid suite
+(192/192) still compares preview sizing at two measured pane widths.
+Theme passed 460/460; the guest restored the original test bytes and
+closed cleanly. Independent Sol, Luna and Sonnet reviews cleared the
+ledger patch. The four original R147 Theme and File overflow captures
+were viewed, as were the original R135 Architecture Preview, large
+Preview and after-theme captures from the same runtime. No renderer,
+CSS or other shipping bytes changed.
+
+R148 ran one uninterrupted `npm test` on exact `8c60878` in offline
+Windows x64 Sandbox. The clean build matched the same 78 runtime
+hashes and R138's ASAR. All 25 top-level stages ran and the command
+exited 0, including strict Packaging (576/576), Tabs (791/791),
+Mermaid (192/192) and Theme (460/460). There were no remaining
+native test processes or tracked changes. The original returned-wide
+Theme and 150% Mermaid Reader captures were viewed. The R148 wrapper
+hashes are in the receipt; the executable and silent upgrade smoke
+remains scoped to the exact R138 wrappers.
+
+Evidence: `visual-feedback-r142-aggregate`,
+`visual-feedback-r142-diagnostic`, `visual-feedback-r143-aggregate`,
+`visual-feedback-r144-interactive-wrapper`,
+`visual-feedback-r145-suite-tail`, `visual-feedback-r146-aggregate`,
+`visual-feedback-r147-theme-fixture` and
+`visual-feedback-r148-final-aggregate`.
+
+#### Readiness follow-up (R149–R151)
+
+R149 used `8c60878` in a fresh offline Windows x64 Sandbox; `791be5e`
+changes only this audit. The rebuild rechecked the frozen runtime
+manifest and matched R138's ASAR (`D83A08FF90D76F52740C96636E347110E3C34F39431D2BD93471981DB31AB923`).
+Separately, on the unpackaged development runtime, the real Windows Markdown
+chooser returned both Cancel and the exact canonical fixture path; the app
+opened that fixture and entered Visual.
+The first Table Insert, Mermaid Insert and Image Insert captures show the
+light theme and the focused columns field, code textarea and path field,
+respectively. Table and Mermaid were canceled. The real Select Image chooser
+returned Cancel and then the intended PNG; Apply visibly rendered the image.
+Undo was attempted and the original disk hash was unchanged; no post-Undo
+image check was retained. These first-open observations were on the source
+candidate, not the rebuilt ASAR or the literal first Windows frame.
+
+The exact rebuilt NSIS wrapper (`7D4CCA2FF1CE35CD1572972BDDFB587B0A1ECED1AB32C5500E12510E6419B999`)
+completed a real interactive all-users install. Finish opened the installed
+app, and a separate launch opened the canonical fixture. The installed ASAR
+matched the staged payload, and the expected
+HKLM uninstall entry and public desktop shortcut existed. Interactive
+uninstall reached Finish and removed the payload, that registry entry, the
+shortcut and the uninstall window; `%APPDATA%\Markaloo` was retained and
+the fixture hash did not change. The guest token was already high integrity
+and `EnableLUA=0`: this covers the interactive machine-wide path, not secure
+desktop consent. Builder output alone does not establish Authenticode signing.
+
+R150 ran the candidate source from an exact `791be5e` archive in Debian WSL
+x64. Root dependencies and vendored assets were linked from the host checkout.
+The actor contracts with simulated ports passed (Main/native not run). The
+Linux profile and profile entry checks passed, skipping Windows-only startup
+admission. Corpus passed (343/343). The initial Visual source run lacked
+dependencies; both suites passed on retry (100/100) after installing the locked
+POC dependencies in WSL. Packaging's source-only run passed
+558 checks with three skips: two absent-built-ASAR checks and the tracked
+checkout EOL sweep. The [published v0.15.0 workflow](https://github.com/lostinsea/markaloo/actions/runs/47958617924)
+is a different revision (`1a4d9f0`), not candidate native evidence. It built
+on Windows, Ubuntu and macOS. Downloaded NSIS, AppImage, deb and DMG
+matched their released manifest sizes and SHA-512 digests; the deb's package,
+version and architecture were `markaloo`, `0.15.0` and `amd64`. The published
+deb and DMG attestations verified against that workflow. Provenance is not OS
+signing, notarization or a live update installation. The published NSIS
+returned `NotSigned` (`published-nsis-authenticode.json`). Candidate native Linux
+and macOS, signing and a live update remain separate release gates.
+
+R151 reran the paired trace with unpackaged Electron in offline Windows
+Sandbox. Candidate and control opened the same `wysiwyg-stress.md` path;
+the trace receipts do not separately pin that file's SHA-256. All 36 typed edits and 36
+paint-only controls independently joined viewer Paint, compositor submission,
+Viz aggregation and presentation. Edited/control presentation p95 was
+**88.821/88.651 ms** across all 36 samples. The separate 35-sample timing
+summary excludes the first edit per arm: 15.4/1.1 ms to observable DOM and
+28.6/27.5 ms to first rAF. Idle second-rAF p95 was 63.3/63.5 ms.
+All typing samples stayed visible and
+kept target, table and SVG identities with no full render. The 50 ms
+presentation gate remains unmet even in the control; the faster intermediate
+timestamps do not replace it.
+
+The separate Code tail in that same run exited nonzero: adding a JavaScript
+label to a newly created *unlabeled* EOF fence used one full render, replaced
+diagram identities, and took 1,261.8 ms to observed DOM. Exact relabel,
+decoration, situated caret and Undo/Redo still passed. The strict decoder
+could not attribute a viewer Paint for any of the four Code operations.
+The older tool's all-local assertion is not satisfied by the current
+unlabeled-to-labeled route; it is not evidence that the separate supported
+bare-label-to-bare-label path regressed. Neither code nor typing has
+production presentation qualification.
+
+An offline repeat pinned the fixture at 526,366 bytes and verified SHA-256
+`BA45A0489FAA969F040E7B33D0699ADD357F4680438586E255F0A81BE2966300`
+before either arm started. All 36 candidate and 36 control typing
+samples joined to actual presentation, with p95 **88.579/89.429 ms**.
+The 35-sample DOM and first-rAF p95s were 16.4/1.1 ms and 28.2/28.5 ms;
+idle second-rAF p95 was 63.6/63.4 ms. Typing kept the carets visible and
+preserved all tracked nodes with no full render. The separate Code tail
+again exited nonzero: the same unlabeled-to-JavaScript operation caused one
+full render and lost diagram identity (1,279.2 ms observed DOM). No Code
+operation had an attributable viewer Paint in the strict decoder. The
+repeat does not clear the 50 ms presentation gate.
+
+The relabel fallback is still present in the candidate. A source-session
+control on the same closed, blank-bounded EOF fence with a separate Mermaid
+block admitted an empty-to-JavaScript label splice with whole validation
+and one special-block guard call. The otherwise identical Python-to-JavaScript
+control used local validation without that scan. The renderer currently
+requires local validation to patch an existing PRE. A targeted follow-up
+can try reusing that PRE replacement after whole validation proves the
+empty-to-bare splice, leaving the Markdown/raw-table/Mermaid guards intact.
+This would address the unnecessary DOM redraw, not establish the 50 ms
+presentation budget or justify admitting empty labels to the local proof.
+
+Evidence: Sandbox run `20261212-173345` (`r149-build-and-installer-receipts`,
+`r149-chooser-events.jsonl`, `r151-control`,
+`r151-candidate` and decoded traces), `r150-platform-evidence`, and repeat
+run `20261212-175758` (`r151-hash-bundle-run.txt`, `r151-hash-control`,
+`r151-hash-candidate` and decoded traces).
+
+### Windows Korean input profile follow-up
+
+The offline guest registered the in-box Microsoft Korean input profile
+(`0412`) and injected keys only after matching the foreground window, PID and
+active layout. Four short cases (completion, cancellation, repeat owner and
+Advanced) and three large cases (completion, cancellation and Advanced) exited
+0. The large receipts show trusted `ㅎ`, `하`, `한` composition updates and a
+trusted empty update on cancellation. Visual blocked the composing text from
+source, history and disk, recovered ordinary typing and Undo, and kept the
+other document's source and history with its owner. Advanced admitted the
+Korean edit, passed exact Undo/Redo, and retained the saved result in Visual.
+
+The captured Visual guard can show transient OS preedit; it is not evidence
+that source changed. Original guard, recovery, repeat-owner and Advanced
+captures were viewed. Some completion paths recorded an untrusted
+`compositionend` from cleanup, so this is not proof of a trusted native end
+event on every path. These were OS-mediated keys, not a physical keyboard
+qualification. Evidence: run `20261212-175758`, `r149-korean-windows-tip`.
+
+### Rebuilt portable wrapper smoke
+
+The offline x64 rebuild produced the same `app.asar` SHA-256 as R138
+(`D83A08FF90D76F52740C96636E347110E3C34F39431D2BD93471981DB31AB923`).
+Strict Packaging passed all 576 checks against this build.
+The portable wrapper tested here is the unsigned
+`AA9DD21427ACB2A59F1C27A2CEBFD7502E70227034BAD15A5680018F76E8E27B`,
+verified before and after the smoke. Its own extracted process opened the
+exact fixture with the table and Mermaid SVG, showed only the two-pane
+source editor even with the dev enable variable set, left disk unchanged,
+and exited normally after a native window close. Both original captures were
+viewed. This does not cover the different unsmoked R149 portable hash or
+qualify secure-desktop UAC, signing or live update. The new rebuild's NSIS
+wrapper was not installed; R149's wizard and R140's upgrade receipts apply
+only to the hashes they exercised. Evidence: run `20261212-175758`,
+`r149-portable-rebuild-smoke` and `r149-portable-strict-packaging.txt`.
+
+### Seeded mixed-content Visual verification
+
+The final opt-in replay ran serially in offline Windows Sandbox with Electron
+43.4.1 / Chromium 150.0.7871.224. The guest verified 78 runtime-file hashes
+against `8c60878`; only the test runner was overlaid. The same runner
+(`0490c5ecc53230e54294eecb73df379b0c86849d19aa74547e482fd8e9519bfe`)
+completed all 19 actions in each case:
+
+| Seed | Original bytes | Original SHA-256 |
+|---|---:|---|
+| 9 (short control) | 16,502 | `48276cab30c51393b03507180385186b242f3474a4281b21dcb4e4bdd419a098` |
+| 429208101 | 639,877 | `a7989ec15e1fc4a437d001d1d8946405c9f58f867669e72807ae1ce61f3894ac` |
+| 3075113423 | 639,774 | `be6f267d925cd9ddf2e3a1d5aa95eb1c538fa717cd09eb4959bc3658b6c19807` |
+| 18631129 | 639,942 | `0f670f42f009f9db0a273d5fe2e3f7b6afa8a36130a637b170c16238c08e735f` |
+| 420000007 | 639,893 | `3e410c85c7e79c650b00812b876edcc9305b6e043d96772188c5fcc7f900cb31` |
+
+The decks permute mixed-EOL/BOM prose, editable probes, tables, Mermaid,
+images, nested/task lists, HTML and code across three document regions.
+They start with six rendered tables, three loaded images and 43 non-error
+diagram containers; forced legacy State is a separate literal fixture.
+The 95 action rows were independently replayed against the original bytes
+to verify their splices, dirty-state and Save transitions, and exact final
+files. Actions include Code block creation, TOC traversal, contextual
+Cancel/Apply, stale owner, guarded Chromium composition, actual Advanced
+editing and Save, and exact Undo/Redo. The reference/HTML Table dialog must
+redraw once and preserve the sibling table, link and `<br>`; unrelated media
+identities survive projected typing, image and Mermaid edits. The runner
+checks semantic media after Undo and Redo; the receipts record the resulting
+action status, not separate media snapshots for those transitions. A live TOC click
+must reach the exact heading and active row again after theme and zoom,
+below the sticky toolbar. The final and outline originals from all five
+cases and a capture from the passing existing `--rendered-context` run
+were viewed.
+
+An earlier frozen run reproduced the same overspecified zoom assertion with
+one retained action. Zoom anchors the viewport center, not the previously
+clicked heading, so the final oracle records the settled geometry then
+tests a new native navigation. The final runner rejected tampered fixture
+bytes and replayed one retained reference/HTML Table action on the original
+large deck. The original replay capture was viewed; it shows the updated
+cell and unchanged sibling. The old media comparison also treated
+generated Mermaid style IDs and the automatic GitGraph commit suffix as
+content; the final comparison excludes those generated values while
+retaining labels, order and render-success checks. These were harness
+corrections, not changes to product behavior. `settledMs` includes runner
+polling and is not presentation timing. This is bounded dev-only hands-on
+test readiness, not release qualification.
+
+Evidence: run `20261212-175758`, `seed-v6-short`, `seed-v6-large-a` through
+`seed-v6-large-d`, `seed-v4-one-action-repro`, `seed-v6-frozen-check`, and
+the packaged/IME receipts above. Physical keyboard IME, secure-desktop UAC,
+candidate native Linux and macOS, signing/notarization, live update and the
+50 ms presentation gate remain open. The unlabeled-to-JavaScript redraw
+observed in this run is addressed by the follow-up below.
+
+### Local PRE replacement after whole-source Code validation
+
+The dev-only Code dialog can now add `javascript` to an isolated plain
+three-backtick fence without redrawing the viewer. The exact zero-width
+label splice still runs whole-source, raw/protected-range and special-block
+validation. Only after adoption may the renderer replace the exact mounted
+PRE, keeping unrelated DOM and rebasing later source spans. A transformed
+body (such as an expanded emoji shortcode) or an unverified target still
+uses the original redraw or refusal path.
+
+The offline Windows fence suite passed 26 checks. The LF and BOM/CRLF
+controls kept the sibling image and Mermaid SVG nodes, replaced the PRE,
+added JavaScript highlighting, and undid the exact source without saving.
+The emoji case exercised the redraw and preserved the rendered star.
+R1624 independently removed only the new projection permission: the two
+media-identity assertions failed, while exact source, Undo, the existing
+bare-label path and the emoji fallback still passed. R1601 also retained
+its expected failures for the separate read-only bare-label path. The
+existing Code dialog and rendered-context scenarios passed.
+
+An offline before/after Code-only run used Electron 43.4.1 and the same
+526,366-byte hash-pinned fixture as R151. The one EOF relabel reached
+observable DOM in **1,893.5 ms before / 212.1 ms after**. Full renders fell
+from one to zero, and unrelated diagram and table identities, the visible
+caret, and exact Undo/Redo passed on the candidate. The original short
+and EOF result captures were viewed. Neither trace had a strictly
+attributable viewer Paint for the relabel; these DOM timings are not
+presented latency, and the 50 ms presentation gate remains open.
+
+All five seeded cases also passed on the candidate. Independent replay of
+all 95 action rows reproduced the same exact saved files as the earlier
+run, and all five new final originals were viewed. The seeded runner hash
+was `37f09277bc828710e31be22bd26c45b757a4e584baad43cae8684c661ca3fff0`.
+
+Evidence: Sandbox run `20261212-175758`, `r1624-relabel-evidence` and
+`r1624-seeded-rerun`.

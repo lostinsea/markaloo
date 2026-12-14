@@ -34,6 +34,7 @@ const functions = [
   "normaliseFilePath", "resolveCanonicalFilePath", "canonicalKeyFromPath",
   "resolveCanonicalFileKey", "diskVersionFromStats", "normaliseDiskVersion",
   "diskVersionChanged", "readOwnedTabDiskSnapshot", "readStableRawSnapshot",
+  "decodeExactDiskSource", "saveCompletionConflictError",
 ].map(extract).join("\n");
 const reads = between("function sameDiskVersion(", "\nlet testPreloadRegistered = false;");
 const adoption = between('ipcMain.handle("prepare-document-disk-adoption",',
@@ -54,7 +55,8 @@ function fixture(name, text) {
   const pending = new Map();
   let prepare;
   const context = vm.createContext({
-    ...helpers, fs, path, process, crypto, Buffer, console,
+    ...helpers, fs, path, process, crypto, Buffer, TextDecoder, console,
+    SaveConflictError: class SaveConflictError extends Error {},
     MAX_STABLE_FILE_READ_ATTEMPTS: 3,
     authorisedTabDiskRead: () => state.ownerAuthorised ? owner : null,
     sameDocumentOwner: (left, right) => left === right,
@@ -111,7 +113,7 @@ async function test(name, run) {
     console.log("PASS " + name);
   } catch (error) {
     failures.push({ name, error });
-    console.error(`FAIL ${name}  -> ${error.stack}`);
+    console.log(`FAIL ${name}  -> ${error.stack}`);
   }
 }
 
@@ -224,17 +226,58 @@ async function main() {
     assert.equal(fs.readFileSync(f.filePath, "utf8"), body);
   });
 
+  await test("malformed UTF-8 cannot become the editable disk baseline", async () => {
+    const f = fixture("invalid-encoding.md", "starting text");
+    const invalid = Buffer.from([0xef, 0xbb, 0xbf, 0x41, 0xff, 0x0d, 0x0a]);
+    fs.writeFileSync(f.filePath, invalid);
+    f.data.diskVersion = f.context.diskVersionFromStats(fs.statSync(f.filePath));
+    f.data.modifiedTime = f.data.diskVersion.mtimeMs;
+    f.data.contentDigest = digest(invalid.toString("utf8"));
+    await assert.rejects(f.context.markdownSnapshotPromise(f.filePath), /not valid UTF-8/);
+    await assert.rejects(f.context.readOwnedTabDiskSnapshot(f.owner, f.filePath, {}, {}), /not valid UTF-8/);
+    assert.equal((await f.prepare()).why, "disk-read-failed");
+    assert.equal(f.pending.size, 0, "the replacement-decoded digest did not grant adoption");
+    assert.deepEqual(fs.readFileSync(f.filePath), invalid);
+  });
+
   await test("shipping Save readback still compares raw source without BOM restoration or normalization", async () => {
     for (const prefix of ["", "\uFEFF", "\uFEFF\uFEFF"]) {
       const text = prefix + spellings[2];
       const f = fixture("readback.md", text);
       const snapshot = await f.context.readStableRawSnapshot(f.filePath);
-      assert.equal(snapshot.content, text);
+      assert.deepEqual(snapshot.bytes, Buffer.from(text, "utf8"));
       assert.equal(snapshot.stats.size, Buffer.byteLength(text, "utf8"));
     }
   });
+  await test("Save readback refuses bytes from another descriptor during a pathname ABA", async () => {
+    const a = fixture("readback-original.md", "different live bytes");
+    const b = fixture("readback-other.md", "expected saved bytes");
+    const aStat = fs.statSync(a.filePath), bStat = fs.statSync(b.filePath);
+    assert.notEqual(aStat.ino, bStat.ino, "the two descriptors really refer to different files");
+    assert.notDeepEqual(fs.readFileSync(a.filePath), fs.readFileSync(b.filePath));
+    const effects = [];
+    a.context.fs = { promises: {
+      stat: async filename => { assert.equal(filename, a.filePath); effects.push("named A"); return aStat; },
+      readFile: async filename => {
+        assert.equal(filename, a.filePath); effects.push("read B by pathname");
+        return fs.readFileSync(b.filePath);
+      },
+      open: async (filename, flags) => {
+        assert.equal(filename, a.filePath); assert.equal(flags, "r");
+        effects.push("opened B");
+        const handle = await fs.promises.open(b.filePath, flags);
+        return {
+          stat: async () => { effects.push("stat B"); return handle.stat(); },
+          readFile: async () => { effects.push("read B"); return handle.readFile(); },
+          close: async () => { effects.push("closed B"); await handle.close(); },
+        };
+      },
+    } };
+    await assert.rejects(a.context.readStableRawSnapshot(a.filePath), /file changed while the save was completing/i);
+    assert.deepEqual(effects, Array(3).fill(["opened B", "stat B", "read B", "stat B", "named A", "closed B"]).flat());
+  });
 
-  console.log(`${passed} passed, ${failures.length} failed`);
+  console.log(`=== ${passed} passed, ${failures.length} failed ===`);
   if (failures.length) process.exitCode = 1;
 }
 

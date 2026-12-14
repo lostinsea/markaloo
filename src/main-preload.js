@@ -407,8 +407,13 @@ function copyAdoptionIdentity(identity, envelope, allowSelection = false) {
 function copySaveTransport(request) {
   if (!request || typeof request !== "object" || Array.isArray(request) ||
       !positiveInteger(request.requestId) ||
+      !Number.isSafeInteger(request.saveSlot) || request.saveSlot < 0 ||
       !request.saveRequest || !positiveInteger(request.saveRequest.sequence) ||
       !positiveInteger(request.saveRequest.selectionGeneration) ||
+      typeof request.saveRequest.documentRef !== "string" ||
+      !Number.isSafeInteger(request.saveRequest.sourceRevision) || request.saveRequest.sourceRevision < 0 ||
+      !Number.isSafeInteger(request.saveRequest.sourceLength) || request.saveRequest.sourceLength < 0 ||
+      !isPath(request.path) ||
       request.saveRequest.requestId !== request.requestId) {
     throw new TypeError("Invalid Save transport request");
   }
@@ -419,17 +424,54 @@ function copySaveTransport(request) {
   return {
     saveRequestSession: envelope.pageSession,
     requestId: request.requestId,
+    saveSlot: request.saveSlot,
+    path: request.path,
     saveRequest: {
       ...copyAdoptionIdentity(request.saveRequest, envelope, true),
       sequence: request.saveRequest.sequence,
       requestId: request.requestId,
+      sourceRevision: request.saveRequest.sourceRevision,
+      sourceLength: request.saveRequest.sourceLength,
     },
   };
 }
 
+function isSaveToken(value) {
+  return typeof value === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
+}
+
+function copySaveToken(request, result = false) {
+  const payload = copySaveTransport(request);
+  if (!isSaveToken(request.saveToken) || (result && !isSaveToken(request.saveResultToken))) {
+    throw new TypeError("Invalid Save token");
+  }
+  return { ...payload, saveToken: request.saveToken,
+    ...(result ? { saveResultToken: request.saveResultToken } : {}) };
+}
+
+function checkedSaveReservation(value) {
+  if (value?.accepted === true && isSaveToken(value.token)) return { accepted: true, token: value.token };
+  if (value?.accepted === false && typeof value.error === "string") {
+    return projectDocumentEventRecord(value,
+      ["accepted", "error", "saveBlocked", "saveBlockedStage", "saveBlockedWhy"]);
+  }
+  throw new TypeError("Invalid Save reservation response");
+}
+
+async function hashSaveSource(source) {
+  const bytes = new Uint8Array(8 + source.length * 2);
+  const view = new DataView(bytes.buffer);
+  view.setBigUint64(0, BigInt(source.length), true);
+  for (let index = 0; index < source.length; index++) {
+    view.setUint16(8 + index * 2, source.charCodeAt(index), true);
+  }
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 const DOCUMENT_EVENT_IDENTITY_FIELDS = [
   "pageSession", "rendererGeneration", "tabId", "documentGeneration", "pathKey",
-  "documentRef", "selectionGeneration", "sequence", "requestId",
+  "documentRef", "selectionGeneration", "sequence", "requestId", "sourceRevision", "sourceLength",
 ];
 const DOCUMENT_EVENT_FIELDS = {
   "window-visibility-changed": ["visible"],
@@ -440,17 +482,18 @@ const DOCUMENT_EVENT_FIELDS = {
     "error", "reloadRequest", "reloadSession"],
   "save-markdown-result": ["success", "path", "requestId", "saveRequestSession",
     "saveRequest", "saveResultAttempt", "savedContent", "modifiedTime", "diskVersion",
-    "error", "failurePhase", "conflict", "deleted", "settlementOnly", "pathReplaced", "originalPathKey",
-    "saveBlocked", "saveBlockedStage", "saveBlockedWhy"],
+    "error", "failurePhase", "diskDisposition", "conflict", "deleted", "settlementOnly", "pathReplaced", "originalPathKey",
+    "saveBlocked", "saveBlockedStage", "saveBlockedWhy",
+    "saveSlot", "saveToken", "saveResultToken", "saveBodyHash"],
   "file-changed-externally": ["path", "modifiedTime", "watcher"],
   "prepare-for-pdf-export": [],
   "pdf-export-result": ["success", "path", "error", "saveBlocked",
     "saveBlockedStage", "saveBlockedWhy"],
   "image-selected": ["base64", "mimeType", "fileName", "error"],
-  "quit-approval-request": ["id", "gen", "reason", "retainFreeze"],
+  "quit-approval-request": ["id", "gen", "reason", "retainFreeze", "dispatchToken"],
   "quit-approval-commit": ["id", "gen", "revision"],
   "quit-approval-verify": ["id", "gen", "revision"],
-  "quit-approval-thaw": [],
+  "quit-approval-thaw": ["id", "gen"],
   "file-deleted": ["path", "delivery"],
   "file-not-found": ["path"],
   "external-file-open-request": ["filePath", "documentOpenTicket", "startup", "startupProbe"],
@@ -602,6 +645,7 @@ function copyAdoptionTarget(request) {
     diskVersion,
     contentDigest: request.contentDigest,
     replaceDocument: request.replaceDocument,
+    ...(request.exactSource === true ? { exactSource: true } : {}),
     proposedOwner: copyAdoptionIdentity(request.proposedOwner, envelope),
   };
 }
@@ -788,6 +832,8 @@ function copyDocumentQueryReply(result, fields) {
     : { known: false };
 }
 
+const wysiwygPocEnabled = process.argv.includes("--markaloo-newline-alignment-diagnostics") &&
+  process.env?.MARKALOO_WYSIWYG_POC === "1";
 const api = Object.freeze({
   platform: process.platform,
   onReadingHistoryCommand(callback) {
@@ -846,7 +892,7 @@ const api = Object.freeze({
   },
   respondToQuitApproval(request) {
     ipcRenderer.send("quit-approval-response",
-      copyControlMessage(request, ["id", "gen", "dirtyFiles", "revision", "pendingSaves"]));
+      copyControlMessage(request, ["id", "gen", "dirtyFiles", "revision", "pendingSaves", "dispatchToken"]));
   },
   respondToQuitCommit(request) {
     ipcRenderer.send("quit-approval-committed",
@@ -858,7 +904,7 @@ const api = Object.freeze({
   },
   requestQuitApprovalRetry(request) {
     ipcRenderer.send("quit-approval-retry",
-      copyControlMessage(request, ["id", "gen", "revision"]));
+      copyControlMessage(request, ["id", "gen", "revision", "dispatchToken"]));
   },
   reportQuitApprovalOverflow(request) {
     ipcRenderer.send("quit-approval-overflow", copyControlMessage(request, ["id", "gen"]));
@@ -896,6 +942,14 @@ const api = Object.freeze({
   onUpdateStatus(callback) {
     return subscribeDocumentEvent("update-status", callback);
   },
+  wysiwygPocEnabled,
+  ...(wysiwygPocEnabled ? {
+    async pickVisualImagePath() {
+      const selected = await ipcRenderer.invoke("visual-pick-image-path");
+      if (selected !== null && typeof selected !== "string") throw new TypeError("Invalid image picker response");
+      return selected;
+    },
+  } : {}),
   async getNewlineAlignmentDiagnosticsEnabled() {
     // Main deliberately omits the diagnostic endpoint from packaged builds.
     if (!process.argv.includes("--markaloo-newline-alignment-diagnostics")) return false;
@@ -1017,30 +1071,57 @@ const api = Object.freeze({
   onFileChangedExternally(callback) {
     return subscribeDocumentEvent("file-changed-externally", callback);
   },
-  saveMarkdown(request) {
+  reserveSave(request) {
     const payload = copySaveTransport(request);
-    if (!isPath(request.filePath) || typeof request.content !== "string") {
-      throw new TypeError("Invalid Save transport content or path");
+    if (request.previousRelease !== null && !isSaveToken(request.previousRelease)) {
+      throw new TypeError("Invalid previous Save release witness");
     }
+    return checkedSaveReservation(ipcRenderer.sendSync("reserve-markdown-save",
+      { ...payload, previousRelease: request.previousRelease }));
+  },
+  async recoverSaveReservation(request) {
+    return checkedSaveReservation(await ipcRenderer.invoke("recover-markdown-save",
+      copySaveTransport(request)));
+  },
+  cancelSaveSubmission(request) {
+    ipcRenderer.send("cancel-markdown-save-submission", copySaveToken(request));
+  },
+  async saveMarkdown(request) {
+    const payload = copySaveToken(request);
+    if (typeof request.content !== "string" || !request.content.isWellFormed() ||
+        request.content.length !== payload.saveRequest.sourceLength) {
+      throw new TypeError("Save text cannot be encoded exactly as UTF-8");
+    }
+    const saveBodyHash = await hashSaveSource(request.content);
     ipcRenderer.send("save-markdown-file", {
-      ...payload, filePath: request.filePath, content: request.content,
+      ...payload, filePath: payload.path, content: request.content, saveBodyHash,
     });
   },
   requestReload(request) {
     ipcRenderer.send("reload-file", copyReloadTransport(request));
   },
   async acknowledgeSaveResult(request) {
-    const payload = copySaveTransport(request);
-    if (!isPath(request.path) || !positiveInteger(request.saveResultAttempt)) {
+    const payload = copySaveToken(request, true);
+    if (!positiveInteger(request.saveResultAttempt) || typeof request.success !== "boolean" ||
+        (request.success ? typeof request.savedContent !== "string" : request.savedContent !== undefined)) {
       throw new TypeError("Invalid Save acknowledgement");
     }
+    const proof = projectDocumentEventRecord(request, DOCUMENT_EVENT_FIELDS["save-markdown-result"]);
+    delete proof.savedContent;
+    if (request.success && await hashSaveSource(request.savedContent) !== request.saveBodyHash) return false;
     const result = await ipcRenderer.invoke("save-markdown-result-ack", {
-      ...payload, path: request.path, saveResultAttempt: request.saveResultAttempt,
+      ...proof, ...payload,
     });
     if (typeof result !== "boolean") {
       throw new TypeError("Invalid Save acknowledgement response");
     }
     return result;
+  },
+  async releaseSave(request) {
+    const result = await ipcRenderer.invoke("release-markdown-save", copySaveToken(request, true));
+    if (result === null) return null;
+    if (!isSaveToken(result?.witness)) throw new TypeError("Invalid Save release response");
+    return result.witness;
   },
   async acceptDocumentOpenTicket(request) {
     const result = await ipcRenderer.invoke("accept-native-document-ticket",
@@ -1102,6 +1183,7 @@ const api = Object.freeze({
   },
   async saveSessionLayout(request) {
     if (!request || !Array.isArray(request.entries) || request.entries.length > 512 ||
+        !positiveInteger(request.layoutRevision) ||
         (request.activeEntryId !== null &&
           !/^[a-f0-9]{32}$/.test(request.activeEntryId))) {
       throw new TypeError("Invalid document layout");
@@ -1117,10 +1199,14 @@ const api = Object.freeze({
         anchor: copySessionAnchor(entry.anchor) };
     });
     const result = await ipcRenderer.invoke("save-document-session-layout", {
-      entries, activeEntryId: request.activeEntryId,
+      entries, activeEntryId: request.activeEntryId, layoutRevision: request.layoutRevision,
     });
-    if (result !== true) throw new TypeError("Invalid document layout response");
-    return true;
+    if (result === true) return true;
+    if (result?.status === "write-failed" && result.layoutRevision === request.layoutRevision &&
+        typeof result.message === "string") {
+      return { status: "write-failed", layoutRevision: result.layoutRevision, message: result.message };
+    }
+    throw new TypeError("Invalid document layout response");
   },
   async readOpenTicketSnapshot(request) {
     if (!request || typeof request.openTicket !== "string" ||
@@ -1404,6 +1490,7 @@ const api = Object.freeze({
   },
   async readOwnedTabDiskSnapshot(request) {
     const payload = copyOwnedTabDiskRequest(request);
+    if (request.exactSource === true) payload.exactSource = true;
     const snapshot = await ipcRenderer.invoke(
       "read-owned-tab-disk-snapshot", payload,
     );

@@ -25,8 +25,8 @@
 // new version and libs/vendor on the old one, silently, and the app goes on
 // running bytes that no longer match anything the lockfile or `npm audit`
 // describes. RUN `npm run vendor` AFTER ANY BUMP. test/test-packaging.js
-// asserts both halves (bytes against node_modules, and VERSIONS.json against
-// the installed versions), so the drift now fails loudly instead of shipping.
+// asserts both halves (installed bytes plus the pinned Mermaid patch, and
+// VERSIONS.json against installed versions), so drift fails before shipping.
 
 const fs = require("fs");
 const path = require("path");
@@ -53,12 +53,42 @@ const FONT_SRC = path.join(ROOT, "assets", "fonts");
 const FONT_OUT = path.join(ROOT, "fonts");
 const FONT_LICENSE = "LICENSE-FiraCode.txt";
 
-function copy(from, to, label) {
+function patchMermaidCytoscape(bundle) {
+  // Mermaid 11.17.0: mount in the helper this render creates and removes,
+  // not an authored #cy. Pin each layout's exact upstream call site.
+  const helper = 'ut("body").append("div")';
+  const patches = [
+    {
+      layout: "architecture",
+      start: 'function VDt(e,t,r,n,i,{spatialMaps:a,groupAlignments:o}){return new Promise(l=>{let u=',
+      hidden: '.attr("style","display:none"),h=Ll({container:',
+      selection: 'u',
+    },
+    {
+      layout: "cose-bilkent",
+      start: 'function YTe(e){return new Promise(t=>{let r=',
+      hidden: '.attr("style","display:none"),n=Ll({container:',
+      selection: 'r',
+    },
+  ];
+  for (const { layout, start, hidden, selection } of patches) {
+    const needle = start + helper + '.attr("id","cy")' + hidden + 'document.getElementById("cy"),';
+    const first = bundle.indexOf(needle);
+    if (first < 0 || bundle.indexOf(needle, first + needle.length) !== -1) {
+      throw new Error(`vendor-libs: Mermaid ${layout} helper changed; re-audit the Cytoscape ownership patch`);
+    }
+    bundle = bundle.replace(needle, start + helper + hidden + `${selection}.node(),`);
+  }
+  return bundle;
+}
+
+function copy(from, to, label, transform) {
   if (!fs.existsSync(from)) {
     throw new Error(`vendor-libs: missing ${label} at ${from}`);
   }
   fs.mkdirSync(path.dirname(to), { recursive: true });
-  fs.copyFileSync(from, to);
+  if (transform) fs.writeFileSync(to, transform(fs.readFileSync(from, "utf8")), "utf8");
+  else fs.copyFileSync(from, to);
   const kb = (fs.statSync(to).size / 1024).toFixed(0);
   console.log(`  ${path.relative(ROOT, to)}  (${kb} KB)`);
 }
@@ -80,7 +110,8 @@ function main() {
       fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"),
     );
     versions[pkg] = meta.version;
-    copy(path.join(pkgDir, file), path.join(OUT, dest), pkg);
+    copy(path.join(pkgDir, file), path.join(OUT, dest), pkg,
+      pkg === "mermaid" ? patchMermaidCytoscape : undefined);
   }
 
   // Not optional and not silently skippable: styles.css names each TTF

@@ -26,6 +26,10 @@ function createFixture() {
   const noteColors = [...html.matchAll(/class="note-color-option(?: selected)?"\s+data-color="([^"]+)"/g)]
     .map(match => ({ color: match[1], selected: /\bselected\b/.test(match[0]) }));
   const templates = [...html.matchAll(/class="mermaid-tpl-btn"\s+data-tpl="([^"]+)"/g)].map(match => match[1]);
+  const tableCellFormatToolbar = html.match(/<div\b[^>]*\bid="tableCellFormatActions"[^>]*>([\s\S]*?)<\/div>\s*<\/div>/)?.[1];
+  const tableCellFormats = [...(tableCellFormatToolbar ?? "").matchAll(/<button\b[^>]*\bdata-table-cell-format="([^"]*)"/g)]
+    .map(match => match[1]);
+  assert(tableCellFormats.length > 0, "actual table cell format toolbar buttons must exist");
   const slides = [...html.matchAll(/class="welcome-slide(?: active)?"/g)].map(match => /\bactive\b/.test(match[0]));
   const dots = [...html.matchAll(/class="welcome-dot(?: active)?"/g)].map(match => /\bactive\b/.test(match[0]));
   const welcome = html.match(/<div\b[^>]*\bid="viewer"[^>]*>\s*<div class="welcome">([\s\S]*?)<div id="notesPanel"/)?.[1];
@@ -95,6 +99,10 @@ function createFixture() {
           if (id === 'welcomeSlidesTrack' && selector === '.welcome-slide') return __slides;
           if (id === 'welcomeDots' && selector === '.welcome-dot') return __dots;
           if (id === 'mermaidTemplateOverlay' && selector === '.mermaid-tpl-btn') return __templates;
+          if (__fixture.phase === 'load' && id === 'tableCellFormatActions' && selector === '[data-table-cell-format]')
+            return __tableCellFormatButtons;
+          if (__fixture.phase === 'load' && id === 'notesList' && selector === '.notes-item')
+            return this.children.filter(node => node.classList.contains('notes-item'));
           return __fail(id + '.querySelectorAll')(selector);
         },
         getBoundingClientRect: () => ({ top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 }),
@@ -139,6 +147,11 @@ function createFixture() {
     const __templates = ${JSON.stringify(templates)}.map((tpl, index) => {
       const node = __node('mermaid-template-' + index);
       node.tagName = 'BUTTON'; node.dataset.tpl = tpl;
+      return node;
+    });
+    const __tableCellFormatButtons = ${JSON.stringify(tableCellFormats)}.map(command => {
+      const node = __node('table-cell-format-' + command);
+      node.tagName = 'BUTTON'; node.dataset.tableCellFormat = command;
       return node;
     });
     const __slides = ${JSON.stringify(slides)}.map((active, index) => {

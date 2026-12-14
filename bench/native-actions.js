@@ -84,6 +84,22 @@ function bodyCodeUnits(data) {
 function assertSavedContent(actual, expected) {
   if (actual !== expected) throw new Error("Native Save did not preserve the complete editor text");
 }
+function observeSaveActionReply(sample, channel, data, result) {
+  const request = sample?.saveRequest;
+  if (sample?.kind !== "save" || !request || typeof sample.resolveSaveAck !== "function" ||
+      data?.requestId !== request.requestId || data?.saveRequestSession !== request.session ||
+      data?.saveToken !== request.token) return;
+  if (channel === "save-markdown-result-ack") {
+    const now = performance.now();
+    sample.saveAckAccepted = result === true;
+    sample.saveRequestToAckMs = now - sample.saveRequestedAt;
+    sample.saveAckCommandRelativeMs = now - sample.commandStartedAt;
+    // A comparison can target the pre-receipt Main, where ACK is terminal.
+    if (request.token === undefined) sample.resolveSaveAck(sample.saveAckAccepted);
+  } else if (channel === "release-markdown-save" && request.token !== undefined) {
+    sample.resolveSaveAck(!!result?.witness && sample.saveAckAccepted);
+  }
+}
 function failCurrentSample(error) {
   if (!currentSample || samples.includes(currentSample)) return;
   currentSample.status = "failed";
@@ -127,7 +143,9 @@ function count(channel, data) {
     currentSample.reloadRequest = data;
   }
   if (channel === "save-markdown-file" && data?.filePath === currentSample.file) {
-    currentSample.saveRequest = { requestId: data.requestId, session: data.saveRequestSession };
+    currentSample.saveRequest = {
+      requestId: data.requestId, session: data.saveRequestSession, token: data.saveToken,
+    };
     currentSample.saveRequestedAt = performance.now();
     currentSample.saveIngressCommandRelativeMs = performance.now() - currentSample.commandStartedAt;
   }
@@ -147,14 +165,7 @@ ipcMain.handle = function (channel, listener) {
       layoutReceipts.push({ channel, completedAt: performance.now(), result });
     }
     if (sample) sample.replyContentCodeUnits += bodyCodeUnits(result);
-    if (sample?.kind === "save" && channel === "save-markdown-result-ack" &&
-        data?.requestId === sample.saveRequest?.requestId &&
-        data?.saveRequestSession === sample.saveRequest?.session) {
-      sample.saveAckAccepted = result === true;
-      sample.saveRequestToAckMs = performance.now() - sample.saveRequestedAt;
-      sample.saveAckCommandRelativeMs = performance.now() - sample.commandStartedAt;
-      sample.resolveSaveAck(result);
-    }
+    observeSaveActionReply(sample, channel, data, result);
     return result;
   });
 };

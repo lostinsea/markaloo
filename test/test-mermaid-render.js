@@ -2479,9 +2479,17 @@ async function run(win) {
           'initial.catch(() => {});',
           'let generation, rendered;',
           'try {',
+          'let restorePermit = null;',
+          'if (viewport?.restoreFromPermit && readingViewport.isPermitCurrent(viewport.restoreFromPermit)) {',
+          'restorePermit = readingViewport.beginRequest();',
+          '} else {',
           'readingViewport.invalidate();',
+          '}',
           'const viewportPermit = readingViewport.capturePermit();',
-          'if (viewport) viewport.permit = viewportPermit;',
+          'if (viewport) {',
+          'viewport.permit = viewportPermit;',
+          'viewport.restorePermit = restorePermit;',
+          '}',
           'hideDocumentContextMenus(true);',
           'tableColumnSizing.reset();',
           'tableCellSession?.sizing?.refresh();',
@@ -3285,7 +3293,7 @@ async function run(win) {
         // preview and left the submission parked for ever: whether "await
         // parked" returned or hung came down to microtask ordering inside
         // ensureMermaid(). The callers are distinguishable by the id they pass -
-        // insertMermaidFromDialog() uses 'mermaid-validate-<ts>' and
+        // insertMermaidFromDialog() uses 'mermaid-validate-<session>' and
         // updateMermaidPreview() uses 'mermaid-tpl-prev-<n>' - so ONLY the
         // submission's validation is parked and every other call is handed
         // straight to the real renderer, which is also what keeps the reopened
@@ -3543,6 +3551,214 @@ async function run(win) {
     JSON.stringify(refuse.race),
   );
 
+  const legacyDraft = "flowchart LR\n  DraftA --> DraftB";
+  const insertOwnerCases = await withMermaidActorFixtures(win, [
+    { source: "# Insert owner A\n\nOwn paragraph.\n", blocks: 0 },
+    { source: "# Insert owner B\n\nOther paragraph.\n", blocks: 0 },
+  ], fixtures => exec(`(async () => {
+    ${admitMermaidActorFixture.toString()}
+    const fixtures = ${JSON.stringify(fixtures)};
+    const ids = [await admitMermaidActorFixture(fixtures[0]), await admitMermaidActorFixture(fixtures[1])];
+    const code = ${JSON.stringify(legacyDraft)};
+    const live = () => mermaidTemplateOverlay.classList.contains('visible');
+    const bound = (promise, label) => {
+      let timer;
+      return Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timed out: ' + label)), 30000);
+      })]).finally(() => clearTimeout(timer));
+    };
+    const activate = async index => {
+      const fixture = fixtures[index];
+      await CustomTabs.switchToTab(ids[index]);
+      await admitMermaidActorFixture(fixture, false);
+      if (currentDocumentActionOwner()?.id !== ids[index]) throw new Error('Incorrect Insert fixture owner');
+      await changeCurrentDocumentEditor(true);
+      if (!isEditMode || !markdownEditor.getClientRects().length) throw new Error('Missing legacy editor');
+    };
+    const read = () => ({
+      exact: CustomTabs.snapshotExactEditorContent(), dirty: hasUnsavedChanges,
+      undo: undoHistory.length, redo: redoHistory.length, generation: renderGeneration,
+      documentGeneration: currentSaveDocumentIdentity().documentGeneration, sequence: fileOpenSequence,
+    });
+    const open = async () => {
+      ctxInsertMermaid.click();
+      if (!live() || mermaidDialogMode !== 'insert' || visualMermaidContext)
+        throw new Error('Legacy Insert did not open');
+      mermaidTemplateCode.value = code;
+      await updateMermaidPreview();
+      if (!mermaidTemplatePreviewEl.firstElementChild?.shadowRoot?.querySelector('svg'))
+        throw new Error('The Insert fixture did not draw the real preview');
+    };
+    const realRender = mermaid.render;
+    let entered, release, inFlight;
+    let calls = 0, gate = null, parkedDraw = false;
+    mermaid.render = async function(id, ...args) {
+      const draw = realRender.call(this, id, ...args);
+      if (!id.startsWith('mermaid-validate-')) return draw;
+      calls++;
+      const result = await draw;
+      if (gate) {
+        parkedDraw = true;
+        entered();
+        await gate;
+      }
+      return result;
+    };
+    // Restore reverted product edits using the real history while the target is
+    // still active; never reset a dirty flag to get the next scenario going.
+    const restore = async before => {
+      const changed = read().exact !== before.exact;
+      if (changed) {
+        historyUndo();
+        const deadline = Date.now() + 30000;
+        while (undoRedoRendering && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+        if (undoRedoRendering || read().exact !== before.exact || read().dirty)
+          throw new Error('Could not restore the Insert fixture with its actual Undo');
+      }
+      await changeCurrentDocumentEditor(false);
+    };
+    try {
+      await activate(0);
+      const controlBefore = read();
+      await open();
+      await bound(insertMermaidFromDialog(), 'same-owner submission');
+      const controlAfter = read();
+      const control = { calls, closed: !live(), before: controlBefore, after: controlAfter };
+      await restore(controlBefore);
+      const cases = {};
+      for (const lane of ['switched', 'parked', 'returned']) {
+        const parked = lane === 'parked';
+        await activate(0);
+        await open();
+        const a = read();
+        calls = 0;
+        parkedDraw = false;
+        if (parked) {
+          const barrier = new Promise(resolve => { entered = resolve; });
+          gate = new Promise(resolve => { release = resolve; });
+          inFlight = insertMermaidFromDialog();
+          await bound(barrier, 'native validation barrier');
+        }
+        await activate(1);
+        if (lane === 'returned') {
+          await changeCurrentDocumentEditor(false);
+          await activate(0);
+        }
+        const before = read();
+        const returnedOwner = lane === 'returned'
+          ? before.documentGeneration === a.documentGeneration && before.sequence !== a.sequence
+          : true;
+        const setup = live() && mermaidTemplateCode.value === code &&
+          currentDocumentActionOwner()?.id === ids[lane === 'returned' ? 0 : 1] && returnedOwner &&
+          (!parked || (mermaidDialogSubmitting && parkedDraw));
+        if (parked) {
+          release();
+          await bound(inFlight, 'parked submission');
+          inFlight = null;
+        } else await bound(insertMermaidFromDialog(), 'stale submission');
+        const outcome = { setup, calls, closed: !live(), before, after: read() };
+        closeMermaidTemplateDialog();
+        await restore(before);
+        await activate(0);
+        const returned = read();
+        outcome.aUnchanged = a.exact === returned.exact && a.dirty === returned.dirty &&
+          a.undo === returned.undo && a.redo === returned.redo;
+        await restore(returned);
+        cases[lane] = outcome;
+      }
+      return { control, ...cases };
+    } finally {
+      release?.();
+      mermaid.render = realRender;
+      closeMermaidTemplateDialog();
+      if (inFlight) await bound(inFlight, 'cleanup of parked validation');
+    }
+  })()`));
+  const controlInsert = insertOwnerCases.control;
+  check("legacy Mermaid Insert still adds one undoable fence for its opening document",
+    controlInsert.calls === 1 && controlInsert.closed && controlInsert.after.dirty &&
+      controlInsert.after.undo === controlInsert.before.undo + 1 &&
+      controlInsert.after.exact.replace("\n```mermaid\n" + legacyDraft + "\n```\n", "") === controlInsert.before.exact &&
+      controlInsert.after.exact !== controlInsert.before.exact,
+    JSON.stringify(controlInsert));
+  const { switched, parked } = insertOwnerCases;
+  const cleanInsertRefusal = outcome => outcome.closed && outcome.aUnchanged &&
+    JSON.stringify(outcome.before) === JSON.stringify(outcome.after);
+  check("the legacy Mermaid Insert race switches owned documents with the same live draft",
+    switched.setup && parked.setup && parked.calls === 1, JSON.stringify({ switched, parked }));
+  check("legacy Mermaid Insert refuses a changed owner before starting validation",
+    switched.calls === 0 && cleanInsertRefusal(switched), JSON.stringify(switched));
+  check("legacy Mermaid Insert refuses a changed owner after parked validation",
+    cleanInsertRefusal(parked), JSON.stringify(parked));
+  const returnedInsert = insertOwnerCases.returned;
+  check("legacy Mermaid Insert fixture returns to the same admitted document after another tab",
+    returnedInsert.setup, JSON.stringify(returnedInsert));
+  check("legacy Mermaid Insert is retired by switching away and back to its opening tab",
+    cleanInsertRefusal(returnedInsert), JSON.stringify(returnedInsert));
+
+  const reloadedInsert = await withMermaidActorFixtures(win, [
+    { source: "# Insert owner reload\n\nBefore reload.\n", blocks: 0 },
+  ], async ([fixture]) => {
+    const reopened = fixture.source.replace("Before reload", "After reload");
+    const originalOwner = await exec(`(async () => {
+      const id = await (${admitMermaidActorFixture.toString()})(${JSON.stringify(fixture)});
+      await changeCurrentDocumentEditor(true);
+      ctxInsertMermaid.click();
+      mermaidTemplateCode.value = ${JSON.stringify(legacyDraft)};
+      return { id, generation: currentSaveDocumentIdentity().documentGeneration, sequence: fileOpenSequence };
+    })()`);
+    const waitReload = (source, generation) => waitFor(exec, "native same-tab Mermaid fixture reload",
+      `currentFilePath === ${JSON.stringify(fixture.path)} &&
+       currentSaveDocumentIdentity()?.tabId === ${originalOwner.id} &&
+       currentSaveDocumentIdentity()?.documentGeneration !== ${generation} &&
+       (isEditMode ? CustomTabs.snapshotExactEditorContent() : originalMarkdown) === ${JSON.stringify(source)} &&
+       viewer.querySelector('p')?.textContent === ${JSON.stringify(source.split("\n")[2])}`);
+    fs.writeFileSync(fixture.path, reopened);
+    try {
+      await exec(`if (!reloadCurrentFile()) throw new Error('Reload was not dispatched'); true`);
+      await waitReload(reopened, originalOwner.generation);
+      return await exec(`(async () => {
+        const overlay = mermaidTemplateOverlay;
+        const setup = isEditMode && overlay.classList.contains('visible') &&
+          mermaidTemplateCode.value === ${JSON.stringify(legacyDraft)} &&
+          fileOpenSequence === ${originalOwner.sequence};
+        const read = () => JSON.stringify([CustomTabs.snapshotExactEditorContent(),
+          historySnapshot(), hasUnsavedChanges, renderGeneration]);
+        const before = read();
+        try {
+          await insertMermaidFromDialog();
+          return { setup, unchanged: read() === before, closed: !overlay.classList.contains('visible') };
+        } finally {
+          closeMermaidTemplateDialog();
+          if (CustomTabs.snapshotExactEditorContent() !== ${JSON.stringify(reopened)}) {
+            historyUndo();
+            const deadline = Date.now() + 30000;
+            while (undoRedoRendering && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+            if (undoRedoRendering || hasUnsavedChanges ||
+                CustomTabs.snapshotExactEditorContent() !== ${JSON.stringify(reopened)}) {
+              throw new Error('Could not undo the reverted owner guard');
+            }
+          }
+          await changeCurrentDocumentEditor(false);
+        }
+      })()`);
+    } finally {
+      const generation = await exec(`(() => {
+        if (currentFilePath !== ${JSON.stringify(fixture.path)} ||
+            currentSaveDocumentIdentity()?.tabId !== ${originalOwner.id})
+          throw new Error('Reload fixture lost its owner before cleanup');
+        return currentSaveDocumentIdentity().documentGeneration;
+      })()`);
+      fs.writeFileSync(fixture.path, fixture.source);
+      await exec(`if (!reloadCurrentFile()) throw new Error('Restore reload was not dispatched'); true`);
+      await waitReload(fixture.source, generation);
+    }
+  });
+  check("legacy Mermaid Insert fixture reloads the same tab while the draft remains open",
+    reloadedInsert.setup, JSON.stringify(reloadedInsert));
+  check("legacy Mermaid Insert refuses an accepted reload in its opening tab",
+    reloadedInsert.unchanged && reloadedInsert.closed, JSON.stringify(reloadedInsert));
+
   // (f) The dialog's own validate-before-insert preview. Same sink class again:
   //     on Edit the dialog is pre-filled with the DOCUMENT's diagram source, and
   //     mermaid.render() quotes that source back when it rejects.
@@ -3554,11 +3770,16 @@ async function run(win) {
         const ta = document.getElementById('mermaidTemplateCode');
         const pv = document.getElementById('mermaidTemplatePreview');
         if (!ta || !pv) return { wired: false };
-        ta.value = 'notADiagramTypeAtAll <b id="mermaid-preview-probe">probe</b>';
+        window.openMermaidTemplateDialog('notADiagramTypeAtAll <b id="mermaid-preview-probe">probe</b>', 'insert');
+        await updateMermaidPreview();
+        const liveError = !!pv.querySelector('.mermaid-preview-error');
+        const escapedLive = !!document.querySelector('[id^="dmermaid-tpl-prev-"]');
         await window.insertMermaidFromDialog();
-        await new Promise(r => setTimeout(r, 300));
+        const escapedValidation = !!document.querySelector('[id^="dmermaid-validate-"]');
+        const stageAttached = !!document.querySelector('.mermaid-dialog-stage');
         const out = {
           wired: true,
+          liveError, escapedLive, escapedValidation, stageAttached,
           injected: !!document.getElementById('mermaid-preview-probe'),
           shown: /notADiagramTypeAtAll/.test(pv.textContent),
           nonEmpty: pv.textContent.trim().length > 0,
@@ -3575,14 +3796,13 @@ async function run(win) {
             n => n.nodeType === 1 ? n.tagName + '.' + n.className : 'text'
           )
         };
-        // Clear the deliberate failure INSIDE the mute. mermaid.render() leaves
-        // its own error graphic parked in the body when it rejects, and both it
-        // and the preview banner outlive this scenario otherwise - the sentinel
-        // would then attribute them to whatever ran next.
+        // Collect both outcomes before cleaning up, including when a revert
+        // deliberately restores one of Mermaid's body-level error graphics.
+        closeMermaidTemplateDialog();
         pv.replaceChildren();
         ta.value = '';
         document
-          .querySelectorAll('[id^="dmermaid-validate"], [id^="mermaid-validate"]')
+          .querySelectorAll('.mermaid-dialog-stage, [id^="dmermaid-validate-"], [id^="dmermaid-tpl-prev-"]')
           .forEach(n => n.remove());
         return out;
       })()
@@ -3602,6 +3822,329 @@ async function run(win) {
     preview.wired === true && preview.nonEmpty === true,
     JSON.stringify(preview),
   );
+  check("invalid live Mermaid draft reports an error without leaving artwork in the document",
+    preview.liveError === true && preview.escapedLive === false, JSON.stringify(preview));
+  check("invalid Mermaid submission leaves no error artwork in the document",
+    preview.nonEmpty === true && preview.escapedValidation === false, JSON.stringify(preview));
+  check("Mermaid dialog renders release their scratch hosts",
+    preview.stageAttached === false, JSON.stringify(preview));
+  const draftIds = await exec(`(async () => {
+    const id = 'mermaid-dialog-collision';
+    const headings = ['-Draft', '-draft'].flatMap(suffix =>
+      [id + suffix, 'd' + id + suffix + '-draft', 'i' + id + suffix + '-draft-draft']).map(value => {
+      const heading = document.createElement('h2');
+      heading.id = value;
+      heading.textContent = 'Unchanged heading';
+      viewer.appendChild(heading);
+      return heading;
+    });
+    let rejected = false, preserved, used;
+    const render = mermaid.render;
+    mermaid.render = function(renderId, ...args) {
+      used = renderId;
+      return render.call(this, renderId, ...args);
+    };
+    try {
+      await renderMermaidDialogDraft(id, 'invalid diagram');
+    } catch (error) {
+      rejected = true;
+    } finally {
+      mermaid.render = render;
+      preserved = headings.every(h => document.getElementById(h.id) === h &&
+        h.innerHTML === 'Unchanged heading');
+      headings.forEach(h => h.remove());
+      document.querySelectorAll('.mermaid-dialog-stage').forEach(stage => stage.remove());
+    }
+    return { rejected, preserved, used };
+  })()`);
+  check("Mermaid draft rendering cannot draw into a document node with the same ID",
+    draftIds.rejected && draftIds.preserved && /^mermaid-dialog-collision-[Dd]raft-draft-draft-draft$/.test(draftIds.used),
+    JSON.stringify(draftIds));
+  const lateDraftId = await exec(`(async () => {
+    const id = 'mermaid-draft-late-heading';
+    const heading = document.createElement('h2');
+    heading.id = 'the-previous-heading';
+    heading.textContent = 'Previous heading';
+    viewer.appendChild(heading);
+    const replacement = document.createElement('h2');
+    const generated = document.createElement('h2');
+    generated.textContent = 'd' + id + '-Draft';
+    replacement.textContent = 'Current heading';
+    let stage, published = false, stableSlug = false;
+    const observer = new MutationObserver(() => {
+      const wrapper = document.querySelector('.mermaid-dialog-stage [id^="d' + id + '"]');
+      if (!wrapper) return;
+      replacement.id = wrapper.id;
+      stage = wrapper.closest('.mermaid-dialog-stage');
+      observer.disconnect();
+      viewer.appendChild(generated);
+      assignHeadingIds([generated]);
+      stableSlug = generated.id === generated.textContent.toLowerCase();
+      heading.replaceWith(replacement);
+      replacement.remove();
+      viewer.prepend(replacement);
+      published = wrapper.isConnected && replacement.isConnected && !heading.isConnected;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      const { svg } = await renderMermaidDialogDraft(id, 'flowchart LR\\nRaceStart --> RaceEnd');
+      return {
+        published, stableSlug, drawn: svg.includes('RaceEnd'),
+        preserved: replacement.parentNode === viewer &&
+          document.getElementById(replacement.id) === replacement &&
+          replacement.textContent === 'Current heading',
+      };
+    } finally {
+      observer.disconnect();
+      heading.remove();
+      replacement.remove();
+      generated.remove();
+      stage?.remove();
+    }
+  })()`);
+  check("the Mermaid draft race replaces an authored heading while its scratch wrapper is live",
+    lateDraftId.published && lateDraftId.drawn, JSON.stringify(lateDraftId));
+  check("Mermaid draft cleanup preserves the replacement heading published during the draw",
+    lateDraftId.preserved, JSON.stringify(lateDraftId));
+  check("Mermaid scratch IDs do not change generated heading slugs",
+    lateDraftId.stableSlug, JSON.stringify(lateDraftId));
+  const descendantDraftId = await exec(`(async () => {
+    const id = 'mermaid-descendant-heading';
+    const code = 'sequenceDiagram\\n  DraftAnchor->>DraftPath: Drawn';
+    const { renderer } = await mermaid.mermaidAPI.getDiagramFromText(code);
+    const originalDraw = renderer.draw;
+    let entered, release, pending, timeout;
+    const drawing = new Promise(resolve => { entered = resolve; });
+    const parked = new Promise(resolve => { release = resolve; });
+    const mounted = [];
+    const artwork = [...viewer.querySelectorAll('.mermaid svg')];
+    const root = { source: originalMarkdown, generation: renderGeneration, dark: mermaidDesiredDark,
+      entries: [...mermaidSvgCache] };
+    const attach = (tag, text, parent = viewer) => {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      parent.appendChild(node);
+      mounted.push(node);
+      return node;
+    };
+    renderer.draw = async function(...args) {
+      const result = await originalDraw.apply(this, args);
+      if (args[1].startsWith(id + '-')) {
+        entered(document.getElementById(args[1]));
+        await parked;
+      }
+      return result;
+    };
+    try {
+      pending = queueMermaidWork(() => renderMermaidDialogDraft(id, code));
+      const scratch = await Promise.race([drawing, pending.then(() => null),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('Mermaid draft did not reach its native draw')), 5000);
+        })]);
+      const ids = [...scratch?.querySelectorAll('[id]') ?? []];
+      // Sequence lifelines carry native lowercase IDs without the SVG prefix.
+      const child = ids.find(node => node.classList.contains('actor-line') &&
+        slugifyHeading(node.id) === node.id &&
+        document.querySelectorAll('#' + CSS.escape(node.id)).length === 1);
+      if (!child) return { scratch: scratch?.id ?? null, ids: ids.map(node => node.id) };
+      const stage = child.closest('.mermaid-dialog-stage');
+      const witnessed = document.getElementById(child.id) === child && child.isConnected && !!stage;
+      const heading = attach('h2', child.id);
+      assignHeadingIds([heading]);
+      const ignored = heading.id === child.id;
+      const resolved = getDocumentElementById(child.id) === heading;
+      heading.remove();
+      const durable = attach('span', 'Durable document ID', document.body);
+      durable.className = 'mermaid-dialog-stage';
+      durable.id = child.id;
+      const hasMaskedCollision = document.getElementById(child.id) === child;
+      const second = attach('h2', child.id);
+      assignHeadingIds([second]);
+      const preserved = second.id === child.id + '-1';
+      release();
+      const { svg } = await pending;
+      return { child: child.id, witnessed, ignored, resolved, hasMaskedCollision, preserved,
+        drawn: svg.includes('DraftAnchor') && svg.includes('DraftPath'),
+        unchanged: root.source === originalMarkdown && root.generation === renderGeneration &&
+          root.dark === mermaidDesiredDark && root.entries.length === mermaidSvgCache.size &&
+          root.entries.every(([key, value]) => mermaidSvgCache.get(key) === value) &&
+          artwork.every(node => viewer.contains(node)),
+        durable: document.getElementById(child.id) === durable,
+      };
+    } finally {
+      clearTimeout(timeout);
+      release();
+      renderer.draw = originalDraw;
+      mounted.forEach(node => node.remove());
+      if (pending) await pending;
+    }
+  })()`);
+  check("in-flight Mermaid draft has a connected lowercase child ID while a native draw is parked",
+    descendantDraftId.witnessed && descendantDraftId.drawn && descendantDraftId.unchanged,
+    JSON.stringify(descendantDraftId));
+  check("heading slug allocation ignores live Mermaid scratch descendant IDs",
+    descendantDraftId.ignored && descendantDraftId.resolved, JSON.stringify(descendantDraftId));
+  check("a durable same-ID node remains reserved behind Mermaid scratch",
+    descendantDraftId.hasMaskedCollision && descendantDraftId.preserved && descendantDraftId.durable,
+    JSON.stringify(descendantDraftId));
+  const overlap = await exec(`(async () => {
+    const code = 'sequenceDiagram\\n  OverlapStart->>OverlapEnd: Drawn';
+    const { renderer } = await mermaid.mermaidAPI.getDiagramFromText(code);
+    const draw = renderer.draw;
+    const waitFor = async test => {
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
+        const value = test();
+        if (value) return value;
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+      return null;
+    };
+    const run = async first => {
+      const second = first === 'preview' ? 'apply' : 'preview';
+      const originalStages = new Set(document.querySelectorAll('.mermaid-dialog-stage'));
+      const registered = mermaidDialogStages.size;
+      const newStages = () => [...document.querySelectorAll('.mermaid-dialog-stage')]
+        .filter(stage => !originalStages.has(stage));
+      const state = () => JSON.stringify([getActiveMarkdown(), historySnapshot(), hasUnsavedChanges, renderGeneration,
+        mermaidDesiredDark, [...mermaidSvgCache]]);
+      const before = state();
+      const gates = {};
+      for (const role of ['preview', 'apply']) {
+        gates[role] = {};
+        gates[role].parked = new Promise(resolve => { gates[role].release = resolve; });
+      }
+      renderer.draw = async function(...args) {
+        const result = await draw.apply(this, args);
+        const role = args[1].startsWith('mermaid-tpl-prev-') ? 'preview' :
+          args[1].startsWith('mermaid-validate-') ? 'apply' : null;
+        if (role) {
+          const svg = document.getElementById(args[1]);
+          const actor = [...svg?.querySelectorAll('line.actor-line[id]') ?? []].find(
+            node => /^actor[0-9]+$/.test(node.id) && document.querySelectorAll('#' + node.id).length === 1);
+          gates[role].actor = actor;
+          gates[role].stage = actor?.closest('.mermaid-dialog-stage');
+          await gates[role].parked;
+        }
+        return result;
+      };
+      let submit;
+      try {
+        openMermaidTemplateDialog(first === 'preview' ? code : '', 'insert');
+        mermaidTemplateCode.value = code;
+        if (first === 'apply') submit = insertMermaidFromDialog();
+        const older = await waitFor(() => gates[first].actor);
+        if (!older) return { first, older: false };
+        if (second === 'apply') submit = insertMermaidFromDialog();
+        else void updateMermaidPreview();
+        const stageOverlap = await waitFor(() => newStages().length === 2);
+        const staleArtwork = mermaidTemplatePreviewEl.firstChild;
+        closeMermaidTemplateDialog();
+        const beforeTeardown = older.isConnected && document.getElementById(older.id) === older &&
+          getDocumentElementById(older.id) === null;
+        gates[first].release();
+        const newer = await waitFor(() => gates[second].actor && !gates[first].stage?.isConnected && gates[second].actor);
+        const afterTeardown = !!newer && newer.isConnected && document.getElementById(newer.id) === newer &&
+          getDocumentElementById(newer.id) === null;
+        gates[second].release();
+        await Promise.all([submit, mermaidWorkQueue]);
+        return { first, stageOverlap, beforeTeardown, afterTeardown,
+          noNewStages: newStages().length === 0 && mermaidDialogStages.size === registered,
+          noStalePreview: mermaidTemplatePreviewEl.firstChild === staleArtwork,
+          unchanged: state() === before };
+      } finally {
+        if (mermaidTemplateOverlay.classList.contains('visible')) closeMermaidTemplateDialog();
+        for (const gate of Object.values(gates)) gate.release();
+        await Promise.all([submit, mermaidWorkQueue]);
+        renderer.draw = draw;
+      }
+    };
+    return [await run('preview'), await run('apply')];
+  })()`);
+  check("real Mermaid preview and Apply retain overlapping scratch hosts in either order",
+    overlap.every(run => run.stageOverlap), JSON.stringify(overlap));
+  check("older Mermaid scratch IDs stay private after the other draft starts",
+    overlap.every(run => run.beforeTeardown), JSON.stringify(overlap));
+  check("newer Mermaid scratch IDs stay private after the first draft tears down",
+    overlap.every(run => run.afterTeardown), JSON.stringify(overlap));
+  check("closing overlapping Mermaid drafts prevents late publication and source adoption",
+    overlap.every(run => run.noStalePreview && run.unchanged), JSON.stringify(overlap));
+  check("overlapping Mermaid drafts each release their own scratch host",
+    overlap.every(run => run.noNewStages), JSON.stringify(overlap));
+  const publishedDraft = await exec(`(async () => {
+    const heading = document.createElement('h2');
+    heading.textContent = 'Current preview heading';
+    viewer.prepend(heading);
+    const fontBefore = getComputedStyle(heading).fontFamily;
+    let during = false, previewId;
+    const observer = new MutationObserver(() => {
+      const svg = document.querySelector('.mermaid-dialog-stage svg[id^="mermaid-tpl-prev-"]');
+      if (!svg) return;
+      observer.disconnect();
+      heading.id = previewId = svg.id;
+      during = svg.isConnected && heading.isConnected;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      openMermaidTemplateDialog('');
+      mermaidTemplateCode.value = 'flowchart LR\\nPreviewStart --> PreviewEnd';
+      await updateMermaidPreview();
+      const preview = mermaidTemplatePreviewEl;
+      const svg = (preview.firstElementChild?.shadowRoot ?? preview).querySelector('svg');
+      return {
+        during, drawn: !!svg && svg.id === previewId && svg.textContent.includes('PreviewEnd'),
+        preserved: !!previewId && document.querySelectorAll('[id="' + previewId + '"]').length === 1 &&
+          document.getElementById(previewId) === heading && getComputedStyle(heading).fontFamily === fontBefore,
+      };
+    } finally {
+      closeMermaidTemplateDialog();
+      mermaidTemplatePreviewEl.replaceChildren();
+      observer.disconnect();
+      heading.remove();
+    }
+  })()`);
+  check("live Mermaid preview draws while a new document heading takes the draft SVG ID",
+    publishedDraft.during && publishedDraft.drawn, JSON.stringify(publishedDraft));
+  check("live Mermaid preview artwork cannot claim or style a document heading",
+    publishedDraft.preserved, JSON.stringify(publishedDraft));
+  const previewSize = await exec(`(async () => {
+    const preview = mermaidTemplatePreviewEl;
+    const savedStyle = preview.style.cssText;
+    const control = document.createElement('div');
+    control.className = preview.className;
+    try {
+      openMermaidTemplateDialog('');
+      mermaidTemplateCode.value = 'classDiagram\\nclass AClassWithAnIntentionallyLongName {\\n' +
+        '  +aMethodWithAnEvenLongerNameThatMakesTheNativeSVGQuiteWide()\\n}';
+      await updateMermaidPreview();
+      const svg = (preview.firstElementChild?.shadowRoot ?? preview).querySelector('svg');
+      if (!svg) return { missing: true };
+      const clone = svg.cloneNode(true);
+      clone.removeAttribute('id');
+      clone.style.height = 'auto';
+      control.appendChild(clone);
+      control.style.cssText = 'position:absolute;visibility:hidden';
+      preview.parentElement.appendChild(control);
+      const samples = [220, 500].map(width => {
+        preview.style.width = width + 'px';
+        control.style.width = width + 'px';
+        return { actual: svg.getBoundingClientRect().width, control: clone.getBoundingClientRect().width };
+      });
+      return { width: svg.getAttribute('width'), nativeCap: parseFloat(svg.style.maxWidth), samples };
+    } finally {
+      preview.style.cssText = savedStyle;
+      closeMermaidTemplateDialog();
+      preview.replaceChildren();
+      control.remove();
+    }
+  })()`);
+  check("Mermaid preview sizing fixture draws a flexible SVG across two measurable pane widths",
+    previewSize.width === "100%" && previewSize.nativeCap > 380 &&
+      previewSize.samples[0].control > 140 && previewSize.samples[1].control - previewSize.samples[0].control > 140,
+    JSON.stringify(previewSize));
+  check("isolated Mermaid preview retains native flexible width at both pane sizes",
+    previewSize.samples?.every(({ actual, control }) => Math.abs(actual - control) < 1) === true,
+    JSON.stringify(previewSize));
   check(
     "the dialog preview renders a hostile message as text, not markup",
     preview.injected === false && preview.shown === true,
@@ -3612,6 +4155,107 @@ async function run(win) {
     preview.errorClass === true && preview.prefixed === true,
     JSON.stringify(preview),
   );
+
+  const sampleCytoscapeLayout = (diagramType, code, label) => withMermaidActorFixtures(win, ["Preview", "Apply"].flatMap(action =>
+    ["cy-control", "cy"].map(id => ({
+      source: `# ${diagramType} ${action} ${id}\n\n<div id="${id}">Authored sentinel</div>\n\n## Bystander heading\n`,
+      blocks: 0,
+    }))), fixtures => exec(`(async () => {
+    ${admitMermaidActorFixture.toString()}
+    const code = ${JSON.stringify(code)};
+    const cases = [];
+    for (const [index, fixture] of ${JSON.stringify(fixtures)}.entries()) {
+      await admitMermaidActorFixture(fixture);
+      const id = index % 2 === 0 ? 'cy-control' : 'cy';
+      const node = viewer.querySelector('#' + id), heading = viewer.querySelector('h2');
+      if (node !== document.getElementById(id) || node?.textContent !== 'Authored sentinel' ||
+          !heading?.getClientRects().length) throw new Error('Cytoscape fixture lacks its visible authored node');
+      const geometry = () => [node.getBoundingClientRect().height, heading.offsetTop];
+      const state = () => JSON.stringify([currentSaveDocumentIdentity(), originalMarkdown, historySnapshot(),
+        hasUnsavedChanges, renderGeneration]);
+      const sample = async draw => {
+        const before = geometry(), snapshot = state();
+        let mutations = 0;
+        const watcher = new MutationObserver(batch => { mutations += batch.length; });
+        const helpers = [];
+        const collectHelpers = batch => {
+          for (const record of batch) for (const added of record.addedNodes) {
+            if (added.nodeName === 'DIV' && added.style.display === 'none') helpers.push(added);
+          }
+        };
+        const bodyWatcher = new MutationObserver(collectHelpers);
+        watcher.observe(node, { childList: true, subtree: true });
+        bodyWatcher.observe(document.body, { childList: true });
+        try {
+          const rendered = await draw();
+          mutations += watcher.takeRecords().length;
+          collectHelpers(bodyWatcher.takeRecords());
+          return { rendered, stable: state() === snapshot, connected: node.isConnected && heading.isConnected,
+            before, after: geometry(), mutations, canvases: node.querySelectorAll('canvas').length,
+            helperCleaned: helpers.length === 1 && !helpers[0].isConnected,
+            scratchCleaned: mermaidDialogStages.size === 0 };
+        } finally {
+          watcher.disconnect();
+          bodyWatcher.disconnect();
+        }
+      };
+      const runPreview = async () => {
+        openMermaidTemplateDialog('');
+        try {
+          mermaidTemplateCode.value = code;
+          await updateMermaidPreview();
+          return mermaidTemplatePreviewEl.firstElementChild?.shadowRoot?.querySelector('svg')
+            ?.textContent.includes(${JSON.stringify(label)}) === true;
+        } finally {
+          closeMermaidTemplateDialog();
+        }
+      };
+      const runApply = async () => {
+        openMermaidTemplateDialog('');
+        const render = mermaid.render;
+        let validated = false;
+        mermaid.render = async function(id, ...args) {
+          const result = await render.call(this, id, ...args);
+          if (id.startsWith('mermaid-validate-')) {
+            validated = result.diagramType === ${JSON.stringify(diagramType)} && result.svg.includes('<svg');
+            // Cancel after the real validation draw but before source adoption.
+            mermaidTemplateCancelBtn.click();
+          }
+          return result;
+        };
+        try {
+          mermaidTemplateCode.value = code;
+          await insertMermaidFromDialog();
+          return validated && !mermaidTemplateOverlay.classList.contains('visible');
+        } finally {
+          mermaid.render = render;
+          closeMermaidTemplateDialog();
+        }
+      };
+      cases.push(await sample(index < 2 ? runPreview : runApply));
+    }
+    return cases;
+  })()`));
+  const cytoscapeDrawn = result =>
+    result.rendered && result.stable && result.connected && result.helperCleaned && result.scratchCleaned;
+  const preservesCytoscapeTarget = result => cytoscapeDrawn(result) &&
+    result.mutations === 0 && result.canvases === 0 && result.before.every((value, i) => value === result.after[i]);
+  for (const [diagramType, code, label] of [
+    ["architecture", "architecture-beta\n service file(database)[Witness File]\n" +
+      " service app(server)[Witness App]\n file:R -- L:app", "Witness File"],
+    ["mindmap", "mindmap\n  root((Witness Project))\n    Witness Planning\n    Witness Testing", "Witness Planning"],
+  ]) {
+    const cases = await sampleCytoscapeLayout(diagramType, code, label);
+    const [previewControl, previewCollision, applyControl, applyCollision] = cases;
+    check(`real ${diagramType} Preview and Apply work without an authored cy ID`,
+      [previewControl, applyControl].every(preservesCytoscapeTarget), JSON.stringify([previewControl, applyControl]));
+    check(`${diagramType} drafts draw on the same admitted source with or without an authored cy ID`,
+      cases.every(cytoscapeDrawn), JSON.stringify(cases));
+    check(`${diagramType} Preview leaves authored cy and the neighboring heading untouched`,
+      preservesCytoscapeTarget(previewCollision), JSON.stringify(previewCollision));
+    check(`${diagramType} Apply validation leaves authored cy and the neighboring heading untouched`,
+      preservesCytoscapeTarget(applyCollision), JSON.stringify(applyCollision));
+  }
 
   // Label geometry must describe unscaled content even when a diagram first
   // arrives through reload at a higher zoom and is later viewed at 100%.

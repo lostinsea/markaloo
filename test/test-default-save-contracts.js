@@ -2242,14 +2242,8 @@ function inputMenuContracts() {
     ["preview-only dismissal", text => text.replace("  hideDocumentContextMenus();",
       "  hideDocumentContextMenus(true);"), "Ordinary input requests full dismissal"],
     ["reordered dismissal", text => text.replace(
-      "  hideDocumentContextMenus();\n" +
-      "  readingViewport.invalidate();\n" +
-      "  // History changes the source, not which pane the reader chose to drive it.\n" +
-      "  if (preserveScrollOwner) editorScroll.start();\n  else editorScroll.changed();",
-      "  readingViewport.invalidate();\n" +
-      "  // History changes the source, not which pane the reader chose to drive it.\n" +
-      "  if (preserveScrollOwner) editorScroll.start();\n  else editorScroll.changed();\n" +
-      "  hideDocumentContextMenus();"),
+      /^(function noteActiveContentMutation\([^\n]*\n)(  hideDocumentContextMenus\(\);)\n([\s\S]*?^  else editorScroll\.changed\(\);)/m,
+      "$1$3\n$2"),
       "Full menu dismissal precedes scroll and actual tab mutation"],
   ]) {
     let changed = false;
@@ -3933,7 +3927,8 @@ async function ordinarySuffixBoundaryContracts() {
     CustomTabs: { getTabs: () => [tab], getActiveTabId: () => 7,
       __documentState: () => ({ dirty: true }), __inEditMode: () => true,
       __dirtyTabNames: () => ["alpha.md"], getActiveDocumentIdentity: () => owner },
-    originalMarkdown: "EDITOR", markdownEditor: { value: "EDITOR" },
+    originalMarkdown: "BASE", editSessionBaseline: { exactDocument: "BASE" },
+    markdownEditor: { value: "EDITOR" },
     getReloadRequestDiagnostics: () => ({ pending: 0 }),
     getPendingSaveStatus: () => ({ count: 0, pending: false, paths: [] }),
     getReloadRequestSession: () => owner.pageSession,
@@ -3961,6 +3956,7 @@ async function ordinarySuffixBoundaryContracts() {
   orderedControls.length = 0;
   check(reads === 2 && firstOrdered.disk === "FIRST\r\n" && secondOrdered.disk === "SECOND\r\n" &&
     firstOrdered.content === "EDITOR" && secondOrdered.original === "BASE" &&
+    secondOrdered.originalMarkdown === "BASE" && secondOrdered.editSessionBaseline === "BASE" &&
     firstOrdered.documentState.dirty && orderedPage.fs === undefined &&
     firstOrdered.controlCount === 0 && firstOrdered.controls.length === 0 &&
     secondOrdered.controlCount === 1 && secondOrdered.controls.length === 1 &&
@@ -6062,7 +6058,7 @@ async function generationFinalizerContracts() {
     between(reset, "            ownerDocumentBaselines.clear();", "\n            quarantinedDocumentOwners.clear();");
   assert.ok(!reset.includes("knownDocumentOwners.clear()"), "Actual reset keeps the authenticated owner registry");
   const commitFence = between(main, "    shutdownCommitIngressBlocked = true;",
-    "\n  } catch (error) {\n    // The renderer cannot be reached to commit.");
+    "\n  } catch (error) {\n    // Failure to reach the renderer is not permission to shut down.");
   const nullCommit = between(main,
     "function finishShutdownCommit(attempt, committed, why, options = {}) {",
     "\n  attempt.settled = true;") + "\n  throw new Error('Only the null settled-commit path is modeled');\n}";
@@ -6363,6 +6359,7 @@ async function generationNavigationSetupContracts() {
   const restoreRoute = between(main, 'ipcMain.handle("restore-document-session",',
     '\nipcMain.handle("save-document-session-layout",');
   const documentContentFromDisk = between(main, "function documentContentFromDisk(", "\n}\n") + "\n}";
+  const decodeExactDiskSource = between(main, "function decodeExactDiskSource(", "\n}\n") + "\n}";
   const prepareRoute = between(main, 'ipcMain.handle("prepare-document-disk-adoption",',
     "\nfunction diskAdoptionAuthorityIsCurrent(");
   const authority = between(main, "function diskAdoptionAuthorityIsCurrent(",
@@ -6378,11 +6375,13 @@ async function generationNavigationSetupContracts() {
   const keyStart = main.indexOf("function documentOwnerKey(");
   const ownerKey = main.slice(keyStart, main.indexOf("\n}\n", keyStart) + 3);
   const activation = between(customTabs, "  async function switchToTab(", "\n  // Mirrors main's safeFileLabel.");
-  const verification = between(customTabs, "  async function verifyDiskAdoption(", "\n  // Pull newer content off disk");
+  const verification = between(customTabs, "  async function verifyDiskAdoption(", "\n  function refreshTabFromDisk(");
   const approvalMatch = between(customTabs, "  function matchesDiskAdoptionApproval(", "\n  function snapshotTabAdoption(");
   const loadSaved = between(customTabs, "  async function loadSavedTabs(", "\n  const tabPathAliases =");
   const navigate = between(main, '  wc.on("did-navigate", () => {',
     "\n\n  // The page finished loading");
+  const retireSaveReceipts = between(main, "function retireSaveReceiptsForPage() {",
+    "\n// WHETHER THE PAGE CAN STILL BE TOLD.");
   const startupState = between(main, "const nativeDocumentOpenTickets = new Map();",
     "\nlet documentSessionManifest = null;");
   const startupDeadline = between(main, "function scheduleNativeDocumentDeadline() {",
@@ -6428,6 +6427,9 @@ async function generationNavigationSetupContracts() {
       wc, pendingShutdown: null, pendingShutdownCommit: null, shutdownAuthorized: false,
       shutdownAuthorizationOwnerId: 0, shutdownAuthorizationGeneration: 0, shutdownAuthorizationCapacityLatched: false,
       latestAcceptedSaveSequenceByDocument: new Map(), latestWatcherSelectionGeneration: 0,
+      selectedSaveOwner: null, unsubmittedSaves: new Set(), pendingSaveOutcomeDeliveries: new Map(),
+      activeSaveCorrelations: new Map(), saveReceipts: require("../src/save-receipts").createSaveReceipts(2),
+      liveSaveGate: null, reconsiderShutdownAfterSaveSettlement() {},
       overlayProbeOwner: null, releaseDeletionDeliveriesForPage() {},
       quitAfterFrozenUpdaterDocumentLoss: () => false,
       finishShutdownCommit: attempt => { assert.equal(attempt, null); },
@@ -6497,7 +6499,7 @@ async function generationNavigationSetupContracts() {
     const sameVersion = (left, right) => !!left && !!right &&
       Object.keys(version).every(key => left[key] === right[key]);
     Object.assign(mainContext, {
-      crypto, Buffer, pendingDiskAdoptions: new Map(), committedDiskAdoptions: new Map(),
+      crypto, Buffer, TextDecoder, pendingDiskAdoptions: new Map(), committedDiskAdoptions: new Map(),
       pendingDocumentReplacementConsents: new Map(), documentDeletionTombstones: new Map(),
       pathOnlyDeletionEvidence: new Map(), deletionOverflowEvidence: new Map(),
       filePathAliases: new Map(), supersededDocumentOwners: new Set(),
@@ -6534,7 +6536,7 @@ async function generationNavigationSetupContracts() {
                 aReadHeld = true; trace.push("A-read-held"); aReadStarted.resolve();
                 await aReadRelease.promise; trace.push("A-read-completed");
               }
-              return options.changedDiskBytes && readingGeneration === 7 ? seed + "CHANGED" : seed;
+              return Buffer.from(options.changedDiskBytes && readingGeneration === 7 ? seed + "CHANGED" : seed);
             },
             close: async () => {} };
         },
@@ -6549,9 +6551,10 @@ async function generationNavigationSetupContracts() {
     vm.runInContext("let updateMainDialogDepth = 0, updateSchedule = null;\n" +
       between(main, "function trackUpdateDialog(promise) {", "\nfunction mainDialogs() {") + "\n" +
       capture + "\n" + chooser + "\n" + restoreRoute + "\n" +
-      documentContentFromDisk + "\n" + prepareRoute + "\n" + authority + "\n" + committedCheck + "\n" + commit + "\n" +
+      documentContentFromDisk + "\n" + decodeExactDiskSource + "\n" +
+      prepareRoute + "\n" + authority + "\n" + committedCheck + "\n" + commit + "\n" +
       identity + "\n" + ownerKey + "\n" + versionNormalizer + "\n" + closingOwner + "\n" +
-      startupState + "\n" + startupDeadline + "\n" +
+      startupState + "\n" + startupDeadline + "\n" + retireSaveReceipts + "\n" +
       (options.noStartupInvalidation
         ? "function invalidateStartupDocumentGeneration() {}"
         : startupInvalidation) + "\n" + revoke + "\n" + navigate, mainContext);
@@ -7121,7 +7124,7 @@ async function generationOwnedQuestionContracts() {
   const native = between(source, "    const navigationQuestions = installGenerationShutdownQuestions(",
     "\n    // An unanswered host's real abort");
   const nativeSend = between(source, "    let releaseSendFallback;",
-    "\n    rig.reset();\n    const sendRecoveryReloadGeneration");
+    "\n    rig.reset();\n    const sendRecoveryState");
   const nativeProbe = between(source, "    const realProbeExecuteJavaScript = wc.executeJavaScript;",
     "\n    rig.reset();\n    await win.loadFile(bareFile);");
   const overlayProbeSource = vm.compileFunction(between(source, "const OVERLAY_PROBE_SOURCE =",
@@ -7152,6 +7155,10 @@ async function generationOwnedQuestionContracts() {
   const main = fs.readFileSync(path.join(producerRoot, "main.js"), "utf8").replace(/\r\n/g, "\n");
   const showOwned = between(main, "async function showOwnedMessage(",
     "\n// ============================================");
+  const liveFallback = between(main, "function shutdownNeedsLiveDocumentVote(",
+    "\nfunction commitThenRun(") + "\n" +
+    between(main, "function askFallbackApproval(", "\n// SAVING IS OFF") +
+    "\nreturn askFallbackApproval;";
   const makeMain = (f, dialog, themed = f.broker) => vm.compileFunction(showOwned + "\nreturn showOwnedMessage;",
     ["approvalRendererGeneration", "approvalRendererPageSession", "approvalRendererState",
       "mainDialogs", "ownerRendererAvailable", "dialog", "console", "AbortController",
@@ -7161,9 +7168,10 @@ async function generationOwnedQuestionContracts() {
       AbortController, setInterval, clearInterval);
   const run = async (options = {}) => {
     let observer = null, originalConsumer = null, requestSignal = null;
-    let originalConsumerSettled = false, heldSendObserved = false, ownerProbeFaults = 0;
-    const cannotCheck = options.actor === "send" || options.actor === "probe";
+    let ownerProbeFaults = 0;
+    const cannotCheck = options.actor === "probe";
     const f = fixture({ policy: "ordinary-strict", onRecord: record => observer(record) });
+    const settled = [], destructiveQuestions = [];
     f.state.pendingId = 0; f.state.commitPendingId = 0; f.state.lastRequestId = 30;
     f.state.authorized = false;
     if (options.actor === "probe") f.state.rendererPageSession = null;
@@ -7200,7 +7208,28 @@ async function generationOwnedQuestionContracts() {
           assert.equal(error.message, "controlled synchronous shutdown send failure");
           f.state.pendingDispatchedTo = 0; f.state.pendingDispatchToken = 0;
           f.state.sendFailureCount = 1;
+          const record = { id: f.state.pendingId };
+          const ports = {
+            pendingShutdown: record, shutdownOwnerWindow: () => f.owner,
+            approvalRendererPageSession: f.state.rendererPageSession,
+            settleShutdown(attempt, approved, why) {
+              assert.equal(attempt, record);
+              settled.push({ approved, why });
+              f.state.pendingId = 0;
+              f.state.authorized = approved;
+              f.state.settleWhy = why;
+            },
+            showOwnedMessage: show, saveQueuePendingCount: 0,
+            saveReceipts: { hasPending: () => false }, markShutdownFallbackTiming() {},
+            deletionEvidenceCapacityLatched: false,
+            askShutdownQuestion: (_attempt, options) => destructiveQuestions.push(options),
+          };
+          vm.compileFunction(liveFallback, Object.keys(ports))(...Object.values(ports))(
+            record, "unresponsive",
+          );
+          return;
         }
+        throw new Error("Send fixture did not reach its synchronous fault");
       }
       requestSignal = new AbortController().signal;
       originalConsumer = show(f.owner, f.options({
@@ -7212,12 +7241,11 @@ async function generationOwnedQuestionContracts() {
       }), "shutdown").then(result => {
         f.state.pendingId = 0;
         if (cannotCheck) f.state.settleWhy = "fallback-unresponsive";
-        originalConsumerSettled = true;
         return result;
       });
     });
     const context = vm.createContext({
-      path, dialog, win: target, wc: f.owner.webContents, rig: f.rig,
+      path, dialog, OwnedDialogs: f.OwnedDialogs, win: target, wc: f.owner.webContents, rig: f.rig,
       realDiscardSend, bareFile: "bare.md", OVERLAY_PROBE_SOURCE: overlayProbeSource,
       navigationLifecycleGeneration: f.state.rendererGeneration + (options.wrongGeneration ? 1 : 0),
       navigationLifecycleReady: true, navigationEditFile: file, navigationEditSetup: setup,
@@ -7244,13 +7272,6 @@ async function generationOwnedQuestionContracts() {
       },
       async waitUntil(predicate) {
         if (!originalConsumer) return predicate();
-        if (options.actor === "send" && !heldSendObserved && f.actor.records[0]) {
-          await f.actor.records[0].presentationReady;
-          await turn();
-          heldSendObserved = f.rig.dialogs[0] === f.actor.records[0] &&
-            !f.actor.records[0].settled && !originalConsumerSettled;
-          return predicate();
-        }
         await originalConsumer;
         await Promise.allSettled(f.tails);
         const record = f.actor.records[0];
@@ -7269,7 +7290,8 @@ async function generationOwnedQuestionContracts() {
       check: (name, success) => assertions.push({ name, success }),
     });
     vm.runInContext(extract("replaceMethod") + "\n" + extract("withOrdinaryShutdownCleanup") +
-      "\n" + extract("installGenerationShutdownQuestions"), context);
+      "\n" + extract("installGenerationShutdownQuestions") + "\n" +
+      extract("observeStayedOpenWarnings"), context);
     let error = null;
     try { await vm.runInContext("(async () => {\n" +
       (options.actor === "send" ? nativeSend : options.actor === "probe" ? nativeProbe : native) +
@@ -7282,7 +7304,8 @@ async function generationOwnedQuestionContracts() {
       assert.equal(f.OwnedDialogs.prototype.show, f.guard, "Exact guarded themed show restored");
       assert.equal(f.timers.size, 0, "Original provider and driver work left no timer");
     }
-    return { error, assertions, f, consumerReads, originalConsumer, heldSendObserved, ownerProbeFaults };
+    return { error, assertions, f, consumerReads, originalConsumer, ownerProbeFaults,
+      settled, destructiveQuestions };
   };
   const good = await run();
   assert.equal(good.error, null, require("node:util").inspect(good.error, { depth: null }));
@@ -7302,25 +7325,27 @@ async function generationOwnedQuestionContracts() {
       (bad.error || bad.assertions.length === 1 && !bad.assertions[0].success),
     "B owned-question oracle rejects missing owned evidence or exact original request failure: " + option);
   }
-  for (const actor of ["send", "probe"]) {
-    const owned = await run({ actor });
-    assert.equal(owned.error, null, require("node:util").inspect(owned.error, { depth: null }));
-    check(owned.assertions.length === (actor === "send" ? 1 : 2) &&
-      owned.assertions.every(assertion => assertion.success) &&
-      owned.f.actor.records.length === 1 && owned.f.providerCalls.length === 1 &&
-      owned.f.actor.records[0].result.cause === "choice" && owned.f.actor.records[0].result.response === 1 &&
-      owned.f.actor.records[0].choiceDelivered &&
-      owned.consumerReads[0].consumer === owned.originalConsumer &&
-      (actor === "send" ? owned.heldSendObserved
-        : owned.ownerProbeFaults === 1 && owned.f.actor.records[0].pageSession === null),
-    "Actual " + actor + " failure actor presents its owned cannot-check Cancel and joins original work: " +
-      (actor === "send" ? "answer remains held during dispatch-failure witness" : "null page session and owner-only probe fault"));
-    for (const option of ["themedFailure", "emergency", "noConsumer"]) {
-      const bad = await run({ actor, [option]: true });
-      check(bad.error || bad.assertions.length === (actor === "send" ? 1 : 2) &&
-        bad.assertions.at(-1).success === false,
-      "Actual " + actor + " cannot-check actor rejects unowned emergency or missing Main consumer: " + option);
-    }
+  const send = await run({ actor: "send" });
+  assert.equal(send.error, null, require("node:util").inspect(send.error, { depth: null }));
+  check(send.assertions.length === 1 && send.assertions[0].success &&
+    send.settled.length === 1 && send.settled[0].approved === false &&
+    send.settled[0].why === "live-document-vote-unavailable" &&
+    send.destructiveQuestions.length === 0 && send.consumerReads.length === 0 &&
+    send.f.actor.records.length === 0 && send.f.providerCalls.length === 0,
+  "The live send-failure fixture observes Main refuse and show only a stay-open acknowledgement");
+  const probe = await run({ actor: "probe" });
+  assert.equal(probe.error, null, require("node:util").inspect(probe.error, { depth: null }));
+  check(probe.assertions.length === 2 && probe.assertions.every(assertion => assertion.success) &&
+    probe.f.actor.records.length === 1 && probe.f.providerCalls.length === 1 &&
+    probe.f.actor.records[0].result.cause === "choice" && probe.f.actor.records[0].result.response === 1 &&
+    probe.f.actor.records[0].choiceDelivered &&
+    probe.consumerReads[0].consumer === probe.originalConsumer &&
+    probe.ownerProbeFaults === 1 && probe.f.actor.records[0].pageSession === null,
+  "The no-page probe still presents an owned cannot-check Cancel and joins the original consumer");
+  for (const option of ["themedFailure", "emergency", "noConsumer"]) {
+    const bad = await run({ actor: "probe", [option]: true });
+    check(bad.error || bad.assertions.length === 2 && bad.assertions.at(-1).success === false,
+      "The no-page probe rejects unowned emergency or missing Main consumer: " + option);
   }
   const emergency = fixture({ policy: "ordinary-strict" });
   let actualEmergencyResult;

@@ -675,7 +675,7 @@ function reachableDeletionOwnerIdentity(source) {
   return false;
 }
 
-function hasSaveResultCorrelationContract(saveHandlerSource) {
+function hasSaveResultCorrelationContract(mainSource, saveHandlerSource) {
   const resultStart = saveHandlerSource.indexOf("const sendSaveResult =");
   const resultEnd = saveHandlerSource.indexOf(
     "const sendSaveScopeFailure",
@@ -687,39 +687,103 @@ function hasSaveResultCorrelationContract(saveHandlerSource) {
       resultStart,
       resultEnd < 0 ? undefined : resultEnd,
     );
-  const payload = /replyTarget\.send\(\s*["']save-markdown-result["']\s*,\s*\{([\s\S]*?)\}\s*\)/.exec(
-    resultSource,
-  );
+  const payload = /const payload\s*=\s*\{\s*\.\.\.result,([\s\S]*?)\};/.exec(resultSource)?.[1] || "";
+  const queue = sourceForNamedDeletionFunction(mainSource, "queueSaveOutcomeDelivery");
+  const delivery = sourceForNamedDeletionFunction(mainSource, "deliverSaveOutcome");
+  const receipt = sourceForNamedDeletionFunction(mainSource, "saveReceiptFor");
+  const proof = sourceForNamedDeletionFunction(mainSource, "saveOutcomeProof");
+  const ack = /^ipcMain\.handle\("save-markdown-result-ack",[\s\S]*?^\}\);/m.exec(mainSource)?.[0] || "";
+  const release = /^ipcMain\.handle\("release-markdown-save",[\s\S]*?^\}\);/m.exec(mainSource)?.[0] || "";
+  const receiptTokenMatches = source =>
+    /const row = saveReceiptFor\(event, data\);/.test(source) &&
+    /data\.saveResultToken !== row\.resultToken/.test(source);
   return /\bconst\s+saveRequestSession\s*=\s*data\s*&&\s*data\.saveRequestSession\b/.test(
     saveHandlerSource,
   ) &&
     /\bconst\s+saveRequest\s*=\s*data\s*&&\s*data\.saveRequest\b/.test(
       saveHandlerSource,
     ) &&
-    !!payload &&
-    /(?:^|,)\s*saveRequestSession\s*,/.test(payload[1]) &&
-    /(?:^|,)\s*saveRequest\s*,/.test(payload[1]);
+    /(?:^|,)\s*saveRequestSession\s*,/.test(payload) &&
+    /(?:^|,)\s*saveRequest\s*,/.test(payload) &&
+    /return queueSaveOutcomeDelivery\(saveScope, payload\);/.test(resultSource) &&
+    /payload = Object\.freeze\(\{\s*\.\.\.payload,[\s\S]*?saveToken: row\.token,[\s\S]*?saveResultToken:[\s\S]*?saveBodyHash: row\.bodyHash/.test(queue) &&
+    /saveReceipts\.finish\(row, saveOutcomeProof\(payload\)\)/.test(queue) &&
+    /row\.resultToken = payload\.saveResultToken;/.test(queue) &&
+    /record = \{[\s\S]*?\bpayload,[\s\S]*?deliverSaveOutcome\(record\);/.test(queue) &&
+    /record\.scope\.sender;[\s\S]*?\.send\("save-markdown-result", \{\s*\.\.\.record\.payload,\s*saveResultAttempt: attempt,/.test(delivery) &&
+    /saveReceipts\.lookup\(data\.saveSlot, data\.requestId, recovery \? null : data\.saveToken\)/.test(receipt) &&
+    /\bdata\.saveBodyHash\b/.test(proof) &&
+    receiptTokenMatches(ack) && /saveReceipts\.acknowledge\(row, saveOutcomeProof\(data\)\)/.test(ack) &&
+    receiptTokenMatches(release) && /saveReceipts\.release\(row\)/.test(release);
 }
 
-function saveResultCorrelationSelfcheck() {
-  const valid = `
+function saveResultCorrelationFixture() {
+  return `
+function queueSaveOutcomeDelivery(scope, payload) {
+  let record;
+  payload = Object.freeze({
+    ...payload,
+    saveToken: row.token,
+    saveResultToken: token,
+    saveBodyHash: row.bodyHash,
+  });
+  if (!saveReceipts.finish(row, saveOutcomeProof(payload))) return false;
+  row.resultToken = payload.saveResultToken;
+  record = { scope, payload, attempt: 0 };
+  deliverSaveOutcome(record);
+}
+function deliverSaveOutcome(record) {
+  const target = record.scope.sender;
+  target.send("save-markdown-result", {
+    ...record.payload,
+    saveResultAttempt: attempt,
+  });
+}
+function saveReceiptFor(event, data, { recovery = false } = {}) {
+  return saveReceipts.lookup(data.saveSlot, data.requestId, recovery ? null : data.saveToken);
+}
+function saveOutcomeProof(data) {
+  return JSON.stringify([data.saveBodyHash]);
+}
+ipcMain.on("save-markdown-file", (event, data) => {
     const saveRequestSession = data && data.saveRequestSession;
     const saveRequest = data && data.saveRequest;
     const sendSaveResult = () => {
-      replyTarget.send("save-markdown-result", {
-        ...outgoing,
+      const payload = {
+        ...result,
         saveRequestSession,
         saveRequest,
-      });
+      };
+      return queueSaveOutcomeDelivery(saveScope, payload);
     };
     const sendSaveScopeFailure = () => {};
+});
+ipcMain.handle("save-markdown-result-ack", (event, data) => {
+  const row = saveReceiptFor(event, data);
+  if (!row || data.saveResultToken !== row.resultToken) return false;
+  return saveReceipts.acknowledge(row, saveOutcomeProof(data));
+});
+ipcMain.handle("release-markdown-save", (event, data) => {
+  const row = saveReceiptFor(event, data);
+  if (!row || data.saveResultToken !== row.resultToken) return null;
+  return saveReceipts.release(row);
+});
   `;
+}
+
+function saveResultCorrelationSelfcheck() {
+  const valid = saveResultCorrelationFixture();
   const deadShorthand = valid.replace(
     "saveRequestSession,\n        saveRequest,",
     "requestSession: saveRequestSession,\n        request: saveRequest,",
   ) + "\nconst decoy = { saveRequestSession, saveRequest, };";
-  return hasSaveResultCorrelationContract(valid) &&
-    !hasSaveResultCorrelationContract(deadShorthand);
+  return hasSaveResultCorrelationContract(valid, valid) &&
+    !hasSaveResultCorrelationContract(deadShorthand, deadShorthand) &&
+    !hasSaveResultCorrelationContract(valid.replace("...record.payload,", ""), valid) &&
+    !hasSaveResultCorrelationContract(valid.replace("row.resultToken = payload.saveResultToken;", ""), valid) &&
+    !hasSaveResultCorrelationContract(valid.replace("recovery ? null : data.saveToken", "null"), valid) &&
+    !hasSaveResultCorrelationContract(valid.replace("[data.saveBodyHash]", "[]"), valid) &&
+    !hasSaveResultCorrelationContract(valid.replace("saveOutcomeProof(data)", "data"), valid);
 }
 
 // This is the one deletion-contract classifier used by both the live
@@ -776,6 +840,7 @@ function deriveDeletionContracts({
     saveHandlerSource,
   );
   const saveResultCorrelation = hasSaveResultCorrelationContract(
+    mainSource,
     saveHandlerSource,
   );
   // Seeing the public helper merely advertises a reload-owner protocol. The
@@ -993,20 +1058,7 @@ ipcMain.on("file-deleted-ack", function acknowledgement(event, payload) {
   clearDeletionDeliveryAttempt(record);
 });
 `;
-  const save = `
-ipcMain.on("save-markdown-file", (event, data) => {
-  const saveRequestSession = data && data.saveRequestSession;
-  const saveRequest = data && data.saveRequest;
-  const sendSaveResult = () => {
-    replyTarget.send("save-markdown-result", {
-      ...outgoing,
-      saveRequestSession,
-      saveRequest,
-    });
-  };
-  const sendSaveScopeFailure = () => {};
-});
-`;
+  const save = saveResultCorrelationFixture();
   const tabs = `
 const deletionTombstone = true;
 function getActiveDocumentIdentity(tab, pageSession) {
@@ -9275,15 +9327,16 @@ async function runOwnedMetadataScenarios(win, exec, dir, sentinel) {
             saveQueries[0].data.modifiedTime === ordinary.tabVersion.mtimeMs,
           JSON.stringify({ saveQueries, ordinary }));
         const actualAck = nativeSaveTrace.find(item => item.kind === "ack");
-        check("SEC-08 tab authority accepted native Save ACK releases delivery and correlation pins before any matched bookkeeping query",
+        check("SEC-08 native Save ACK retires delivery but keeps its correlation until final release",
           actualAck?.accepted === true && actualAck.before.saveOutcomeDeliveryCount === 1 &&
             actualAck.before.saveCorrelationCount === 1 &&
             actualAck.after.saveOutcomeDeliveryCount === 0 &&
-            actualAck.after.saveCorrelationCount === 0 &&
+            actualAck.after.saveCorrelationCount === 1 &&
+            __shutdown.state().saveCorrelationCount === 0 &&
             actualAck.data.saveRequest.documentRef === ordinary.replies[0].saveRequest.documentRef &&
             nativeSaveTrace.filter(item => item.kind === "query").every(item =>
               nativeSaveTrace.indexOf(item) > nativeSaveTrace.indexOf(actualAck) &&
-              item.state.saveOutcomeDeliveryCount === 0 && item.state.saveCorrelationCount === 0 &&
+              item.state.saveOutcomeDeliveryCount === 0 && item.state.saveCorrelationCount === 1 &&
               item.data.documentRef === actualAck.data.saveRequest.documentRef &&
               item.data.documentGeneration === actualAck.data.saveRequest.documentGeneration),
           JSON.stringify({ nativeSaveTrace, saveQueries }));
@@ -9519,12 +9572,13 @@ async function runIsolatedOrdinaryMetadataControls(win, exec, dir, controlId, co
         saveQueries[0].data.modifiedTime === ordinary.version?.mtimeMs,
       JSON.stringify({ saveQueries, ordinary }));
     const ack = trace.find(item => item.kind === "ack");
-    check("SEC-08 tab authority accepted native Save ACK releases delivery and correlation pins before any matched bookkeeping query",
+    check("SEC-08 native Save ACK retires delivery but keeps its correlation until final release",
       ack?.accepted === true && ack.before.saveOutcomeDeliveryCount === 1 &&
         ack.before.saveCorrelationCount === 1 && ack.after.saveOutcomeDeliveryCount === 0 &&
-        ack.after.saveCorrelationCount === 0 && trace.filter(item => item.kind === "query").every(item =>
+        ack.after.saveCorrelationCount === 1 && __shutdown.state().saveCorrelationCount === 0 &&
+        trace.filter(item => item.kind === "query").every(item =>
           trace.indexOf(item) > trace.indexOf(ack) && item.state.saveOutcomeDeliveryCount === 0 &&
-          item.state.saveCorrelationCount === 0 && item.data.documentRef === ack.data.saveRequest.documentRef),
+          item.state.saveCorrelationCount === 1 && item.data.documentRef === ack.data.saveRequest.documentRef),
       JSON.stringify(trace));
     phase = "receipt-witness";
     const witness = await exec(`(() => {
@@ -12316,6 +12370,7 @@ function runPreloadUnitProbe(source, { diagnostics = false } = {}) {
   }
   let published;
   const context = vm.createContext({
+    crypto: require("node:crypto").webcrypto,
     process: { isMainFrame: true, argv: diagnostics
       ? ["--markaloo-newline-alignment-diagnostics"] : [] },
     require(name) {
@@ -12817,15 +12872,17 @@ async function runDocumentControlBridgeValidation() {
 async function runDocumentTransportValidation() {
   const probe = await runPreloadUnitProbe(`(async () => {
     const transport = preloadTransport, api = preloadApi;
-    const originalSend = transport.send, originalInvoke = transport.invoke;
+    const originalSend = transport.send, originalInvoke = transport.invoke, originalSync = transport.sendSync;
     const calls = [];
+    const text = ('CR\\r\\nLF\\nUnicode:\\u03bb\\ud83d\\ude00\\u0000').repeat(8192);
     const identity = {
       pageSession: 'transport-probe', rendererGeneration: 1, tabId: 2,
       documentGeneration: 3, pathKey: 'physical-target', selectionGeneration: 4,
       sequence: 5, requestId: 6, documentRef: 'a'.repeat(64),
+      sourceRevision: 10, sourceLength: text.length,
     };
-    const text = ('CR\\r\\nLF\\nUnicode:\\u03bb\\ud83d\\ude00\\u0000').repeat(8192);
-    const save = { filePath: 'logical-file', content: text,
+    const token = '11111111-1111-4111-8111-111111111111';
+    const save = { path: 'logical-file', content: text, saveSlot: 0, saveToken: token, previousRelease: null,
       requestId: 6, saveRequestSession: identity.pageSession, saveRequest: identity };
     const reload = {
       filePath: 'logical-file', reloadRequestSequence: 7,
@@ -12835,9 +12892,15 @@ async function runDocumentTransportValidation() {
       reloadRequestRendererGeneration: 1, reloadRequestSelectionGeneration: 4,
       reloadRequestDocumentRef: identity.documentRef,
     };
-    const ack = { requestId: 6, saveRequestSession: identity.pageSession,
-      path: save.filePath, saveRequest: identity, saveResultAttempt: 8 };
+    const ack = { ...save, saveResultAttempt: 8, saveResultToken: token, success: false,
+      diskDisposition: 'not-written', saveBodyHash: null };
     let ackReply = false, failure = false, sendFailure = false;
+    const reserves = [];
+    transport.sendSync = (channel, payload) => {
+      if (channel !== 'reserve-markdown-save') throw new Error('unexpected reservation channel');
+      reserves.push(payload);
+      return { accepted: true, token };
+    };
     transport.send = function(channel, payload) {
       if (channel !== 'save-markdown-file' && channel !== 'reload-file')
         return originalSend.apply(this, arguments);
@@ -12852,12 +12915,15 @@ async function runDocumentTransportValidation() {
       return ackReply;
     };
     try {
-      api.saveMarkdown({ ...save, unrelated: 'drop',
+      const reserved = api.reserveSave({ ...save, unrelated: 'drop' });
+      const saveSynchronous = reserved.accepted === true && reserved.token === token &&
+        reserves.length === 1 && !('content' in reserves[0]) && calls.length === 0;
+      await api.saveMarkdown({ ...save, unrelated: 'drop',
         saveRequest: { ...identity, unrelated: 'drop' } });
-      const saveSynchronous = calls.length === 1;
       api.requestReload({ ...reload, unrelated: 'drop' });
       const reloadSynchronous = calls.length === 2;
-      api.saveMarkdown({ ...save, content: '', saveRequest: { ...identity, documentRef: undefined } });
+      await api.saveMarkdown({ ...save, content: '',
+        saveRequest: { ...identity, sourceLength: 0 } });
       api.requestReload({ ...reload, reloadRequestSnapshot: '' });
       const negativeAck = await api.acknowledgeSaveResult(ack);
       ackReply = true;
@@ -12872,7 +12938,7 @@ async function runDocumentTransportValidation() {
       sendFailure = false;
       let saveRejectionSynchronous = false;
       try {
-        const returned = api.saveMarkdown(null);
+        const returned = api.reserveSave(null);
         if (returned?.then) await returned.catch(() => {});
       } catch (error) { saveRejectionSynchronous = error instanceof TypeError; }
       let reloadRejectionSynchronous = false;
@@ -12886,8 +12952,9 @@ async function runDocumentTransportValidation() {
         ['saveMarkdown', { ...save, saveRequestSession: 'different-session' }],
         ['saveMarkdown', { ...save, saveRequest: { ...identity, selectionGeneration: undefined } }],
         ['saveMarkdown', { ...save, saveRequest: { ...identity, sequence: Infinity } }],
+        ['saveMarkdown', { ...save, saveRequest: { ...identity, documentRef: undefined } }],
         ['saveMarkdown', { ...save, saveRequest: { ...identity, documentRef: null } }],
-        ['saveMarkdown', { ...save, filePath: 'bad\\u0000path' }],
+        ['saveMarkdown', { ...save, path: 'bad\\u0000path' }],
         ['saveMarkdown', { ...save, content: 3 }],
         ['requestReload', { ...reload, reloadRequestSnapshot: null }],
         ['requestReload', { ...reload, reloadRequestSelectionGeneration: 0 }],
@@ -12927,23 +12994,23 @@ async function runDocumentTransportValidation() {
           Object.entries(identity).every(([key, value]) =>
             validCalls[4].payload.saveRequest[key] === value),
         saveIdentityFields: Object.keys(validCalls[0].payload.saveRequest).sort().join(','),
-        optionalRefAbsent: !('documentRef' in validCalls[2].payload.saveRequest),
+        emptyCarriesOwner: validCalls[2].payload.saveRequest.documentRef === identity.documentRef,
         ackAttempts: validCalls.slice(4).map(call => call.payload.saveResultAttempt),
       };
-    } finally { transport.send = originalSend; transport.invoke = originalInvoke; }
+    } finally { transport.send = originalSend; transport.invoke = originalInvoke; transport.sendSync = originalSync; }
   })()`);
   check("SEC-08 Save and reload transport reject malformed requests before any IPC",
     probe.saveRejectionSynchronous && probe.reloadRejectionSynchronous &&
-      probe.malformed.length === 15 &&
+      probe.malformed.length === 16 &&
       probe.malformed.every(Boolean), JSON.stringify(probe));
   check("SEC-08 Save and reload transport dispatch synchronously with exact fields and verbatim empty Unicode snapshots",
     probe.saveSynchronous && probe.reloadSynchronous && probe.fidelity && probe.metadataMatches &&
       probe.sendFailures.length === 2 && probe.sendFailures.every(Boolean) &&
-      probe.optionalRefAbsent &&
-      probe.fields[0] === "content,filePath,requestId,saveRequest,saveRequestSession" &&
+      probe.emptyCarriesOwner &&
+      probe.fields[0] === "content,filePath,path,requestId,saveBodyHash,saveRequest,saveRequestSession,saveSlot,saveToken" &&
       probe.fields[1] === "filePath,reloadRequestDocumentGeneration,reloadRequestDocumentPathKey,reloadRequestDocumentRef,reloadRequestPath,reloadRequestRendererGeneration,reloadRequestSelectionGeneration,reloadRequestSequence,reloadRequestSession,reloadRequestSnapshot,reloadRequestTabId" &&
-      probe.fields[4] === "path,requestId,saveRequest,saveRequestSession,saveResultAttempt" &&
-      probe.saveIdentityFields === "documentGeneration,documentRef,pageSession,pathKey,rendererGeneration,requestId,selectionGeneration,sequence,tabId",
+      probe.fields[4] === "diskDisposition,path,requestId,saveBodyHash,saveRequest,saveRequestSession,saveResultAttempt,saveResultToken,saveSlot,saveToken,success" &&
+      probe.saveIdentityFields === "documentGeneration,documentRef,pageSession,pathKey,rendererGeneration,requestId,selectionGeneration,sequence,sourceLength,sourceRevision,tabId",
     JSON.stringify(probe));
   check("SEC-08 Save acknowledgement preserves historical identity and false true retry attempts while rejecting bad replies",
     probe.negativeAck === false && probe.positiveAck === true &&
@@ -15178,7 +15245,7 @@ async function runShutdownResponseCacheScenario(win, exec) {
   })()`);
   try {
     const generation = await exec("window.markaloo.getQuitApprovalGeneration()");
-    win.webContents.send("quit-approval-request", { id: 900000, reason: "ctrl-q", gen: generation });
+    win.webContents.send("quit-approval-request", { id: 900000, reason: "ctrl-q", gen: generation, dispatchToken: 900000 });
     await waitUntil(() => responses.some(data => data && data.id === 900000));
     await exec(`(() => {
       const tab = window.CustomTabs.getActiveTab();
@@ -15188,16 +15255,17 @@ async function runShutdownResponseCacheScenario(win, exec) {
       window.originalMarkdown = tab.content;
       return true;
     })()`);
-    win.webContents.send("quit-approval-request", { id: 900000, reason: "ctrl-q", gen: generation });
+    win.webContents.send("quit-approval-request", { id: 900000, reason: "ctrl-q", gen: generation, dispatchToken: 900001 });
     await waitUntil(() => responses.filter(data => data && data.id === 900000).length === 2);
     const afterFresh = responses.filter(data => data && data.id === 900000).length;
-    win.webContents.send("quit-approval-request", { id: 899999, reason: "ctrl-q", gen: generation });
+    win.webContents.send("quit-approval-request", { id: 899999, reason: "ctrl-q", gen: generation, dispatchToken: 899999 });
     await sleep(600);
     check("the renderer answers a fresh shutdown request and ignores a stale one",
       afterFresh >= 1 && responses.every(data => data && data.id === 900000),
       JSON.stringify({ afterFresh, responses }));
     check("the renderer replays its cached response for a duplicate same-id request",
       afterFresh === 2 &&
+        responses[0].dispatchToken === 900000 && responses[1].dispatchToken === 900001 &&
         JSON.stringify(responses[0] && responses[0].dirtyFiles) ===
         JSON.stringify(responses[1] && responses[1].dirtyFiles),
       JSON.stringify({ afterFresh, responses }));
@@ -15237,12 +15305,12 @@ async function runControlTransportValidation() {
     };
     const requests = [
       ['announceQuitApprovalReady', { gen: 17, pageSession: 'control-session' }],
-      ['respondToQuitApproval', { id: 1, gen: 17, dirtyFiles: null, revision: 0, pendingSaves: true }],
-      ['respondToQuitApproval', { id: 2, gen: 17, dirtyFiles: [], revision: 1 }],
+      ['respondToQuitApproval', { id: 1, gen: 17, dirtyFiles: null, revision: 0, pendingSaves: true, dispatchToken: 4 }],
+      ['respondToQuitApproval', { id: 2, gen: 17, dirtyFiles: [], revision: 1, dispatchToken: 5 }],
       ['respondToQuitCommit', { id: undefined, gen: -1, committed: false,
         why: 'stale-commit-request', revision: 1, dirtyFiles: null }],
       ['respondToQuitVerification', { id: 'malformed', gen: null, revision: 1, valid: false }],
-      ['requestQuitApprovalRetry', { id: 3, gen: 17, revision: 2 }],
+      ['requestQuitApprovalRetry', { id: 3, gen: 17, revision: 2, dispatchToken: 6 }],
       ['reportQuitApprovalOverflow', { id: 3, gen: 17 }],
       ['acknowledgeFileDeletion', { eventId: 4, consumed: false, why: 'stale-selection',
         pageSession: undefined, rendererGeneration: 'malformed', tabId: null,
@@ -15310,6 +15378,8 @@ async function runControlTransportValidation() {
       calls.every(call => !("ignored" in call.payload)) &&
       calls[1].payload.dirtyFiles === null && calls[1].payload.pendingSaves === true &&
       Array.isArray(calls[2].payload.dirtyFiles) && calls[2].payload.dirtyFiles.length === 0 &&
+      calls[1].payload.dispatchToken === 4 && calls[2].payload.dispatchToken === 5 &&
+      calls[5].payload.dispatchToken === 6 &&
       Object.hasOwn(calls[3].payload, "id") && calls[3].payload.id === undefined &&
       calls[3].payload.gen === -1 && calls[3].payload.committed === false &&
       calls[4].payload.id === "malformed" && calls[4].payload.gen === null &&
@@ -15352,7 +15422,7 @@ async function runControlEventBoundary(win) {
     });
   })()`);
   const payloads = [
-    { id: 11, gen: 17, reason: "close", retainFreeze: true, ignored: 1 },
+    { id: 11, gen: 17, reason: "close", retainFreeze: true, dispatchToken: 12, ignored: 1 },
     { id: undefined, gen: -1, revision: 0, ignored: 1 },
     { id: "malformed", gen: null, revision: 0, ignored: 1 },
     undefined,
@@ -15379,7 +15449,7 @@ async function runControlEventBoundary(win) {
     setup && delivered && events.map(item => item.kind).join(",") === methods.map(([kind]) => kind).join(",") &&
       events.every(item => item.argc === 1 && (!item.data || typeof item.data !== "object" ||
         !("ignored" in item.data))) &&
-      request && request.reason === "close" && request.retainFreeze === true &&
+      request && request.reason === "close" && request.retainFreeze === true && request.dispatchToken === 12 &&
       data[3] === undefined && data[5] && data[5].path === "control-missing.md" &&
       data[6] && data[6].documentOpenTicket === "a".repeat(64) && data[6].filePath === "control-native.md" &&
       data[7] === "control scalar error" && data[8] && data[8].transferred === 25 &&
@@ -18471,6 +18541,7 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
       await window.markaloo.saveSessionLayout({
         entries: [{ id: old.document.entryId, documentRef: old.document.ref,
           scrollPosition: 0, anchor: null }], activeEntryId: old.document.entryId,
+        layoutRevision: 1,
       });
     } catch (error) { layoutRejected = true; }
     const fresh = await window.markaloo.readOwnedTabDiskSnapshot(${JSON.stringify(freshSource)});
@@ -19159,24 +19230,16 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
   };
   ipcMain.on("quit-approval-committed", onCommit);
   const failureDialogs = [];
-  let failureDecision = 1;
   const manifestBeforeFailure = fs.readFileSync(manifest);
-  let failureQuestionDriver;
+  const restoreFailureWarning = replaceMethod(OwnedDialogs.prototype, "show", function (owner, options) {
+    if (owner === win && options?.title === "Markaloo stayed open") {
+      failureDialogs.push(options);
+      return Promise.resolve({ cause: "choice", response: 0 });
+    }
+    return Reflect.apply(realOwnedDialogShow, this, arguments);
+  });
   await sentinel.mute("admitted session layout durable-write failure");
   await withOrdinaryShutdownCleanup(async () => {
-    failureQuestionDriver = installMainOwnedShutdownQuestions(win, [], {
-      policy: "ordinary-strict",
-      persistenceOnly: true,
-      owns: (options, state) => state.pendingReason === "app-quit" &&
-        options.message === "Markaloo could not save the open-tab layout.",
-      async onRecord(record) {
-        const response = failureDecision;
-        const presentation = await record.presentationReady;
-        if (presentation.kind !== "displayed") throw new Error("Layout loss question was not presented");
-        failureDialogs.push(record.options);
-        record.choose(response);
-      },
-    });
     const refused = await exec(`(async () => {
       window.CustomTabs.updateTabContent(window.originalMarkdown, false);
       try { await window.CustomTabs.settleSessionLayout(); return false; }
@@ -19192,32 +19255,28 @@ async function runAdmissionCorrectionScenarios(win, exec, clearFixtureTabs,
           hit.kind === "console-error" && hit.detail.includes("Could not persist open tabs")),
       JSON.stringify({ refused, answered, failureReply, quits }));
     await waitUntil(() => failureReplyCount > 1 ||
-      (failureDialogs.length === 1 && __shutdown.state().pendingId === 0), 8000);
+      (failureDialogs.length === 1 && __shutdown.state().commitPendingId === 0), 8000);
     automaticFailureRetries = failureReplyCount > 1;
-    const canceled = !automaticFailureRetries && failureDialogs.length === 1 &&
-      __shutdown.state().pendingId === 0;
+    const stayedOpen = !automaticFailureRetries && failureDialogs.length === 1 &&
+      __shutdown.state().commitPendingId === 0;
     const failureAttempts = __shutdown.state().commitRefusedCount;
     await sleep(150);
-    check("SEC-08 persistent layout failure asks once and Cancel stops automatic shutdown retries",
-      canceled && failureDialogs.length === 1 &&
-        failureDialogs[0].title === "Open tabs could not be saved" &&
-        failureDialogs[0].cancelId === 1 && failureDialogs[0].defaultId === 1 &&
+    check("SEC-08 persistent layout failure warns once without an automatic shutdown retry",
+      stayedOpen && failureDialogs.length === 1 &&
+        JSON.stringify(failureDialogs[0].buttons) === '["OK"]' &&
         __shutdown.state().commitRefusedCount === failureAttempts && quits === 1 &&
         await exec("!window.CustomTabs.isDocumentFrozen()"));
-    failureDecision = 0;
     if (!automaticFailureRetries) app.emit("before-quit", { preventDefault() {} });
-    const explicitExit = !automaticFailureRetries &&
-      await waitUntil(() => quits === 2, 8000);
-    check("SEC-08 explicit layout-loss approval exits without falsely claiming durable session persistence",
-      explicitExit && failureDialogs.length === 2 &&
-        __shutdown.state().settleWhy === "fallback-session-persistence" &&
+    const warnedAgain = !automaticFailureRetries &&
+      await waitUntil(() => failureDialogs.length === 2 && __shutdown.state().commitPendingId === 0, 8000);
+    check("SEC-08 acknowledging the layout warning still does not authorize quit or change the prior layout",
+      warnedAgain && quits === 1 &&
         fs.readFileSync(manifest).equals(manifestBeforeFailure),
-      JSON.stringify({ explicitExit, dialogs: failureDialogs.length, quits,
+      JSON.stringify({ warnedAgain, dialogs: failureDialogs.length, quits,
         state: __shutdown.state() }));
   }, [
     () => __shutdown.reset(),
-    () => failureQuestionDriver?.join(),
-    () => failureQuestionDriver?.restore(),
+    restoreFailureWarning,
     restoreFailure, restoreQuit,
     () => ipcMain.removeListener("quit-approval-committed", onCommit),
     () => sentinel.unmute(),
@@ -19841,6 +19900,7 @@ async function run(win) {
       await loaded;
       return {
         methods: Object.keys(window.markaloo || {}),
+        visualEnabled: window.markaloo?.wysiwygPocEnabled,
         pdfRestore: typeof window.__markalooTestPdfRestore?.signal,
         subframePdfRestore: typeof iframe.contentWindow.__markalooTestPdfRestore,
         diagnostic: typeof window.__markalooTestDocumentControl?.mark,
@@ -19890,12 +19950,13 @@ async function run(win) {
     "reportQuitApprovalOverflow", "onQuitApprovalRequest", "onQuitApprovalCommit",
     "onQuitApprovalVerification", "onQuitApprovalThaw", "acknowledgeFileDeletion",
     "onFileDeleted", "onFileNotFound", "onExternalFileOpenRequest", "onError", "onUpdateStatus",
-    "getNewlineAlignmentDiagnosticsEnabled", "reportNewlineAlignmentWitness",
+    "wysiwygPocEnabled", "getNewlineAlignmentDiagnosticsEnabled", "reportNewlineAlignmentWitness",
     "confirmLargeRender", "openApprovedDocument", "revealApprovedDocument", "onWindowVisibilityChanged",
   ].sort().join(",");
   check(
     "SEC-08 main launch retains production bridge and only explicitly marked fixed test signals",
     bridgeExposure.methods.slice().sort().join(",") === productionBridgeMethods &&
+      bridgeExposure.visualEnabled === false &&
       bridgeExposure.pdfRestore === (expectsPdfSignal ? "function" : "undefined") &&
       bridgeExposure.subframePdfRestore === "undefined" &&
       bridgeExposure.diagnostic === (expectsPdfSignal ? "function" : "undefined") &&
@@ -20058,6 +20119,7 @@ async function run(win) {
         await loaded;
         return {
           methods: Object.keys(window.markaloo || {}),
+          visualEnabled: window.markaloo?.wysiwygPocEnabled,
           require: typeof require,
           process: typeof process, rawIpc: typeof window.ipcRenderer,
           frozen: Object.isFrozen(window.markaloo),
@@ -20073,6 +20135,7 @@ async function run(win) {
     check(
       "SEC-08 production bridge works under Node-off isolation and sandbox without exposing Node or arbitrary IPC",
       isolatedBoundary.methods.slice().sort().join(",") === productionBridgeMethods &&
+        isolatedBoundary.visualEnabled === false &&
         isolatedBoundary.require === "undefined" &&
         isolatedBoundary.process === "undefined" && isolatedBoundary.rawIpc === "undefined" &&
         isolatedBoundary.frozen &&
@@ -28248,6 +28311,8 @@ async function runF22SaveAndReloadScenarios(
             ? {
                 ...identity,
                 selectionGeneration,
+                sourceRevision: prepared.sourceRevision,
+                sourceLength: prepared.content.length,
               }
             : null,
         };
@@ -28360,28 +28425,37 @@ async function runF22SaveAndReloadScenarios(
         if (!${JSON.stringify(activeDocument.matchesActiveDocument)}) {
           return { setupFailed: true };
         }
-        const request = {
-          filePath: expectedPath,
+        const saveSlot = MAX_PENDING_SAVE_CORRELATIONS - 1;
+        const envelope = {
+          path: expectedPath,
           content: ${JSON.stringify(content)},
           requestId,
           saveRequestSession: saveRequest.pageSession,
           saveRequest,
+          saveSlot, previousRelease: window.__f22SaveRaceRelease ?? null,
         };
+        const reservation = window.markaloo.reserveSave(envelope);
+        if (!reservation.accepted) throw new Error('F22 real Save reservation refused: ' + reservation.error);
+        const request = { ...envelope, saveToken: reservation.token };
         let timer, unsubscribe;
         try {
-          const result = await new Promise(resolve => {
+          const terminal = new Promise(resolve => {
             unsubscribe = window.markaloo.onSaveMarkdownResult(data => {
               if (data?.path === expectedPath &&
                   (${saveResultEchoesRequest.toString()})(request, data)) resolve(data);
             });
             timer = setTimeout(() => resolve(null), 5000);
-            window.markaloo.saveMarkdown(request);
           });
+          await window.markaloo.saveMarkdown(request);
+          const result = await terminal;
           if (!result) return { timedOut: true };
           // This deliberately bypasses saveMarkdownFile's pending map, so
           // the fixture, not the renderer Save controller, owns the ACK.
           const accepted = await window.markaloo.acknowledgeSaveResult(result);
           if (accepted !== true) throw new Error("F22 race Save delivery was not acknowledged");
+          const release = await window.markaloo.releaseSave(result);
+          if (!release) throw new Error("F22 race Save receipt was not released");
+          window.__f22SaveRaceRelease = release;
           return { timedOut: false, result };
         } finally {
           if (timer) clearTimeout(timer);
@@ -35806,6 +35880,7 @@ async function runF22SaveAndReloadScenarios(
         id: tab.id, activeTabId: window.CustomTabs.getActiveTabId(),
         content: tab.content, original: tab.originalContent, dirty: tab.hasUnsavedChanges,
         originalMarkdown: window.originalMarkdown,
+        editSessionBaseline: editSessionBaseline?.exactDocument,
         editor: window.markdownEditor ? window.markdownEditor.value : null,
         editMode: window.CustomTabs.__inEditMode(),
         documentState: state,
@@ -35883,7 +35958,7 @@ async function runF22SaveAndReloadScenarios(
   let orderedEaccesMute = null;
   const retireOrderedSaveE = async () => {
     const text = "F22_SAVE_E_NEWER_FAILURE";
-    const baseline = "F22_SAVE_B_NEWER";
+    const baseline = "F22_SAVE_D_OLDER_SUCCESS";
     const measured = orderedSaveEvidence?.afterOldSuccess;
     const fields = ["pageSession", "rendererGeneration", "tabId",
       "documentGeneration", "pathKey", "documentRef"];
@@ -36148,18 +36223,12 @@ async function runF22SaveAndReloadScenarios(
       result.saveRequest.pathKey === request.saveRequest.pathKey &&
       result.saveRequest.selectionGeneration === request.saveRequest.selectionGeneration
     );
+    const waitForOrderedAck = request => waitForCondition(exec,
+      `pendingSaves.get(${request.requestId})?.phase === "acknowledged"`, 5000);
+    const beforeB = await orderedSnapshot(2);
     if (resultB) realOrderedSaveSend.call(wc, "save-markdown-result", resultB);
-    const newerApplied = await waitForCondition(exec,
-      `window.CustomTabs.getTabs().find(tab => tab.id === ${orderedSaveTab.id})?.originalContent === "F22_SAVE_B_NEWER"`, 5000);
-    const afterNewerSuccess = await orderedSnapshot(1);
-    if (orderedCtimeProbe) {
-      orderedVersionTimeline.push(
-        await orderedCtimeProbe.capture(
-          "after-save-result-B",
-          orderedSaveTab.id,
-        ),
-      );
-    }
+    const newerAcknowledged = !!resultB && await waitForOrderedAck(requestB);
+    const afterNewerAck = await orderedSnapshot(2);
     const isOrderedBTrackingControl = (control, channel, refreshed = false) => {
       const payload = control && control.payload;
       const owner = payload && payload.owner;
@@ -36199,9 +36268,21 @@ async function runF22SaveAndReloadScenarios(
       );
     }
     orderedControls.length = 0;
+    if (sentinel) {
+      await sentinel.mute("F22 ordered controlled EACCES Save A");
+      orderedEaccesMute = sentinel.currentMute();
+    }
     if (resultA) realOrderedSaveSend.call(wc, "save-markdown-result", resultA);
     const staleSettled = await waitForCondition(exec,
       `window.getPendingSaveStatus(${JSON.stringify(orderedSaveFile)}).count === 0`, 5000);
+    if (sentinel) {
+      await sentinel.drain();
+      check("F22 ordered A mutes only its proven Save failure",
+        staleSettled === true && hasExpectedMutedSaveFailure(orderedEaccesMute, orderedSaveFile,
+          resultA, `EACCES: controlled ordered save failure for '${orderedSaveFile}'`));
+      await sentinel.unmute();
+      orderedEaccesMute = null;
+    }
     const orderedBRefreshSettled = await waitUntil(
       () =>
         orderedControls.length === 2 &&
@@ -36235,6 +36316,11 @@ async function runF22SaveAndReloadScenarios(
       );
     }
     const afterStaleFailure = await orderedSnapshot();
+    if (orderedCtimeProbe) {
+      orderedVersionTimeline.push(
+        await orderedCtimeProbe.capture("after-save-result-B", orderedSaveTab.id),
+      );
+    }
     // Re-deliver the actual A failure to cover duplicate transport delivery;
     // no synthetic result identity is introduced.
     if (resultA) realOrderedSaveSend.call(wc, "save-markdown-result", resultA);
@@ -36255,13 +36341,22 @@ async function runF22SaveAndReloadScenarios(
     const resultC = resultFor(requestC);
     const capturedIdentityC = capturedIdentity(requestC, resultC);
     if (sentinel) {
-      await sentinel.mute("F22 ordered controlled EACCES saves");
+      await sentinel.mute("F22 ordered controlled EACCES Save C");
       orderedEaccesMute = sentinel.currentMute();
     }
     if (resultC) realOrderedSaveSend.call(wc, "save-markdown-result", resultC);
     const latestFailureApplied = await waitForCondition(exec,
-      `saveFailedFor(${JSON.stringify(orderedSaveFile)}) === true`, 5000);
+      `saveFailedFor(${JSON.stringify(orderedSaveFile)}) === true &&
+       window.getPendingSaveStatus(${JSON.stringify(orderedSaveFile)}).count === 0`, 5000);
     const afterFirstCAcceptedFailure = await orderedSnapshot();
+    if (sentinel) {
+      await sentinel.drain();
+      check("F22 ordered C mutes only its proven Save failure",
+        latestFailureApplied === true && hasExpectedMutedSaveFailure(orderedEaccesMute, orderedSaveFile,
+          resultC, `EACCES: controlled ordered save failure for '${orderedSaveFile}'`));
+      await sentinel.unmute();
+      orderedEaccesMute = null;
+    }
     // Re-deliver C through the same main-to-renderer delivery path. Unlike A,
     // C is the current failure that was accepted and settled above.
     if (resultC) realOrderedSaveSend.call(wc, "save-markdown-result", resultC);
@@ -36283,13 +36378,21 @@ async function runF22SaveAndReloadScenarios(
     const beforeEFailure = await orderedSnapshot(2);
     orderedControls.length = 0;
     if (resultE) realOrderedSaveSend.call(wc, "save-markdown-result", resultE);
-    // C has already established saveFailedFor(), so it cannot establish that
-    // E was accepted.  E must retire only its own pending request and produce
-    // a fresh failure-visible transition before older D is delivered.
+    const newerFailureAcknowledged = !!resultE && await waitForOrderedAck(requestE);
+    const afterNewerFailureAck = await orderedSnapshot(2);
+    if (sentinel) {
+      await sentinel.mute("F22 ordered controlled EACCES Save E");
+      orderedEaccesMute = sentinel.currentMute();
+    }
+    if (resultD) realOrderedSaveSend.call(wc, "save-markdown-result", resultD);
+    // E has a genuine ACK but cannot change the editor before D's verified
+    // result advances the saved baseline.
     const newerFailureApplied = await waitForCondition(exec,
-      `window.getPendingSaveStatus(${JSON.stringify(orderedSaveFile)}).count === 1 &&
+      `window.getPendingSaveStatus(${JSON.stringify(orderedSaveFile)}).count === 0 &&
        window.__f22OrderedSaveProbe.alerts.length > ${beforeEFailure.alertCount}`, 5000);
-    const afterNewerFailure = await orderedSnapshot(1);
+    const oldSuccessSettled = await waitForCondition(exec,
+      `window.getPendingSaveStatus(${JSON.stringify(orderedSaveFile)}).count === 0`, 5000);
+    const afterOldSuccess = await orderedSnapshot();
     if (sentinel) {
       await sentinel.drain();
       check(
@@ -36314,22 +36417,18 @@ async function runF22SaveAndReloadScenarios(
       await sentinel.unmute();
       orderedEaccesMute = null;
     }
-    if (resultD) realOrderedSaveSend.call(wc, "save-markdown-result", resultD);
-    const oldSuccessSettled = await waitForCondition(exec,
-      `window.getPendingSaveStatus(${JSON.stringify(orderedSaveFile)}).count === 0`, 5000);
-    const afterOldSuccess = await orderedSnapshot();
     orderedSaveEvidence = {
       capturedAB, capturedC, capturedDE, requests,
       requestA, requestB, requestC, requestD, requestE,
       resultA, resultB, resultC, resultD, resultE,
       capturedIdentityA: capturedIdentity(requestA, resultA), capturedIdentityB: capturedIdentity(requestB, resultB),
       capturedIdentityC, capturedIdentityD, capturedIdentityE, beforeEFailure,
-      newerApplied, orderedBPauseBeforeA, orderedBPauseControls, orderedBTrackingOwner,
+      newerAcknowledged, orderedBPauseBeforeA, orderedBPauseControls, orderedBTrackingOwner,
       orderedBRefreshSettled, orderedBRefreshControls, orderedBRefreshedOwner,
       staleSettled, latestFailureApplied, newerFailureApplied, oldSuccessSettled,
-      afterNewerSuccess, afterStaleFailure, afterDuplicateStaleFailure,
+      beforeB, afterNewerAck, afterStaleFailure, afterDuplicateStaleFailure,
       afterFirstCAcceptedFailure, afterDuplicateCAcceptedFailure,
-      afterNewerFailure, afterOldSuccess, orderedOpenCount,
+      newerFailureAcknowledged, afterNewerFailureAck, afterOldSuccess, orderedOpenCount,
       orderedSaveSteps: [orderedStepA, orderedStepB, orderedStepC, orderedStepD, orderedStepE],
       orderedSaveSettledVersion, orderedSaveVersionAfterOpen,
       orderedVersionTimeline,
@@ -36348,41 +36447,40 @@ async function runF22SaveAndReloadScenarios(
   }
   const orderedSaveDetail = JSON.stringify(orderedSaveEvidence);
   check(
-    "F22 genuine main failure A is held behind newer producer-backed success B with complete correlation",
+    "F22 genuine success B acknowledges before held failure A without folding B early",
     orderedSaveEvidence && orderedSaveEvidence.capturedAB === true && orderedSaveEvidence.orderedOpenCount === 5 &&
       orderedSaveEvidence.capturedIdentityA === true && orderedSaveEvidence.capturedIdentityB === true &&
       orderedSaveEvidence.resultA.success === false && orderedSaveEvidence.resultB.success === true &&
       orderedSaveEvidence.requests[1].saveRequest.sequence > orderedSaveEvidence.requests[0].saveRequest.sequence &&
-      orderedSaveEvidence.newerApplied === true && orderedSaveEvidence.afterNewerSuccess.content === "F22_SAVE_B_NEWER" &&
-      orderedSaveEvidence.afterNewerSuccess.original === "F22_SAVE_B_NEWER" &&
-      orderedSaveEvidence.afterNewerSuccess.dirty === false &&
-      orderedSaveEvidence.afterNewerSuccess.disk === "F22_SAVE_B_NEWER",
+      orderedSaveEvidence.newerAcknowledged === true &&
+      orderedSaveEvidence.afterNewerAck.content === "F22_SAVE_B_NEWER" &&
+      orderedSaveEvidence.afterNewerAck.original === orderedSaveEvidence.beforeB.original &&
+      orderedSaveEvidence.afterNewerAck.original !== "F22_SAVE_B_NEWER" &&
+      orderedSaveEvidence.afterNewerAck.dirty === true &&
+      orderedSaveEvidence.afterNewerAck.disk === "F22_SAVE_B_NEWER",
     orderedSaveDetail,
   );
   check(
-    "F22 shutdown dirty-list oracle refuses with MARKALOO_PENDING_SAVE for exactly the one held A save, and answers with a list once A settles",
-    orderedSaveEvidence && orderedSaveEvidence.afterNewerSuccess.shutdownDirty &&
-      orderedSaveEvidence.afterNewerSuccess.shutdownDirty.pending === true &&
-      orderedSaveEvidence.afterNewerSuccess.shutdownDirty.code === "MARKALOO_PENDING_SAVE" &&
-      orderedSaveEvidence.afterNewerSuccess.shutdownDirty.expected === 1 &&
-      orderedSaveEvidence.afterNewerSuccess.shutdownDirty.count === 1 &&
-      orderedSaveEvidence.afterNewerSuccess.shutdownDirty.matchesExpected === true &&
-      orderedSaveEvidence.afterNewerSuccess.shutdownDirty.statusPending === true &&
-      orderedSaveEvidence.afterNewerSuccess.shutdownDirty.errorStatusPending === true &&
-      orderedSaveEvidence.afterNewerSuccess.shutdownDirty.errorStatusCount === 1 &&
-      orderedSaveEvidence.afterNewerSuccess.shutdownDirty.errorStatusMatchesRead === true &&
-      orderedSaveEvidence.afterNewerSuccess.shutdownDirty.paths.length === 1 &&
-      JSON.stringify(orderedSaveEvidence.afterNewerSuccess.shutdownDirty.paths) ===
-        JSON.stringify(orderedSaveEvidence.afterNewerSuccess.pending.paths) &&
-      orderedSaveEvidence.afterNewerSuccess.pending.count === 1 &&
-      // The refusal is transient and specific to the held reply, not a
-      // permanently unanswerable oracle: the same call returns an array as soon
-      // as A is released.
+    "F22 shutdown dirty-list refuses while A and acknowledged B await ordered settlement",
+    orderedSaveEvidence && orderedSaveEvidence.afterNewerAck.shutdownDirty &&
+      orderedSaveEvidence.afterNewerAck.shutdownDirty.pending === true &&
+      orderedSaveEvidence.afterNewerAck.shutdownDirty.code === "MARKALOO_PENDING_SAVE" &&
+      orderedSaveEvidence.afterNewerAck.shutdownDirty.expected === 2 &&
+      orderedSaveEvidence.afterNewerAck.shutdownDirty.count === 2 &&
+      orderedSaveEvidence.afterNewerAck.shutdownDirty.matchesExpected === true &&
+      orderedSaveEvidence.afterNewerAck.shutdownDirty.statusPending === true &&
+      orderedSaveEvidence.afterNewerAck.shutdownDirty.errorStatusPending === true &&
+      orderedSaveEvidence.afterNewerAck.shutdownDirty.errorStatusCount === 2 &&
+      orderedSaveEvidence.afterNewerAck.shutdownDirty.errorStatusMatchesRead === true &&
+      orderedSaveEvidence.afterNewerAck.shutdownDirty.paths.length === 1 &&
+      JSON.stringify(orderedSaveEvidence.afterNewerAck.shutdownDirty.paths) ===
+        JSON.stringify(orderedSaveEvidence.afterNewerAck.pending.paths) &&
+      orderedSaveEvidence.afterNewerAck.pending.count === 2 &&
       Array.isArray(orderedSaveEvidence.afterStaleFailure.shutdownDirty),
     orderedSaveDetail,
   );
   check(
-    "F22 stale genuine A failure and its duplicate cannot change B content, baseline, dirty state, conflicts, alerts, selection, watcher or pending correlation",
+    "F22 after ordered A then B settlement, duplicate A cannot change B's clean baseline, selection, watcher or pending state",
     orderedSaveEvidence && orderedSaveEvidence.staleSettled === true &&
       JSON.stringify(stableOrderedSnapshot(orderedSaveEvidence.afterStaleFailure)) ===
         JSON.stringify(stableOrderedSnapshot(orderedSaveEvidence.afterDuplicateStaleFailure)) &&
@@ -36402,9 +36500,8 @@ async function runF22SaveAndReloadScenarios(
       orderedSaveEvidence.afterStaleFailure.pending.count === 0 &&
       orderedSaveEvidence.afterStaleFailure.shutdownDirty.length === 0 &&
       orderedSaveEvidence.afterStaleFailure.disk === "F22_SAVE_B_NEWER" &&
-      JSON.stringify(orderedSaveEvidence.afterStaleFailure.notification) ===
-        JSON.stringify(orderedSaveEvidence.afterNewerSuccess.notification) &&
-      orderedSaveEvidence.afterStaleFailure.alerts.length === 0 &&
+      orderedSaveEvidence.afterStaleFailure.alerts.length ===
+        orderedSaveEvidence.afterNewerAck.alerts.length + 1 &&
       orderedSaveEvidence.afterStaleFailure.controls.length === 2 &&
       JSON.stringify(orderedSaveEvidence.afterStaleFailure.controls) ===
         JSON.stringify(orderedSaveEvidence.orderedBRefreshControls),
@@ -36450,7 +36547,7 @@ async function runF22SaveAndReloadScenarios(
     orderedSaveDetail,
   );
   check(
-    "F22 E failure has an event-specific acceptance transition before older D can settle",
+    "F22 E acknowledges ahead of D without folding until D advances the exact baseline",
     orderedSaveEvidence && orderedSaveEvidence.capturedDE === true &&
       orderedSaveEvidence.capturedIdentityD === true &&
       orderedSaveEvidence.capturedIdentityE === true &&
@@ -36460,26 +36557,29 @@ async function runF22SaveAndReloadScenarios(
         orderedSaveEvidence.requestD.saveRequest.sequence &&
       orderedSaveEvidence.beforeEFailure.failedSaves === true &&
       orderedSaveEvidence.beforeEFailure.pending.count === 2 &&
+      orderedSaveEvidence.newerFailureAcknowledged === true &&
+      orderedSaveEvidence.afterNewerFailureAck.original === orderedSaveEvidence.beforeEFailure.original &&
+      orderedSaveEvidence.afterNewerFailureAck.alertCount === orderedSaveEvidence.beforeEFailure.alertCount &&
       orderedSaveEvidence.newerFailureApplied === true &&
-      orderedSaveEvidence.afterNewerFailure.pending.count === 1 &&
-      orderedSaveEvidence.afterNewerFailure.alertCount >
+      orderedSaveEvidence.afterOldSuccess.alertCount >
         orderedSaveEvidence.beforeEFailure.alertCount &&
-      orderedSaveEvidence.afterNewerFailure.saveSettlementEvents.length >
-        orderedSaveEvidence.beforeEFailure.saveSettlementEvents.length &&
-      orderedSaveEvidence.afterNewerFailure.saveSettlementEvents.at(-1).count === 1 &&
-      orderedSaveEvidence.afterNewerFailure.saveResultObservations.some(
+      orderedSaveEvidence.afterOldSuccess.saveResultObservations.some(
         (observation) =>
           observation.requestId === orderedSaveEvidence.requestE.requestId &&
           observation.sequence ===
             orderedSaveEvidence.requestE.saveRequest.sequence &&
           observation.success === false &&
-          observation.pending === 1 &&
-          observation.alertCount > orderedSaveEvidence.beforeEFailure.alertCount,
+          observation.pending === 2 &&
+          observation.alertCount === orderedSaveEvidence.beforeEFailure.alertCount,
       ) &&
       orderedSaveEvidence.oldSuccessSettled === true &&
-      orderedSaveEvidence.afterNewerFailure.content === "F22_SAVE_E_NEWER_FAILURE" &&
+      orderedSaveEvidence.afterNewerFailureAck.content === "F22_SAVE_E_NEWER_FAILURE" &&
       orderedSaveEvidence.afterOldSuccess.content === "F22_SAVE_E_NEWER_FAILURE" &&
-      orderedSaveEvidence.afterOldSuccess.original === "F22_SAVE_B_NEWER" &&
+      orderedSaveEvidence.afterOldSuccess.editor === "F22_SAVE_E_NEWER_FAILURE" &&
+      orderedSaveEvidence.afterOldSuccess.original === "F22_SAVE_D_OLDER_SUCCESS" &&
+      orderedSaveEvidence.afterOldSuccess.originalMarkdown === "F22_SAVE_D_OLDER_SUCCESS" &&
+      orderedSaveEvidence.afterOldSuccess.editSessionBaseline === "F22_SAVE_D_OLDER_SUCCESS" &&
+      orderedSaveEvidence.afterOldSuccess.disk === "F22_SAVE_D_OLDER_SUCCESS" &&
       orderedSaveEvidence.afterOldSuccess.dirty === true && orderedSaveEvidence.afterOldSuccess.failedSaves === true &&
       orderedSaveEvidence.afterOldSuccess.reloadConflict === false &&
       orderedSaveEvidence.afterOldSuccess.pending.count === 0 &&
@@ -36487,7 +36587,7 @@ async function runF22SaveAndReloadScenarios(
     orderedSaveDetail,
   );
   check(
-    "F22 shutdown dirty-list oracle refuses for exactly the two held D and E saves, then for D alone, then answers once D settles",
+    "F22 shutdown dirty-list refuses both D and acknowledged E until ordered release",
     orderedSaveEvidence && orderedSaveEvidence.beforeEFailure.shutdownDirty &&
       orderedSaveEvidence.beforeEFailure.shutdownDirty.pending === true &&
       orderedSaveEvidence.beforeEFailure.shutdownDirty.code === "MARKALOO_PENDING_SAVE" &&
@@ -36501,20 +36601,19 @@ async function runF22SaveAndReloadScenarios(
       orderedSaveEvidence.beforeEFailure.shutdownDirty.paths.length === 1 &&
       JSON.stringify(orderedSaveEvidence.beforeEFailure.shutdownDirty.paths) ===
         JSON.stringify(orderedSaveEvidence.beforeEFailure.pending.paths) &&
-      orderedSaveEvidence.afterNewerFailure.shutdownDirty &&
-      orderedSaveEvidence.afterNewerFailure.shutdownDirty.pending === true &&
-      orderedSaveEvidence.afterNewerFailure.shutdownDirty.code === "MARKALOO_PENDING_SAVE" &&
-      orderedSaveEvidence.afterNewerFailure.shutdownDirty.expected === 1 &&
-      orderedSaveEvidence.afterNewerFailure.shutdownDirty.count === 1 &&
-      orderedSaveEvidence.afterNewerFailure.shutdownDirty.matchesExpected === true &&
-      orderedSaveEvidence.afterNewerFailure.shutdownDirty.statusPending === true &&
-      orderedSaveEvidence.afterNewerFailure.shutdownDirty.errorStatusPending === true &&
-      orderedSaveEvidence.afterNewerFailure.shutdownDirty.errorStatusCount === 1 &&
-      orderedSaveEvidence.afterNewerFailure.shutdownDirty.errorStatusMatchesRead === true &&
-      // Releasing E retires exactly one held save, so the refusal narrows by
-      // exactly one rather than merely remaining a refusal.
-      orderedSaveEvidence.afterNewerFailure.shutdownDirty.count ===
-        orderedSaveEvidence.beforeEFailure.shutdownDirty.count - 1 &&
+      orderedSaveEvidence.afterNewerFailureAck.shutdownDirty &&
+      orderedSaveEvidence.afterNewerFailureAck.shutdownDirty.pending === true &&
+      orderedSaveEvidence.afterNewerFailureAck.shutdownDirty.code === "MARKALOO_PENDING_SAVE" &&
+      orderedSaveEvidence.afterNewerFailureAck.shutdownDirty.expected === 2 &&
+      orderedSaveEvidence.afterNewerFailureAck.shutdownDirty.count === 2 &&
+      orderedSaveEvidence.afterNewerFailureAck.shutdownDirty.matchesExpected === true &&
+      orderedSaveEvidence.afterNewerFailureAck.shutdownDirty.statusPending === true &&
+      orderedSaveEvidence.afterNewerFailureAck.shutdownDirty.errorStatusPending === true &&
+      orderedSaveEvidence.afterNewerFailureAck.shutdownDirty.errorStatusCount === 2 &&
+      orderedSaveEvidence.afterNewerFailureAck.shutdownDirty.errorStatusMatchesRead === true &&
+      orderedSaveEvidence.afterOldSuccess.saveSettlementEvents
+        .slice(orderedSaveEvidence.beforeEFailure.saveSettlementEvents.length)
+        .map(status => status.count).join(",") === "1,0" &&
       Array.isArray(orderedSaveEvidence.afterOldSuccess.shutdownDirty),
     orderedSaveDetail,
   );
@@ -37981,13 +38080,19 @@ async function runF22QueueFocusedScenario(win, exec) {
     const publish = publishPendingSaveStatusChange;
     const show = showMessageDialog;
     const messages = [], pending = [];
+    let admitted = false;
     tabs.prepareSaveRequest = function(...args) {
       const prepared = originalPrepare.apply(this, args);
       if (!prepared) throw new Error('Save dispatch fixture could not prepare its live request');
-      return { ...prepared, identity: { ...prepared.identity, documentRef: 'invalid-test-reference' } };
+      return { ...prepared, content: prepared.content + String.fromCharCode(0xd800) };
     };
     publishPendingSaveStatusChange = function(...args) {
       pending.push(window.getPendingSaveStatus().count);
+      if (pending[pending.length - 1] === 1) {
+        admitted = [...pendingSaves.values()].some(entry =>
+          entry.identity.documentRef === tabs.getDocumentDescriptor()?.ref &&
+          entry.phase === 'writing' && typeof entry.saveToken === 'string');
+      }
       return publish.apply(this, args);
     };
     showMessageDialog = (title, message) => messages.push({ title, message });
@@ -37995,7 +38100,7 @@ async function runF22QueueFocusedScenario(win, exec) {
       markdownEditor.value = '# Queue focused\\n\\nUNDELIVERED_EDIT\\n';
       markdownEditor.dispatchEvent(new Event('input'));
       const saved = await saveMarkdownFile();
-      return { saved, pending, remaining: window.getPendingSaveStatus().count,
+      return { saved, admitted, pending, remaining: window.getPendingSaveStatus().count,
         dirty: hasUnsavedChanges, editor: markdownEditor.value, messages };
     } finally {
       tabs.prepareSaveRequest = originalPrepare;
@@ -38004,13 +38109,14 @@ async function runF22QueueFocusedScenario(win, exec) {
     }
   })()`);
   check("SEC-08 an actual Save dispatch throw settles its pending entry without writing or losing edits",
-    failure.saved === false && isDeepStrictEqual(failure.pending, [1, 0]) &&
+    failure.admitted && failure.saved === false && isDeepStrictEqual(failure.pending, [1, 0]) &&
       failure.remaining === 0 && failure.dirty &&
       failure.editor === "# Queue focused\n\nUNDELIVERED_EDIT\n" &&
       failure.messages.length === 1 &&
       failure.messages[0].title === "File could not be saved" &&
-      failure.messages[0].message.endsWith("Save request delivery failed: Invalid admitted document reference") &&
-      __shutdown.state().saveQueueEnqueuedCount === beforeFailure.saveQueueEnqueuedCount &&
+      failure.messages[0].message.endsWith("The Save body was not submitted. Your draft was kept; try saving again.") &&
+      __shutdown.state().saveQueueEnqueuedCount === beforeFailure.saveQueueEnqueuedCount + 1 &&
+      __shutdown.state().saveOutcomeDeliveryCount === 0 &&
       fs.readFileSync(failureFile, "utf8") === diskBeforeFailure,
     JSON.stringify(failure));
   check("focused queue uncaught JS error listener was proven live", errorListener.seen, JSON.stringify(errorListener));
@@ -38022,6 +38128,7 @@ async function runF22CommitSendThrowScenario(win, exec) {
   const wc = win.webContents;
   const rig = shutdownRig(win);
   let fallback;
+  let warning;
   try {
     __shutdown.reset();
     rig.reset();
@@ -38043,6 +38150,7 @@ async function runF22CommitSendThrowScenario(win, exec) {
       })()
     `);
     fallback = holdCommitFallbackQuestion(win, rig, __shutdown.state().lastRequestId + 2);
+    warning = observeStayedOpenWarnings(win);
     const approvalRequests = [];
     let commitSendThrows = 0;
     const realSend = wc.send;
@@ -38057,25 +38165,26 @@ async function runF22CommitSendThrowScenario(win, exec) {
     const close = guardEvent();
     try {
       win.emit("close", close);
-      await waitUntil(() => rig.dialogs.length === 1, 10000);
+      await waitUntil(() => warning.records.length === 1 || rig.dialogs.length === 1, 10000);
     } finally {
-      restoreSend();
+      try { warning.restore(); }
+      finally { restoreSend(); }
     }
     const state = __shutdown.state();
     const freeze = await exec(`window.CustomTabs.__shutdownFreeze()`);
     await fallback.finish();
     check(
-      "a QUIT_APPROVAL_COMMIT send throw asks exactly one current main-process fallback without a duplicate renderer prompt",
+      "a QUIT_APPROVAL_COMMIT send throw refuses a live page without a destructive fallback",
       close.prevented === true &&
         commitSendThrows === 1 &&
-        fallback.questions.isOwnedCancel() &&
-        rig.dialogs.length === 1 &&
-        rig.dialogs[0].pendingReason === "window-close" &&
-        /cannot be checked/i.test(String(rig.dialogs[0].options.title)) &&
+        warning.isAcknowledgement() &&
+        rig.dialogs.length === 0 &&
         approvalRequests.length === 1 &&
         state.commitRefusedWhy === "commit-send-failed" &&
+        state.settleWhy === "live-document-vote-unavailable" &&
         state.commitPendingId === 0 &&
         state.authorized === false &&
+        rig.closes === 0 &&
         freeze.frozen === false &&
         freeze.editorReadOnly === false,
       JSON.stringify({
@@ -38097,6 +38206,28 @@ async function runF22CommitSendThrowScenario(win, exec) {
       __shutdown.reset();
     }
   }
+}
+
+function observeStayedOpenWarnings(win) {
+  const records = [];
+  const previous = OwnedDialogs.prototype.show;
+  const show = function (owner, options) {
+    if (owner !== win || options?.title !== "Markaloo stayed open") {
+      return Reflect.apply(previous, this, arguments);
+    }
+    records.push({ ...options, ackOnly: JSON.stringify(options.buttons) === '["OK"]' &&
+      options.defaultId === 0 && options.cancelId === 0 });
+    return Promise.resolve({ cause: "choice", response: 0 });
+  };
+  const restore = replaceMethod(OwnedDialogs.prototype, "show", show);
+  return {
+    records,
+    isAcknowledgement: () => records.length === 1 && records[0].ackOnly,
+    restore() {
+      if (OwnedDialogs.prototype.show !== show) throw new Error("Stay-open warning wrapper ownership changed");
+      restore();
+    },
+  };
 }
 
 // These leaves own their chooser and join the unchanged production processor.
@@ -39547,8 +39678,8 @@ async function runShutdownGenerationScenarios(win, exec) {
     }
 
     // send() can throw synchronously while a renderer is nominally ready.
-    // That is an unknown answer, not a clean one: clear the dispatch and use
-    // the explicit main-process fallback. A later reloaded renderer remains
+    // That is an unknown answer, not a clean one: clear the dispatch and keep
+    // the live page open. A later reloaded renderer remains
     // eligible to receive a new request.
     __shutdown.reset();
     rig.reset();
@@ -39565,13 +39696,14 @@ async function runShutdownGenerationScenarios(win, exec) {
     });
     let sendFailure;
     try {
-      const sendFailureQuestions = installGenerationShutdownQuestions(win, rig, { cannotCheck: true });
+      const sendFailureQuestions = installGenerationShutdownQuestions(win, rig, {
+        cannotCheck: true, requestId: __shutdown.state().lastRequestId + 1,
+      });
+      const sendFailureWarnings = observeStayedOpenWarnings(win);
       await withOrdinaryShutdownCleanup(async () => {
       const sendFailureClose = guardEvent();
       win.emit("close", sendFailureClose);
-      const fallbackShown = await waitUntil(
-        () => rig.dialogs.length === 1 && __shutdown.state().pendingId !== 0,
-      );
+      const refusalShown = await waitUntil(() => sendFailureWarnings.records.length || rig.dialogs.length);
       sendFailure = __shutdown.state();
       rig.answer = 1;
       if (releaseSendFallback) releaseSendFallback(1);
@@ -39581,22 +39713,21 @@ async function runShutdownGenerationScenarios(win, exec) {
       await sendFailureQuestions.join();
       const sendFallbackState = __shutdown.state();
       check(
-        "a synchronous shutdown send failure clears dispatch and falls back without authorizing",
-        fallbackShown &&
+        "a synchronous shutdown send failure clears dispatch and refuses destructive fallback",
+        refusalShown &&
           sendFallbackCancelled &&
           sendFailureClose.prevented === true &&
           sendFailure.pendingDispatchedTo === 0 &&
           sendFailure.pendingDispatchToken === 0 &&
           sendFailure.sendFailureCount === 1 &&
           sendFailure.authorized === false &&
-          sendFailureQuestions.isOwnedCancel() &&
+          sendFailureWarnings.isAcknowledgement() && rig.dialogs.length === 0 &&
           rig.closes === 0 && rig.quits === 0 &&
           sendFallbackState.pendingId === 0 && sendFallbackState.commitPendingId === 0 &&
-          sendFallbackState.settleWhy === "fallback-unresponsive" &&
-          sendFallbackState.authorized === false &&
-          /cannot be checked/i.test(String(rig.dialogs[0] && rig.dialogs[0].options.title)),
+          sendFallbackState.settleWhy === "live-document-vote-unavailable" &&
+          sendFallbackState.authorized === false,
         JSON.stringify({
-          fallbackShown,
+          refusalShown,
           sendFailure,
           sendFallbackState,
           dialog: rig.dialogs[0],
@@ -39604,30 +39735,21 @@ async function runShutdownGenerationScenarios(win, exec) {
       );
       }, [
         () => { rig.answer = 1; if (releaseSendFallback) releaseSendFallback(1); },
+        sendFailureWarnings.restore,
         ...sendFailureQuestions.cleanup,
       ]);
     } finally {
       restoreThrowingSend();
     }
     rig.reset();
-    const sendRecoveryReloadGeneration = __shutdown.state().rendererGeneration;
-    wc.reload();
-    const sendRecoveryReady = await waitUntil(
-      () => {
-        const state = __shutdown.state();
-        return state.renderer === "ready" &&
-          state.rendererGeneration > sendRecoveryReloadGeneration;
-      },
-      20000,
-    );
-    if (!sendRecoveryReady) {
-      throw new Error("send recovery reload fixture did not reach a new renderer generation");
-    }
+    const sendRecoveryState = __shutdown.state();
+    const sendRecoveryReady = sendRecoveryState.renderer === "ready" &&
+      sendRecoveryState.rendererGeneration === sendFailure.rendererGeneration;
     const sendRecoveryClose = guardEvent();
     win.emit("close", sendRecoveryClose);
     const sendRecoverySettled = await waitUntil(() => rig.closes === 1);
     check(
-      "cancelling a send fallback keeps the app alive and a later request remains possible",
+      "refusing a live page on send failure keeps the app alive and a later request remains possible",
       sendRecoveryReady &&
         sendRecoverySettled &&
         sendRecoveryClose.prevented === true &&
@@ -43776,10 +43898,9 @@ async function runWindowsInstalledLauncherScenarios(win, exec, { retainedFreezeO
 }
 
 function installMainOwnedShutdownQuestions(win, tails, {
-  policy = "cancellable", onRecord = null, owns = null, persistenceOnly = false,
+  policy = "cancellable", onRecord = null, owns = null,
 } = {}) {
   if (!["cancellable", "ordinary-strict"].includes(policy) || !Array.isArray(tails) ||
-      typeof persistenceOnly !== "boolean" || (persistenceOnly && policy !== "ordinary-strict") ||
       (owns !== null && typeof owns !== "function") ||
       (onRecord !== null && typeof onRecord !== "function")) {
     throw new Error("Invalid Main-owned shutdown question driver contract");
@@ -43791,13 +43912,13 @@ function installMainOwnedShutdownQuestions(win, tails, {
   const show = function (owner, options) {
     if (owner !== win) return Reflect.apply(guardedShow, this, arguments);
     const state = __shutdown.state();
-    const confirm = persistenceOnly
-      ? (options?.title === "Open tabs could not be saved" ? "Close anyway" : null)
-      : options?.title === "Unsaved changes" ? "Discard changes"
-        : policy === "ordinary-strict" && options?.title === "Unsaved changes cannot be checked"
-          ? "Close anyway" : null;
-    if (!Number.isSafeInteger(state.pendingId) || state.pendingId <= 0 ||
-        !["window-close", "ctrl-q", "app-quit", "update-install"].includes(state.pendingReason) ||
+    const requestId = state.pendingId;
+    const pendingReason = state.pendingReason;
+    const confirm = options?.title === "Unsaved changes" ? "Discard changes"
+      : policy === "ordinary-strict" && options?.title === "Unsaved changes cannot be checked"
+        ? "Close anyway" : null;
+    if (!Number.isSafeInteger(requestId) || requestId <= 0 ||
+        !["window-close", "ctrl-q", "app-quit", "update-install"].includes(pendingReason) ||
         (policy === "cancellable" && options?.allowUnavailableRenderer !== true) ||
         !confirm || options.defaultId !== 1 || options.cancelId !== 1 ||
         JSON.stringify(options.buttons) !== JSON.stringify([confirm, "Cancel"]) ||
@@ -43821,7 +43942,7 @@ function installMainOwnedShutdownQuestions(win, tails, {
         retired: false, completionKind: null, observerSettled: false, observerError: null,
       };
       for (const [key, value] of Object.entries({
-        options, pendingReason: state.pendingReason, requestId: state.pendingId,
+        options, pendingReason, requestId,
         generation: state.rendererGeneration, pageSession: state.rendererPageSession,
         brokerId: request?.id ?? null,
       })) Object.defineProperty(record, key, { value, enumerable: true });
@@ -44170,6 +44291,7 @@ function holdOrdinaryShutdownApproval(win) {
   const originalSend = wc.send;
   const originalEmit = ipcMain.emit;
   let request = null;
+  let dispatchCount = 0;
   let ingress = null;
   let released = false;
   let retired = null;
@@ -44181,6 +44303,7 @@ function holdOrdinaryShutdownApproval(win) {
     (event.senderFrame === frame ||
       event.senderFrame.frameTreeNodeId === frame.frameTreeNodeId);
   const send = function (channel, payload) {
+    if (channel === "quit-approval-request" && this === wc) dispatchCount += 1;
     if (channel === "quit-approval-request" && request === null &&
         payload?.reason === "window-close" && payload.id === initial.lastRequestId + 1) {
       const state = __shutdown.state();
@@ -44218,6 +44341,7 @@ function holdOrdinaryShutdownApproval(win) {
   return {
     get request() { return request; },
     get response() { return ingress?.payload || null; },
+    get dispatchCount() { return dispatchCount; },
     ownsEvent,
     snapshot: () => ({ request, captured: !!ingress, released, retired,
       restored, restorationAttempted }),
@@ -45247,6 +45371,15 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
     let blindClose;
     let blindAsked;
     let blindMode = null;
+    const blindWarnings = observeStayedOpenWarnings(win);
+    const blindBefore = __shutdown.state();
+    let unreadableVote = false;
+    const observeUnreadableVote = (event, data) => {
+      if (event.sender === win.webContents && data?.id === blindBefore.lastRequestId + 1 &&
+          data.gen === blindBefore.rendererGeneration && data.dirtyFiles === null &&
+          data.pendingSaves !== true) unreadableVote = true;
+    };
+    ipcMain.on("quit-approval-response", observeUnreadableVote);
     await sentinel.mute("the overlay is deliberately left unable to answer");
     try {
       // EDIT MODE IS A DOM FACT, NOT A FLAG. This used to set
@@ -45272,10 +45405,11 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
       `);
       blindClose = guardEvent();
       win.emit("close", blindClose);
-      blindAsked = await waitUntil(() => rig.dialogs.length > 0);
+      blindAsked = await waitUntil(() => blindWarnings.records.length > 0 || rig.dialogs.length > 0);
       await sleep(200);
     } finally {
-      await exec(`
+      await withOrdinaryShutdownCleanup(() => {}, [
+        () => exec(`
         (() => {
           window.markdownEditor = window.__savedEditor;
           const wrapper = document.querySelector(".content-wrapper");
@@ -45283,8 +45417,11 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
           delete window.__blindAddedSplit;
           return true;
         })()
-      `);
-      await sentinel.unmute();
+        `),
+        () => sentinel.unmute(),
+        blindWarnings.restore,
+        () => ipcMain.removeListener("quit-approval-response", observeUnreadableVote),
+      ]);
     }
     check(
       "the unreadable-editor case really left the overlay in edit mode with no editor",
@@ -45294,21 +45431,14 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
       JSON.stringify(blindMode),
     );
     check(
-      "a renderer that cannot work out the answer says so, and the main process asks",
+      "an unreadable live renderer refuses destructive fallback",
       blindAsked &&
         blindClose.prevented === true &&
         rig.closes === 0 &&
         __shutdown.state().pendingId === 0 &&
-        // The RENDERER'S OWN report is what has to raise this question. The
-        // app has a second, independent net - a renderer that stops responding
-        // is escalated by Chromium's hang detection - and it rescues a
-        // stranded request too, several seconds later. Measured: with the
-        // renderer's answer removed the dialog still appeared, settled as
-        // "fallback-unresponsive". Naming the route is what separates the two.
-        __shutdown.state().settleWhy === "fallback-unreadable" &&
-        /cannot be checked/i.test(
-          rig.dialogs.length ? String(rig.dialogs[0].options.title) : "",
-        ),
+        __shutdown.state().settleWhy === "live-document-vote-unavailable" &&
+        unreadableVote &&
+        blindWarnings.isAcknowledgement() && rig.dialogs.length === 0,
       JSON.stringify({
         blindAsked,
         prevented: blindClose && blindClose.prevented,
@@ -45341,14 +45471,15 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
     rendererTails.push(hungProducer);
     const hungTask = hungProducer.then(() => null, error => error);
     await sleep(300);
+    const hungWarnings = observeStayedOpenWarnings(win);
     const hungClose = guardEvent();
-    win.emit("close", hungClose);
-    // Use input that must be acknowledged by the renderer; mouse moves can
-    // be coalesced without arming Chromium's input watchdog.
-    win.webContents.sendInputEvent({ type: "keyDown", keyCode: "F24" });
-    win.webContents.sendInputEvent({ type: "keyUp", keyCode: "F24" });
-    const hungAsked = await waitUntil(() => rig.dialogs.length > 0, 20000)
-      .finally(() => win.removeListener("unresponsive", observeHung));
+    const hungAsked = await withOrdinaryShutdownCleanup(async () => {
+      win.emit("close", hungClose);
+      // Mouse moves can be coalesced without arming Chromium's input watchdog.
+      win.webContents.sendInputEvent({ type: "keyDown", keyCode: "F24" });
+      win.webContents.sendInputEvent({ type: "keyUp", keyCode: "F24" });
+      return waitUntil(() => hungWarnings.records.length > 0 || rig.dialogs.length > 0, 20000);
+    }, [() => win.removeListener("unresponsive", observeHung), hungWarnings.restore]);
     await sleep(200);
     check(
       "a renderer that has stopped answering is escalated to the main process, not waited on forever",
@@ -45356,10 +45487,8 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
         hungNotificationSeen &&
         hungClose.prevented === true &&
         rig.closes === 0 &&
-        __shutdown.state().settleWhy === "fallback-unresponsive" &&
-        /cannot be checked/i.test(
-          rig.dialogs.length ? String(rig.dialogs[0].options.title) : "",
-        ),
+        __shutdown.state().settleWhy === "live-document-vote-unavailable" &&
+        hungWarnings.isAcknowledgement() && rig.dialogs.length === 0,
       JSON.stringify({
         hungAsked,
         hungNotificationSeen,
@@ -45898,6 +46027,7 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
     const wedgeHold = ownCommitHold();
     let wedgeFrozen = null;
     let wedgeClose;
+    const wedgeWarnings = observeStayedOpenWarnings(win);
     await withOrdinaryShutdownCleanup(async () => {
       wedgeClose = guardEvent();
       win.emit("close", wedgeClose);
@@ -45912,16 +46042,13 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
       }
       wedged = 1;
       win.emit("unresponsive");
-      if (!await waitUntil(() => rig.dialogs.length === 1 &&
-          rig.dialogs[0].response === 1 && __shutdown.state().pendingId === 0, 10000)) {
-        throw new Error("Ordinary unresponsive fallback did not join its real Cancel answer");
-      }
+      await waitUntil(() => wedgeWarnings.records.length || rig.dialogs.length, 10000);
       await joinDialogs();
       if (!await waitForCondition(exec, "!window.CustomTabs.isDocumentFrozen()", 5000)) {
         throw new Error("Ordinary unresponsive fallback did not deliver the Main thaw");
       }
       wedgeHold.retire("the real commit was cancelled by the synthetic unresponsive notification");
-    }, [() => wedgeHold.dispose()]);
+    }, [() => wedgeHold.dispose(), wedgeWarnings.restore]);
     const wedgeApprovalRequests = wedgeHold.approvalRequests;
     const wedgeState = __shutdown.state();
     const freezeAfterWedge = await exec(
@@ -45935,14 +46062,14 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
       JSON.stringify({ wedged, wedgeCommitInFlight, wedgeFrozen, hold: wedgeHold.snapshot() }),
     );
     check(
-      "an unresponsive notification cancels the real held commit and asks once in the main process",
+      "an unresponsive notification cancels the real held commit without destructive consent for a live page",
       wedged === 1 &&
         wedgeClose.prevented === true &&
         wedgeState.commitRefusedWhy === "unresponsive-during-commit" &&
-        rig.dialogs.length === 1 &&
-        /cannot be checked/i.test(String(rig.dialogs[0].options.title)) &&
+        wedgeWarnings.isAcknowledgement() && rig.dialogs.length === 0 &&
+        wedgeState.settleWhy === "live-document-vote-unavailable" &&
         // The original renderer question is the only IPC approval dispatch.
-        // A fallback must not re-ask it, or it races the native prompt.
+        // A fallback must not re-ask it.
         wedgeApprovalRequests.length === 1 &&
         // Cancel: nothing closed and no standing permission was left behind.
         rig.closes === 0 &&
@@ -46270,11 +46397,12 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
       { name: "greater than MAX_SAFE_INTEGER", revision: Number.MAX_SAFE_INTEGER + 1,
         why: "not-a-safe-integer" },
     ];
-    const invalidFallback = async (invalid, answer) => {
+    const invalidFallback = async (invalid) => {
       await restoreCleanDocuments();
       await resetOrdinaryRig();
-      rig.answer = answer;
+      rig.answer = 1;
       const armed = await beginHeldApproval();
+      const warnings = observeStayedOpenWarnings(win);
       return withOrdinaryShutdownCleanup(async () => {
         if (armed.response.dirtyFiles.length !== 0) {
           throw new Error("Invalid-revision fixture did not produce its real clean baseline");
@@ -46284,41 +46412,30 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
         if (invalid.name === "missing") delete packet.revision;
         await sendApproval(packet);
         await requestFinished();
-        if (answer === 0 && !await waitUntil(() => rig.closes === 1, 10000)) {
-          throw new Error("Invalid-revision confirm did not invoke its actual close");
-        }
         return {
-          seen: true, prevented: armed.close.prevented, before, after: __shutdown.state(),
-          dialogs: rig.dialogs.slice(), closes: rig.closes,
+          prevented: armed.close.prevented, before, after: __shutdown.state(),
+          warning: warnings.isAcknowledgement(), dialogs: rig.dialogs.slice(),
+          closes: rig.closes, quits: rig.quits, requests: armed.hold.dispatchCount,
         };
-      }, [() => armed.hold.dispose()]);
+      }, [warnings.restore, () => armed.hold.dispose()]);
     };
     for (const invalid of invalidRevisionCases) {
-      const cancelled = await invalidFallback(invalid, 1);
-      const confirmed = await invalidFallback(invalid, 0);
-      const exactFallback = (result, answer) => {
-        const state = result.after;
-        const dialogRecord = result.dialogs[0];
-        const options = dialogRecord?.options;
-        return result.seen && result.prevented && result.dialogs.length === 1 &&
+      const result = await invalidFallback(invalid);
+      const state = result.after;
+      check(
+        `an otherwise-valid ${invalid.name} shutdown revision keeps its live page open`,
+        result.prevented && result.warning && result.dialogs.length === 0 &&
+          result.closes === 0 && result.quits === 0 && result.requests === 1 &&
           state.invalidRevisionCount === result.before.invalidRevisionCount + 1 &&
           state.invalidRevisionWhy === invalid.why &&
+          !!result.before.rendererPageSession &&
+          state.rendererPageSession === result.before.rendererPageSession &&
           state.renderer === "unusable" &&
           state.rendererUnusableReason === `invalid shutdown approval revision (${invalid.why})` &&
-          state.settleWhy === "fallback-unreadable" &&
+          state.settleWhy === "live-document-vote-unavailable" &&
           state.commitPendingId === 0 && state.pendingId === 0 &&
-          state.authorized === (answer === 0) && result.closes === (answer === 0 ? 1 : 0) &&
-          dialogRecord.pendingReason === "window-close" && dialogRecord.response === answer &&
-          options.title === "Unsaved changes cannot be checked" &&
-          options.message === "Markaloo cannot confirm whether anything is unsaved." &&
-          options.detail === "The document view could not check the open documents.\n\nClosing now may discard unsaved changes." &&
-          JSON.stringify(options.buttons) === JSON.stringify(["Close anyway", "Cancel"]) &&
-          options.defaultId === 1 && options.cancelId === 1;
-      };
-      check(
-        `an otherwise-valid ${invalid.name} shutdown revision is refused through the unreadable Main-owned fallback`,
-        exactFallback(cancelled, 1) && exactFallback(confirmed, 0),
-        JSON.stringify({ invalid, cancelled, confirmed }),
+          state.authorized === false,
+        JSON.stringify({ invalid, result }),
       );
     }
 
@@ -46706,6 +46823,7 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
       },
     });
     let foreignApproval = null;
+    let unreadableWarnings;
     let foreignReady = 0;
     let foreignResponse = 0;
     const observeForeignReady = event => {
@@ -46744,22 +46862,23 @@ async function runShutdownScenarios(win, exec, sentinel, consoleAttribution = nu
           rig.closes === 0 && rig.quits === 0,
         JSON.stringify({ delivered, foreignReady, foreignResponse, before, after }),
       );
-      rig.answer = 0;
+      rig.answer = 1;
+      unreadableWarnings = observeStayedOpenWarnings(win);
       const invalidBefore = __shutdown.state().invalidRevisionCount;
       // Keep the genuine revision so this reaches the malformed-list branch.
       await sendApproval({ ...foreignApproval.response, dirtyFiles: [null] });
-      const unreadableClosed = await waitUntil(() => rig.closes === 1, 10000);
-      await joinDialogs();
+      await requestFinished();
+      const unreadableState = __shutdown.state();
       check(
-        "an unreadable answer raises the main-process question instead of closing",
-        unreadableClosed && rig.dialogs.length === 1 &&
-          /cannot be checked/i.test(String(rig.dialogs[0].options.title)) &&
-          rig.dialogs[0].response === 0 &&
-          __shutdown.state().settleWhy === "fallback-unreadable" &&
-          __shutdown.state().invalidRevisionCount === invalidBefore && rig.closes === 1,
-        JSON.stringify({ dialogs: rig.dialogs, state: __shutdown.state(), closes: rig.closes }),
+        "a malformed dirty list from the current page refuses close without destructive consent",
+        unreadableWarnings.isAcknowledgement() && rig.dialogs.length === 0 &&
+          !unreadableState.authorized && unreadableState.settleWhy === "live-document-vote-unavailable" &&
+          unreadableState.invalidRevisionCount === invalidBefore &&
+          foreignApproval.hold.dispatchCount === 1 && rig.closes === 0 && rig.quits === 0,
+        JSON.stringify({ dialogs: rig.dialogs, state: unreadableState, closes: rig.closes }),
       );
     }, [
+      () => unreadableWarnings?.restore(),
       () => ipcMain.removeListener("quit-approval-ready", observeForeignReady),
       () => ipcMain.removeListener("quit-approval-response", observeForeignResponse),
       () => { if (foreignApproval) foreignApproval.hold.dispose(); },
@@ -48043,7 +48162,7 @@ function holdDeadlineCommitIngress(win) {
       commitFrame = frameSnapshot();
     }
     if (channel === "quit-approval-thaw") {
-      thawSends.push({ argumentCount: arguments.length, frame: frameSnapshot(), state: __shutdown.state() });
+      thawSends.push({ argumentCount: arguments.length, payload, frame: frameSnapshot(), state: __shutdown.state() });
     }
     return Reflect.apply(originalSend, this, arguments);
   };
@@ -48328,6 +48447,7 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
     let lossInjectionCount = 0;
     const lossAttempt = await waitForHeldCommit();
     activeFallback = holdCommitFallbackQuestion(win, rig, lossAttempt.held.id + 1);
+    const lossWarnings = observeStayedOpenWarnings(win);
     const captureConfirmedCommit = (event, data) => {
       if (!lossAttempt.hold.ownsEvent(event) || data !== lossAttempt.hold.answer ||
           data.committed !== true || confirmedCommit) return;
@@ -48354,19 +48474,19 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
     ipcMain.on("quit-approval-committed", captureConfirmedCommit);
     ipcMain.on("quit-approval-verified", loseAfterVerifiedCommit);
     const lossClose = lossAttempt.close;
-    try {
+    await withOrdinaryShutdownCleanup(async () => {
       lossAttempt.hold.release();
       await waitUntil(
-        () =>
-          rig.dialogs.length === 1 &&
+        () => (lossWarnings.records.length > 0 || rig.dialogs.length > 0) &&
           __shutdown.state().rendererInvalidatedContinuationCount === 1,
         10000,
       );
-    } finally {
-      ipcMain.removeListener("quit-approval-committed", captureConfirmedCommit);
-      ipcMain.removeListener("quit-approval-verified", loseAfterVerifiedCommit);
-      lossAttempt.hold.restore();
-    }
+    }, [
+      lossWarnings.restore,
+      () => ipcMain.removeListener("quit-approval-committed", captureConfirmedCommit),
+      () => ipcMain.removeListener("quit-approval-verified", loseAfterVerifiedCommit),
+      () => lossAttempt.hold.restore(),
+    ]);
     const lossState = __shutdown.state();
     const thawedAfterLoss = await exec(`window.CustomTabs.__shutdownFreeze()`);
     await activeFallback.finish();
@@ -48399,10 +48519,8 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
         lossState.authorized === false &&
         rig.closes === 0 &&
         rig.quits === 0 &&
-        rig.dialogs.length === 1 &&
-        activeFallback.questions.isOwnedCancel() &&
-        rig.dialogs[0].pendingReason === "window-close" &&
-        /cannot be checked/i.test(String(rig.dialogs[0].options.title)) &&
+        rig.dialogs.length === 0 && lossWarnings.isAcknowledgement() &&
+        lossState.settleWhy === "live-document-vote-unavailable" &&
         lossState.commitIngressBlocked === false,
       JSON.stringify({
         confirmedCommit,
@@ -48463,8 +48581,8 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
 
     // The real five-second deadline. Hold the authentic phase-two ingress,
     // then require the timeout to name the exact attempt it froze, thaw it,
-    // and move a fresh request to the fallback. A late reply to the expired
-    // id must be counted and must not settle that fresh request.
+    // and refuse destructive fallback for the live page. A late reply to the
+    // expired id must be counted without resurrecting its authorization.
     await prepareDocument();
     const timeoutAttempt = await waitForHeldCommit();
     activeFallback = holdCommitFallbackQuestion(win, rig, timeoutAttempt.held.id + 1);
@@ -48478,13 +48596,16 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
       timeoutBefore.commitSequence > 0 &&
       timeoutBefore.commitAuthorisedSeq === timeoutBefore.lastRequestId &&
       timeoutAttempt.held.gen === timeoutBefore.rendererGeneration;
-    const timeoutFallback = await waitUntil(
-      () =>
-        rig.dialogs.length === 1 &&
-        __shutdown.state().commitTimeoutCount === 1 &&
-        __shutdown.state().commitRefusedWhy === "commit-timeout",
-      8000,
-    );
+    const timeoutWarnings = observeStayedOpenWarnings(win);
+    let timeoutRefused;
+    try {
+      timeoutRefused = await waitUntil(
+        () => (timeoutWarnings.records.length > 0 || rig.dialogs.length > 0) &&
+          __shutdown.state().commitTimeoutCount === 1 &&
+          __shutdown.state().commitRefusedWhy === "commit-timeout",
+        8000,
+      );
+    } finally { timeoutWarnings.restore(); }
     const timeoutState = __shutdown.state();
     const timeoutFrame = { crashed: wc.isCrashed(), detached: wc.mainFrame.detached,
       destroyed: wc.mainFrame.isDestroyed(), frameTreeNodeId: wc.mainFrame.frameTreeNodeId };
@@ -48505,12 +48626,13 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
     timeoutAttempt.hold.restore();
     await activeFallback.finish();
     check(
-      "the five-second commit deadline expires a genuinely frozen attempt, falls back, and rejects its authentic late reply",
+      "the five-second commit deadline refuses a live frozen page and rejects its authentic late reply",
       timeoutArmed &&
-        timeoutFallback &&
-        activeFallback.questions.isOwnedCancel() &&
+        timeoutRefused && timeoutWarnings.isAcknowledgement() &&
+        rig.dialogs.length === 0 &&
         timeoutAttempt.close.prevented === true &&
-        timeoutState.pendingId > timeoutAttempt.held.id &&
+        timeoutState.pendingId === 0 &&
+        timeoutState.settleWhy === "live-document-vote-unavailable" &&
         timeoutState.commitPendingId === 0 &&
         timeoutState.commitTimeoutCount === 1 &&
         timeoutState.commitRefusedCount === 1 &&
@@ -48518,11 +48640,12 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
         timeoutState.rendererPageSession === timeoutBefore.rendererPageSession &&
         timeoutState.commitIngressBlocked === false &&
         timeoutState.authorized === false &&
-        // The timed-out request falls back to the owned prompt; it must not
-        // send a second renderer question that can produce a duplicate prompt.
+        // A timeout cannot send a second renderer question.
         timeoutApprovalRequests.length === 1 &&
         deadlineThaws.length === 1 &&
-        deadlineThaws[0].argumentCount === 1 &&
+        deadlineThaws[0].argumentCount === 2 &&
+        deadlineThaws[0].payload?.id === timeoutAttempt.held.id &&
+        deadlineThaws[0].payload?.gen === timeoutAttempt.held.gen &&
         deadlineThaws[0].frame.frameTreeNodeId === timeoutTransport.commitFrame.frameTreeNodeId &&
         deadlineThaws[0].state.rendererGeneration === timeoutBefore.rendererGeneration &&
         deadlineThaws[0].state.rendererPageSession === timeoutBefore.rendererPageSession &&
@@ -48541,7 +48664,7 @@ async function runCommitDeadlineAndContinuationScenarios(win, exec) {
           transport: timeoutAttempt.hold.snapshot() },
         timeoutBefore,
         timeoutArmed,
-        timeoutFallback,
+        timeoutRefused,
         timeoutState,
         timeoutFrame,
         thawReachedOriginalPage,

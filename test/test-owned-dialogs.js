@@ -242,6 +242,7 @@ async function checkMainContinuations() {
       shutdownRequestSeq: 32, shutdownCommitSeq: 0, pendingShutdownCommit: null,
       shutdownCommitIngressBlocked: false, shutdownCommitRefusedCount: 0,
       shutdownCommitTimeoutCount: 0, lastShutdownCommitRefusedWhy: null,
+      saveQueuePendingCount: 0, saveReceipts: { hasPending: () => false },
       shutdownOwnerWindow: () => ({ webContents: contents }),
       currentShutdownIntents: intents => intents,
       isUpdaterShutdownReason: reason => reason === "update-install",
@@ -262,7 +263,8 @@ async function checkMainContinuations() {
       requestShutdown(reason, continuation, options) { reraised.push({ reason, continuation, options }); },
     };
     vm.createContext(ctx);
-    for (const name of ["commitThenRun", "finishShutdownCommit", "releaseShutdownFreeze"]) {
+    for (const name of ["commitThenRun", "armShutdownCommitDeadline", "finishShutdownCommit",
+      "releaseRefusedCommitFreeze", "releaseShutdownFreeze"]) {
       vm.runInContext(extract(source, name), ctx);
     }
     const continuation = () => { throw new Error("The unconfirmed continuation must not run"); };
@@ -287,7 +289,8 @@ async function checkMainContinuations() {
   const liveDeadline = runCommitDeadline();
   check("the real commit deadline thaws its ready detached document and asks again",
     liveDeadline.armed && liveDeadline.fellBack && liveDeadline.thaw.length === 1 &&
-      liveDeadline.thaw[0].length === 1 && liveDeadline.thaw[0][0] === "thaw");
+      liveDeadline.thaw[0][0] === "thaw" && liveDeadline.thaw[0].length === 2 &&
+      liveDeadline.thaw[0][1].id === 32 && liveDeadline.thaw[0][1].gen === 7);
   const replacedDeadline = runCommitDeadline({ replacement: true });
   check("the real commit deadline cannot thaw a replacement page in the same window",
     replacedDeadline.armed && replacedDeadline.fellBack && replacedDeadline.thaw.length === 0);

@@ -144,6 +144,13 @@ invocation, which applies each revert in place — **must not** run in CI or
 alongside any edit; see *Parallel delivery without reducing quality* in
 `docs/PLANNED-WORK.md`.
 
+The Visual Markdown POC remains unpackaged-only. `npm run test:packaging`
+uses electron-builder's matcher to check that `build.files` selects neither
+the Visual entry module nor its stylesheet, including through a directory
+entry. The check rejects `build.files` macros rather than assume how they
+will expand in a release build. It checks the manifest, not the contents of
+a built archive.
+
 ### Windows Installer (for distribution)
 ```bash
 npm run build-installer

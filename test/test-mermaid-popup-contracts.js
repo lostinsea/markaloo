@@ -48,6 +48,67 @@ async function control(name, run) {
   }
 }
 
+async function mermaidSourceRestoreControls() {
+  const renderer = fs.readFileSync(path.join(__dirname, "..", "src", "renderer.js"), "utf8")
+    .replace(/\r\n/g, "\n");
+  const restore = between(renderer, "function restoreMermaidSourceAttributes()", "\n// ---- Placeholder tokens");
+  const light = between(renderer, "function renderLightFormat(", "\nfunction ");
+  const full = between(renderer, "async function renderMarkdownFull(", "\n// Space left either side");
+  const arrow = "graph TD\nA --> B";
+  function run(leg, patchResult) {
+    const fresh = { dataset: {}, textContent: `\n${arrow}\n` };
+    const reused = { dataset: { mermaidSrc: "saved source" }, textContent: "SVG text" };
+    const drawn = { dataset: {}, firstElementChild: {}, textContent: "SVG text" };
+    const events = [];
+    const staged = new Map();
+    const context = vm.createContext({
+      generation: 1, renderGeneration: 1, html: "before", scrollSource: {}, viewportPermit: {},
+      admission: {}, modeReading: {}, mermaidCount: 3, repaintOwner: {}, projection: {}, repaintProjection: {},
+      rawHtmlDocuments: undefined, stagedRawHtmlDocuments: staged, ownedRawHtmlDocuments: new Map(),
+      ownsRawHtmlRegistry: () => true, ownsLightPatch: () => true,
+      sanitizeHtml(html) { assert.equal(html, "before"); events.push("sanitize"); return "after"; },
+      patchViewerDOM(html) { assert.equal(html, "after"); events.push("patch"); return patchResult; },
+      retainRefusedVisualRepaint() { events.push("refuse"); },
+      hideLoadingScreenFor() { events.push("hide"); },
+      applyRawHtmlDocuments() {
+        assert.equal(context.rawHtmlDocuments, staged);
+        events.push("raw");
+      },
+      viewer: { querySelectorAll(selector) {
+        assert.equal(selector, ".mermaid");
+        events.push("restore");
+        return [fresh, reused, drawn];
+      } },
+    });
+    const mounted = context.rawHtmlDocuments = context.ownedRawHtmlDocuments;
+    const slice = between(leg, "  html = sanitizeHtml(html);", "\n  applyRawHtmlDocuments();");
+    const result = vm.runInContext(restore + "\n(() => {\n" + slice + "\n  applyRawHtmlDocuments();\n})()", context);
+    return { fresh, reused, drawn, events, result, keptMountedRegistry: context.rawHtmlDocuments === mounted };
+  }
+  for (const [label, leg] of [["light-format", light], ["full", full]]) {
+    await control(`the admitted ${label} patch restores the Mermaid arrow source`, () => {
+      const { fresh, reused, drawn, events } = run(leg, undefined);
+      assert.equal(fresh.dataset.mermaidSrc, arrow);
+      assert.equal(reused.dataset.mermaidSrc, "saved source");
+      assert.equal(drawn.dataset.mermaidSrc, undefined);
+      assert.deepEqual(events, ["sanitize", "patch", "restore", "raw"]);
+    });
+  }
+  await control("refused Mermaid patches restore neither source nor raw HTML", () => {
+    const lightRefusal = run(light, null), fullRefusal = run(full, null);
+    assert.deepEqual(lightRefusal.events, ["sanitize", "patch", "refuse"]);
+    assert.equal(lightRefusal.result, null);
+    assert.equal(lightRefusal.keptMountedRegistry, true);
+    assert.deepEqual(fullRefusal.events, ["sanitize", "patch", "refuse", "hide"]);
+    assert.equal(fullRefusal.result, undefined);
+    assert.equal(fullRefusal.keptMountedRegistry, true);
+    const lightNoChange = run(light, false);
+    assert.deepEqual(lightNoChange.events, ["sanitize", "patch"]);
+    assert.equal(lightNoChange.result, false);
+    assert.equal(lightNoChange.keptMountedRegistry, true);
+  });
+}
+
 async function mermaidBreakoutControls() {
   const styles = fs.readFileSync(path.join(__dirname, "..", "src", "styles.css"), "utf8")
     .replace(/\r\n/g, "\n");
@@ -134,7 +195,10 @@ async function mermaidBreakoutControls() {
     assert(svg, "The existing native print SVG cap must be present");
     assert.match(svg[1], /max-width: 100%;\s*height: auto;/);
     assert.doesNotMatch(svg[1], /!important/);
-    assert.match(styles, /\.mermaid-template-preview svg \{\s*max-width: 100%;\s*height: auto;\s*\}/);
+    const preview = between(renderer, "async function updateMermaidPreview()", "function scheduleMermaidPreview()");
+    assert.match(preview, /sizing\.textContent = 'svg \{\s*max-width: 100%;\s*height: auto\s*\}'/);
+    assert.match(preview, /root\.prepend\(sizing\);/);
+    assert.doesNotMatch(styles, /\.mermaid-template-preview svg\s*\{/);
   });
 }
 
@@ -1035,6 +1099,7 @@ async function cleanupControls() {
   mermaid = fs.readFileSync(path.join(__dirname, "test-mermaid-render.js"), "utf8").replace(/\r\n/g, "\n");
   popups = fs.readFileSync(path.join(__dirname, "test-popup-security.js"), "utf8").replace(/\r\n/g, "\n");
   await mermaidControls();
+  await mermaidSourceRestoreControls();
   await mermaidBreakoutControls();
   await popupGuardControls();
   await cancellationControls();

@@ -39,6 +39,30 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     return lo;
   }
 
+  function originalOffsetIn(segments, position) {
+    const i = Math.min(segments.length - 1, upperBound(segments, position, 'from') - 1);
+    const s = segments[Math.max(0, i)];
+    const fraction = s.to > s.from ? (position - s.from) / (s.to - s.from) : 0;
+    return Math.round(s.start + fraction * (s.end - s.start));
+  }
+
+  function exactOriginalOffsetIn(segments, position) {
+    if (!Number.isInteger(position) || position < 0 || position > segments[segments.length - 1].to) return false;
+    const s = segments[Math.max(0, upperBound(segments, position, 'from') - 1)];
+    if (position === s.from) return s.exactStart;
+    if (position === s.to) return s.exactEnd;
+    return s.linear;
+  }
+
+  function offsetView(text, segments, cr) {
+    // A receipt can outlive the Source through a detached DOM key. Its
+    // offsets need the snapshot, not an owner that maps other preview nodes.
+    return { text, at: offset => {
+      const original = originalOffsetIn(segments, offset);
+      return original - upperBound(cr, original - 1, 'offset');
+    }, exact: offset => exactOriginalOffsetIn(segments, offset) };
+  }
+
   function sliceView(view, from, to = view.text.length) {
     return { text: view.text.slice(from, to), at: offset => view.at(from + offset),
       exact: offset => Number.isInteger(offset) && offset >= 0 && offset <= to - from &&
@@ -245,19 +269,8 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       this.protected = [];
       this.selection = identity();
     }
-    originalOffset(position, segments = this.segments) {
-      const i = Math.min(segments.length - 1, upperBound(segments, position, 'from') - 1);
-      const s = segments[Math.max(0, i)];
-      const fraction = s.to > s.from ? (position - s.from) / (s.to - s.from) : 0;
-      return Math.round(s.start + fraction * (s.end - s.start));
-    }
-    exactOriginalOffset(position, segments = this.segments) {
-      if (!Number.isInteger(position) || position < 0 || position > segments[segments.length - 1].to) return false;
-      const s = segments[Math.max(0, upperBound(segments, position, 'from') - 1)];
-      if (position === s.from) return s.exactStart;
-      if (position === s.to) return s.exactEnd;
-      return s.linear;
-    }
+    originalOffset(position, segments = this.segments) { return originalOffsetIn(segments, position); }
+    exactOriginalOffset(position, segments = this.segments) { return exactOriginalOffsetIn(segments, position); }
     offset(position) {
       const original = this.originalOffset(position);
       return original - upperBound(this.cr, original - 1, 'offset');
@@ -352,10 +365,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       this.replace(/\r\n?/g, () => '\n');
       const spans = new WeakMap();
       const segments = this.segments.map(segment => ({ ...segment })), cr = [...this.cr];
-      const rootView = { text: this.text, at: offset => {
-        const original = this.originalOffset(offset, segments);
-        return original - upperBound(cr, original - 1, 'offset');
-      }, exact: offset => this.exactOriginalOffset(offset, segments) };
+      const rootView = offsetView(this.text, segments, cr);
       const codeBody = (token, view) => {
         const width = /^`+/.exec(token.raw)[0].length;
         let body = replaceView(sliceView(view, width, token.raw.length - width), /\n/g, () => ' ');
@@ -657,7 +667,12 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
           observeReadingRoots(parser, rootView.text) : null;
         return parser.parse(this.text, { renderer, hooks, ...(finishReadingRoot ? { silent: false } : {}) });
       };
-      const html = window.MarkalooTableMarked.create(marked).parse(this.text);
+      const captureLinks = window.markaloo?.wysiwygPocEnabled ? new marked.Hooks() : undefined;
+      if (captureLinks) captureLinks.processAllTokens = tokens => {
+        this.visualTableLinks = tokens.links;
+        return tokens;
+      };
+      const html = window.MarkalooTableMarked.create(marked).parse(this.text, captureLinks ? { hooks: captureLinks } : undefined);
       try {
         this.mappingHtml = this.renderMapping(false);
       } catch (error) {
@@ -2650,6 +2665,31 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     previewAnchorHost?.removeAttribute('data-paired-table-scroll');
     previewAnchorHost = null;
   }
+  function resetScrollState() {
+    pendingSource = true;
+    committed = null;
+    clearGeometry();
+    resumePassiveSync();
+    owner = null;
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+  }
+  function releasePreviewBindings(source) {
+    if (!source) return;
+    // A copy-control timer can still hold a key whose value is this Source.
+    // Dropping the committed pointer alone would retain the rest of the tree.
+    for (const table of source.editableTables.keys()) tableReceipts.delete(table);
+    for (const { element } of source.editableText) textReceipts.delete(element);
+    source.bindings.length = source.textGroups.length = source.editableText.length = source.captureOwners.length = 0;
+    source.editableTables.clear();
+    source.textSpecs = new WeakMap();
+    source.readingTextSpecs = new WeakMap();
+    sourceTextReceipts.delete(source);
+    readingAdoptions.delete(source);
+    readingOwners.delete(source);
+    readingBodies.delete(source);
+    readingFinal.delete(source);
+  }
   function claim(side) {
     pendingNestedWheel = null;
     if (!active() || frozen()) return;
@@ -2745,14 +2785,15 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       invalidate();
     },
     changed() { pendingSource = true; clearGeometry(); claim('editor'); },
-    reset() {
-      pendingSource = true;
-      committed = null;
-      clearGeometry();
-      resumePassiveSync();
-      owner = null;
-      if (frame) cancelAnimationFrame(frame);
-      frame = 0;
+    reset() { resetScrollState(); },
+    retirePreview(failed) {
+      releasePreviewBindings(committed);
+      if (failed !== committed) releasePreviewBindings(failed);
+      resetScrollState();
+      resize.disconnect();
+      mutations.disconnect();
+      observing = false;
+      dirty = false;
     },
     enter(deferSync = false) {
       pendingNestedWheel = null;

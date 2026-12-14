@@ -1,0 +1,2188 @@
+import { TextSelection } from 'prosemirror-state';
+import { codeLanguageCommand, commands, insertVisualText, multilineConversionRefused, removeEmptyListTail } from './commands.mjs';
+import { createSession } from './source.mjs';
+export { applyMermaid, mermaidTarget } from './contextual.mjs';
+export { createOpaqueGuard } from './opaque-guard.mjs';
+
+const controlGroups = [
+  [['strong', 'Bold', 'B'], ['em', 'Italic', 'I']],
+  [['style', 'Paragraph style'], ['bullet', 'Bulleted list'], ['ordered', 'Numbered list']],
+  [['Table', 'Table'], ['code', 'Code: inline for partial text; fenced block for a caret or full block'],
+    ['Mermaid', 'Mermaid'], ['Image', 'Image']],
+  [['advanced', 'Advanced: Edit raw Markdown']],
+  [['undo', 'Undo (Ctrl+Z)'], ['redo', 'Redo (Ctrl+Y)']],
+  [['save', 'Save (Ctrl+S)'], ['done', 'Exit Edit']],
+];
+const editorIcons = new Map([
+  ['undo', 'undoButton'], ['redo', 'redoButton'], ['save', 'saveButton'], ['done', 'exitEditBtn'],
+]);
+const cellCommands = new Map([
+  ['strong', 'bold'], ['em', 'italic'], ['code', 'code'], ['bullet', 'bullet'], ['ordered', 'number'],
+]);
+const cellInsertions = new Set(['Image', 'Mermaid', 'Table', 'style']);
+const iconPaths = new Map([
+  ['bullet', 'M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01'],
+  ['ordered', 'M11 6h10M11 12h10M11 18h10M3 4l2-1v6M3 9h4M3 14c0-2 4-2 4 0 0 2-4 3-4 5h4'],
+  ['code', 'm8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18'],
+  ['Table', 'M3 5h18v14H3zM3 10h18M3 15h18M9 5v14m6-14v14'],
+  ['Mermaid', 'M9 3h6v5H9zM3 16h6v5H3zm12 0h6v5h-6zM12 8v4m-6 4v-4h12v4'],
+  ['Image', 'M3 4h18v16H3zM3 16l5-5 4 4 3-3 6 6M16 8h.01'],
+  ['advanced', 'M3 4h18v16H3zM12 4v16m-5-11-2 3 2 3m10-6 2 3-2 3'],
+]);
+
+function toolbarIcon(action) {
+  const existing = document.getElementById(editorIcons.get(action))?.querySelector('svg');
+  if (existing) return existing.cloneNode(true);
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [name, value] of Object.entries({ viewBox: '0 0 24 24', fill: 'none',
+    stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round',
+    'stroke-linejoin': 'round', 'aria-hidden': 'true' })) {
+    svg.setAttribute(name, value);
+  }
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', iconPaths.get(action));
+  svg.append(path);
+  return svg;
+}
+const interactive = 'a, area, button, input, select, textarea, iframe, svg';
+const headings = 'h1,h2,h3,h4,h5,h6';
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+function createFieldDialog(editingStatusChanged) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'note-dialog wysiwyg-fields';
+  const form = document.createElement('form');
+  const title = document.createElement('h2');
+  title.id = 'wysiwyg-field-title';
+  title.className = 'note-dialog-header';
+  dialog.setAttribute('aria-labelledby', title.id);
+  const body = document.createElement('div');
+  body.className = 'note-dialog-body';
+  const fields = document.createElement('div');
+  fields.className = 'wysiwyg-field-rows';
+  const error = document.createElement('div');
+  error.setAttribute('role', 'alert');
+  body.append(fields, error);
+  const buttons = document.createElement('div');
+  buttons.className = 'note-dialog-footer wysiwyg-field-buttons';
+  const button = (text, style, type = 'button') => {
+    const element = document.createElement('button');
+    element.type = type;
+    element.className = `note-dialog-btn ${style}`;
+    element.textContent = text;
+    return element;
+  };
+  const apply = button('Apply', 'primary', 'submit'), cancel = button('Cancel', 'secondary');
+  const remove = button('Remove', 'danger');
+  buttons.append(remove, cancel, apply);
+  form.append(title, body, buttons);
+  dialog.append(form);
+  let active, latest, closing, applying;
+  let opening = 0;
+  const isOpen = entry => !!entry && active === entry && closing !== entry && dialog.open;
+  const owns = entry => isOpen(entry) && entry.isCurrent?.();
+  const changed = entry => entry.initial.some(([input, value]) => input.value !== value);
+  function publishChange(entry) {
+    if (!owns(entry)) return;
+    const pending = changed(entry);
+    if (pending === entry.pending) return;
+    entry.pending = pending;
+    editingStatusChanged?.(!pending);
+  }
+  function close(entry) {
+    if (!entry || active !== entry || closing === entry) return false;
+    if (dialog.open) {
+      closing = entry;
+      try {
+        dialog.close();
+      } finally {
+        closing = null;
+      }
+      if (active !== entry || dialog.open) return false;
+    }
+    active = null;
+    return latest === entry;
+  }
+  function release(entry) {
+    entry.action = entry.restore = entry.isCurrent = null;
+    latest = null;
+  }
+  // An admitted Cancel repaint may retire the form before using its gap handoff.
+  const openingIsCurrent = revision => () => opening === revision;
+  function dismiss() {
+    const entry = active;
+    const current = owns(entry);
+    const wake = current && changed(entry);
+    if (!close(entry)) return;
+    const sameOpening = openingIsCurrent(entry.opening);
+    let restoreGap, restore;
+    try {
+      if (current) restore = entry.restore?.(() => latest === entry && entry.isCurrent?.(), sameOpening);
+      if (restore) restoreGap = generation => {
+        const recover = restore;
+        restore = null;
+        try {
+          return recover?.(generation) ?? false;
+        } finally {
+          if (latest === entry) release(entry);
+        }
+      };
+    } finally {
+      if (wake && sameOpening() && editingStatusChanged) editingStatusChanged(true, restoreGap);
+      else restoreGap?.();
+      if (!restoreGap && latest === entry) release(entry);
+    }
+  }
+  function submit(removing) {
+    const entry = active;
+    if (!isOpen(entry) || !entry.action) return;
+    if (!owns(entry)) {
+      error.textContent = 'This edit no longer matches the document. Cancel and reopen it.';
+      return;
+    }
+    const wake = changed(entry);
+    let resolved = false, submitting = true;
+    function resolve(adopt) {
+      if (!submitting || resolved || applying || !owns(entry)) return false;
+      const focused = document.activeElement;
+      if (!close(entry) || !entry.isCurrent?.()) return false;
+      if (!adopt) return resolved = true;
+      applying = entry;
+      let result;
+      try {
+        result = adopt();
+        resolved = result.status !== 'rejected';
+        return result;
+      } finally {
+        applying = null;
+        // A validation refusal is not an edit or a settlement. Keep the same
+        // draft available for correction, unless ownership changed during Apply.
+        if (!resolved && latest === entry && !dialog.open && entry.isCurrent?.()) {
+          active = entry;
+          dialog.showModal();
+          if (dialog.contains(focused)) focused.focus({ preventScroll: true });
+        }
+      }
+    }
+    try {
+      const problem = entry.action(Object.fromEntries(new FormData(form)), removing, resolve);
+      if (isOpen(entry) && problem) error.textContent = problem;
+    } finally {
+      submitting = false;
+      if (wake && resolved && opening === entry.opening) editingStatusChanged?.(true);
+    }
+  }
+  // Long-lived listeners must not close over open()'s original projection callbacks.
+  function watchInput(input, entry) {
+    const publish = () => publishChange(entry);
+    input.addEventListener('input', publish);
+    input.addEventListener('change', publish);
+  }
+  function watchBrowse(picker, input, entry, browse) {
+    picker.addEventListener('click', async () => {
+      const current = () => owns(entry);
+      if (picker.disabled || !current()) return;
+      const previous = input.value;
+      picker.disabled = true;
+      try {
+        const selected = await browse.pick();
+        if (current() && selected !== null && input.value === previous) {
+          input.value = selected;
+          error.textContent = '';
+          publishChange(entry);
+        }
+      } catch {
+        if (current()) error.textContent = 'Could not open a local image file.';
+      } finally {
+        picker.disabled = false;
+        if (current() && document.hasFocus() &&
+            [document.body, dialog, picker].includes(document.activeElement)) input.focus({ preventScroll: true });
+      }
+    });
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); submit(false); });
+  form.addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && /^[syz]$/i.test(event.key)) event.stopPropagation();
+  });
+  remove.addEventListener('click', () => submit(true));
+  cancel.addEventListener('click', dismiss);
+  dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
+  return {
+    dialog,
+    hasChangedDraft: () => !!((dialog.open && active && changed(active) && active.isCurrent?.()) ||
+      (closing && changed(closing) && closing.isCurrent?.()) ||
+      (applying && changed(applying) && applying.isCurrent?.())),
+    get applying() { return !!applying; },
+    mayAdopt: () => !applying || (latest === applying && !dialog.open && !!applying.isCurrent?.()),
+    retire(failed = false, requireResolution = false) {
+      if (applying) return requireResolution ? null : false;
+      const entry = latest;
+      const lost = isOpen(entry) && changed(entry);
+      // Losing the projection is not a decision to apply or cancel.
+      close(entry);
+      if (entry && active === entry && (dialog.open || closing === entry)) return requireResolution ? null : false;
+      if (latest !== entry) return requireResolution ? null : lost;
+      if (failed && latest) {
+        release(latest);
+      } else if (!failed && entry) {
+        release(entry);
+      }
+      if (failed) opening++;
+      return lost;
+    },
+    open(heading, settings, applyAction = null, canRemove = false, onCancel = null, isCurrent = null) {
+      if (dialog.open) return;
+      const entry = { action: applyAction, restore: onCancel, isCurrent, initial: [], pending: false };
+      title.textContent = heading;
+      error.textContent = '';
+      remove.hidden = !canRemove;
+      apply.hidden = !applyAction;
+      cancel.textContent = applyAction ? 'Cancel' : 'Close';
+      const inputs = [];
+      fields.replaceChildren(...settings.flatMap(({ name, label, value, options, readOnly, browse, description }) => {
+        const row = document.createElement('label');
+        row.textContent = label;
+        const input = document.createElement(options ? 'select' : 'input');
+        input.className = 'note-dialog-input';
+        input.name = name;
+        if (options) input.append(...options.map(([id, name]) => new Option(name, id)));
+        else input.readOnly = !!readOnly;
+        input.value = value;
+        if (applyAction && !readOnly) {
+          entry.initial.push([input, input.value]);
+          watchInput(input, entry);
+        }
+        row.append(input);
+        inputs.push(input);
+        if (!browse) return row;
+        const group = document.createElement('div');
+        group.className = 'wysiwyg-browse-field';
+        const picker = button('Open...', 'secondary');
+        picker.setAttribute('aria-label', 'Open image file');
+        group.append(row, picker);
+        watchBrowse(picker, input, entry, browse);
+        if (!description) return group;
+        const helper = document.createElement('p');
+        helper.id = `wysiwyg-field-${name}-description`;
+        helper.className = 'wysiwyg-field-description';
+        helper.textContent = description;
+        input.setAttribute('aria-describedby', helper.id);
+        return [group, helper];
+      }));
+      if (latest) release(latest);
+      entry.opening = ++opening;
+      active = latest = entry;
+      dialog.showModal();
+      const focused = applyAction ? inputs[0] : cancel;
+      focused.focus({ preventScroll: true });
+      focused.select?.();
+    },
+  };
+}
+
+function domTextOffset(element, node, offset, countBreaks = false) {
+  if (!node || !element.contains(node)) return null;
+  const range = document.createRange();
+  range.setStart(element, 0);
+  range.setEnd(node, offset);
+  return range.toString().length + (countBreaks ? range.cloneContents().querySelectorAll('br').length : 0);
+}
+
+function pointAt(element, offset, preferNext = false, countBreaks = false) {
+  const walk = document.createTreeWalker(element, NodeFilter.SHOW_TEXT | (countBreaks ? NodeFilter.SHOW_ELEMENT : 0));
+  let boundary;
+  for (let node; (node = walk.nextNode());) {
+    if (countBreaks && node.nodeName === 'BR') {
+      const index = [...node.parentNode.childNodes].indexOf(node);
+      if (offset === 0) return [node.parentNode, index];
+      offset--;
+      boundary = [node.parentNode, index + 1];
+      continue;
+    }
+    if (node.nodeType !== Node.TEXT_NODE) continue;
+    if (offset < node.length || offset === node.length && !preferNext) return [node, offset];
+    if (offset === node.length) boundary = [node, offset];
+    offset -= node.length;
+  }
+  return offset ? null : boundary ?? [element, 0];
+}
+
+function matchesProse(element, node) {
+  const runs = [];
+  function read(parent, marks) {
+    for (const child of parent.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (!child.data) continue;
+        const last = runs.at(-1);
+        if (last?.marks === marks) last.text += child.data;
+        else runs.push({ text: child.data, marks });
+      } else {
+        const bit = child.tagName === 'STRONG' ? 1 : child.tagName === 'EM' ? 2 : child.tagName === 'CODE' ? 4 : 0;
+        if (!bit || marks & bit || child.attributes.length || !read(child, marks | bit)) return false;
+      }
+    }
+    return true;
+  }
+  return read(element, 0) && node.childCount === runs.length && runs.every(({ text, marks }, i) => {
+    const part = node.child(i);
+    return part.text === text && part.marks.reduce((bits, mark) =>
+      bits | (mark.type.name === 'strong' ? 1 : mark.type.name === 'em' ? 2 : mark.type.name === 'code' ? 4 : 8),
+    0) === marks;
+  });
+}
+
+export function createSurface(viewer, callbacks) {
+  const shell = document.createElement('section');
+  shell.id = 'wysiwyg-surface';
+  shell.hidden = true;
+  const toolbar = document.createElement('div');
+  toolbar.className = 'wysiwyg-toolbar';
+  toolbar.role = 'group';
+  toolbar.ariaLabel = 'Visual Markdown';
+  const status = document.createElement('div');
+  status.role = 'status';
+  const notice = document.createElement('div');
+  notice.className = 'wysiwyg-notice';
+  const dismissWarning = document.createElement('button');
+  dismissWarning.type = 'button';
+  dismissWarning.ariaLabel = dismissWarning.title = 'Dismiss Visual edit warning';
+  dismissWarning.append(toolbarIcon('done'));
+  dismissWarning.hidden = true;
+  notice.append(status, dismissWarning);
+  const fieldDialog = createFieldDialog(callbacks.editingStatusChanged);
+  shell.append(toolbar, notice, fieldDialog.dialog);
+  viewer.before(shell);
+  const scroller = shell.parentElement;
+  const toolbarSize = new ResizeObserver(([entry]) => {
+    scroller.style.setProperty('--wysiwyg-toolbar-height', `${entry.borderBoxSize[0].blockSize}px`);
+    const groups = [...toolbar.children];
+    const rows = groups.map(group => group.offsetTop);
+    groups.forEach((group, i) => group.toggleAttribute('data-separated', i > 0 && rows[i] === rows[i - 1]));
+  });
+  toolbarSize.observe(shell, { box: 'border-box' });
+  shell.addEventListener('keydown', event => {
+    // The in-app picker bubbles its keys; the browser still owns select navigation.
+    if (['ArrowLeft', 'ArrowRight'].includes(event.key) && event.target.closest('select')) event.stopPropagation();
+  });
+
+  let session, owner, mapping, hosts = new Map(), active, gap, pendingCaret, contextTarget;
+  let gapRevision = 0;
+  document.addEventListener('focusin', () => {
+    // The repaint may yield before rebinding; a newer focus action wins.
+    if (pendingCaret?.repaintGeneration != null) pendingCaret.retired = true;
+  }, true);
+  const imageHosts = new Map();
+  let activeImage, fieldHistoryCaret, blockedImage = false;
+  let releaseCodeFocus;
+  let composing = false, compositionFinish = null, compositionCaret = null, repairNeeded = false;
+  let compositionErrorRevision = 0;
+  let checkRecoveryFocus = false;
+  let dragStart = null, suppressDragClick = false;
+  const dragHighlight = 'markaloo-visual-drag';
+  function cancelMouseDrag() {
+    if (dragStart?.crossed) CSS.highlights.delete(dragHighlight);
+    dragStart = null;
+  }
+  let warningFocus;
+  const notify = message => {
+    warningFocus = message && current() ? selectionPoints() : null;
+    status.textContent = message;
+    dismissWarning.hidden = !message;
+  };
+  dismissWarning.addEventListener('focus', () => {
+    if (current()) warningFocus = selectionPoints() || warningFocus;
+  });
+  dismissWarning.addEventListener('focusout', event => {
+    if (gap && event.relatedTarget !== gap.element) clearGap();
+  });
+  dismissWarning.addEventListener('mousedown', event => event.preventDefault());
+  dismissWarning.addEventListener('click', () => {
+    if (document.activeElement === dismissWarning) {
+      const { start, end, anchor, head } = warningFocus || {};
+      if (current() && gap && viewer.contains(gap.element)) {
+        gap.element.focus({ preventScroll: true });
+        document.getSelection().collapse(gap.element, 0);
+      } else if (!current() || !start || !end || hosts.get(start.element) !== start ||
+          hosts.get(end.element) !== end || !place(start, anchor, head, end)) {
+        viewer.focus({ preventScroll: true });
+      }
+    }
+    notify('');
+  });
+  const current = () => !shell.hidden && session && mapping?.source === session.source &&
+    callbacks.current(owner, session.source);
+  const advanced = () => toolbar.querySelector('[data-action="advanced"]');
+
+  function clearGap() {
+    const old = gap;
+    gap = null;
+    old?.element.remove();
+    const item = old?.interior?.element;
+    if (item) {
+      item.classList.remove('wysiwyg-list-gap-item');
+      if (!old.hadItemClass && !item.classList.length) item.removeAttribute('class');
+    }
+  }
+
+  function retireBindings(failed = false, canRetire = null) {
+    const lostField = fieldDialog.retire(failed, true);
+    if (lostField === null || (canRetire && !canRetire())) return false;
+    focusTableInput(null);
+    for (const table of keyboardTables.keys()) retireKeyboardTable(table);
+    if (failed) warningFocus = null;
+    fieldHistoryCaret = null;
+    releaseCodeFocus?.();
+    clearGap();
+    selectImage(null);
+    for (const [image, { originalTabIndex }] of imageHosts) {
+      if (originalTabIndex === null) image.removeAttribute('tabindex');
+      else image.setAttribute('tabindex', originalTabIndex);
+      callbacks.noteAttribute(image, 'tabindex');
+    }
+    imageHosts.clear();
+    for (const element of hosts.keys()) {
+      element.removeAttribute('contenteditable');
+      callbacks.noteAttribute(element, 'contenteditable');
+    }
+    hosts.clear();
+    blockedImage = false;
+    cancelMouseDrag();
+    mapping = active = contextTarget = null;
+    if (lostField) callbacks.fieldDraftRetired();
+    return true;
+  }
+
+  function place(host, anchor = 0, head = anchor, endHost = host) {
+    if (!host || !endHost || !viewer.contains(host.element) || !viewer.contains(endHost.element)) return false;
+    const a = pointAt(host.element, anchor), b = pointAt(endHost.element, head);
+    if (!a || !b) return false;
+    active = host;
+    selectImage(null);
+    blockedImage = false;
+    contextTarget = null;
+    endHost.element.focus({ preventScroll: true });
+    document.getSelection().setBaseAndExtent(...a, ...b);
+    return true;
+  }
+
+  function revealCaret(element = active?.element, fallback = null) {
+    const selection = document.getSelection();
+    let caret;
+    if (element?.contains(selection.focusNode)) {
+      const range = document.createRange();
+      range.setStart(selection.focusNode, selection.focusOffset);
+      range.collapse(true);
+      caret = range.getBoundingClientRect();
+    }
+    if (!caret?.height && fallback) caret = fallback.getBoundingClientRect();
+    if (!caret?.height) return;
+    const bounds = scroller.getBoundingClientRect();
+    // Rects are in viewport pixels; the scrollports and offsets are in local CSS pixels.
+    const scrollZoom = scroller.currentCSSZoom;
+    const portTop = bounds.top + scroller.clientTop * scrollZoom;
+    const top = Math.max(portTop, shell.getBoundingClientRect().bottom);
+    const bottom = portTop + scroller.clientHeight * scrollZoom;
+    if (bottom <= top) return;
+    if (fallback && caret.height > bottom - top && caret.bottom > top && caret.top < bottom) return;
+    // Reveal the chosen line, not the entire (potentially tall) code block.
+    if (caret.bottom > bottom) scroller.scrollTop += (caret.bottom - bottom + 2) / scrollZoom;
+    else if (caret.top < top) scroller.scrollTop += (caret.top - top - 2) / scrollZoom;
+    const pre = element.closest('pre');
+    if (!pre || !element.contains(selection.focusNode)) return;
+    const codeZoom = pre.currentCSSZoom;
+    const left = pre.getBoundingClientRect().left + pre.clientLeft * codeZoom;
+    const right = left + pre.clientWidth * codeZoom;
+    if (caret.right >= right) pre.scrollLeft += (caret.right - right + 2) / codeZoom;
+    else if (caret.left < left) pre.scrollLeft += (caret.left - left - 2) / codeZoom;
+  }
+
+  function revealFocusedHeadingCaret(heading) {
+    if (active?.element === heading && document.activeElement === heading && document.getSelection().isCollapsed) {
+      revealCaret();
+    }
+  }
+
+  function addHost(element, position, node, block, displaySuffix = '', item = null) {
+    if (!element || element.textContent !== node.textContent + displaySuffix || element.querySelector(interactive)) return;
+    const host = { element, position, node, block, item, text: element.textContent };
+    hosts.set(element, host);
+    element.contentEditable = 'true';
+    callbacks.noteAttribute(element, 'contenteditable');
+    return host;
+  }
+
+  function addCodeHost(root, block) {
+    const code = root.querySelector(':scope > code');
+    // Marked's final display newline is not part of the authored code body.
+    const suffix = code?.textContent === block.node.textContent + '\n' ? '\n' : '';
+    return addHost(code, block.position + 1, block.node, block, suffix);
+  }
+
+  function addImageHost(image, block) {
+    imageHosts.set(image, { block, originalTabIndex: image.getAttribute('tabindex') });
+    image.tabIndex = 0;
+    callbacks.noteAttribute(image, 'tabindex');
+  }
+
+  function bind(rendered) {
+    if (!retireBindings()) return;
+    mapping = rendered;
+    if (!current()) return;
+    const recovering = checkRecoveryFocus;
+    checkRecoveryFocus = false;
+    const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
+    for (const entry of mapping.blocks) {
+      const block = blocks.get(entry.from);
+      if (!block || block.to !== entry.to) continue;
+      const root = entry.body;
+      if (entry.type === 'table') addKeyboardTable(root);
+      if (block.kind === 'Image' && root.tagName === 'P') {
+        const images = root.querySelectorAll('img');
+        const image = images.length === 1 && images[0];
+        if (image && !image.closest('a')) addImageHost(image, block);
+      }
+      if (!block.node) continue;
+      const { node, position } = block;
+      if ((node.type.name === 'paragraph' && root.tagName === 'P') ||
+          (node.type.name === 'heading' && root.tagName === `H${node.attrs.level}`)) {
+        addHost(root, position + 1, node, block);
+      } else if (node.type.spec.code && root.tagName === 'PRE') {
+        addCodeHost(root, block);
+      } else if (['OL', 'UL'].includes(root.tagName) && node.childCount === root.children.length &&
+          [...root.children].every(item => item.tagName === 'LI')) {
+        node.forEach((item, offset, i) => addHost(root.children[i], position + offset + 3, item.firstChild, block, '', i));
+      }
+    }
+    let caret = pendingCaret;
+    pendingCaret = null;
+    if (caret?.repaintGeneration != null) {
+      const focus = document.activeElement;
+      const ownsFocus = !caret.retired && (focus === document.body || focus === caret.focus);
+      if (caret.repaintGeneration === rendered.generation) {
+        if (caret.ownsGap() && ownsFocus) restoreCaret(caret);
+        return;
+      }
+      // A superseded recovery must not reintroduce focus via the empty-document fallback.
+      if (!ownsFocus) return;
+      caret = null;
+    }
+    // Failed carets are gone; only the live focus at bind can admit a new empty gap.
+    if (!caret && !blocks.size && document.hasFocus() &&
+        (!recovering || document.activeElement === document.body)) openGap(session.source.length);
+    restoreCaret(caret);
+  }
+
+  function restoreCaret(caret) {
+    if (!caret || caret.retired || caret.owner !== owner || caret.source !== session.source) return;
+    if (!document.hasFocus() || document.activeElement !== document.body &&
+        document.activeElement !== caret.focus && !viewer.contains(document.activeElement)) return;
+    if (caret.imageAt != null) {
+      const image = imageAt(caret.imageAt);
+      if (image) {
+        if (caret.expandImage && !image.checkVisibility()) callbacks.expandAncestors(image);
+        selectImage(image);
+        image.focus({ preventScroll: true });
+      }
+    } else if (caret.gapAt != null) {
+      const interior = caret.gapItem == null ? null : [...hosts.values()].find(host =>
+        host.block.from === caret.gapAt && host.item === caret.gapItem);
+      if (caret.gapItem == null || interior) openGap(caret.gapAt, interior, caret.reuseGap, caret.preventGapScroll);
+    } else if (caret.from != null) {
+      const host = [...hosts.values()].find(host => host.block.from === caret.from && host.item === caret.item);
+      const endHost = caret.endFrom == null ? host : [...hosts.values()].find(host =>
+        host.block.from === caret.endFrom && host.item === caret.endItem);
+      place(host, caret.anchor, caret.head, endHost);
+    } else if (caret.gapAfter != null) {
+      openGap(nextBoundary(caret.gapAfter));
+    } else {
+      const selection = session.state.selection;
+      const hostAt = pos => [...hosts.values()].find(host => host.position <= pos &&
+        pos <= host.position + host.node.content.size);
+      const host = hostAt(selection.anchor), endHost = hostAt(selection.head);
+      if (!place(host, selection.anchor - (host?.position ?? 0),
+        selection.head - (endHost?.position ?? 0), endHost)) {
+        viewer.focus({ preventScroll: true });
+      }
+    }
+    if (caret.reveal) revealCaret();
+  }
+
+  function imageAt(from) {
+    return [...imageHosts].find(([, host]) => host.block.from === from)?.[0];
+  }
+
+  function hostFor(node) {
+    for (let element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+      element && element !== viewer; element = element.parentElement) {
+      if (hosts.has(element)) return hosts.get(element);
+    }
+    return null;
+  }
+
+  function captureCaret() {
+    if (!current()) return null;
+    const focus = document.activeElement;
+    if (gap?.element === focus) return { gapAt: gap.at, gapItem: gap.interior?.item, reuseGap: gap.reuseGap };
+    if (!viewer.contains(focus) && !toolbar.contains(focus)) return null;
+    const points = selectionPoints();
+    if (!points) return null;
+    const { start, end, anchor, head } = points;
+    return { from: start.block.from, item: start.item, anchor, head,
+      ...(start === end ? {} : { endFrom: end.block.from, endItem: end.item }) };
+  }
+
+  function selectionPoints() {
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = document.getSelection();
+    const start = hostFor(anchorNode), end = hostFor(focusNode);
+    if (!start || !end || start.element.textContent !== start.text || end.element.textContent !== end.text) return null;
+    return {
+      start, end,
+      anchor: Math.min(domTextOffset(start.element, anchorNode, anchorOffset), start.node.content.size),
+      head: Math.min(domTextOffset(end.element, focusNode, focusOffset), end.node.content.size),
+    };
+  }
+
+  function writableRange({ start, end }, paragraphsOnly = false) {
+    const from = Math.min(start.position, end.position), to = Math.max(start.position, end.position);
+    const first = Math.min(start.block.from, end.block.from), last = Math.max(start.block.from, end.block.from);
+    const bound = new Map([...hosts.values()].filter(host =>
+      host.element.textContent === host.text).map(host => [host.position, host]));
+    for (const block of session.renderedBlocks()) {
+      if (block.from < first || block.from > last) continue;
+      if (paragraphsOnly && block.type !== 'paragraph') return false;
+      if (block.node && block.type === 'list') {
+        let safe = true;
+        block.node.forEach((item, offset) => {
+          const pos = block.position + offset + 3;
+          if (pos >= from && pos <= to && !bound.has(pos)) safe = false;
+        });
+        if (safe) continue;
+      } else if (block.node && bound.has(block.position + 1)) continue;
+      return false;
+    }
+    return true;
+  }
+
+  function submitRange(points, command, project = false) {
+    if (!writableRange(points)) {
+      notify('Use Advanced to edit across protected Markdown.');
+      return;
+    }
+    const { start, end, anchor, head } = points;
+    const range = project && !gap && start.block.type === 'paragraph' && end.block.type === 'paragraph' ?
+      { from: Math.min(start.block.from, end.block.from), to: Math.max(start.block.to, end.block.to) } : null;
+    return presentResult(session.submitRange(start.position + anchor, end.position + head, command),
+      undefined, undefined, range);
+  }
+
+  const projectsProse = action => ['strong', 'em', 'bullet', 'ordered'].includes(action);
+
+  function readSelection(inputHost, points = selectionPoints()) {
+    if (!points || points.start !== points.end || inputHost && points.start !== inputHost) return null;
+    const { start: host, anchor, head } = points;
+    const { state } = session;
+    const mapped = TextSelection.create(state.doc, host.position + anchor, host.position + head);
+    if (!state.selection.eq(mapped)) session.submit(state.tr.setSelection(mapped));
+    active = host;
+    return host;
+  }
+
+  function watchCaretNavigation(onRetire, heading = false) {
+    const navigation = new AbortController();
+    const retire = () => {
+      onRetire();
+      navigation.abort();
+    };
+    const options = { capture: true, signal: navigation.signal };
+    window.addEventListener('keydown', event => {
+      if (!event.isTrusted) return;
+      const spaceScroll = event.key === ' ' &&
+        !event.target?.closest?.('button,input,textarea,select,[contenteditable="true"],[role="button"]');
+      if (event.key === 'Tab' || heading && (spaceScroll ||
+          ['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key))) retire();
+    }, options);
+    window.addEventListener('pointerdown', event => {
+      if (event.isTrusted) retire();
+    }, options);
+    if (heading) {
+      window.addEventListener('wheel', event => {
+        if (event.isTrusted && (event.deltaX || event.deltaY)) retire();
+      }, options);
+    }
+    window.addEventListener('blur', retire, { signal: navigation.signal });
+    return () => navigation.abort();
+  }
+
+  function redraw(caret = {}, viewportMutation) {
+    const sequence = owner, source = session.source;
+    const pending = { owner: sequence, source, focus: document.activeElement, ...caret };
+    const headingStart = active?.block.type === 'heading' && active.element === pending.focus ? active.block.from : null;
+    const insertingImage = viewportMutation?.image?.inserting;
+    const style = viewportMutation?.style;
+    const code = viewportMutation?.code;
+    pendingCaret = insertingImage || style || code ? null : pending;
+    if (viewportMutation || headingStart != null) {
+      // Protect the handoff during the redraw, without treating bind()'s own focus as newer input.
+      const stopWatching = watchCaretNavigation(() => { pending.retired = true; }, !viewportMutation || !!style || !!code);
+      const render = callbacks.render(source, false, permit => {
+        if (pending.retired) return;
+        if (style) {
+          const replacement = [...hosts.values()].find(host => host.block.from === style.from && host.item === pending.item);
+          restoreStyleCaret(replacement, pending, viewportMutation, permit);
+          return;
+        }
+        if (code) {
+          restoreCodeCaret(pending, viewportMutation, permit);
+          return;
+        }
+        if (!viewportMutation) {
+          if (owner === sequence && mapping?.source === source && current() &&
+              callbacks.isViewportPermitCurrent(permit) &&
+              active?.block.type === 'heading' && active.block.from === headingStart) {
+            revealFocusedHeadingCaret(active.element);
+          }
+          return;
+        }
+        // Binding can run after a wheel gesture, before the redraw returns
+        // its permit. Do not let an old insertion reopen a fold or take focus.
+        if (insertingImage && callbacks.isViewportPermitCurrent(permit)) restoreCaret(pending);
+        restoreImageViewport(sequence, source, caret, viewportMutation.anchor, permit);
+      }, viewportMutation?.after, !!viewportMutation?.image);
+      if (render) render.finally(stopWatching);
+      else stopWatching();
+    } else callbacks.render(source);
+  }
+
+  function restoreImageViewport(sequence, source, caret, anchor, permit) {
+    if (owner !== sequence || mapping?.source !== source || !current()) return;
+    const image = caret.imageAt != null ? imageAt(caret.imageAt) : null;
+    const gapElement = gap?.at === caret.gapAt && gap?.reuseGap ? gap.element : null;
+    callbacks.restoreImageViewport(sequence, source, anchor, permit, image, gapElement);
+  }
+
+  function submit(tr, caret, proseRange) {
+    return presentResult(session.submit(tr, composing), caret, undefined, proseRange);
+  }
+
+  function restoreStyleCaret(host, caret, viewport, permit) {
+    const { owner: sequence, source, focus, anchor, head } = caret;
+    const owns = () => owner === sequence && mapping?.source === source && current() &&
+      callbacks.isViewportPermitCurrent(permit);
+    const focused = document.activeElement;
+    if (!host || !document.hasFocus() || !owns() ||
+        !([focus, document.body, host.element].includes(focused) || viewport.style.picker?.contains(focused))) return;
+    if (!host.element.checkVisibility()) callbacks.expandAncestors(host.element);
+    if (!owns()) return;
+    callbacks.restoreHeadingViewport(viewport.anchor, sequence, source, permit);
+    if (place(host, anchor, head)) revealCaret();
+  }
+
+  function submitStyle(tr, host, type, picker) {
+    const { from, to } = host.block;
+    const viewport = { style: { from, to, type, element: host.element, picker } };
+    const result = session.submit(tr, composing, undefined, viewport);
+    if (result.status !== 'changed') return presentResult(result);
+    status.dataset.validation = session.validation;
+    notify('');
+    const { $anchor, $head } = tr.selection;
+    const source = session.source;
+    const caret = { from, item: host.item, owner, source, focus: document.activeElement,
+      anchor: $anchor.parentOffset, head: $head.parentOffset };
+    const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
+    const next = blocks.get(from);
+    const delta = source.length - mapping.source.length;
+    const updates = next?.node && next.type === type && next.to === to + delta &&
+      bindingUpdates(blocks, from, to, delta, true);
+    const patched = updates && session.validation === 'local' &&
+      callbacks.patchStyle(owner, mapping, host.block, next, source, viewport);
+    if (patched) {
+      mapping = patched.projection;
+      hosts.delete(host.element);
+      rebaseBindings(updates);
+      const replacement = addHost(patched.body, next.position + 1, next.node, next);
+      let retired = false;
+      const stopWatching = watchCaretNavigation(() => { retired = true; }, true);
+      // Closing the native picker applies its own focus/scroll default after
+      // change handlers. Restore the edit anchor once that action has settled.
+      setTimeout(() => {
+        stopWatching();
+        if (!retired && mapping === patched.projection) restoreStyleCaret(replacement, caret, viewport, viewport.after);
+      }, 0);
+    } else redraw(caret, viewport);
+    return result;
+  }
+
+  function bindingUpdates(blocks, from, to, delta, dropTarget = false) {
+    const updates = [];
+    for (const binding of [...hosts.values(), ...imageHosts.values()]) {
+      const old = binding.block;
+      if (dropTarget && old.from >= from && old.to <= to) continue;
+      const following = old.from >= to;
+      const replacement = blocks.get(old.from + (following ? delta : 0));
+      if (!replacement || replacement.to !== old.to + (old.from === from || following ? delta : 0) ||
+          replacement.type !== old.type || replacement.kind !== old.kind) return null;
+      updates.push([binding, replacement]);
+    }
+    return updates;
+  }
+
+  function rebaseBindings(updates) {
+    cancelMouseDrag();
+    for (const [binding, block] of updates) {
+      if (binding.position != null) binding.position += block.position - binding.block.position;
+      binding.block = block;
+    }
+  }
+
+  function patchPlainText(splice) {
+    const host = active;
+    if (!host || !['paragraph', 'heading'].includes(host.block.type) ||
+        host.element.childNodes.length !== 1 || host.element.firstChild.nodeType !== Node.TEXT_NODE ||
+        host.element.firstChild.data !== host.text || !mapping || mapping.source === session.source) return false;
+    const { from, to } = host.block;
+    if (splice.from < from || splice.to > to) return false;
+    const delta = session.source.length - mapping.source.length;
+    const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
+    const next = blocks.get(from);
+    if (next?.type !== host.block.type || next.to !== to + delta || !next.node ||
+        next.node.childCount !== 1 || !next.node.firstChild.isText || next.node.firstChild.marks.length) return false;
+    const { anchor, head } = session.state.selection;
+    const start = next.position + 1, end = start + next.node.content.size;
+    if (anchor < start || anchor > end || head < start || head > end) return false;
+    const updates = bindingUpdates(blocks, from, to, delta);
+    if (!updates) return false;
+    const projected = callbacks.patchPlainText(owner, mapping, host.element, from, to, next.node.textContent, session.source);
+    if (!projected) return false;
+    mapping = projected.projection;
+    rebaseBindings(updates);
+    host.node = next.node;
+    host.text = next.node.textContent;
+    document.getSelection().setBaseAndExtent(host.element.firstChild, anchor - start,
+      host.element.firstChild, head - start);
+    if (projected.permit && callbacks.isViewportPermitCurrent(projected.permit)) revealFocusedHeadingCaret(host.element);
+    return true;
+  }
+
+  function restoreCodeCaret(caret, viewport, permit) {
+    const { owner: sequence, source, focus, anchor, head, renderedText } = caret;
+    const { from, end, scrollLeft } = viewport.code;
+    const owns = () => owner === sequence && mapping?.source === source && current() &&
+      callbacks.isViewportPermitCurrent(permit);
+    const entry = mapping?.blocks.find(entry => entry.from === from && entry.to === end && entry.type === 'code');
+    const pre = entry?.body;
+    const code = pre?.tagName === 'PRE' && pre.querySelector(':scope > code');
+    if (!code || !viewer.contains(pre) || !document.hasFocus() || !owns() ||
+        ![focus, document.body, code].includes(document.activeElement)) return;
+    if (!pre.checkVisibility() && viewport.anchor?.from === from) callbacks.expandAncestors(pre);
+    if (!owns() || !pre.checkVisibility()) return;
+    callbacks.restoreHeadingViewport(viewport.anchor, sequence, source, permit);
+    const host = hosts.get(code);
+    const matchingText = code.textContent === renderedText;
+    const limit = host?.node.content.size;
+    if (host && place(host, matchingText ? Math.min(anchor, limit) : 0, matchingText ? Math.min(head, limit) : 0)) {
+      if (owns() && document.activeElement === code) {
+        pre.scrollLeft = scrollLeft;
+        revealCaret(code, pre);
+      }
+      return;
+    }
+    if (!focusReadOnlyCode(code, owns)) return;
+    active = null;
+    selectImage(null);
+    blockedImage = false;
+    contextTarget = session.renderedBlocks().find(block => block.from === from && block.to === end) ?? null;
+    const selection = document.getSelection();
+    const a = matchingText && pointAt(code, anchor), b = matchingText && pointAt(code, head);
+    if (a && b) selection.setBaseAndExtent(...a, ...b);
+    else selection.removeAllRanges();
+    pre.scrollLeft = scrollLeft;
+    revealCaret(code, pre);
+  }
+
+  function focusReadOnlyCode(code, owns) {
+    releaseCodeFocus?.();
+    const tabIndex = code.getAttribute('tabindex');
+    releaseCodeFocus = () => {
+      releaseCodeFocus = null;
+      code.removeEventListener('blur', release);
+      if (tabIndex === null) code.removeAttribute('tabindex');
+      else code.setAttribute('tabindex', tabIndex);
+      callbacks.noteAttribute(code, 'tabindex');
+    };
+    const release = releaseCodeFocus;
+    code.tabIndex = -1;
+    callbacks.noteAttribute(code, 'tabindex');
+    code.addEventListener('blur', release, { once: true });
+    code.focus({ preventScroll: true });
+    if (document.activeElement !== code || !owns()) {
+      if (releaseCodeFocus === release) release();
+      return false;
+    }
+    return true;
+  }
+
+  function patchCode(splice, previous, caret, viewport) {
+    if (!previous || !splice || !mapping || mapping.source === session.source ||
+        !['paragraph', 'code'].includes(previous.type)) return false;
+    const { from, to } = previous;
+    if (splice.from < from || splice.to > to) return false;
+    const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
+    const delta = session.source.length - mapping.source.length;
+    const next = blocks.get(from);
+    if (next?.type !== 'code' || next.to !== to + delta || (!viewport && !next.node?.type.spec.code)) return false;
+    const updates = bindingUpdates(blocks, from, to, delta, true);
+    if (!updates) return false;
+    const start = next.position + 1;
+    const anchor = caret ? caret.anchor : session.state.selection.anchor - start;
+    const head = caret ? caret.head : session.state.selection.head - start;
+    const length = caret?.renderedText?.length ?? next.node.content.size;
+    if (anchor < 0 || head < 0 || anchor > length || head > length) return false;
+    const projected = callbacks.patchCode(owner, mapping, previous, next, session.source, viewport?.code);
+    if (!projected) return false;
+    mapping = projected.projection;
+    for (const [element, host] of hosts) if (host.block.from === from) hosts.delete(element);
+    rebaseBindings(updates);
+    const host = next.node && addCodeHost(projected.body, next);
+    if (viewport) {
+      restoreCodeCaret({ ...caret, owner, source: session.source }, viewport, viewport.after);
+      return true;
+    }
+    if (!place(host, anchor, head)) return false;
+    revealCaret();
+    return true;
+  }
+
+  function patchProseRange(splice, { from, to, inlineCode = false }) {
+    if (!splice || splice.from < from || splice.to > to || !mapping || mapping.source === session.source) return false;
+    const delta = session.source.length - mapping.source.length;
+    const blocks = session.renderedBlocks();
+    const next = blocks.filter(block => block.from >= from && block.from < to + delta);
+    if (next[0]?.from !== from || next.at(-1)?.to !== to + delta ||
+        next.some(block => !block.node || !['paragraph', 'list'].includes(block.type))) return false;
+    const updates = bindingUpdates(new Map(blocks.map(block => [block.from, block])), from, to, delta, true);
+    if (!updates) return false;
+    const stage = callbacks.stageProseRange(owner, mapping, from, to, next, session.source, inlineCode);
+    if (!stage) return false;
+
+    const pending = [];
+    for (const [i, block] of next.entries()) {
+      const { node, position } = block;
+      const body = stage.bodies[i];
+      if (block.type === 'paragraph') {
+        pending.push({ element: body, position: position + 1, node, block, item: null });
+      } else {
+        if (node.childCount !== body.children.length || body.tagName !==
+            (node.type.name === 'ordered_list' ? 'OL' : 'UL') ||
+            (body.tagName === 'OL' && body.start !== node.attrs.order)) return false;
+        node.forEach((item, offset, index) => {
+          pending.push({ element: body.children[index], position: position + offset + 3,
+            node: item.firstChild, block, item: index });
+        });
+      }
+    }
+    if (pending.some(host => host.element.tagName !== (host.item === null ? 'P' : 'LI') ||
+        !matchesProse(host.element, host.node))) return false;
+    const { anchor, head } = session.state.selection;
+    const at = pos => pending.find(host => host.position <= pos && pos <= host.position + host.node.content.size);
+    const start = at(anchor), end = at(head);
+    if (!start || !end) return false;
+    const a = pointAt(start.element, anchor - start.position), b = pointAt(end.element, head - end.position);
+    if (!a || !b) return false;
+
+    const scrollTop = scroller.scrollTop, scrollLeft = scroller.scrollLeft;
+    const projected = stage.apply();
+    if (!projected) return false;
+    mapping = projected;
+    for (const [element, host] of hosts) if (host.block.from >= from && host.block.to <= to) hosts.delete(element);
+    rebaseBindings(updates);
+    for (const host of pending) {
+      host.text = host.node.textContent;
+      hosts.set(host.element, host);
+      host.element.contentEditable = 'true';
+      callbacks.noteAttribute(host.element, 'contenteditable');
+    }
+    active = start;
+    dragStart = contextTarget = null;
+    selectImage(null);
+    blockedImage = false;
+    end.element.focus({ preventScroll: true });
+    document.getSelection().setBaseAndExtent(...a, ...b);
+    scroller.scrollTop = scrollTop;
+    scroller.scrollLeft = scrollLeft;
+    return true;
+  }
+
+  function patchImage(splice, { image, host, viewportMutation }, caret) {
+    const { from, to } = host.block;
+    const source = session.source;
+    if (!splice || splice.from !== from || splice.to !== to || !mapping || mapping.source === source ||
+        imageHosts.get(image) !== host) return false;
+    const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
+    const next = splice.insert ? blocks.get(from) : null;
+    const delta = source.length - mapping.source.length;
+    if (splice.insert && (next?.kind !== 'Image' || next.from !== caret.imageAt || next.to !== to + delta)) return false;
+    const updates = bindingUpdates(blocks, from, to, delta, true);
+    if (!updates) return false;
+    const focus = document.activeElement;
+    const projected = callbacks.patchImage(owner, mapping, from, to, image, next, source);
+    if (!projected) return false;
+    mapping = projected.projection;
+    if (activeImage === image) selectImage(null);
+    imageHosts.delete(image);
+    rebaseBindings(updates);
+    active = dragStart = contextTarget = null;
+    blockedImage = false;
+    if (projected.image) addImageHost(projected.image, next);
+    restoreCaret({ ...caret, owner, source, focus, preventGapScroll: true });
+    restoreImageViewport(owner, source, caret, viewportMutation.anchor, viewportMutation.after);
+    return true;
+  }
+
+  function patchImageInsert(splice, viewportMutation, caret) {
+    const source = session.source;
+    if (!mapping || !splice?.insert || splice.from !== splice.to || mapping.source === source) return false;
+    const blocks = session.renderedBlocks();
+    const index = blocks.findIndex(block => block.from === caret.imageAt && block.kind === 'Image');
+    if (index < 0) return false;
+    const next = blocks[index], delta = splice.insert.length;
+    const updates = bindingUpdates(new Map(blocks.map(block => [block.from, block])), splice.from, splice.to, delta);
+    if (!updates) return false;
+    const focus = document.activeElement;
+    const projected = callbacks.patchImageInsert(owner, mapping, splice, next, source,
+      blocks[index - 1], blocks[index + 1], gap?.at === splice.from ? gap.element : null);
+    if (!projected) return false;
+    mapping = projected.projection;
+    clearGap();
+    rebaseBindings(updates);
+    active = dragStart = contextTarget = null;
+    blockedImage = false;
+    addImageHost(projected.image, next);
+    restoreCaret({ ...caret, owner, source, focus });
+    restoreImageViewport(owner, source, caret, viewportMutation.anchor, viewportMutation.after);
+    return true;
+  }
+
+  function presentResult(result, caret, codeApply, proseRange, imageEdit) {
+    if (result.status === 'rejected') notify(result.reason);
+    else if (result.status === 'changed') {
+      status.dataset.validation = session.validation;
+      notify('');
+      if (imageEdit) {
+        const patched = imageEdit.image ? patchImage(result.splice, imageEdit, caret) :
+          patchImageInsert(result.splice, imageEdit.viewportMutation, caret);
+        if (!patched) {
+          redraw({ ...caret, preventGapScroll: true }, imageEdit.viewportMutation);
+        }
+      } else if (codeApply) {
+        const { previous, viewport } = codeApply;
+        if (!patchCode(result.splice, previous, caret, viewport)) redraw({ ...caret, reveal: true }, viewport);
+      } else if (proseRange) {
+        if (!patchProseRange(result.splice, proseRange)) redraw(caret);
+      } else if (caret || session.validation !== 'local' || !result.splice || !patchPlainText(result.splice)) redraw(caret);
+    }
+    return result;
+  }
+
+  function nextBoundary(after) {
+    return session.renderedBlocks().find(block => block.from >= after)?.from ?? session.source.length;
+  }
+
+  function topBody(entry) {
+    const root = entry.body;
+    const wrapper = root.closest('.table-container,.mermaid-container');
+    return wrapper && viewer.contains(wrapper) ? wrapper : root;
+  }
+
+  function openGap(at, interior = null, reuseGap = false, preventScroll = false, slot = null) {
+    if (!current() || composing) return;
+    const projection = mapping;
+    const next = projection.blocks.find(entry => entry.from >= at);
+    const last = projection.blocks.at(-1);
+    clearGap();
+    if (slot && (mapping !== projection || !current() || composing)) return;
+    const element = document.createElement('p');
+    element.contentEditable = 'true';
+    element.className = 'wysiwyg-gap';
+    element.ariaLabel = 'New paragraph';
+    element.append(document.createElement('br'));
+    const hadItemClass = interior?.element.hasAttribute('class');
+    if (interior) {
+      interior.element.after(element);
+      interior.element.classList.add('wysiwyg-list-gap-item');
+    } else if (slot && viewer.contains(slot.parent) && slot.reference.parentElement === slot.parent) {
+      // A mounted Mermaid Delete owns the slot *before* the next fence's leading pad.
+      slot.parent.insertBefore(element, slot.reference);
+    } else if (next) topBody(next).before(element);
+    else if (last) topBody(last).after(element);
+    else viewer.append(element);
+    callbacks.expandAncestors(element);
+    selectImage(null);
+    blockedImage = false;
+    gap = { at, element, interior, hadItemClass, reuseGap };
+    gapRevision++;
+    active = contextTarget = null;
+    element.focus({ preventScroll });
+    document.getSelection().collapse(element, 0);
+  }
+
+  function patchGapParagraph(target, projection, edit, sequence, splice, block, blocks, text) {
+    if (!target.reuseGap || target.interior || !projection || splice?.from !== target.at ||
+        splice.from !== splice.to || block.kind !== 'writable' || block.type !== 'paragraph' ||
+        block.node.childCount !== 1 || !block.node.firstChild.isText || block.node.firstChild.marks.length ||
+        block.node.textContent !== text) return false;
+    const source = edit.source, element = target.element;
+    const index = blocks.indexOf(block);
+    const updates = bindingUpdates(new Map(blocks.map(item => [item.from, item])), splice.from, splice.to,
+      splice.insert.length);
+    if (!updates) return false;
+    const mounted = [...hosts], images = [...imageHosts];
+    const unchanged = (bindings, snapshot) => bindings.size === snapshot.length &&
+      snapshot.every(([node, binding]) => bindings.get(node) === binding && viewer.contains(node));
+    const caret = block.position + 1 + text.length;
+    const live = () => {
+      const selection = document.getSelection();
+      return !shell.hidden && !composing && owner === sequence && session === edit && edit.source === source &&
+        edit.state.selection.anchor === caret && edit.state.selection.head === caret && mapping === projection &&
+        gap === target && element === document.activeElement && document.hasFocus() &&
+        selection?.isCollapsed && selection.anchorNode === element && selection.anchorOffset === 0 &&
+        viewer.contains(element) && element.isContentEditable && element.childNodes.length === 1 &&
+        element.firstChild.tagName === 'BR' && unchanged(hosts, mounted) && unchanged(imageHosts, images);
+    };
+    if (!live()) return false;
+    const projected = callbacks.patchGapParagraph(sequence, projection, splice, block, source,
+      blocks[index - 1], blocks[index + 1], element, live);
+    if (!projected) return false;
+    mapping = projected.projection;
+    clearGap();
+    rebaseBindings(updates);
+    place(addHost(projected.body, block.position + 1, block.node, block), text.length);
+    return true;
+  }
+
+  function reopenMermaidGap(splice, { block, element }) {
+    if (!mapping || mapping.source === session.source || document.activeElement !== element) return false;
+    const projection = mapping, edit = session, sequence = owner;
+    const apply = callbacks.stageMermaidParagraphRemoval(sequence, projection, splice, block, edit.source, element);
+    if (!apply) return false;
+    const blocks = new Map(session.renderedBlocks().map(entry => [entry.from, entry]));
+    const delta = session.source.length - mapping.source.length;
+    const updates = bindingUpdates(blocks, splice.from, splice.to, delta, true);
+    if (!updates) return false;
+    const patched = apply();
+    if (!patched || mapping !== projection || session !== edit || owner !== sequence) return false;
+    mapping = patched.projection;
+    hosts.delete(element);
+    rebaseBindings(updates);
+    openGap(block.from, null, true, true, patched.gapSlot);
+    const selection = document.getSelection();
+    return !!gap && document.activeElement === gap.element && selection.isCollapsed &&
+      selection.focusNode === gap.element && selection.focusOffset === 0;
+  }
+
+  function useGap(text) {
+    const target = gap, projection = mapping, edit = session, sequence = owner;
+    const result = target.interior ? edit.replaceEmptyListItem(target.at, target.interior.item, text) :
+      edit.insertParagraph(target.at, text, target.reuseGap);
+    if (session !== edit || owner !== sequence) return;
+    if (result.status === 'changed') {
+      const blocks = edit.renderedBlocks();
+      const block = blocks.find(block => block.from === result.paragraphStart);
+      const { state } = edit;
+      edit.submit(state.tr.setSelection(TextSelection.create(state.doc, block.position + 1 + text.length)));
+      notify('');
+      if (patchGapParagraph(target, projection, edit, sequence, result.splice, block, blocks, text)) return;
+      if (session !== edit || owner !== sequence) return;
+      clearGap();
+      redraw();
+    } else notify(result.reason);
+  }
+
+  function exitList(host) {
+    const selection = session.state.selection;
+    if (!selection.empty || selection.$from.parentOffset !== 0 || host.node.textContent ||
+        host.block.type !== 'list' || host.item === null) return false;
+    if (host.item < host.block.node.childCount - 1) {
+      // The list remains one Markdown block until there is text between its
+      // two halves. Do not write an invented separator for a caret.
+      openGap(host.block.from, host);
+      return true;
+    }
+    if (host.block.node.childCount === 1) {
+      const result = session.removeSoleEmptyList(host.block.from);
+      if (result.status === 'changed') {
+        notify('');
+        redraw({ gapAfter: host.block.from });
+      } else notify(result.reason);
+    } else {
+      removeEmptyListTail(session.state, tr => {
+        const result = session.submit(tr);
+        if (result.status === 'changed') {
+          const block = session.renderedBlocks().find(block => block.from === host.block.from);
+          notify('');
+          redraw({ gapAfter: block.to });
+        } else notify(result.reason);
+      });
+    }
+    return true;
+  }
+
+  function run(action, inputHost = null, stylePicker = null) {
+    if (composing || shell.hidden) return;
+    if (['advanced', 'done', 'save', 'undo', 'redo'].includes(action)) {
+      if (action === 'undo' || action === 'redo') {
+        if (fieldDialog.hasChangedDraft()) return;
+        clearGap();
+      }
+      callbacks[action]();
+      return;
+    }
+    if (!current()) return;
+    const tableSelection = selectedTableCell();
+    const cellCommand = cellCommands.get(action);
+    if (tableSelection && (cellCommand || cellInsertions.has(action) || stylePicker)) {
+      const reason = tableActionReason(stylePicker && action !== 'paragraph' ? 'heading' : action, tableSelection);
+      if (reason) {
+        notify(reason);
+        return;
+      }
+    }
+    if (tableSelection && cellCommand) {
+      const { cell, selection, range } = tableSelection;
+      // Marks preserve BR boundaries. Lists can replace them with item boundaries.
+      const countBreaks = action !== 'bullet' && action !== 'ordered' && !!cell.querySelector('br');
+      const start = domTextOffset(cell, range.startContainer, range.startOffset, countBreaks);
+      const end = domTextOffset(cell, range.endContainer, range.endOffset, countBreaks);
+      const forward = selection.anchorNode === range.startContainer && selection.anchorOffset === range.startOffset;
+      const result = callbacks.formatTableCell(owner, session.source, cell, range, cellCommand);
+      if (result.reason) notify(result.reason);
+      else {
+        if (result.projected && start != null && end != null && viewer.contains(cell)) {
+          // A selection that now starts inside a list must not include the line
+          // break between preceding cell text and the newly created list.
+          const a = pointAt(cell, start, true, countBreaks), b = pointAt(cell, end, false, countBreaks);
+          if (a && b) selection.setBaseAndExtent(...(forward ? a : b), ...(forward ? b : a));
+        }
+        notify('');
+      }
+      syncTableToolbar();
+      return;
+    }
+    const points = selectionPoints();
+    if (action === 'Image') {
+      openImageFields(points);
+      return;
+    }
+    if (action === 'code') {
+      const sameHost = points && points.start === points.end;
+      const selection = document.getSelection();
+      if (!selection.isCollapsed) {
+        const fence = node => (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest('pre > code');
+        const first = fence(selection.anchorNode), last = fence(selection.focusNode);
+        if (first || last) {
+          const entry = first && first === last && mapping.blocks.find(block =>
+            block.type === 'code' && block.body === first.parentElement);
+          const block = entry && session.renderedBlocks().find(block => block.from === entry.from && block.to === entry.to);
+          const target = block && session.codeTarget(block);
+          if (target) openCodeLanguage(points, block, target);
+          else notify('Select one code block at a time to change its language.');
+          return;
+        }
+      }
+      const context = selection.isCollapsed ? contextTarget : null;
+      const selectedBlock = context ?? (sameHost ? points.start.block : null);
+      const target = selectedBlock && session.codeTarget(selectedBlock);
+      if (target) openCodeLanguage(points, selectedBlock, target);
+      else if (!context && sameHost) {
+        const { start, anchor, head } = points;
+        const fullBlock = start.item === null && Math.min(anchor, head) === 0 &&
+          Math.max(anchor, head) === start.node.content.size;
+        if (anchor === head || fullBlock) {
+          if (writableRange(points)) openCodeLanguage(points);
+          else notify('Select editable text or a code block first.');
+        } else {
+          const { from, to } = start.block;
+          const result = session.toggleInlineCode(start.position + anchor, start.position + head, { composing });
+          presentResult(result, undefined, undefined, { from, to, inlineCode: true });
+        }
+      } else notify('Select text in one paragraph or a single code block.');
+      return;
+    }
+    if (points && points.start !== points.end) {
+      const command = commands.get(action);
+      if (command && action !== 'enter') {
+        if (submitRange(points, command, projectsProse(action))?.status === 'unchanged' &&
+            ['bullet', 'ordered'].includes(action)) {
+          notify('Select writable paragraph text, or use Advanced for this list change.');
+        }
+      } else notify('Select a single edit location.');
+      return;
+    }
+    const host = readSelection(inputHost, points);
+    if (action === 'Table' || action === 'Mermaid') {
+      const range = contextTarget ?? host?.block;
+      if (range?.kind === action || range?.kind === 'writable') callbacks.contextual(action, owner, session.source, range);
+      else notify(`Select a ${action.toLowerCase()} or an editable block.`);
+      return;
+    }
+    if (action === 'paragraph' && (contextTarget || !host || host.block.type === 'list' || host.node.type.spec.code)) {
+      const after = contextTarget?.to ?? host?.block.to;
+      const at = after != null ? nextBoundary(after) : session.renderedBlocks()[0]?.from ?? session.source.length;
+      if (contextTarget?.kind === 'Table' && stylePicker) {
+        const target = contextTarget, projection = mapping;
+        let retired = false;
+        const stopWatching = watchCaretNavigation(() => { retired = true; }, true);
+        // The picker takes focus back after change, which would close a gap opened synchronously.
+        setTimeout(() => {
+          stopWatching();
+          if (!retired && current() && mapping === projection && contextTarget === target &&
+              document.hasFocus() && stylePicker.contains(document.activeElement)) openGap(at);
+        }, 0);
+      } else openGap(at);
+      return;
+    }
+    if (!host) {
+      if (action === 'enter' && contextTarget) openGap(nextBoundary(contextTarget.to));
+      return;
+    }
+    const { state } = session;
+    if (action === 'enter' && exitList(host)) return;
+    if (action === 'enter' && host.block.type !== 'list' && !host.node.type.spec.code && state.selection.empty) {
+      if (!state.selection.$from.parentOffset) { openGap(host.block.from); return; }
+      if (state.selection.$from.parentOffset === host.node.content.size) {
+        openGap(nextBoundary(host.block.to));
+        return;
+      }
+    }
+    const style = action === 'paragraph' ? 'paragraph' : /^h[1-6]$/.test(action) ? 'heading' : null;
+    const retainStyleAnchor = style && ['paragraph', 'heading'].includes(host.block.type);
+    const proseRange = !gap && host.block.type === 'paragraph' && projectsProse(action) ? host.block : null;
+    if (!commands.get(action)?.(state, tr => retainStyleAnchor ? submitStyle(tr, host, style, stylePicker) :
+      submit(tr, undefined, proseRange))) {
+      notify(multilineConversionRefused(action, state)
+        ? 'Use Advanced to convert multiline code without losing line breaks.'
+        : 'This command does not apply to the current selection.');
+    } else if (!retainStyleAnchor && active && viewer.contains(active.element)) {
+      const { anchor, head } = session.state.selection;
+      if (anchor >= active.position && head >= active.position) place(active, anchor - active.position, head - active.position);
+    }
+  }
+
+  function openReadOnlyCodeLanguage(language) {
+    const supported = callbacks.codeLanguages.includes(language.toLowerCase());
+    fieldDialog.open('Code block language', [{ name: 'language',
+      label: supported ? 'Use Advanced to change this fence' : 'Generic/unsupported language',
+      value: language, readOnly: true }]);
+  }
+
+  function selectedTableCell() {
+    if (!current() || composing) return null;
+    const selection = document.getSelection();
+    if (!selection.rangeCount) return null;
+    const cellAt = node => {
+      const cell = (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest('td,th');
+      return viewer.contains(cell) ? cell : null;
+    };
+    const a = cellAt(selection.anchorNode), b = cellAt(selection.focusNode);
+    if (!a && !b) return null;
+    const cell = a === b ? a : null;
+    const range = selection.getRangeAt(0);
+    return { cell, selection, range, partial: !!cell && range.toString().length < cell.textContent.length };
+  }
+
+  function tableActionReason(action, { cell, range, partial }) {
+    if ((action === 'Table' || action === 'Image' || action === 'style' || action === 'paragraph') &&
+        cell && range.collapsed && contextTarget?.kind === 'Table' &&
+        mapping.blocks.some(block => block.body === cell.closest('table') &&
+          block.from === contextTarget.from && block.to === contextTarget.to)) return '';
+    if (cellInsertions.has(action) || action === 'paragraph' || action === 'heading') {
+      return 'Block insertion and paragraph styles are unavailable inside table cells.';
+    }
+    if (!cell) return 'Select text within one table cell. Formatting cannot cross cell boundaries.';
+    if (cell.querySelector('pre')) return 'Use Edit Table or Advanced to change this fenced code cell.';
+    if (range.collapsed) return 'Select text within the cell to apply formatting.';
+    if (action === 'code' && !partial) return 'Select part of the cell for inline code; fenced code is unavailable here.';
+    return '';
+  }
+
+  const tableControls = new Map();
+  const keyboardTables = new Map();
+  let tableInput;
+  function addKeyboardTable(table) {
+    if (keyboardTables.has(table)) return;
+    const cell = table.querySelector('th,td');
+    if (!cell || !isTableInput(cell)) return;
+    keyboardTables.set(table, { cell, tabIndex: cell.getAttribute('tabindex') });
+    cell.tabIndex = 0;
+    callbacks.noteAttribute(cell, 'tabindex');
+  }
+  function retireKeyboardTable(table) {
+    const { cell, tabIndex } = keyboardTables.get(table);
+    keyboardTables.delete(table);
+    if (tabIndex === null) cell.removeAttribute('tabindex');
+    else cell.setAttribute('tabindex', tabIndex);
+    callbacks.noteAttribute(cell, 'tabindex');
+  }
+  function isTableInput(cell) {
+    return cell && !cell.querySelector('pre') &&
+      mapping.blocks.some(block => block.type === 'table' && block.body === cell.closest('table'));
+  }
+  function focusTableInput(cell) {
+    if (tableInput !== cell) {
+      if (tableInput) {
+        tableInput.removeAttribute('contenteditable');
+        callbacks.noteAttribute(tableInput, 'contenteditable');
+      }
+      tableInput = cell;
+      if (cell) {
+        cell.contentEditable = 'true';
+        callbacks.noteAttribute(cell, 'contenteditable');
+      }
+    }
+  }
+
+  function submitTableInput(type, data) {
+    const target = selectedTableCell();
+    if (!tableInput || target?.cell !== tableInput || document.activeElement !== tableInput) return false;
+    const { cell, range, selection } = target;
+    const node = range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement;
+    if (type !== 'insertParagraph' || node?.closest('li')) {
+      const result = callbacks.formatTableCell(owner, session.source, cell, range, undefined, { type, data });
+      if (result.reason) notify('This edit cannot be applied safely in the rendered table. Use Edit Table or Advanced.');
+      else if (result.projected && current() && tableInput === cell && viewer.contains(cell)) {
+        const { path, offset } = result.caret;
+        const node = path.reduce((parent, index) => parent?.childNodes[index], cell);
+        if (node) selection.collapse(node, offset);
+        syncTableToolbar();
+      }
+    }
+    return true;
+  }
+
+  function syncTableToolbar() {
+    const selected = selectedTableCell();
+    for (const [action, { element, label }] of tableControls) {
+      const reason = selected && tableActionReason(action, selected);
+      const name = selected && action === 'code' ? 'Inline Code' :
+        selected && action === 'Table' && !reason ? 'Edit Table' : label;
+      if (element.disabled !== !!reason) element.disabled = !!reason;
+      if (element.ariaLabel !== name) element.ariaLabel = name;
+      if (element.title !== (reason || name)) element.title = reason || name;
+      if (element.ariaDescription !== (reason || null)) element.ariaDescription = reason || null;
+      if (action === 'style') {
+        for (const option of element.options) {
+          if (/^h[1-6]$/.test(option.value) && option.disabled !== !!selected) option.disabled = !!selected;
+        }
+      }
+    }
+  }
+  document.addEventListener('selectionchange', syncTableToolbar);
+  window.addEventListener('keydown', event => {
+    if (!event.isTrusted || event.altKey || !(event.ctrlKey || event.metaKey) ||
+        ![document.body, viewer, ...toolbar.querySelectorAll('button')].includes(document.activeElement)) return;
+    const action = { b: 'strong', i: 'em' }[event.key.toLowerCase()];
+    if (!action || !selectedTableCell()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    run(action);
+  }, true);
+
+  function selectImage(image) {
+    if (activeImage === image) return;
+    if (activeImage) {
+      activeImage.removeAttribute('data-wysiwyg-image-selected');
+      callbacks.noteAttribute(activeImage, 'data-wysiwyg-image-selected');
+    }
+    activeImage = image;
+    if (image) {
+      image.setAttribute('data-wysiwyg-image-selected', '');
+      callbacks.noteAttribute(image, 'data-wysiwyg-image-selected');
+      contextTarget = imageHosts.get(image).block;
+      active = null;
+      blockedImage = false;
+    }
+  }
+
+  function ownsFieldOpening({ session: edit, owner: sequence, source, mapping: projection, documentOwner }) {
+    return !composing && session === edit && owner === sequence && session.source === source &&
+      mapping === projection && callbacks.isFieldOwnerCurrent(documentOwner) && current();
+  }
+
+  function imageGapRestore(opened, openedGapRevision, at, reuse, restoreGap) {
+    return (canRestore, latest) => {
+      const ownsGap = () => latest() && gapRevision === openedGapRevision && session === opened.session &&
+        callbacks.isFieldOwnerCurrent(opened.documentOwner);
+      return generation => {
+        if (!canRestore() || !ownsGap()) return false;
+        if (restoreGap) {
+          if (generation == null) openGap(at, null, reuse);
+          // The old binding is about to retire; only this repaint may restore the gap.
+          else pendingCaret = { owner, source: opened.source, focus: document.activeElement, gapAt: at,
+            reuseGap: reuse, repaintGeneration: generation, ownsGap };
+        }
+        return true;
+      };
+    };
+  }
+
+  function openImageFields(points) {
+    if (fieldDialog.dialog.open) return;
+    const image = activeImage, host = imageHosts.get(image), target = host && session.imageTarget(host.block);
+    if (image && !target || blockedImage) {
+      notify('Use Advanced to change an image that is inline or uses unsupported syntax.');
+      return;
+    }
+    if (!target && (gap?.interior || points && points.start !== points.end)) {
+      notify('Select a single block or a paragraph gap to insert an image.');
+      return;
+    }
+    const placement = gap ?? (contextTarget || points?.start.block);
+    const at = gap?.at ?? (placement ? nextBoundary(placement.to) : session.renderedBlocks()[0]?.from ?? session.source.length);
+    const reuse = !!gap?.reuseGap;
+    const restoreGap = !!gap;
+    const openedGapRevision = gapRevision;
+    const gapOwner = { session, source: session.source, documentOwner: callbacks.captureFieldOwner() };
+    const opened = { ...gapOwner, owner, mapping };
+    const stillCurrent = () => ownsFieldOpening(opened);
+    fieldHistoryCaret = target ? { imageAt: host.block.from } : captureCaret();
+    fieldDialog.open(target ? 'Edit image' : 'Insert image', [
+      { name: 'path', label: 'HTTPS URL or local path', value: target?.path ?? '',
+        description: 'The Markdown file only stores an image link. If you move or share this file without the linked ' +
+          'image (at the same relative location), the image may not display. An HTTPS image must remain available at its URL.',
+        browse: { pick: callbacks.pickImagePath } },
+      { name: 'alt', label: 'Alternative text', value: target?.alt ?? '' },
+      { name: 'title', label: 'Title (optional)', value: target?.title ?? '' },
+    ], (fields, removing, close) => {
+      const viewportMutation = { image: target ? { from: host.block.from, removing } :
+        { from: at, inserting: true, gap: gap?.at === at ? gap.element : null }, before: null, after: null };
+      const result = close(() => target
+        ? session.updateImage(host.block.from, host.block.to, removing ? null : fields, viewportMutation)
+        : session.insertImage(at, fields, reuse, viewportMutation));
+      if (!result) return 'Could not close the Visual field editor. Try again.';
+      if (result.status === 'rejected') return result.reason;
+      const caret = result.status === 'changed' && (removing
+        ? { gapAt: host.block.from, reuseGap: true }
+        : { imageAt: result.imageStart, expandImage: !target && viewportMutation.anchor?.revealImage });
+      presentResult(result, caret || undefined, undefined, undefined, { image, host, viewportMutation });
+    }, !!target, target ? null : imageGapRestore(gapOwner, openedGapRevision, at, reuse, restoreGap), stillCurrent);
+  }
+
+  function openCodeLanguage(points, existing = null, target = null) {
+    if (fieldDialog.dialog.open) return;
+    const { start, end } = points ?? {};
+    if (!existing && start !== end && session.renderedBlocks().some(block => block.type === 'code' &&
+      block.from >= Math.min(start.block.from, end.block.from) && block.from <= Math.max(start.block.from, end.block.from))) {
+      notify('Select one code block at a time to change its language.');
+      return;
+    }
+    const language = target?.language ?? '';
+    const supported = callbacks.codeLanguages;
+    if (target && (!target.editable || (language && !supported.includes(language.toLowerCase())))) {
+      openReadOnlyCodeLanguage(language);
+      return;
+    }
+    const options = [['', 'Plain text / generic code'], ...supported.map(name => [name, name])];
+    if (language && !supported.includes(language)) options.splice(1, 0, [language, language.toLowerCase()]);
+    const opened = { session, owner, source: session.source, mapping, documentOwner: callbacks.captureFieldOwner() };
+    const stillCurrent = () => ownsFieldOpening(opened);
+    const caret = !contextTarget ? captureCaret() : null;
+    const element = existing && mapping.blocks.find(entry => entry.from === existing.from && entry.to === existing.to &&
+      entry.type === 'code')?.body;
+    if (existing && element?.tagName !== 'PRE') {
+      notify('This code block could not be tied to the preview. Use Advanced.');
+      return;
+    }
+    const code = element?.querySelector(':scope > code');
+    const renderedText = code?.textContent;
+    const selection = document.getSelection();
+    const anchor = code && domTextOffset(code, selection.anchorNode, selection.anchorOffset);
+    const head = code && domTextOffset(code, selection.focusNode, selection.focusOffset);
+    const returnFocus = code && document.activeElement === code && !hosts.has(code);
+    function restoreUnchangedCodeFocus() {
+      const owns = () => stillCurrent() && viewer.contains(code);
+      if (!returnFocus || !document.hasFocus() || !owns() ||
+          !(document.activeElement === document.body || document.activeElement === code ||
+            fieldDialog.dialog.contains(document.activeElement) ||
+            document.activeElement === toolbar.querySelector('[data-action="code"]')) ||
+          !focusReadOnlyCode(code, owns)) return;
+      const a = anchor != null && pointAt(code, anchor), b = head != null && pointAt(code, head);
+      if (code.textContent === renderedText && a && b) selection.setBaseAndExtent(...a, ...b);
+    }
+    fieldHistoryCaret = caret;
+    fieldDialog.open(existing ? 'Code block language' : 'Create code block',
+      [{ name: 'language', label: 'Language', value: language, options }],
+      (fields, _removing, close) => {
+        const choice = fields.language;
+        const command = options.some(([id]) => id === choice) && codeLanguageCommand(choice);
+        if (!command) return 'Select a supported language or plain text.';
+        if (!existing && !writableRange(points)) return 'This selection can no longer be edited in Visual. Cancel and reopen it.';
+        if (existing) {
+          const viewport = { code: { element, projection: opened.mapping } };
+          const result = close(() => session.updateCodeLanguage(existing.from, existing.to, choice, undefined, viewport));
+          if (!result) return 'Could not close the Visual field editor. Try again.';
+          if (result.status === 'rejected') return result.reason;
+          if (result.status !== 'changed') { restoreUnchangedCodeFocus(); return; }
+          const targetCaret = { focus: document.activeElement, renderedText,
+            ...(anchor != null && head != null ? { anchor, head } : { anchor: 0, head: 0 }) };
+          presentResult(result, targetCaret, { previous: existing, viewport });
+        } else {
+          const result = close(() => session.submitRange(start.position + points.anchor, end.position + points.head, command,
+            callbacks.keepsSpecialBlocks));
+          if (!result) return 'Could not close the Visual field editor. Try again.';
+          if (result.status === 'rejected') return result.reason;
+          presentResult(result, undefined, { previous: start === end ? start.block : null });
+        }
+      }, false, restoreUnchangedCodeFocus, stillCurrent);
+  }
+
+  for (const controls of controlGroups) {
+    const group = document.createElement('div');
+    group.className = 'wysiwyg-toolbar-group';
+    for (const [action, label, glyph] of controls) {
+      if (action === 'style') {
+        const picker = document.createElement('select');
+        picker.dataset.action = action;
+        picker.ariaLabel = picker.title = label;
+        for (const [value, name] of [['', 'Style'], ['paragraph', 'Text'],
+          ...Array.from({ length: 6 }, (_, index) => [`h${index + 1}`, `H${index + 1}`])]) {
+          picker.append(new Option(name, value));
+        }
+        picker.addEventListener('change', () => {
+          run(picker.value, null, picker);
+          picker.value = '';
+        });
+        tableControls.set(action, { element: picker, label });
+        group.append(picker);
+      } else {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.action = action;
+        button.append(glyph ?? toolbarIcon(action));
+        button.ariaLabel = button.title = label;
+        if (cellCommands.has(action) || cellInsertions.has(action)) tableControls.set(action, { element: button, label });
+        button.addEventListener('mousedown', event => event.preventDefault());
+        button.addEventListener('click', () => run(action));
+        group.append(button);
+      }
+    }
+    toolbar.append(group);
+  }
+
+  function blockComposition() {
+    if (!composing) {
+      const caret = captureCaret();
+      const focus = document.activeElement;
+      const heading = hosts.get(focus)?.block.type === 'heading';
+      compositionCaret = caret && { ...caret, focus, heading,
+        viewport: heading && caret.from != null && caret.endFrom == null
+          ? callbacks.captureHeadingViewport(owner, session.source, caret.from) : null };
+      notify('IME input is not applied in Visual. Finish composition, then use Advanced.');
+    }
+    if (compositionFinish?.boundary === 'blur' && !viewer.contains(document.activeElement)) return;
+    compositionFinish = null;
+    const started = !composing;
+    composing = true;
+    if (started) callbacks.editingStatusChanged?.();
+  }
+
+  function finishComposition(boundary) {
+    if (!composing || compositionFinish?.boundary === 'blur' || compositionFinish?.boundary === boundary) return;
+    const focus = document.activeElement;
+    const episode = compositionCaret;
+    const finish = { boundary, owner, source: session.source,
+      retired: episode?.retired, caret: boundary === 'end' && episode?.focus === focus ? episode : null };
+    let pending;
+    const stopWatching = episode?.heading ? watchCaretNavigation(() => {
+      episode.viewport = null;
+      episode.retired = finish.retired = true;
+      if (pending) pending.retired = true;
+    }, true) : null;
+    compositionFinish = finish;
+    requestAnimationFrame(() => {
+      if (compositionFinish !== finish || !session || finish.owner !== owner || finish.source !== session.source) {
+        stopWatching?.();
+        return;
+      }
+      const viewport = episode?.viewport;
+      composing = false;
+      compositionFinish = compositionCaret = null;
+      callbacks.editingStatusChanged?.();
+      if (repairNeeded) {
+        repairNeeded = false;
+        const errorRevision = compositionErrorRevision;
+        if (!finish.retired && document.hasFocus() && viewer.contains(document.activeElement)) {
+          const focus = document.activeElement;
+          const caret = finish.caret?.focus === focus ? finish.caret : captureCaret();
+          if (caret) pendingCaret = pending = { ...caret, focus, owner, source: session.source, compositionRepair: true };
+        }
+        let render;
+        if (viewport?.permit && callbacks.isViewportPermitCurrent(viewport.permit)) {
+          // Repair browser-only preedit DOM without moving the viewport or reclaiming focus from the exit control.
+          render = callbacks.render(finish.source, true, permit => {
+            if (!finish.retired && errorRevision === compositionErrorRevision) {
+              callbacks.restoreHeadingViewport(viewport.anchor, finish.owner, finish.source, permit);
+            }
+          }, viewport.permit);
+        } else render = callbacks.render(session.source, true);
+        if (render && stopWatching) {
+          render.finally(stopWatching);
+          return;
+        }
+      }
+      stopWatching?.();
+    });
+  }
+
+  window.addEventListener('pointerdown', event => {
+    if (event.isTrusted) suppressDragClick = false;
+    if (event.isTrusted && compositionCaret?.heading) {
+      compositionCaret.viewport = null;
+      compositionCaret.retired = true;
+    }
+  }, true);
+  window.addEventListener('blur', event => {
+    if (!event.isTrusted || !session) return;
+    if (compositionCaret?.heading) {
+      compositionCaret.viewport = null;
+      compositionCaret.retired = true;
+    }
+    finishComposition('blur');
+  });
+  viewer.addEventListener('compositionstart', event => { if (event.isTrusted && current()) blockComposition(); });
+  viewer.addEventListener('compositionupdate', event => { if (event.isTrusted && current()) blockComposition(); });
+  viewer.addEventListener('compositionend', event => { if (event.isTrusted && session) finishComposition('end'); });
+  viewer.addEventListener('focusout', event => {
+    if (dragStart?.host.element === event.target && event.relatedTarget !== event.target) {
+      if (dragStart.crossed) {
+        CSS.highlights.delete(dragHighlight);
+        dragStart.retired = true;
+      } else cancelMouseDrag();
+    }
+    if (gap?.element === event.target && event.relatedTarget !== dismissWarning &&
+        !gap.element.contains(event.relatedTarget)) clearGap();
+    if (event.isTrusted && session && !viewer.contains(event.relatedTarget)) finishComposition('blur');
+  });
+  viewer.addEventListener('focusin', event => {
+    if (!current() || composing) return;
+    if (event.target.matches('td,th') && event.target !== tableInput && isTableInput(event.target)) {
+      focusTableInput(event.target);
+      document.getSelection().collapse(event.target, 0);
+    }
+    if (imageHosts.has(event.target)) selectImage(event.target);
+    else if (activeImage || blockedImage || hostFor(event.target)) {
+      selectImage(null);
+      contextTarget = null;
+      blockedImage = false;
+    }
+  });
+  viewer.addEventListener('beforeinput', event => {
+    if (shell.hidden || !session) return;
+    event.preventDefault();
+    if (!current() || !event.isTrusted) return;
+    const type = event.inputType;
+    if (event.isComposing || /composition/i.test(type)) blockComposition();
+    if (composing) return;
+    if (type === 'historyUndo' || type === 'historyRedo') {
+      run(type === 'historyUndo' ? 'undo' : 'redo');
+      return;
+    }
+    if (event.target === tableInput) {
+      if (['insertText', 'insertLineBreak', 'insertParagraph', 'deleteContentBackward', 'deleteContentForward'].includes(type)) {
+        submitTableInput(type, event.data);
+      }
+      return;
+    }
+    if (gap?.element === event.target) {
+      if (type === 'insertText' && event.data) useGap(event.data);
+      return;
+    }
+    const points = selectionPoints();
+    if (points && points.start !== points.end) {
+      if (type === 'deleteContentBackward' || type === 'deleteContentForward') {
+        const { start, end, anchor, head } = points;
+        const [left, right, from, to] = start.position < end.position ?
+          [start, end, anchor, head] : [end, start, head, anchor];
+        if (from === 0 && to === right.node.content.size &&
+            left.block.type === 'paragraph' && right.block.type === 'paragraph' &&
+            writableRange(points, true)) {
+          presentResult(session.removeParagraphs(left.block.from, right.block.from),
+            { gapAt: left.block.from, reuseGap: true });
+        } else {
+          submitRange(points, (state, dispatch) => dispatch(state.tr.deleteSelection()));
+        }
+      } else if (type === 'insertText' && event.data) {
+        submitRange(points, (state, dispatch) => dispatch(insertVisualText(state.tr, event.data)));
+      }
+      return;
+    }
+    const host = readSelection(hostFor(event.target), points);
+    if (!host) return;
+    const { state } = session;
+    if (type === 'insertText' && event.data) submit(insertVisualText(state.tr, event.data));
+    else if (type === 'insertParagraph' || type === 'insertLineBreak') run('enter', host);
+    else if (type === 'deleteContentBackward' || type === 'deleteContentForward') {
+      const { selection } = state;
+      let from = selection.from, to = selection.to;
+      if (selection.empty) {
+        const offset = selection.from - host.position;
+        const backward = type === 'deleteContentBackward';
+        const text = host.node.textContent;
+        const segment = graphemes.segment(text).containing(backward ? offset - 1 : offset);
+        if (!segment) return;
+        from = host.position + segment.index;
+        to = from + segment.segment.length;
+      }
+      if (host.node.type.name === 'paragraph' && host.block.type === 'paragraph' &&
+          from === host.position && to === host.position + host.node.content.size) {
+        const result = session.removeParagraphs(host.block.from);
+        if (result.status === 'changed' && /^[A-Za-z]$/.test(host.text) && reopenMermaidGap(result.splice, host)) {
+          status.dataset.validation = session.validation;
+          notify('');
+        } else presentResult(result, { gapAt: host.block.from, reuseGap: true });
+      } else {
+        submit(state.tr.delete(from, to));
+      }
+    }
+  });
+  viewer.addEventListener('input', event => {
+    if (!session || shell.hidden) return;
+    if (event.isComposing || /composition/i.test(event.inputType)) blockComposition();
+    const host = hostFor(event.target);
+    const targetCell = event.target.closest('td,th');
+    const table = targetCell && targetCell.closest('table');
+    const body = mapping?.blocks.find(entry => entry.from === host?.block.from ||
+      entry.type === 'table' && entry.body === table)?.body;
+    if (body) delete body.dataset.blockHash;
+    repairNeeded = true;
+    // Non-cancelable DOM input is never written to the source.
+    if (!composing) {
+      repairNeeded = false;
+      callbacks.render(session.source, true);
+    }
+  });
+  viewer.addEventListener('paste', event => {
+    if (!current()) return;
+    event.preventDefault();
+    if (composing) return;
+    const text = event.clipboardData?.getData('text/plain')?.replace(/\r\n?/g, '\n');
+    if (!text) return;
+    if (gap?.element === event.target && !text.includes('\n')) useGap(text);
+    else {
+      const host = readSelection(hostFor(event.target));
+      if (host && (!text.includes('\n') || host.node.type.spec.code)) submit(insertVisualText(session.state.tr, text));
+      else notify('Paste one line, or use Advanced for multiline Markdown.');
+    }
+  });
+  viewer.addEventListener('drop', event => { if (current()) event.preventDefault(); });
+  function mousePoint({ clientX, clientY }, target) {
+    const host = hostFor(target);
+    if (!host) return null;
+    const position = document.caretPositionFromPoint(clientX, clientY);
+    const offset = position && domTextOffset(host.element, position.offsetNode, position.offset);
+    return offset == null ? null : { host, offset: Math.min(offset, host.node.content.size) };
+  }
+  viewer.addEventListener('mousedown', event => {
+    cancelMouseDrag();
+    const editing = event.isTrusted && event.button === 0 && current() && !composing;
+    if (editing) {
+      const cell = event.target.closest('td,th');
+      focusTableInput(isTableInput(cell) ? cell : null);
+    }
+    if (editing && contextTarget && hostFor(event.target)) contextTarget = null;
+    if (!editing || event.shiftKey || event.detail !== 1 || event.target.closest(interactive)) return;
+    const start = mousePoint(event, event.target);
+    if (!start) return;
+    const selection = document.getSelection();
+    const anchor = pointAt(start.host.element, start.offset);
+    if (!anchor) return;
+    if (!selection.isCollapsed) {
+      const at = document.createRange();
+      at.setStart(...anchor);
+      at.collapse(true);
+      const selected = selection.getRangeAt(0);
+      if (selected.compareBoundaryPoints(Range.START_TO_START, at) < 0 &&
+          selected.compareBoundaryPoints(Range.END_TO_END, at) > 0) return;
+    }
+    const { clientX, clientY } = event;
+    dragStart = { ...start, source: session.source, pointer: { clientX, clientY } };
+  });
+  function paintMouseDrag(end) {
+    const { host, offset } = dragStart;
+    const anchor = pointAt(host.element, offset), head = pointAt(end.host.element, end.offset);
+    if (!anchor || !head) return;
+    // Blink can clamp a live cross-host Selection to its original editing
+    // host or turn it into a native text drag. Paint it independently until up.
+    if (!dragStart.crossed) {
+      dragStart.crossed = true;
+      document.getSelection().collapse(...anchor);
+    }
+    const range = document.createRange();
+    range.setStart(...anchor);
+    if (range.comparePoint(...head) < 0) {
+      range.setStart(...head);
+      range.setEnd(...anchor);
+    } else range.setEnd(...head);
+    dragStart.end = end;
+    CSS.highlights.set(dragHighlight, new Highlight(range));
+  }
+  window.addEventListener('mousemove', event => {
+    if (!dragStart || !event.isTrusted) return;
+    if (!current() || session.source !== dragStart.source || composing || !(event.buttons & 1)) {
+      cancelMouseDrag();
+      return;
+    }
+    if (dragStart.retired) return;
+    const { clientX, clientY } = event;
+    dragStart.pointer = { clientX, clientY };
+    const end = mousePoint(event, event.target);
+    if (!dragStart.crossed && (!end || end.host === dragStart.host)) return;
+    event.preventDefault();
+    if (end) paintMouseDrag(end);
+  }, true);
+  scroller.addEventListener('scroll', () => {
+    if (!dragStart?.pointer || dragStart.retired || !current() || session.source !== dragStart.source ||
+        composing || document.activeElement !== dragStart.host.element) return;
+    const point = dragStart.pointer;
+    const end = mousePoint(point, document.elementFromPoint(point.clientX, point.clientY));
+    if (!dragStart.crossed && end?.host === dragStart.host) return;
+    if (end && (end.host !== dragStart.end?.host || end.offset !== dragStart.end.offset)) paintMouseDrag(end);
+  });
+  window.addEventListener('mouseup', event => {
+    if (!event.isTrusted || event.button !== 0) return;
+    const start = dragStart;
+    cancelMouseDrag();
+    // The click after a cross-host release can target their common parent.
+    // It is not a new click in whitespace, even if focus retired the range.
+    suppressDragClick = !!start?.crossed;
+    if (!start?.end || start.retired || !current() || session.source !== start.source || composing ||
+        document.activeElement !== start.host.element ||
+        !viewer.contains(event.target) && event.target !== scroller) return;
+    place(start.host, start.offset, start.end.offset, start.end.host);
+  });
+  viewer.addEventListener('dragstart', event => {
+    // Blink can try to drag the selected text on the next move after we
+    // extend it; that native drag cancels the still-held selection gesture.
+    if (event.isTrusted && dragStart?.crossed && current()) event.preventDefault();
+    else cancelMouseDrag();
+  });
+  viewer.addEventListener('pointercancel', cancelMouseDrag);
+  window.addEventListener('blur', cancelMouseDrag);
+  viewer.addEventListener('keydown', event => {
+    if (shell.hidden || !session) return;
+    if (composing || event.isComposing) {
+      if (composing && event.isTrusted && event.key === 'Tab' && !event.isComposing &&
+          !event.ctrlKey && !event.altKey && !event.metaKey) {
+        event.preventDefault();
+        advanced().focus();
+      } else if (composing && !event.isComposing &&
+          (event.ctrlKey || event.metaKey) && /^[syz]$/i.test(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (!current()) return;
+    if (event.isTrusted && imageHosts.has(event.target) && ['Enter', ' '].includes(event.key) &&
+        !event.ctrlKey && !event.altKey && !event.metaKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      selectImage(event.target);
+      run('Image');
+      return;
+    }
+    const command = !event.altKey && (event.ctrlKey || event.metaKey) && {
+      b: 'strong', i: 'em', u: 'underline', s: 'save', z: event.shiftKey ? 'redo' : 'undo', y: 'redo',
+    }[event.key.toLowerCase()];
+    if (command) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (command === 'underline') notify('Markdown has no standard underline syntax. Use Advanced.');
+      else run(command);
+    } else if (event.key === 'Enter' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (event.target.closest(interactive)) return;
+      event.preventDefault();
+      if (!submitTableInput(event.shiftKey ? 'insertLineBreak' : 'insertParagraph') &&
+          event.target !== gap?.element) run('enter');
+    } else if (event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (event.target === gap?.element) {
+        event.preventDefault();
+        clearGap();
+        viewer.focus({ preventScroll: true });
+      } else {
+        const host = readSelection(hostFor(event.target));
+        if (host && exitList(host)) event.preventDefault();
+      }
+    }
+  });
+  viewer.addEventListener('click', event => {
+    if (event.isTrusted && event.button === 0 && event.detail === 1 && suppressDragClick) {
+      suppressDragClick = false;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (!current() || composing || event.button !== 0) return;
+    const tableSelection = selectedTableCell();
+    if (tableSelection && !tableSelection.range.collapsed && event.detail === 1) {
+      contextTarget = null;
+      syncTableToolbar();
+      return;
+    }
+    if (imageHosts.has(event.target)) {
+      clearGap();
+      selectImage(event.target);
+      event.target.focus({ preventScroll: true });
+      if (event.detail === 2) run('Image');
+      return;
+    }
+    selectImage(null);
+    blockedImage = event.target.tagName === 'IMG';
+    const host = hostFor(event.target);
+    if (host) contextTarget = null;
+    if (!document.getSelection().isCollapsed && event.detail === 1) return;
+    if (host) {
+      if (host.element.matches(headings) && event.clientX > host.element.getBoundingClientRect().left + 20) {
+        event.stopPropagation();
+      }
+      if (gap) clearGap();
+      return;
+    }
+    const hit = mapping.blocks.find(entry => topBody(entry).contains(event.target));
+    if (event.target.closest(interactive) && !event.target.closest('.mermaid svg')) return;
+    if (hit && hit.body.getBoundingClientRect().height) {
+      const block = session.renderedBlocks().find(block => block.from === hit.from && block.to === hit.to);
+      contextTarget = block ?? null;
+      active = null;
+      syncTableToolbar();
+      // A native double-click selects a word before dispatching click. Use the
+      // clicked table's exact range, without enabling insertion for that range.
+      if (event.detail === 2 && block?.kind === 'Table') callbacks.contextual('Table', owner, session.source, block);
+      else if (event.detail === 2 && block?.kind === 'Mermaid') run(block.kind);
+      return;
+    }
+    if (event.target === gap?.element || gap?.element.contains(event.target)) return;
+    const next = mapping.blocks.find(entry => {
+      const box = topBody(entry).getBoundingClientRect();
+      return box.height > 0 && box.top >= event.clientY;
+    });
+    openGap(next?.from ?? session.source.length);
+  }, true);
+
+  return {
+    notify,
+    replaceContextualBlock(expectedOwner, before, candidate, range, apply, guard, viewportMutation) {
+      if (!current() || composing || gap || owner !== expectedOwner || session.source !== before) return null;
+      const result = session.replaceContextualBlock(range, candidate, guard, viewportMutation);
+      if (!result || result.status !== 'changed') return result;
+      notify('');
+      const delta = candidate.length - before.length;
+      const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
+      const updates = bindingUpdates(blocks, range.from, range.to, delta);
+      if (!updates) return result;
+      let projected;
+      try {
+        projected = apply();
+      } catch (error) {
+        console.error('Could not project the accepted contextual edit:', error);
+        return result;
+      }
+      if (!projected) return result;
+      mapping = projected;
+      if (range.kind === 'Table') {
+        for (const table of keyboardTables.keys()) {
+          if (!viewer.contains(table)) retireKeyboardTable(table);
+        }
+        const table = projected.blocks.find(block => block.from === range.from && block.type === 'table')?.body;
+        if (table) addKeyboardTable(table);
+      }
+      rebaseBindings(updates);
+      contextTarget = null;
+      return { ...result, projected: true };
+    },
+    captureHistoryCaret() {
+      const caret = (fieldDialog.dialog.open || fieldDialog.applying) && fieldHistoryCaret ||
+        (activeImage && { imageAt: imageHosts.get(activeImage).block.from }) || captureCaret();
+      // An interior gap has a real source-backed empty item on the old side of the edit.
+      if (caret?.gapItem != null) return { from: caret.gapAt, item: caret.gapItem, anchor: 0, head: 0 };
+      // Ordinary gaps have no source host and would move the next pointer target on blur.
+      return caret?.from != null || caret?.imageAt != null ? caret : null;
+    },
+    restoreHistoryCaret(source, caret) {
+      pendingCaret = caret && { ...caret, owner, source, focus: document.activeElement };
+    },
+    get owner() { return owner; },
+    get composing() { return composing; },
+    hasChangedFieldDraft: fieldDialog.hasChangedDraft,
+    mayAdoptField: fieldDialog.mayAdopt,
+    beforeRender(failed = false, canRetire = null) {
+      if (!retireBindings(failed, canRetire)) return false;
+      if (failed) {
+        // Detachment need not deliver compositionend or blur to the old writing host.
+        composing = repairNeeded = false;
+        compositionFinish = compositionCaret = null;
+        compositionErrorRevision++;
+        if (pendingCaret?.compositionRepair) pendingCaret = null;
+        if (pendingCaret?.repaintGeneration != null) pendingCaret = null;
+        checkRecoveryFocus = true;
+      }
+      return true;
+    },
+    show(nextOwner, source, rendered) {
+      shell.hidden = false;
+      viewer.tabIndex = -1;
+      if (owner !== nextOwner || session?.source !== source) {
+        owner = nextOwner;
+        composing = repairNeeded = false;
+        compositionFinish = compositionCaret = null;
+        session = createSession(source, {
+          keepsSpecialBlocks: callbacks.keepsSpecialBlocks,
+          opaqueRanges: callbacks.opaqueRanges,
+          expandShortcodes: callbacks.expandShortcodes,
+          acceptChange: (before, after, validation, splice, viewportMutation) =>
+            fieldDialog.mayAdopt() && callbacks.commit(nextOwner, before, after, validation, splice, viewportMutation),
+        });
+        notify('');
+      }
+      if (mapping !== rendered) bind(rendered);
+    },
+    focusHeading(heading) {
+      if (!current() || composing) return;
+      if (!viewer.contains(heading)) return;
+      clearGap();
+      contextTarget = null;
+      if (place(hosts.get(heading))) return;
+      heading.tabIndex = -1;
+      callbacks.noteAttribute(heading, 'tabindex');
+      heading.focus({ preventScroll: true });
+    },
+    openContextual(kind, element) {
+      if (shell.hidden) return false;
+      if (!current() || composing || !element) return true;
+      const entry = mapping.blocks.find(entry => topBody(entry).contains(element));
+      const block = entry && session.renderedBlocks().find(block => block.from === entry.from &&
+        block.to === entry.to && block.kind === kind);
+      if (block) callbacks.contextual(kind, owner, session.source, block);
+      else notify(`This ${kind.toLowerCase()} could not be tied to exact source. Use Advanced.`);
+      return true;
+    },
+    restoreContextualFocus(expectedOwner, source, dialog, opener) {
+      if (shell.hidden || owner !== expectedOwner || !callbacks.current(owner, source) ||
+          !document.hasFocus() || dialog.getClientRects().length) return;
+      const needsFocus = () => document.activeElement === document.body || dialog.contains(document.activeElement);
+      if (!needsFocus()) return;
+      if (opener?.isConnected && (viewer.contains(opener) || toolbar.contains(opener)) &&
+          opener.getClientRects().length && !opener.matches(':disabled')) {
+        opener.focus({ preventScroll: true });
+      }
+      if (needsFocus()) viewer.focus({ preventScroll: true });
+    },
+    hide() {
+      if (!retireBindings()) return;
+      shell.hidden = true;
+      notify('');
+      viewer.removeAttribute('tabindex');
+      session = owner = pendingCaret = compositionFinish = compositionCaret = null;
+      composing = repairNeeded = false;
+      checkRecoveryFocus = false;
+    },
+  };
+}

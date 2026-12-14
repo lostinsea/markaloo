@@ -17,6 +17,7 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const crypto = require("crypto");
+const { createSaveReceipts, exactSaveBody } = require("./save-receipts");
 const { pathToFileURL, fileURLToPath } = require("url");
 const { OwnedDialogs, SCHEMES: DIALOG_SCHEMES, ownerRendererAvailable } = require("./owned-dialogs");
 const { popupTheme } = require("./popup-theme");
@@ -583,6 +584,7 @@ const filePathAliases = new Map();
 // The delivery stays open until its owner says it consumed it, and selecting
 // that owner again replays it exactly once per selection.
 let watchedOwner = null;
+let selectedSaveOwner = null;
 let watchedWatcherGeneration = 0;
 let latestWatcherSelectionGeneration = 0;
 let nextDeletionDeliveryId = 0;
@@ -3441,6 +3443,7 @@ ipcMain.handle("restore-document-session", async (event) => {
 ipcMain.handle("save-document-session-layout", async (event, data) => {
   if (!isApprovalSender(event) || approvalRendererState !== "ready" ||
       documentSessionFailure || !documentSessionManifest ||
+      !Number.isSafeInteger(data?.layoutRevision) || data.layoutRevision < 1 ||
       !Array.isArray(data?.entries) || data.entries.length > MAX_SESSION_DOCUMENTS) {
     throw new Error("Document layout refused");
   }
@@ -3520,11 +3523,26 @@ ipcMain.handle("save-document-session-layout", async (event, data) => {
     protectedSessionEntries.delete(id);
     unavailableSessionEntries.delete(id);
   }
-  await persistLiveDocumentSession();
-  if (!isApprovalSender(event)) {
+  const generation = approvalRendererGeneration;
+  const pageSession = approvalRendererPageSession;
+  const write = persistLiveDocumentSession();
+  let outcome = true;
+  try {
+    await write;
+  } catch (error) {
+    // Only an admitted request rejected by the disk writer can waive layout
+    // durability. Validation and transport failures remain ordinary errors.
+    outcome = {
+      status: "write-failed",
+      layoutRevision: data.layoutRevision,
+      message: String(error?.message || error),
+    };
+  }
+  if (!isApprovalSender(event) || approvalRendererState !== "ready" ||
+      approvalRendererGeneration !== generation || approvalRendererPageSession !== pageSession) {
     throw new Error("Document layout sender changed during persistence");
   }
-  return true;
+  return outcome;
 });
 
 function sameDiskVersion(before, after) {
@@ -3560,7 +3578,7 @@ async function markdownSnapshotPromise(filePath, expectedTarget = null) {
       handle = await fs.promises.open(filePath, "r");
       const before = await handle.stat();
       if (!before.isFile()) throw new Error("Document target is not a regular file");
-      const raw = await handle.readFile({ encoding: "utf8" });
+      const bytes = await handle.readFile();
       const after = await handle.stat();
       const pathStats = await fs.promises.stat(filePath);
       const targetStats = filePath === readTarget
@@ -3570,7 +3588,7 @@ async function markdownSnapshotPromise(filePath, expectedTarget = null) {
           sameDiskVersion(before, after) && sameDiskVersion(before, pathStats) &&
           sameDiskVersion(before, targetStats)) {
         return Object.freeze({
-          content: documentContentFromDisk(raw, filePath),
+          content: documentContentFromDisk(decodeExactDiskSource(bytes), filePath),
           modifiedTime: after.mtimeMs,
           diskVersion: diskVersionFromStats(after),
           physical: Object.freeze({
@@ -5210,18 +5228,47 @@ ipcMain.on("open-file-dialog", () => {
   openFileDialog();
 });
 
+const imageOpenOptions = {
+  title: "Select Image",
+  filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"] }],
+  properties: ["openFile"],
+};
+
+if (!app.isPackaged && process.env.MARKALOO_WYSIWYG_POC === "1") {
+  let picking = false;
+  ipcMain.handle("visual-pick-image-path", async (event) => {
+    const owner = mainWindow;
+    const generation = approvalRendererGeneration;
+    const pageSession = approvalRendererPageSession;
+    const current = () => owner === mainWindow && isApprovalSender(event) &&
+      event.senderFrame.url === pathToFileURL(path.join(__dirname, "index.html")).href &&
+      approvalRendererState === "ready" && !shutdownCommitIngressBlocked &&
+      generation === approvalRendererGeneration && pageSession === approvalRendererPageSession;
+    if (!current()) throw new Error("Image picker requires the active document window");
+    if (picking) return null;
+    picking = true;
+    try {
+      const result = await trackUpdateDialog(dialog.showOpenDialog(owner, imageOpenOptions));
+      if (!current() || result.canceled) return null;
+      const [selected] = result.filePaths;
+      // The path must survive a text input, Marked's URL encoding and HTML
+      // attribute parsing. Even an entity without a semicolon can alter it.
+      if (result.filePaths.length !== 1 || typeof selected !== "string" ||
+          /[&\u0000-\u001f\u007f]|%[\da-f]{2}/i.test(selected) ||
+          (process.platform === "win32" ? !/^[a-z]:[\\/](?![\\/])/i.test(selected) :
+            !selected.startsWith("/") || selected.startsWith("//") || selected.includes("\\"))) {
+        throw new Error("Image picker requires one local absolute path");
+      }
+      return process.platform === "win32" ? selected.replace(/\\/g, "/") : selected;
+    } finally {
+      picking = false;
+    }
+  });
+}
+
 // Handle image insert dialog
 ipcMain.on("open-image-dialog", async () => {
-  const result = await trackUpdateDialog(dialog.showOpenDialog(mainWindow, {
-    title: "Select Image",
-    filters: [
-      {
-        name: "Images",
-        extensions: ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"],
-      },
-    ],
-    properties: ["openFile"],
-  }));
+  const result = await trackUpdateDialog(dialog.showOpenDialog(mainWindow, imageOpenOptions));
 
   if (result.canceled || result.filePaths.length === 0) return;
 
@@ -5517,6 +5564,9 @@ const activeSaveCorrelations = new Map();
 const pendingSaveOutcomeDeliveries = new Map();
 const latestAcceptedSaveSequenceByDocument = new Map();
 const MAX_ACTIVE_SAVE_CORRELATIONS = 128;
+const saveReceipts = createSaveReceipts(MAX_ACTIVE_SAVE_CORRELATIONS);
+const unsubmittedSaves = new Set();
+const SAVE_SUBMISSION_TIMEOUT_MS = 15000;
 const SAVE_OUTCOME_ACK_TIMEOUT_MS = 4000;
 const SAVE_OUTCOME_RETRY_DELAY_MS = 100;
 const SAVE_OUTCOME_MAX_RETRY_DELAY_MS = 4000;
@@ -5896,12 +5946,14 @@ function clearSaveOutcomeDeliveryAttempt(record) {
   record.inFlight = false;
 }
 
-function releaseSaveOutcomeDelivery(record) {
+function releaseSaveOutcomeDelivery(record, keepCorrelation = false) {
   if (!record) return false;
   clearSaveOutcomeDeliveryAttempt(record);
   pendingSaveOutcomeDeliveries.delete(record.key);
-  activeSaveCorrelations.delete(record.key);
-  liveSaveGate?.forget(record.scope);
+  if (!keepCorrelation && activeSaveCorrelations.get(record.key) === record.scope) {
+    activeSaveCorrelations.delete(record.key);
+    liveSaveGate?.forget(record.scope);
+  }
   return true;
 }
 
@@ -5945,17 +5997,6 @@ function deliverSaveOutcome(record) {
   if (saveScopeUnreachableWhy(record.scope)) {
     releaseSaveOutcomeDelivery(record);
     return false;
-  }
-  if (record.payload.success === true &&
-      saveScopeQuarantined(record.scope)) {
-    record.payload = Object.freeze({
-      ...record.payload,
-      success: false,
-      conflict: true,
-      settlementOnly: false,
-      error:
-        "The document was quarantined before its Save result was delivered. Review the conflict before saving.",
-    });
   }
   if (shutdownCommitIngressBlocked) {
     scheduleSaveOutcomeRetry(record);
@@ -6008,10 +6049,22 @@ function queueSaveOutcomeDelivery(scope, payload) {
   if (!scope || !scope.correlationKey) return false;
   let record = pendingSaveOutcomeDeliveries.get(scope.correlationKey);
   if (!record) {
+    const row = scope.receipt;
+    payload = Object.freeze({
+      ...payload,
+      diskDisposition: payload.success === true ? "verified"
+        : payload.failurePhase === "after-write" ? "uncertain" : "not-written",
+      saveSlot: row.slot,
+      saveToken: row.token,
+      saveResultToken: crypto.randomUUID(),
+      saveBodyHash: row.bodyHash ?? null,
+    });
+    if (!saveReceipts.finish(row, saveOutcomeProof(payload))) return false;
+    row.resultToken = payload.saveResultToken;
     record = {
       key: scope.correlationKey,
       scope,
-      payload: Object.freeze({ ...payload }),
+      payload,
       attempt: 0,
       inFlight: false,
       ackTimeout: null,
@@ -6024,7 +6077,32 @@ function queueSaveOutcomeDelivery(scope, payload) {
   return true;
 }
 
-function captureSaveScope(event, data, filePath) {
+function saveRequestProof(data) {
+  const request = data.saveRequest;
+  return JSON.stringify([
+    data.saveRequestSession, data.requestId, request?.pageSession,
+    request?.rendererGeneration, request?.tabId, request?.documentGeneration,
+    request?.pathKey, request?.documentRef, request?.selectionGeneration,
+    request?.sequence, request?.sourceRevision, request?.sourceLength,
+  ]);
+}
+
+function saveOutcomeProof(data) {
+  const version = data.diskVersion;
+  const field = value => [typeof value,
+    typeof value === "number" && !Number.isFinite(value) ? String(value) : value];
+  return crypto.createHash("sha256").update(JSON.stringify([
+    [data.path, data.success, data.diskDisposition, data.saveBodyHash, data.modifiedTime,
+    data.error, data.failurePhase, data.conflict, data.deleted, data.settlementOnly,
+    data.pathReplaced, data.originalPathKey, data.saveBlocked, data.saveBlockedStage,
+    data.saveBlockedWhy].map(field),
+    version && typeof version === "object" && !Array.isArray(version)
+      ? ["disk-version", ...[version.dev, version.ino, version.size, version.mtimeMs, version.ctimeMs].map(field)]
+      : field(version),
+  ])).digest("hex");
+}
+
+function captureSaveScope(event, data, filePath, receipt) {
   if (
     !isApprovalSender(event) ||
     approvalRendererState !== "ready" ||
@@ -6035,24 +6113,32 @@ function captureSaveScope(event, data, filePath) {
     return null;
   }
   const request = data.saveRequest;
-  const owner = normaliseDocumentOwner(request, filePath);
+  // Admission to the selected seat is independent of generic tab registration.
+  // The seat is prevalidated by Main; reservation need not touch the disk.
+  const owner = selectedSaveOwner;
   if (
-    !owner ||
+    !owner || !request ||
+    owner !== watchedOwner ||
+    filePath !== watchedFilePath ||
     owner.pageSession !== data.saveRequestSession ||
     owner.rendererGeneration !== approvalRendererGeneration ||
     !validSaveRequestId(data.requestId) ||
     request.requestId !== data.requestId ||
     !Number.isSafeInteger(request.sequence) ||
     request.sequence <= 0 ||
-    !sameDocumentSelectionOwner(owner, watchedOwner) ||
+    !Number.isSafeInteger(request.sourceRevision) || request.sourceRevision < 0 ||
+    !Number.isSafeInteger(request.sourceLength) || request.sourceLength < 0 ||
+    !sameDocumentSelectionOwner(owner, { ...request, spelling: owner.spelling }) ||
+    request.documentRef !== owner.documentRef ||
     !isKnownDocumentOwner(owner)
   ) {
     return null;
   }
   const sender = event.sender;
   const frame = event.senderFrame;
+  const readTarget = knownDocumentOwners.get(documentOwnerKey(owner))?.readTarget;
   if (
-    !frame ||
+    !frame || !readTarget ||
     !Number.isSafeInteger(frame.frameTreeNodeId) ||
     frame.frameTreeNodeId <= 0
   ) {
@@ -6068,9 +6154,33 @@ function captureSaveScope(event, data, filePath) {
     requestId: data.requestId,
     sequence: request.sequence,
     path: filePath,
+    readTarget,
     correlationKey: saveCorrelationKey(owner, data.requestId),
     lifecycleEpoch: saveLifecycleEpoch,
+    receipt,
   });
+}
+
+function saveReceiptFor(event, data, { recovery = false } = {}) {
+  if (!isApprovalSender(event) || data?.saveRequestSession !== approvalRendererPageSession ||
+      (!recovery && typeof data.saveToken !== "string")) return null;
+  const row = saveReceipts.lookup(data.saveSlot, data.requestId, recovery ? null : data.saveToken);
+  return row && row.requestProof === saveRequestProof(data) && row.path === data.path
+    ? row : null;
+}
+
+function retireSaveReceiptsForPage() {
+  selectedSaveOwner = null;
+  for (const row of unsubmittedSaves) row.acceptSubmission(null);
+  unsubmittedSaves.clear();
+  for (const record of pendingSaveOutcomeDeliveries.values()) releaseSaveOutcomeDelivery(record);
+  for (const [key, scope] of activeSaveCorrelations) {
+    if (scope.receipt.phase !== "acknowledged") continue;
+    activeSaveCorrelations.delete(key);
+    liveSaveGate?.forget(scope);
+  }
+  saveReceipts.retirePage();
+  reconsiderShutdownAfterSaveSettlement();
 }
 
 // WHETHER THE PAGE CAN STILL BE TOLD. That is a different question from
@@ -6157,13 +6267,15 @@ function saveScopeState(scope, { allowMissingPath = false } = {}) {
     supersededDocumentOwners.has(currentOwnerKey) ||
     !sameDocumentOwner(currentOwner, scope.owner) ||
     currentOwner.documentRef !== scope.owner.documentRef ||
+    currentOwner.readTarget !== scope.readTarget ||
     !admittedDocumentReference(scope.owner.documentRef, scope.owner, scope.path) ||
     currentOwner.rendererGeneration !== approvalRendererGeneration ||
     currentOwner.pageSession !== approvalRendererPageSession
   ) {
     return "document-replaced";
   }
-  const currentKey = resolveCanonicalFileKey(scope.path);
+  const target = resolveCanonicalFilePath(scope.path);
+  const currentKey = target && canonicalKeyFromPath(target);
   if (!currentKey) {
     try {
       if (fs.lstatSync(scope.path).isSymbolicLink()) return null;
@@ -6173,7 +6285,7 @@ function saveScopeState(scope, { allowMissingPath = false } = {}) {
     if (allowMissingPath) return null;
     return "path-replaced";
   }
-  if (currentKey !== scope.owner.pathKey) {
+  if (currentKey !== scope.owner.pathKey || target !== scope.readTarget) {
     return "path-replaced";
   }
   return null;
@@ -6196,8 +6308,7 @@ async function openedHandleMatchesPath(filePath, handle) {
   }
 }
 
-function queueSave(filePath, run) {
-  const saveKey = canonicalFileKey(filePath) || filePath;
+function queueSave(filePath, run, saveKey = canonicalFileKey(filePath) || filePath) {
   const targetRevision = saveTargetRevision(saveKey);
   targetRevision.revision += 1;
   const prior = saveQueues.get(saveKey) || Promise.resolve();
@@ -6285,14 +6396,20 @@ function reconsiderShutdownAfterSaveSettlement() {
       !record ||
       record.asked ||
       !record.waitingForPendingSaves ||
-      saveQueuePendingCount !== 0
+      saveQueuePendingCount !== 0 ||
+      saveReceipts.hasPending()
     ) {
       return;
     }
     if (record.fallbackCause) {
-      record.waitingForPendingSaves = false;
-      askFallbackApproval(record, record.fallbackCause);
-      return;
+      if (record.saveProtocolDeferred && approvalRendererState === "ready") {
+        record.fallbackCause = null;
+        record.saveProtocolDeferred = false;
+      } else {
+        record.waitingForPendingSaves = false;
+        askFallbackApproval(record, record.fallbackCause);
+        return;
+      }
     }
     if (approvalRendererState === "ready") {
       record.waitingForPendingSaves = false;
@@ -6408,7 +6525,7 @@ function documentHasSaveBaseline(filePath, owner = null) {
 
 class ExistingSaveOpenDeniedError extends Error {}
 
-async function openDocumentForSave(filePath, { allowCreate = true } = {}) {
+async function openDocumentForSave(filePath, { allowCreate, onCreated }) {
   try {
     return {
       handle: await fs.promises.open(filePath, "r+"),
@@ -6441,6 +6558,8 @@ async function openDocumentForSave(filePath, { allowCreate = true } = {}) {
     // No event-loop turn between the latch check and the exclusive create.
     if (deletionEvidenceCapacityLatched) throw savePathRaceError();
     const fd = fs.openSync(filePath, "wx+");
+    // Creation changes disk even when the following validation rejects the file.
+    onCreated();
     handle = {
       fd,
       stat: async () => fs.fstatSync(fd),
@@ -6497,20 +6616,19 @@ async function openDocumentForSave(filePath, { allowCreate = true } = {}) {
 async function readStableRawSnapshot(filePath) {
   for (let attempt = 1; attempt <= MAX_STABLE_FILE_READ_ATTEMPTS; attempt += 1) {
     try {
-      const before = await fs.promises.stat(filePath);
-      if (!before.isFile()) {
-        throw saveCompletionConflictError();
-      }
-      const content = await fs.promises.readFile(filePath, "utf8");
-      const after = await fs.promises.stat(filePath);
-      if (!after.isFile()) {
-        throw saveCompletionConflictError();
-      }
-      if (sameDiskVersion(before, after)) {
-        return Object.freeze({
-          content,
-          stats: after,
-        });
+      const handle = await fs.promises.open(filePath, "r");
+      try {
+        const before = await handle.stat();
+        if (!before.isFile()) throw saveCompletionConflictError();
+        const bytes = await handle.readFile();
+        const after = await handle.stat();
+        const named = await fs.promises.stat(filePath);
+        if (after.isFile() && named.isFile() &&
+            sameDiskVersion(before, after) && sameDiskVersion(after, named)) {
+          return Object.freeze({ bytes, stats: after });
+        }
+      } finally {
+        await handle.close();
       }
     } catch (error) {
       if (error instanceof SaveConflictError) throw error;
@@ -6565,71 +6683,113 @@ function refuseSaveForDeletionEvidenceCapacity(
   });
 }
 
+function reserveSave(event, data) {
+  const refuse = error => ({ accepted: false, error });
+  if (!data?.saveRequest || typeof data.path !== "string" || shutdownCommitIngressBlocked) {
+    return refuse("The document is not available for Save.");
+  }
+  const candidate = captureSaveScope(event, data, data.path, null);
+  if (!candidate) return refuse("Select the document again before saving.");
+  if (deletionEvidenceCapacityLatched) {
+    noteDeletionEvidenceCapacityRefusal();
+    return {
+      ...refuse(saveAuthorityLatchSaveError),
+      saveBlocked: saveAuthorityLatchReason,
+      saveBlockedStage: "reserve",
+      saveBlockedWhy: deletionEvidenceCapacityLatchWhy,
+    };
+  }
+
+  const key = documentOwnerKey(candidate.owner);
+  const last = latestAcceptedSaveSequenceByDocument.get(key) || 0;
+  if (candidate.sequence <= last || activeSaveCorrelations.has(candidate.correlationKey)) {
+    return refuse("This Save no longer names the current request.");
+  }
+  const row = saveReceipts.reserve({ slot: data.saveSlot, id: data.requestId, previous: data.previousRelease });
+  if (!row) return refuse("Too many saves are awaiting confirmation. Wait and try again.");
+  const scope = Object.freeze({ ...candidate, receipt: row });
+  row.requestProof = saveRequestProof(data);
+  row.path = data.path;
+  row.scope = scope;
+  row.request = data.saveRequest;
+  latestAcceptedSaveSequenceByDocument.set(key, scope.sequence);
+  activeSaveCorrelations.set(scope.correlationKey, scope);
+  liveSaveGate?.claim(scope);
+
+  const ready = new Promise(resolve => {
+    row.acceptSubmission = run => {
+      clearTimeout(row.submitTimeout);
+      delete row.submitTimeout;
+      delete row.acceptSubmission;
+      unsubmittedSaves.delete(row);
+      resolve(run);
+    };
+  });
+  unsubmittedSaves.add(row);
+  row.submitTimeout = setTimeout(() => row.acceptSubmission(null), SAVE_SUBMISSION_TIMEOUT_MS);
+  row.submitTimeout.unref?.();
+  queueSave(scope.path, async queuedSaveKey => {
+    const run = await ready;
+    if (run) {
+      await run(queuedSaveKey);
+    } else if (!saveScopeUnreachableWhy(scope)) {
+      queueSaveOutcomeDelivery(scope, {
+        success: false, path: scope.path, requestId: scope.requestId,
+        saveRequestSession: scope.pageSession, saveRequest: row.request,
+        failurePhase: "pre-write",
+        error: "The Save body was not submitted. Your draft was kept; try saving again.",
+      });
+    } else if (activeSaveCorrelations.get(scope.correlationKey) === scope) {
+      activeSaveCorrelations.delete(scope.correlationKey);
+      liveSaveGate?.forget(scope);
+    }
+  }, scope.owner.pathKey);
+  return { accepted: true, token: row.token };
+}
+
+ipcMain.on("reserve-markdown-save", (event, data) => {
+  event.returnValue = reserveSave(event, data);
+});
+
+ipcMain.handle("recover-markdown-save", (event, data) => {
+  const row = saveReceiptFor(event, data, { recovery: true });
+  if (row) return { accepted: true, token: row.token };
+  // A later message in the original page's IPC stream can establish that
+  // its synchronous reservation never entered Main, not that a write failed.
+  return isApprovalSender(event) && data?.saveRequestSession === approvalRendererPageSession
+    ? { accepted: false, error: "The Save was not reserved. Your draft was kept." } : null;
+});
+
+ipcMain.on("cancel-markdown-save-submission", (event, data) => {
+  const row = saveReceiptFor(event, data);
+  if (row?.phase === "reserved" && row.acceptSubmission) row.acceptSubmission(null);
+});
+
 ipcMain.on("save-markdown-file", (event, data) => {
   if (!isApprovalSender(event)) return;
-  const replyTarget = event.sender;
+  const row = saveReceiptFor(event, data);
+  if (!row || row.phase !== "reserved" || !row.acceptSubmission) return;
+  const saveScope = row.scope;
+  const saveOwner = saveScope.owner;
   const saveRequestSession = data && data.saveRequestSession;
   const saveRequest = data && data.saveRequest;
-  let saveScope = null;
+  let writeStarted = false;
   const sendSaveResult = (result) => {
-    let outgoing = result;
-    if (saveScope) {
-      // THE ONLY REASON TO DROP A TERMINAL RESULT is that there is nobody left
-      // to hand it to. Every other failure - a distrusted renderer, a replaced
-      // document generation, an evicted owner - still has a page waiting on a
-      // promise, and that page is told.
-      if (saveScopeUnreachableWhy(saveScope)) return false;
-      const staleWhy = saveScopeState(saveScope, {
-        allowMissingPath: result && result.deleted === true,
-      });
-      if (staleWhy) {
-        if (staleWhy === "path-replaced") {
-          if (result && result.conflict === true) {
-            outgoing = {
-              ...result,
-              pathReplaced: true,
-              originalPathKey: saveScope.owner.pathKey,
-            };
-          } else {
-            const { settlementOnly: _settlementOnly, ...authorisedResult } =
-              result;
-            outgoing = {
-              ...authorisedResult,
-              success: false,
-              conflict: true,
-              pathReplaced: true,
-              originalPathKey: saveScope.owner.pathKey,
-              error:
-                "The file path identity changed before the save result was delivered. Reload or reopen it before saving.",
-            };
-          }
-        } else if (staleWhy === "document-quarantined") {
-          outgoing = {
-            ...result,
-            success: false,
-            conflict: true,
-            settlementOnly: false,
-            error:
-              "The document was quarantined during Save. Its in-memory copy was kept; review the conflict before saving.",
-          };
-        } else {
-          outgoing = {
-            ...result,
-            success: false,
-            settlementOnly: true,
-            error: `Save result became stale before delivery (${staleWhy})`,
-          };
-        }
-        if (liveSaveGate?.refused(saveScope) && result.success === false) {
-          outgoing = {
-            ...outgoing,
-            error: `${result.error}; ${outgoing.error}`,
-          };
-        }
+    // Verify disk effects separately from whether this owner can still adopt
+    // them. Transport and subsequent owner changes cannot rewrite the result.
+    if (saveScopeUnreachableWhy(saveScope)) {
+      const disposition = result.success === true ? "verified"
+        : writeStarted ? "uncertain" : "not-written";
+      if (saveReceipts.finish(row, disposition) && writeStarted) {
+        log("Save finished after its page retired:", disposition);
       }
+      return false;
     }
     const payload = {
-      ...outgoing,
+      ...result,
+      ...(result.success === false ? {
+        failurePhase: writeStarted ? "after-write" : "pre-write",
+      } : {}),
       saveRequestSession,
       saveRequest,
     };
@@ -6640,18 +6800,7 @@ ipcMain.on("save-markdown-file", (event, data) => {
     ) {
       return queueSaveOutcomeDelivery(saveScope, payload);
     }
-    if (!replyTarget || replyTarget.isDestroyed()) return false;
-    try {
-      replyTarget.send("save-markdown-result", {
-        ...outgoing,
-        saveRequestSession,
-        saveRequest,
-      });
-      return true;
-    } catch (error) {
-      console.error("Error delivering save result:", error);
-      return false;
-    }
+    return false;
   };
   const sendSaveScopeFailure = (why, stage, filePath, requestId) => {
     if (why === "document-quarantined") {
@@ -6685,96 +6834,27 @@ ipcMain.on("save-markdown-file", (event, data) => {
     });
   };
   try {
-    const { filePath, content, requestId } = data;
+    const { content, requestId } = data;
+    const filePath = saveScope.path;
     // Writes are asynchronous and several can be in flight at once, so every
     // reply - including the failures - has to carry enough identity for the
     // renderer to match it to the request that produced it. Without this the
     // renderer cannot tell which document was written, and a save for a
     // background tab gets applied to whatever the user is looking at now.
 
-    if (
-      typeof filePath !== "string" ||
-      filePath.length === 0 ||
-      filePath.includes("\0")
-    ) {
-      sendSaveResult({
-        success: false,
-        error: "Invalid file path",
-        path: typeof filePath === "string" ? filePath : null,
-        requestId: requestId,
-      });
-      return;
-    }
-    saveScope = captureSaveScope(event, data, filePath);
-    const saveOwner = saveScope && saveScope.owner;
-    if (
-      typeof content !== "string" ||
-      !saveScope
-    ) {
-      sendSaveResult({
-        success: false,
-        settlementOnly: true,
-        error: "Save request identity is invalid",
-        path: filePath,
-        requestId,
-      });
-      return;
-    }
-    if (
-      !saveScope.correlationKey ||
-      activeSaveCorrelations.has(saveScope.correlationKey)
-    ) {
-      return;
-    }
-    // INGRESS. Refused before the sequence is accepted, before the correlation
-    // is registered and before the gate is claimed, so a blocked Save consumes
-    // nothing the reader's next attempt would need. The refusal carries this
-    // request's requestId, saveRequestSession, saveRequest and path, so the
-    // renderer settles the promise it is actually holding.
-    if (deletionEvidenceCapacityLatched) {
-      refuseSaveForDeletionEvidenceCapacity(
-        sendSaveResult,
-        filePath,
-        requestId,
-        "ingress",
-      );
-      return;
-    }
-    const saveDocumentKey = documentOwnerKey(saveOwner);
-    const latestAcceptedSequence =
-      latestAcceptedSaveSequenceByDocument.get(saveDocumentKey) || 0;
-    if (saveScope.sequence <= latestAcceptedSequence) {
-      sendSaveResult({
-        success: false,
-        settlementOnly: true,
-        error: "Save request sequence is stale",
-        path: filePath,
-        requestId,
-      });
-      return;
-    }
-    if (activeSaveCorrelations.size >= MAX_ACTIVE_SAVE_CORRELATIONS) {
-      sendSaveResult({
-        success: false,
-        error: "Too many save requests are awaiting settlement",
-        path: filePath,
-        requestId,
-      });
-      return;
-    }
-    latestAcceptedSaveSequenceByDocument.set(
-      saveDocumentKey,
-      saveScope.sequence,
-    );
-    activeSaveCorrelations.set(saveScope.correlationKey, saveScope);
-    liveSaveGate?.claim(saveScope);
+    const body = typeof content === "string" && content.length === saveRequest.sourceLength
+      ? exactSaveBody(content) : null;
+    // An invalid submission does not consume the reserved snapshot. Only
+    // authenticated cancellation or expiry can fence further submission.
+    if (!body || body.hash !== data.saveBodyHash || !saveReceipts.submit(row)) return;
+    row.bodyHash = body.hash;
 
     // Open first, then compare the opened object to the document baseline.
     // Atomic replacement after the open moves the path to a different inode;
     // this handle writes only the displaced object, and the post-write stable
     // read below reports the replacement as a conflict instead of overwriting
     // it through a second path lookup.
-    queueSave(filePath, async (queuedSaveKey) => {
+    row.acceptSubmission(async (queuedSaveKey) => {
       let opened;
       let verification = null;
       try {
@@ -6873,6 +6953,7 @@ ipcMain.on("save-markdown-file", (event, data) => {
         try {
           opened = await openDocumentForSave(filePath, {
             allowCreate: !hadBaseline,
+            onCreated: () => { writeStarted = true; },
           });
         } catch (error) {
           if (saveOwner && error && error.deletedDocument === true) {
@@ -6954,6 +7035,16 @@ ipcMain.on("save-markdown-file", (event, data) => {
         }
         const handleStats = fs.fstatSync(opened.handle.fd);
         const pathStats = fs.statSync(filePath);
+        if (handleStats.nlink !== 1 || pathStats.nlink !== 1) {
+          sendSaveResult({
+            success: false,
+            conflict: true,
+            error: "This file has another hard link. Save to a separate file to avoid overwriting another document.",
+            path: filePath,
+            requestId,
+          });
+          return;
+        }
         if (
           !handleStats.isFile() ||
           !pathStats.isFile() ||
@@ -7014,7 +7105,8 @@ ipcMain.on("save-markdown-file", (event, data) => {
         // Keep the checked descriptor and no-yield boundary. Growing and
         // same-sized saves need no truncation; truncate-to-zero stalled Main
         // for over ten seconds in the retained Save I/O profiles.
-        const saveBytes = Buffer.from(content, "utf8");
+        const saveBytes = body.bytes;
+        writeStarted = true;
         let written = 0;
         while (written < saveBytes.length) {
           const count = fs.writeSync(opened.handle.fd, saveBytes,
@@ -7034,8 +7126,11 @@ ipcMain.on("save-markdown-file", (event, data) => {
 
         const savedSnapshot = await readStableRawSnapshot(filePath);
         const savedVersion = diskVersionFromStats(savedSnapshot.stats);
+        const currentTarget = resolveCanonicalFilePath(filePath);
         if (
-          savedSnapshot.content !== content ||
+          !savedSnapshot.bytes.equals(saveBytes) ||
+          currentTarget !== saveScope.readTarget ||
+          !sameDiskVersion(fs.statSync(currentTarget), savedSnapshot.stats) ||
           saveCompletionOwnershipOrSizeChanged(
             verification.writtenVersion,
             savedVersion,
@@ -7055,14 +7150,8 @@ ipcMain.on("save-markdown-file", (event, data) => {
         }
 
         const completionIdentityFailure = saveScopeState(saveScope);
-        if (completionIdentityFailure) {
-          sendSaveScopeFailure(
-            completionIdentityFailure, "while finalizing Save",
-            filePath, requestId,
-          );
-          return;
-        }
-        const rememberedKey = rememberVerifiedSaveVersion(
+        const mayAdvanceOwner = !completionIdentityFailure && !saveScopeLifecycleExpired(saveScope);
+        const rememberedKey = mayAdvanceOwner && rememberVerifiedSaveVersion(
           filePath,
           savedSnapshot.stats,
           verification.key,
@@ -7074,15 +7163,6 @@ ipcMain.on("save-markdown-file", (event, data) => {
             "File changed while save baseline was being adopted:",
             filePath,
           );
-          sendSaveResult({
-            success: false,
-            conflict: true,
-            error:
-              "The file changed while the save was being finalized. Reload or reopen it before saving again.",
-            path: filePath,
-            requestId: requestId,
-          });
-          return;
         }
         console.log("File saved successfully:", filePath);
         console.log(
@@ -7097,22 +7177,25 @@ ipcMain.on("save-markdown-file", (event, data) => {
           savedContent: content,
           modifiedTime: savedSnapshot.stats.mtimeMs,
           diskVersion: savedVersion,
+          ...(!rememberedKey ? {
+            conflict: true,
+            settlementOnly: !mayAdvanceOwner && completionIdentityFailure !== "document-quarantined",
+          } : {}),
         });
       } catch (error) {
         console.error("Error saving file:", error);
-        if (deletionEvidenceCapacityLatched) {
+        if (!writeStarted && deletionEvidenceCapacityLatched) {
           refuseSaveForDeletionEvidenceCapacity(
             sendSaveResult, filePath, requestId, "save-error",
           );
           return;
         }
-        const conflict = error instanceof SaveConflictError;
+        const conflict = writeStarted || error instanceof SaveConflictError;
         const deleted = conflict && error.deletedDocument === true;
         if (conflict && !deleted) markDocumentChangedExternally(filePath);
         sendSaveResult({
           success: false,
           ...(conflict ? { conflict: true } : {}),
-          ...(error instanceof ExistingSaveOpenDeniedError ? { failurePhase: "pre-write" } : {}),
           // Distinguish the durable tombstone from an ordinary content race.
           ...(deleted ? { deleted: true } : {}),
           error: error.message,
@@ -7140,6 +7223,8 @@ ipcMain.on("save-markdown-file", (event, data) => {
           }
         }
         if (
+          row.phase !== "acknowledged" &&
+          activeSaveCorrelations.get(saveScope.correlationKey) === saveScope &&
           !pendingSaveOutcomeDeliveries.has(saveScope.correlationKey)
         ) {
           activeSaveCorrelations.delete(saveScope.correlationKey);
@@ -7167,48 +7252,31 @@ ipcMain.on("save-markdown-file", (event, data) => {
 });
 
 ipcMain.handle("save-markdown-result-ack", (event, data) => {
-  if (
-    !isApprovalSender(event) ||
-    !data ||
-    typeof data !== "object" ||
-    typeof data.saveRequestSession !== "string" ||
-    !validSaveRequestId(data.requestId) ||
-    !Number.isSafeInteger(data.saveResultAttempt) ||
-    data.saveResultAttempt <= 0
-  ) {
-    return false;
-  }
-  const request = data.saveRequest;
-  const spelling = filePathSpellingKey(data.path);
-  const record = Array.from(pendingSaveOutcomeDeliveries.values()).find(
-    (candidate) =>
-      candidate.scope.requestId === data.requestId &&
-      candidate.scope.pageSession === data.saveRequestSession,
-  );
-  if (
-    !record ||
-    !request ||
-    spelling !== record.scope.owner.spelling ||
-    data.saveResultAttempt !== record.attempt ||
-    data.requestId !== record.scope.requestId ||
-    data.saveRequestSession !== record.scope.pageSession ||
-    request.sequence !== record.scope.sequence ||
-    request.requestId !== record.scope.requestId ||
-    request.pageSession !== record.scope.owner.pageSession ||
-    request.rendererGeneration !== record.scope.owner.rendererGeneration ||
-    request.tabId !== record.scope.owner.tabId ||
-    request.documentGeneration !==
-      record.scope.owner.documentGeneration ||
-    request.pathKey !== record.scope.owner.pathKey ||
-    request.selectionGeneration !==
-      record.scope.owner.selectionGeneration
-  ) {
-    return false;
-  }
-  releaseSaveOutcomeDelivery(record);
+  const row = saveReceiptFor(event, data);
+  if (!row || typeof data.saveResultToken !== "string" || data.saveResultToken !== row.resultToken ||
+      !saveReceipts.acknowledge(row, saveOutcomeProof(data))) return false;
+  if (row.scope) releaseSaveOutcomeDelivery(pendingSaveOutcomeDeliveries.get(row.scope.correlationKey), true);
   return true;
 });
 
+ipcMain.handle("release-markdown-save", (event, data) => {
+  const row = saveReceiptFor(event, data);
+  if (!row || typeof data.saveResultToken !== "string" || data.saveResultToken !== row.resultToken) return null;
+  const response = saveReceipts.release(row);
+  if (response) {
+    const scope = row.scope;
+    if (scope && activeSaveCorrelations.get(scope.correlationKey) === scope) {
+      releaseSaveOutcomeDelivery(pendingSaveOutcomeDeliveries.get(scope.correlationKey), true);
+      activeSaveCorrelations.delete(scope.correlationKey);
+      liveSaveGate?.forget(scope);
+    }
+    delete row.scope;
+    delete row.request;
+    delete row.bodyHash;
+    reconsiderShutdownAfterSaveSettlement();
+  }
+  return response;
+});
 // ============================================
 // IPC HANDLERS - File Watching
 // ============================================
@@ -7327,7 +7395,7 @@ async function readOwnedTabDiskSnapshot(owner, filePath, event, data) {
         if (targetBefore.isFile() && attempt < MAX_STABLE_FILE_READ_ATTEMPTS) continue;
         throw new Error(`File changed repeatedly before being read: ${filePath}`);
       }
-      const raw = await handle.readFile({ encoding: "utf8" });
+      const bytes = await handle.readFile();
       const after = await handle.stat();
       const pathStats = await fs.promises.stat(filePath);
       const targetStats = filePath === owner.readTarget
@@ -7365,8 +7433,9 @@ async function readOwnedTabDiskSnapshot(owner, filePath, event, data) {
         sameDiskVersion(before, pathStats) &&
         sameDiskVersion(before, targetStats)
       ) {
+        const raw = decodeExactDiskSource(bytes);
         return Object.freeze({
-          content: documentContentFromDisk(raw, filePath),
+          content: data.exactSource === true ? raw : documentContentFromDisk(raw, filePath),
           modifiedTime: after.mtimeMs,
           diskVersion: diskVersionFromStats(after),
         });
@@ -7376,6 +7445,15 @@ async function readOwnedTabDiskSnapshot(owner, filePath, event, data) {
     }
   }
   throw new Error(`File changed repeatedly while being read: ${filePath}`);
+}
+
+function decodeExactDiskSource(bytes) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch (error) {
+    throw new TypeError("The document is not valid UTF-8. Its original bytes were not changed.",
+      { cause: error });
+  }
 }
 
 // This parser authenticates only retained memory; unknown refs cannot probe a path.
@@ -7692,6 +7770,7 @@ function selectActiveFileFromRenderer(
     }
     return false;
   }
+  selectedSaveOwner = watchedOwner;
   latestWatcherSelectionGeneration = Math.max(
     latestWatcherSelectionGeneration,
     authorised.owner.selectionGeneration,
@@ -7965,21 +8044,6 @@ ipcMain.on("quarantine-selected-file-tracking", (event, data) => {
   for (const scope of activeSaveCorrelations.values()) {
     if (documentOwnerKey(scope.owner) === ownerKey) {
       quarantinedSaveScopes.add(scope);
-    }
-  }
-  for (const record of pendingSaveOutcomeDeliveries.values()) {
-    if (
-      documentOwnerKey(record.scope.owner) === ownerKey &&
-      record.payload.success === true
-    ) {
-      record.payload = Object.freeze({
-        ...record.payload,
-        success: false,
-        conflict: true,
-        settlementOnly: false,
-        error:
-          "The document was quarantined before its Save result settled. Review the conflict before saving.",
-      });
     }
   }
   if (sameDocumentSelectionOwner(authorised.owner, watchedOwner)) {
@@ -8420,6 +8484,8 @@ ipcMain.handle("prepare-document-disk-adoption", async (event, data) => {
   const oldKey = documentOwnerKey(owner);
   if (
     (data.tabId !== null && !owner) ||
+    (data.exactSource === true &&
+      (!owner || data.replaceDocument !== false || sourcePath !== data.ownerFilePath)) ||
     !proposed ||
     !version ||
     !pathKey ||
@@ -8444,12 +8510,13 @@ ipcMain.handle("prepare-document-disk-adoption", async (event, data) => {
   try {
     handle = await fs.promises.open(sourcePath, "r");
     const before = await handle.stat();
-    const raw = await handle.readFile({ encoding: "utf8" });
+    const bytes = await handle.readFile();
     const after = await handle.stat();
     const pathStats = await fs.promises.stat(sourcePath);
     const targetStats = acceptedReadTarget
       ? await fs.promises.stat(acceptedReadTarget) : null;
-    const content = documentContentFromDisk(raw, sourcePath);
+    const raw = decodeExactDiskSource(bytes);
+    const content = data.exactSource === true ? raw : documentContentFromDisk(raw, sourcePath);
     const digest = Buffer.from(await crypto.webcrypto.subtle.digest(
       "SHA-256", Buffer.from(content, "utf8"),
     )).toString("hex");
@@ -11107,7 +11174,10 @@ function retireOrdinaryShutdownForStartup() {
   for (const invocation of startupClosingState.invocations) invocation.held = true;
   const record = pendingShutdown && !isUpdaterShutdownReason(pendingShutdown.reason)
     ? pendingShutdown : null;
-  if (record) pendingShutdown = null;
+  if (record) {
+    pendingShutdown = null;
+    record.cancelResponseDeadline?.();
+  }
   const queued = queuedShutdown && !isUpdaterShutdownReason(queuedShutdown.reason)
     ? queuedShutdown : null;
   if (queued) queuedShutdown = null;
@@ -11128,7 +11198,6 @@ function retireOrdinaryShutdownForStartup() {
       completeShutdownTiming(attempt.id);
     }
   }
-  // Release only this freeze, before abort/decline callbacks can start another.
   releaseShutdownFreeze();
   // Detach every ordinary slot before abort/decline callbacks can re-enter Main.
   for (const intent of [record, queued, absorbed, ...retired]) {
@@ -11420,6 +11489,7 @@ let shutdownSendFailureCount = 0;
 // The commit attempt in flight, if any. See commitThenRun().
 let pendingShutdownCommit = null;
 let shutdownCommitIngressBlocked = false;
+let shutdownCommitIngressOwnerId = 0;
 let shutdownCommitSeq = 0;
 let shutdownCommitRefusedCount = 0;
 let shutdownCommitTimeoutCount = 0;
@@ -11477,6 +11547,7 @@ const PORTABLE_HANDOFF_POLL_MS = 50;
 // unbounded wait is both a shutdown hang and a permanently read-only editor.
 // Expiry refuses the commit, thaws, re-raises, and moves that fresh question to
 // the existing main-process fallback rather than treating silence as consent.
+const SHUTDOWN_RESPONSE_TIMEOUT_MS = 30000;
 const SHUTDOWN_COMMIT_TIMEOUT_MS = 5000;
 // THE PARKED BATCH'S LIVENESS LEASE. A PID is not an identity: Windows reuses
 // process ids freely, so "a process with that number exists" can be true again
@@ -12402,6 +12473,7 @@ function requestShutdown(reason, continuation, options = {}) {
   }
   if (forceFresh) revokeShutdownAuthorization();
   if (pendingShutdown) {
+    const record = pendingShutdown;
     queueShutdown(
       reason,
       continuation,
@@ -12410,6 +12482,15 @@ function requestShutdown(reason, continuation, options = {}) {
       options.absorbedUserIntent || null,
       ordinaryGeneration,
     );
+    // The producer-settled retry is fire-and-forget. A fresh ordinary close
+    // can recover a lost retry without bypassing the renderer's live vote.
+    if (pendingShutdown === record && !forceFresh && !fallbackCause &&
+        !isUpdaterShutdownReason(reason) && !isUpdaterShutdownReason(record.reason) &&
+        record.waitingForPendingSaves && record.dispatchedTo === 0 &&
+        !record.fallbackCause && !record.asked && approvalRendererState === "ready" &&
+        saveQueuePendingCount === 0 && !saveReceipts.hasPending()) {
+      dispatchShutdownRequest(record);
+    }
     return;
   }
   pendingShutdown = {
@@ -12456,6 +12537,7 @@ function requestShutdown(reason, continuation, options = {}) {
 // cleared as it fires, so a decline followed by a queue sweep cannot cancel
 // the same hand-off twice.
 function declineIntent(intent, why) {
+  intent?.cancelQueuedDeferralDeadline?.();
   const onDeclined = intent && intent.onDeclined;
   if (typeof onDeclined !== "function") return;
   intent.onDeclined = null;
@@ -12524,6 +12606,48 @@ function queueShutdown(
     declineIntent(queuedShutdown, "superseded");
   }
   queuedShutdown = intent;
+  armQueuedUpdaterDeferralDeadline(pendingShutdown);
+}
+
+function armShutdownResponseDeadline(record, onTimeout) {
+  const { dispatchToken } = record;
+  const generation = approvalRendererGeneration;
+  const pageSession = approvalRendererPageSession;
+  const win = shutdownOwnerWindow();
+  const cancelDeadline = () => {
+    if (record.cancelResponseDeadline !== cancelDeadline) return;
+    record.cancelResponseDeadline = null;
+    clearTimeout(timer);
+  };
+  const timer = setTimeout(() => {
+    if (record.cancelResponseDeadline !== cancelDeadline) return;
+    cancelDeadline();
+    if (pendingShutdown !== record || record.dispatchToken !== dispatchToken ||
+        approvalRendererGeneration !== generation || approvalRendererPageSession !== pageSession ||
+        shutdownOwnerWindow() !== win) return;
+    onTimeout();
+  }, SHUTDOWN_RESPONSE_TIMEOUT_MS);
+  record.cancelResponseDeadline = cancelDeadline;
+  timer.unref?.();
+  return cancelDeadline;
+}
+
+function armQueuedUpdaterDeferralDeadline(record) {
+  const intent = queuedShutdown;
+  if (!intent || !isUpdaterShutdownReason(intent.reason) ||
+      !record || isUpdaterShutdownReason(record.reason) ||
+      !record.waitingForPendingSaves || record.dispatchedTo !== 0 ||
+      record.dispatchToken === 0 || record.asked || record.fallbackCause ||
+      record.cancelResponseDeadline) return;
+
+  // The queued updater owns the Install latch, not the ordinary Close vote.
+  // Expire only that intent: settling Close would re-raise Install as a new vote.
+  intent.cancelQueuedDeferralDeadline = armShutdownResponseDeadline(record, () => {
+    if (queuedShutdown !== intent) return;
+    queuedShutdown = null;
+    log(`Queued ${intent.reason} expired while shutdown approval #${record.id} was deferred`);
+    declineIntent(intent, "queued-live-document-vote-unavailable");
+  });
 }
 
 function dispatchShutdownRequest(record) {
@@ -12549,12 +12673,18 @@ function dispatchShutdownRequest(record) {
   if (approvalRendererState === "ready") {
     const generation = approvalRendererGeneration;
     const dispatchToken = ++shutdownDispatchSeq;
+    record.cancelResponseDeadline?.();
     try {
       record.waitingForPendingSaves = false;
+      // READY can take over a fallback that was deferred by a Save. The
+      // resulting vote is current, not a late reply to the fallback.
+      record.fallbackCause = null;
+      record.saveProtocolDeferred = false;
       wc.send(QUIT_APPROVAL_REQUEST, {
         id: record.id,
         reason: record.reason,
         gen: generation,
+        dispatchToken,
         retainFreeze: markalooUpdaterAttemptRetainsFreeze(),
       });
     } catch (error) {
@@ -12562,10 +12692,15 @@ function dispatchShutdownRequest(record) {
       record.dispatchedTo = 0;
       record.dispatchToken = 0;
       shutdownSendFailureCount += 1;
-      markRendererUnusable(
-        "shutdown request could not be sent: " + error.message,
-        generation,
-      );
+      const why = "shutdown request could not be sent: " + error.message;
+      if (shutdownNeedsLiveDocumentVote()) {
+        // A send failure cannot authorize this close, but it does not revoke
+        // the live page's readiness for another close or an intervening Save.
+        log(why);
+        askFallbackApproval(record, "unresponsive");
+      } else {
+        markRendererUnusable(why, generation);
+      }
       return;
     }
     if (pendingShutdown !== record) return;
@@ -12575,6 +12710,12 @@ function dispatchShutdownRequest(record) {
     record.dispatchToken = dispatchToken;
     lastShutdownDispatchToken = dispatchToken;
     markShutdownTiming(record.id, "rendererDispatchedAt");
+    // A renderer can silently drop IPC without tripping Chromium's input
+    // watchdog. Do not retain this vote's deadline while asking for consent.
+    armShutdownResponseDeadline(record, () => {
+      log(`Shutdown approval #${record.id} timed out waiting for the renderer`);
+      askFallbackApproval(record, "unresponsive");
+    });
     return;
   }
   // Held, not answered. The renderer is on its way up and the readiness
@@ -12666,12 +12807,15 @@ function markRendererUnusable(
   // Nobody is left to confirm a commit, so it is refused rather than left
   // hanging: the intents behind it are raised again and reach the fallback
   // dialog, which is where an unanswerable document belongs.
-  finishShutdownCommit(pendingShutdownCommit, false, "renderer-unusable");
+  finishShutdownCommit(pendingShutdownCommit, false, "renderer-unusable", {
+    refusedCommitDocument: pendingShutdownCommit?.document,
+  });
   if (pendingShutdown) askFallbackApproval(pendingShutdown, fallbackCause);
 }
 
 function settleShutdown(record, approved, why) {
   if (pendingShutdown !== record) return; // superseded; its answer is stale
+  record.cancelResponseDeadline?.();
   markShutdownTiming(record.id, "settledAt");
   pendingShutdown = null;
   if (record.dialogAbortController) {
@@ -12700,7 +12844,9 @@ function settleShutdown(record, approved, why) {
     log(`Shutdown approval #${record.id} declined (${why})`);
     // The app is staying up, so nothing may still be holding the document
     // read-only on behalf of a shutdown that is not happening.
-    releaseShutdownFreeze();
+    // An unanswered phase-one vote took no freeze. In particular, a retry
+    // following a failed commit must not thaw that commit a second time.
+    if (why !== "live-document-vote-unavailable") releaseShutdownFreeze();
     declineIntent(record, `declined-${why}`);
     // A STRONGER intent that arrived mid-question is not answered by this
     // decision: "do not close my window" is not "do not install the update".
@@ -12754,14 +12900,46 @@ function settleShutdown(record, approved, why) {
 // anything moved; on success it FREEZES the document so nothing further can be
 // typed into a document that is about to go away.
 //
-// Only an answer that came FROM the renderer can be committed this way. A
-// main-process fallback dialog, a settled "no-window" or a window that has gone
-// have no renderer to ask, and there is correspondingly nothing left to lose -
-// those run directly, as before.
+function shutdownNeedsLiveDocumentVote() {
+  const owner = shutdownOwnerWindow();
+  return !!approvalRendererPageSession && !!owner &&
+    !owner.webContents.isDestroyed() && !owner.webContents.isCrashed();
+}
+
+let shutdownDraftWarning = null;
+function showShutdownDraftWarning(cause) {
+  if (shutdownDraftWarning) return;
+  const owner = shutdownOwnerWindow();
+  shutdownDraftWarning = showOwnedMessage(owner, {
+    title: "Markaloo stayed open",
+    message: cause === "session-persistence"
+      ? "Markaloo could not save the open-tab session."
+      : "The editor could not confirm that it was safe to close.",
+    detail: cause === "session-persistence"
+      ? "Check available storage and write access, then try closing again. Keep or copy any drafts before troubleshooting."
+      : "If the editor responds, save or copy your drafts and try again. Closing an unconfirmed editor can lose changes.",
+    buttons: ["OK"], defaultId: 0, cancelId: 0,
+  }, "terminal").catch(error => {
+    console.error("Could not explain why Markaloo stayed open:", error);
+  }).finally(() => {
+    shutdownDraftWarning = null;
+  });
+}
+
 function commitThenRun(record, continuations, approvedSession) {
   continuations = currentShutdownIntents(continuations);
   if (!continuations.length) {
     completeShutdownTiming(record.id);
+    return;
+  }
+  if (saveQueuePendingCount > 0 || saveReceipts.hasPending()) {
+    for (const intent of continuations) {
+      requestShutdown(intent.reason, intent.continuation, {
+        forceFresh: true,
+        onDeclined: intent.onDeclined,
+        ordinaryGeneration: intent.ordinaryGeneration,
+      });
+    }
     return;
   }
   // CAPTURED AT COMMIT START AND NEVER RECOMPUTED. The epoch that authorises
@@ -12772,10 +12950,14 @@ function commitThenRun(record, continuations, approvedSession) {
   // legitimises it.
   const authorisedSeq = shutdownRequestSeq;
   if (record.revision === null || record.revision === undefined) {
-    // No renderer answer underlies this approval - a main-process fallback
-    // dialog, a settled "no-window", a window that has gone. There is no
-    // revision to commit against and no renderer to ask, and correspondingly
-    // nothing left to lose, so these run as they always did.
+    if (shutdownNeedsLiveDocumentVote()) {
+      revokeShutdownAuthorization();
+      releaseShutdownFreeze();
+      for (const intent of continuations) declineIntent(intent, "live-document-vote-required");
+      completeShutdownTiming(record.id);
+      showShutdownDraftWarning();
+      return;
+    }
     runApprovedContinuations(
       continuations,
       record.id,
@@ -12812,6 +12994,8 @@ function commitThenRun(record, continuations, approvedSession) {
     approvedSession,
     authorisedSeq,
     deletionEvidenceRevision: record.deletionEvidenceRevision,
+    pageSession: approvalRendererPageSession,
+    document: null,
     settled: false,
     awaitingVerification: false,
     deadlineTimer: null,
@@ -12838,15 +13022,38 @@ function commitThenRun(record, continuations, approvedSession) {
     finishShutdownCommit(attempt, false, "renderer-unavailable-at-commit");
     return;
   }
-  const deadlineDocument = isUpdaterShutdownReason(record.reason) ? null : {
-    contents: wc, generation: attempt.generation, pageSession: approvalRendererPageSession,
+  attempt.document = {
+    id: attempt.id, contents: wc, generation: attempt.generation, pageSession: attempt.pageSession,
   };
-  attempt.deadlineTimer = setTimeout(() => {
+  armShutdownCommitDeadline(attempt);
+  try {
+    shutdownCommitIngressBlocked = true;
+    shutdownCommitIngressOwnerId = attempt.id;
+    cancelDocumentReplacementConsents();
+    wc.send(QUIT_APPROVAL_COMMIT, {
+      id: record.id,
+      gen: attempt.generation,
+      revision: record.revision,
+    });
+  } catch (error) {
+    // Failure to reach the renderer is not permission to shut down.
+    finishShutdownCommit(attempt, false, "commit-send-failed", {
+      fallbackCause: "unresponsive",
+      refusedCommitDocument: attempt.document,
+    });
+  }
+}
+
+function armShutdownCommitDeadline(attempt) {
+  clearTimeout(attempt.deadlineTimer);
+  const deadlineDocument = attempt.document;
+  const deadlineTimer = setTimeout(() => {
     // Timer callbacks already queued by the event loop can still run after
     // clearTimeout(). Identity, generation and both monotonic sequences must
     // all still name the exact commit that installed this deadline.
     if (
       pendingShutdownCommit !== attempt ||
+      attempt.deadlineTimer !== deadlineTimer ||
       attempt.settled ||
       attempt.sequence !== shutdownCommitSeq ||
       attempt.generation !== approvalRendererGeneration ||
@@ -12856,31 +13063,14 @@ function commitThenRun(record, continuations, approvedSession) {
       return;
     }
     shutdownCommitTimeoutCount += 1;
-    log(`Shutdown commit #${attempt.id} timed out; asking in the main process`);
+    log(`Shutdown commit #${attempt.id} timed out`);
     finishShutdownCommit(attempt, false, "commit-timeout", {
       fallbackCause: "unresponsive",
       deadlineDocument,
     });
   }, SHUTDOWN_COMMIT_TIMEOUT_MS);
-  if (typeof attempt.deadlineTimer.unref === "function") {
-    attempt.deadlineTimer.unref();
-  }
-  try {
-    shutdownCommitIngressBlocked = true;
-    cancelDocumentReplacementConsents();
-    wc.send(QUIT_APPROVAL_COMMIT, {
-      id: record.id,
-      gen: attempt.generation,
-      revision: record.revision,
-    });
-  } catch (error) {
-    // The renderer cannot be reached to commit. That is not permission: it is
-    // the same "nobody can answer" case the request path already handles, and
-    // it is resolved the same way - by asking again rather than by acting.
-    finishShutdownCommit(attempt, false, "commit-send-failed", {
-      fallbackCause: "unresponsive",
-    });
-  }
+  attempt.deadlineTimer = deadlineTimer;
+  deadlineTimer.unref?.();
 }
 
 // One settlement per commit attempt, from whichever of the four routes arrives
@@ -12903,8 +13093,12 @@ function finishShutdownCommit(attempt, committed, why, options = {}) {
     attempt.deadlineTimer = null;
   }
   if (pendingShutdownCommit === attempt) pendingShutdownCommit = null;
+  const refusedDocument = options.refusedCommitDocument || options.deadlineDocument;
   attempt.continuations = currentShutdownIntents(attempt.continuations);
   if (!attempt.continuations.length) {
+    if (refusedDocument) {
+      releaseRefusedCommitFreeze(refusedDocument);
+    }
     completeShutdownTiming(attempt.id);
     return;
   }
@@ -12940,16 +13134,10 @@ function finishShutdownCommit(attempt, committed, why, options = {}) {
   // stands. `forceFresh` is what stops the stale authorization being reused.
   shutdownCommitRefusedCount += 1;
   lastShutdownCommitRefusedWhy = why;
-  log(`Shutdown commit #${attempt.id} refused (${why}); asking again`);
+  log(`Shutdown commit #${attempt.id} refused (${why})`);
   revokeShutdownAuthorization();
-  if (options.deadlineDocument) {
-    try {
-      releaseShutdownFreeze({ deadlineDocument: options.deadlineDocument });
-    } catch (error) {
-      // The exact page may disappear during delivery. It is not consent, and
-      // a missed thaw must not suppress the fresh fallback question.
-      log(`Shutdown commit #${attempt.id} could not deliver its deadline thaw:`, error.message);
-    }
+  if (refusedDocument) {
+    releaseRefusedCommitFreeze(refusedDocument);
   } else {
     releaseShutdownFreeze();
   }
@@ -12983,21 +13171,33 @@ function markalooUpdaterAttemptRetainsFreeze() {
 // against NSIS killing a document that changed during UAC/process startup.
 // Generic cancellation/navigation paths cannot thaw it. Only a retry-safe
 // launcher failure retires the attempt first, or the test seam forces reset.
+function releaseRefusedCommitFreeze(document) {
+  try {
+    releaseShutdownFreeze({ refusedCommitDocument: document });
+  } catch (error) {
+    log(`Shutdown commit #${document.id} could not deliver its exact-page thaw:`, error.message);
+  }
+}
+
 function releaseShutdownFreeze(options = {}) {
   if (!options.force && markalooUpdaterAttemptRetainsFreeze()) return;
+  const refusedCommitDocument = options.refusedCommitDocument;
+  if (refusedCommitDocument && shutdownCommitIngressOwnerId !== refusedCommitDocument.id) return;
   shutdownCommitIngressBlocked = false;
+  shutdownCommitIngressOwnerId = 0;
   scheduleStartupDocumentPump();
   const win = shutdownOwnerWindow();
   const wc = win ? win.webContents : null;
   // WebContents survives a renderer crash; send() then reports disposal from
   // inside Electron rather than throwing at this call site. Main is thawed
   // above regardless, but a dead document has nothing to notify.
-  const frozenDocument = options.installedLaunchDocument || options.deadlineDocument;
+  const frozenDocument = options.installedLaunchDocument || refusedCommitDocument;
   if (!frozenDocument) {
     if (!ownerRendererAvailable(wc)) return;
   } else {
     if (!wc || wc !== frozenDocument.contents || wc.isDestroyed() || wc.isCrashed() ||
-        approvalRendererState !== "ready" || !approvalRendererPageSession ||
+        (!refusedCommitDocument && approvalRendererState !== "ready") ||
+        !approvalRendererPageSession ||
         approvalRendererGeneration !== frozenDocument.generation ||
         approvalRendererPageSession !== frozenDocument.pageSession) return;
     const frame = wc.mainFrame;
@@ -13005,7 +13205,11 @@ function releaseShutdownFreeze(options = {}) {
     // frame. Its ready handshake identifies the precise page we committed.
     if (!frame || frame.isDestroyed()) return;
   }
-  wc.send(QUIT_APPROVAL_THAW);
+  if (refusedCommitDocument) {
+    wc.send(QUIT_APPROVAL_THAW, { id: refusedCommitDocument.id, gen: refusedCommitDocument.generation });
+  } else {
+    wc.send(QUIT_APPROVAL_THAW);
+  }
 }
 
 ipcMain.on(QUIT_APPROVAL_COMMITTED, (event, data) => {
@@ -13073,11 +13277,22 @@ ipcMain.on(QUIT_APPROVAL_COMMITTED, (event, data) => {
     }
   }
   if (data.committed !== true) {
-    finishShutdownCommit(attempt, false, data.why || "renderer",
-      data.why === "session-layout-persistence-failed"
-        ? { fallbackCause: "session-persistence" } : {});
+    if (data.why === "session-layout-persistence-failed") {
+      // An unload veto is not a positive final vote. Keep the owner open;
+      // neither an I/O failure nor a failed IPC may authorize closing it.
+      finishShutdownCommit(attempt, false, data.why, {
+        reraise: false, refusedCommitDocument: attempt.document,
+      });
+      showShutdownDraftWarning("session-persistence");
+    } else {
+      finishShutdownCommit(attempt, false, data.why || "renderer");
+    }
     return;
   }
+  verifyShutdownCommit(attempt);
+});
+
+function verifyShutdownCommit(attempt) {
   attempt.awaitingVerification = true;
   const win = shutdownOwnerWindow();
   try {
@@ -13093,9 +13308,10 @@ ipcMain.on(QUIT_APPROVAL_COMMITTED, (event, data) => {
     log("Shutdown verification could not be sent:", error);
     finishShutdownCommit(attempt, false, "verification-send-failed", {
       fallbackCause: "unresponsive",
+      refusedCommitDocument: attempt.document,
     });
   }
-});
+}
 
 ipcMain.on(QUIT_APPROVAL_VERIFIED, (event, data) => {
   if (!isApprovalSender(event)) return;
@@ -13111,12 +13327,9 @@ ipcMain.on(QUIT_APPROVAL_VERIFIED, (event, data) => {
     staleShutdownCommitCount += 1;
     return;
   }
-  finishShutdownCommit(
-    attempt,
-    data.valid === true,
-    data.valid === true ? "renderer-verified" : "verification-refused",
-    data.valid === true ? {} : { fallbackCause: "unreadable" },
-  );
+  const verified = data.valid === true;
+  finishShutdownCommit(attempt, verified, verified ? "renderer-verified" : "verification-refused",
+    verified ? {} : { fallbackCause: "unreadable" });
 });
 
 ipcMain.on("quit-approval-overflow", (event, data) => {
@@ -13238,6 +13451,16 @@ function runApprovedContinuations(
         });
         continue;
       }
+      if (saveQueuePendingCount > 0 || saveReceipts.hasPending()) {
+        revokeShutdownAuthorization();
+        releaseShutdownFreeze();
+        requestShutdown(intent.reason, continuation, {
+          forceFresh: true,
+          onDeclined: intent.onDeclined,
+          ordinaryGeneration: intent.ordinaryGeneration,
+        });
+        continue;
+      }
       if (
         !isSameShutdownDocumentSession(
           approvedSession.ownerId,
@@ -13284,10 +13507,10 @@ function runApprovedContinuations(
           `Shutdown continuation for #${requestId} owns a pending asynchronous hand-off`,
         );
       } else if (started === false) {
-        revokeShutdownAuthorization();
         // Nothing started, so the app is staying up and the document must be
         // editable again. A freeze taken for a shutdown that did not happen is
         // a read-only editor with no way back.
+        revokeShutdownAuthorization();
         releaseShutdownFreeze();
       }
     }
@@ -13410,6 +13633,13 @@ function askDiscardApproval(record, files) {
 // here would reintroduce the whole defect for the one case where the app has
 // least idea what it is about to throw away, so it asks instead.
 function askFallbackApproval(record, cause) {
+  if (pendingShutdown !== record) return;
+  record.cancelResponseDeadline?.();
+  if (shutdownNeedsLiveDocumentVote()) {
+    settleShutdown(record, false, "live-document-vote-unavailable");
+    showShutdownDraftWarning(cause);
+    return;
+  }
   // RECORDED BEFORE THE DEFERRAL, not after the dialog. Both resumption routes
   // - the save-queue drain and the renderer's explicit retry - decide which
   // question to re-ask by reading this field, and a deferral that left it null
@@ -13417,7 +13647,8 @@ function askFallbackApproval(record, cause) {
   // been found unreadable or unresponsive. The question a deferral defers is
   // the question it must come back with.
   record.fallbackCause = cause;
-  if (saveQueuePendingCount > 0) {
+  if (saveQueuePendingCount > 0 || saveReceipts.hasPending()) {
+    record.saveProtocolDeferred = saveReceipts.hasPending();
     record.waitingForPendingSaves = true;
     log(
       `Shutdown approval #${record.id} held until active saves settle`,
@@ -13440,18 +13671,6 @@ function askFallbackApproval(record, cause) {
       deletionEvidenceTombstoneFileLabels(),
       cause,
     );
-    return;
-  }
-  if (cause === "session-persistence") {
-    askShutdownQuestion(record, {
-      confirmLabel: "Close anyway",
-      title: "Open tabs could not be saved",
-      message: "Markaloo could not save the open-tab layout.",
-      detail: "Your open tabs may not be restored next time. Closing now also " +
-        "discards any unsaved changes made since the previous confirmation. " +
-        "Cancel to keep working and retry.",
-      why: "fallback-session-persistence",
-    });
     return;
   }
   askShutdownQuestion(record, {
@@ -13621,24 +13840,31 @@ ipcMain.on(QUIT_APPROVAL_RESPONSE, (event, data) => {
     !!data &&
     Number.isSafeInteger(data.gen) &&
     data.gen === approvalRendererGeneration &&
+    record.dispatchedTo !== 0 &&
     record.dispatchedTo === approvalRendererGeneration;
-  // A question is already on screen for this record - the renderer hung and
-  // the main process took over, or its process died mid-answer. The reader's
-  // answer to the modal in front of them decides; a late reply must not settle
-  // the request behind it and leave an orphaned dialog over a closing window.
-  if (record.asked) {
-    if (matchesRequest && matchesGeneration) {
+  const matchesDispatch =
+    !!data &&
+    Number.isSafeInteger(data.dispatchToken) &&
+    data.dispatchToken > 0 &&
+    data.dispatchToken === record.dispatchToken;
+  // Main has already taken over this dispatch, even if its question is
+  // waiting on Save. A late reply cannot replace that decision.
+  if (record.asked || record.fallbackCause) {
+    if (matchesRequest && matchesGeneration && matchesDispatch) {
       markShutdownLateResponseTiming(record.id);
     } else {
       staleShutdownResponseCount += 1;
     }
     return;
   }
-  if (!matchesRequest || !matchesGeneration) {
+  // The same request and page can be asked again after a deferred Save.
+  // A reply from the old dispatch must not cancel the replacement's deadline.
+  if (!matchesRequest || !matchesGeneration || !matchesDispatch) {
     staleShutdownResponseCount += 1;
     log("Ignoring a shutdown answer that does not match the open question");
     return;
   }
+  record.cancelResponseDeadline?.();
   markShutdownTiming(record.id, "rendererResponseAt");
   const revision = data.revision;
   if (!Number.isSafeInteger(revision) || revision < 0) {
@@ -13669,10 +13895,19 @@ ipcMain.on(QUIT_APPROVAL_RESPONSE, (event, data) => {
     record.responseGeneration = null;
     record.waitingForPendingSaves = true;
     record.dispatchedTo = 0;
-    record.dispatchToken = 0;
+    // Keep the token only as the identity of the renderer's Save retry.
     log(
       `Shutdown approval #${record.id} deferred while an open-tab save settles`,
     );
+    if (isUpdaterShutdownReason(record.reason)) {
+      // Unlike an ordinary Close, an updater holds later user gestures and
+      // rejects a second Install click. A lost retry must release that latch.
+      armShutdownResponseDeadline(record, () => {
+        settleShutdown(record, false, "live-document-vote-unavailable");
+        showShutdownDraftWarning("unresponsive");
+      });
+    }
+    armQueuedUpdaterDeferralDeadline(record);
     return;
   }
   // THE REVISION THIS ANSWER DESCRIBES. Kept on the record so the commit phase
@@ -13742,10 +13977,14 @@ ipcMain.on(QUIT_APPROVAL_RETRY, (event, data) => {
     !record ||
     record.asked ||
     !record.waitingForPendingSaves ||
+    record.dispatchedTo !== 0 ||
     !data ||
     data.id !== record.id ||
     !Number.isSafeInteger(data.gen) ||
-    data.gen !== approvalRendererGeneration
+    data.gen !== approvalRendererGeneration ||
+    !Number.isSafeInteger(data.dispatchToken) ||
+    data.dispatchToken <= 0 ||
+    data.dispatchToken !== record.dispatchToken
   ) {
     staleShutdownResponseCount += 1;
     return;
@@ -13794,6 +14033,7 @@ function closeApprovedWindow(win) {
 
 function restartPendingShutdownAfterNavigation(record) {
   if (!record || pendingShutdown !== record) return;
+  record.cancelResponseDeadline?.();
 
   const queued = queuedShutdown;
   pendingShutdown = null;
@@ -13849,6 +14089,7 @@ function attachShutdownGuards(win) {
   declineIntent(pendingShutdown, "window-replaced");
   declineIntent(queuedShutdown, "window-replaced");
   cancelAbsorbedUserShutdown("window-replaced");
+  pendingShutdown?.cancelResponseDeadline?.();
   pendingShutdown = null;
   queuedShutdown = null;
   // A commit attempt belongs to the window it was taken against. Abandoned
@@ -13862,6 +14103,7 @@ function attachShutdownGuards(win) {
   approvalRendererGeneration += 1;
   approvalRendererPageSession = null;
   invalidateStartupDocumentGeneration();
+  retireSaveReceiptsForPage();
   knownDocumentOwners.clear();
   latestAcceptedSaveSequenceByDocument.clear();
   latestWatcherSelectionGeneration = 0;
@@ -13896,6 +14138,7 @@ function attachShutdownGuards(win) {
     approvalRendererGeneration += 1;
     approvalRendererPageSession = null;
     invalidateStartupDocumentGeneration();
+    retireSaveReceiptsForPage();
     knownDocumentOwners.clear();
     latestAcceptedSaveSequenceByDocument.clear();
     latestWatcherSelectionGeneration = 0;
@@ -13943,6 +14186,7 @@ function attachShutdownGuards(win) {
   });
 
   wc.on("render-process-gone", (event, details) => {
+    retireSaveReceiptsForPage();
     if (quitAfterFrozenUpdaterDocumentLoss("renderer-process-gone")) return;
     markRendererUnusable(
       "renderer process gone: " + ((details && details.reason) || "unknown"),
@@ -13953,6 +14197,7 @@ function attachShutdownGuards(win) {
   // ask": a request held for a renderer that no longer exists has no event
   // left to release it otherwise.
   wc.on("destroyed", () => {
+    retireSaveReceiptsForPage();
     if (quitAfterFrozenUpdaterDocumentLoss("webcontents-destroyed")) return;
     markRendererUnusable("webContents destroyed");
   });
@@ -13977,7 +14222,7 @@ function attachShutdownGuards(win) {
         pendingShutdownCommit,
         false,
         "unresponsive-during-commit",
-        { fallbackCause: "unresponsive" },
+        { fallbackCause: "unresponsive", refusedCommitDocument: pendingShutdownCommit.document },
       );
     }
     if (!pendingShutdown || pendingShutdown.asked) return;
@@ -15717,6 +15962,7 @@ module.exports = {
             declineIntent(pendingShutdown, "reset");
             declineIntent(queuedShutdown, "reset");
             cancelAbsorbedUserShutdown("reset");
+            pendingShutdown?.cancelResponseDeadline?.();
             pendingShutdown = null;
             queuedShutdown = null;
             // A commit attempt and any freeze it took belong to the scenario
@@ -15818,24 +16064,10 @@ module.exports = {
               saveLifecycleEpoch === Number.MAX_SAFE_INTEGER
                 ? 1
                 : saveLifecycleEpoch + 1;
-            // Refused gated saves settle on the next microtask. Keep only
-            // their exact correlations until the renderer ACKs the failure.
-            const refused = liveSaveGate.correlatedRefusals();
-            const deliveries = new Set(refused.map((entry) => entry.delivery));
-            for (const record of pendingSaveOutcomeDeliveries.values()) {
-              if (!deliveries.has(record)) {
-                clearSaveOutcomeDeliveryAttempt(record);
-              }
-            }
-            pendingSaveOutcomeDeliveries.clear();
-            activeSaveCorrelations.clear();
+            // This reset does not replace the page. Fence submissions and
+            // queued writes, but preserve every receipt its renderer awaits.
+            for (const row of unsubmittedSaves) row.acceptSubmission(null);
             latestAcceptedSaveSequenceByDocument.clear();
-            for (const entry of refused) {
-              activeSaveCorrelations.set(entry.key, entry.scope);
-              if (entry.delivery) {
-                pendingSaveOutcomeDeliveries.set(entry.key, entry.delivery);
-              }
-            }
             // LAST, AND ONLY HERE. In production the latch is a one-way door;
             // the test seam may re-open it, but not before the saves it was
             // refusing and the evidence it was protecting have both been torn

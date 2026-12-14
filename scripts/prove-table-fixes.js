@@ -48,6 +48,8 @@ const TABS = path.join(SRC, "custom-tabs.js");
 const COLLAPSE = path.join(SRC, "custom-collapse.js");
 const MAIN = path.join(SRC, "main.js");
 const PROFILE_STARTUP = path.join(SRC, "profile-startup.js");
+const PROFILE_ENTRY_TEST = path.join(ROOT, "test", "test-profile-entry.js");
+const PROFILE_FIXTURE_SUITE = "profile-entry:closing-fixture";
 const OWNED_DIALOGS = path.join(SRC, "owned-dialogs.js");
 const APP_DIALOGS = path.join(SRC, "app-dialogs.js");
 const POPUP_THEME = path.join(SRC, "popup-theme.js");
@@ -91,6 +93,7 @@ const FILE_HELPERS = path.join(SRC, "file-helpers.js");
 // The harness restores from its own pre-run snapshot, not from git, so a
 // gitignored file is as recoverable as a tracked one.
 const VENDOR_MARKED = path.join(ROOT, "libs", "vendor", "marked.min.js");
+const VENDOR_MERMAID = path.join(ROOT, "libs", "vendor", "mermaid.min.js");
 const PRISM_BUNDLE = path.join(ROOT, "libs", "prismjs", "prism-bundle.js");
 const PRISM_VENDOR = path.join(ROOT, "scripts", "vendor-prism.js");
 const SYNTAX_COMPONENT_REVERTS = [
@@ -1045,8 +1048,8 @@ const READING_LIFECYCLE_REVERTS = [
   },
   {
     id: "R1394", what: "keep viewport writes valid while a source edit waits for its deferred preview",
-    from: "  readingViewport.invalidate();\n  // History changes the source, not which pane the reader chose to drive it.",
-    to: "  // History changes the source, not which pane the reader chose to drive it.",
+    from: "  } else {\n    readingViewport.invalidate();\n  }\n  // History changes the source, not which pane the reader chose to drive it.",
+    to: "  }\n  // History changes the source, not which pane the reader chose to drive it.",
     suite: "test:editor-history",
     expect: [/^source mutation retires viewport writes before deferred preview without minting genuine intent$/],
   },
@@ -1058,8 +1061,8 @@ const READING_LIFECYCLE_REVERTS = [
   },
   {
     id: "R1396", what: "start editor mapping and a render await without invalidating old viewport work",
-    from: "  let generation, rendered;\n  try {\n    readingViewport.invalidate();",
-    to: "  let generation, rendered;\n  try {",
+    from: "    } else {\n      readingViewport.invalidate();\n    }\n    const viewportPermit = readingViewport.capturePermit();",
+    to: "    }\n    const viewportPermit = readingViewport.capturePermit();",
     expect: [/^render start invalidates before editor mapping and full reset yields across its held await$/],
   },
   {
@@ -1520,10 +1523,17 @@ const READING_LIFECYCLE_REVERTS = [
 const READING_CONSUMER_REVERTS = [
   {
     id: "R1461", what: "jump from TOC without recording its successful reading destination",
-    from: "        void readingHistory.jump(header, 'start', intent, { view: true, before: () => expandToHeader(header.id) })\n          .catch(reportReadingHistoryError);",
-    to: "        expandToHeader(header.id);\n        scrollElementIntoView(header, 'start', intent);",
+    from: "      void readingHistory.jump(target, 'start', intent, { view: true, before: () => {\n" +
+      "        expandToHeader(target.id);\n" +
+      "        if (window.markaloo?.wysiwygPocEnabled && isEditMode && visualSurface &&\n" +
+      "            advancedSequence !== fileOpenSequence) visualSurface.focusHeading(target);\n" +
+      "      } })\n        .catch(reportReadingHistoryError);",
+    to: "      expandToHeader(target.id);\n      scrollElementIntoView(target, 'start', intent);",
     expect: [/^actual TOC jump and toolbar Back\/Forward share live history, availability and instant requests$/,
-      /^assembled history restores a source-backed nested origin on both axes with one permit$/],
+      /^assembled history restores a source-backed nested origin on both axes with one permit$/,
+      // Both View fixtures require the initial TOC bookmark before they can traverse Back.
+      /^View Back to a reflowed table row commits and enables Forward after a resize at the TOC target$/,
+      /^View Back does not commit if the table gains vertical range during the native request$/],
   },
   {
     id: "R1462", what: "jump from an in-document fragment without recording its destination",
@@ -2002,7 +2012,8 @@ const READING_LOCATION_REVERTS = [
     id: "R1523", what: "decorate or error-paint a retired owner when no newer render has started",
     file: RENDERER, suite: "test:reading-mode",
     from: "  const isCurrentRender = () => generation === renderGeneration && (!admission ||\n" +
-      "    (admission.selection === fileOpenSequence && window.CustomTabs?.getActiveTab() === admission.tab));",
+      "    (admission.selection === fileOpenSequence && window.CustomTabs?.getActiveTab() === admission.tab)) &&\n" +
+      "    (repaintOwner || isVisualFieldOwnerCurrent(renderOwner));",
     to: "  const isCurrentRender = () => generation === renderGeneration;",
     expect: [
       /^same-generation tab retirement suppresses deferred decoration$/,
@@ -2157,8 +2168,8 @@ const READING_LOCATION_REVERTS = [
   {
     id: "R1544", what: "treat Electron's detached flag as renderer loss after Windows installer failure",
     file: MAIN, suite: "test:owned-dialogs",
-    from: "    if (!frame || frame.isDestroyed()) return;\n  }\n  wc.send(QUIT_APPROVAL_THAW);",
-    to: "    if (!frame || frame.isDestroyed() || frame.detached) return;\n  }\n  wc.send(QUIT_APPROVAL_THAW);",
+    from: "    if (!frame || frame.isDestroyed()) return;\n  }\n  if (refusedCommitDocument) {",
+    to: "    if (!frame || frame.isDestroyed() || frame.detached) return;\n  }\n  if (refusedCommitDocument) {",
     expect: [/^Main thaws the ready recovered document even when Electron reports its frame detached$/,
       /^the real commit deadline thaws its ready detached document and asks again$/,
       /^a failed deadline thaw send is logged and cannot suppress the fallback question$/],
@@ -2212,11 +2223,12 @@ const READING_LOCATION_REVERTS = [
       "        showNotification('The document could not be checked. Please try again.', 5000);\n" +
       "        return;\n" +
       "      }\n" +
+      "      if (!hasUnsavedChanges) setDocumentDirtyState(true);\n" +
       "    } catch (error) {\n" +
       "      console.error('Cannot reconcile editor content for exit confirmation:', error);\n" +
       "      return;\n" +
       "    }\n",
-    to: "",
+    to: "    if (!hasUnsavedChanges) setDocumentDirtyState(true);\n",
     expect: [/^exit consent survives Preview admitting the text it already covered$/],
     mustPass: [
       /^fresh exit consent opens before the already-typed text reaches Preview$/,
@@ -2300,30 +2312,30 @@ const READING_LOCATION_REVERTS = [
     file: TABS, suite: "test:reading-mode",
     from:
       "    const state = documentState.get(tab);\n" +
+      "    if (state.admission?.ref !== decision.identity.documentRef) return false;\n" +
       "    const recordFailure = !decision.success && !decision.deleted;\n" +
       "    if (recordFailure) {\n" +
       "      state.saveFailure = true;\n" +
       "      if (decision.conflict) state.reloadConflict = true;\n" +
       "    }\n" +
-      "    if (tab.id === activeTabId) {\n" +
-      "      snapshotActiveTab({ capturePosition: false, settledSaveFailure: recordFailure });\n" +
-      "    }\n",
+      "    let liveSourceResolved = true;",
     to:
-      "    if (tab.id === activeTabId) {\n" +
-      "      snapshotActiveTab({ capturePosition: false });\n" +
-      "    }\n" +
       "    const state = documentState.get(tab);\n" +
-      "    if (!decision.success && !decision.deleted) {\n" +
+      "    if (state.admission?.ref !== decision.identity.documentRef) return false;\n" +
+      "    const recordFailure = !decision.success && !decision.deleted;\n" +
+      "    if (recordFailure && tab.id === activeTabId) snapshotActiveTab({ capturePosition: false });\n" +
+      "    if (recordFailure) {\n" +
       "      state.saveFailure = true;\n" +
       "      if (decision.conflict) state.reloadConflict = true;\n" +
-      "    }\n",
+      "    }\n" +
+      "    let liveSourceResolved = true;",
     expect: [
       /^late mixed input keeps a definitive Save denial clearable by exact Discard$/,
       /^late mixed input publishes uncertain Save protection through exact Discard$/,
       /^owned Save protection is recorded before an unexpected snapshot error propagates$/,
     ],
     mustPass: [
-      /^Save result does not recover an unowned, successful or deleted result as a failed Save$/,
+      /^verified Save advances only its baseline and keeps unresolved later native text$/,
       /^Save settlement only transfers definitive refusal evidence and uncertain failures dominate$/,
       /^Exit offers Discard and restores the exact mixed baseline after line deletion$/,
       /^pending render cannot outlive exact exit approval: consent$/,
@@ -2347,8 +2359,9 @@ const READING_LOCATION_REVERTS = [
   {
     id: "R1489", what: "hide new dirty input behind an initially clean mode exit's held render",
     file: RENDERER, suite: "test:reading-mode",
-    from: "      (!open && hasUnsavedChanges && !exitConsent) ||\n",
-    to: "",
+    from: "      (!open && (!exitSourceIsCurrent() || (hasLiveExitEdit() && !exitConsent))) ||\n",
+    to: "      (!open && (exitConsent || !hasUnsavedChanges) &&\n" +
+      "        (!exitSourceIsCurrent() || (hasLiveExitEdit() && !exitConsent))) ||\n",
     expect: [/^typing during a clean exit's render wait keeps the dirty editor open$/],
     mustPass: [/^actual enter\/leave modes restore a text landmark across Reader\/Split rewrap$/,
       /^pending render cannot outlive exact exit approval: consent$/,
@@ -2633,7 +2646,6 @@ const READING_LOCATION_REVERTS = [
           "          observeReadingRoots(parser, rootView.text) : null;",
           "        return parser.parse(this.text, { renderer, hooks, ...(finishReadingRoot ? { silent: false } : {}) });",
           "      };",
-          "      const html = window.MarkalooTableMarked.create(marked).parse(this.text);",
           "",
         ].join("\n"),
         to: [
@@ -2641,7 +2653,6 @@ const READING_LOCATION_REVERTS = [
           "        this.descriptors = [];",
           "        return window.MarkalooTableMarked.create(marked, { annotate }).parse(this.text, { renderer, hooks });",
           "      };",
-          "      const html = window.MarkalooTableMarked.create(marked).parse(this.text);",
           "",
         ].join("\n"),
       },
@@ -3595,7 +3606,1262 @@ const SAVED_TABLE_CODE_REVERTS = [
   ],
 }));
 
+const profileFixtureChecks = {
+  guard: /^profile fixture guard rejects an undeclared sliced identifier before execution$/,
+  bindings: /^profile fixture binding guard rejects an omitted collaborator on an idle path$/,
+  queue: /^profile fixture save queue short-circuits the receipt query$/,
+  receipt: /^profile fixture asks its own save receipt once at continuation time$/,
+  queuedDeadline: /^profile fixture queued updater deadline expires only its captured intent$/,
+  commitDeadline: /^profile fixture commit deadline belongs to the revision-bearing attempt$/,
+  commitTimeout: /^profile fixture current commit timeout refuses the exact captured attempt$/,
+  retirement: /^profile fixture navigation retires the old page receipts, not disk saves$/,
+  liveVote: /^profile fixture revisionless approvals require the absence of a live page$/,
+};
 const REVERTS = [
+  ...[
+    ["R1858", "omit the shutdown fixture's save queue count",
+      "    saveQueuePendingCount: 0,\n", "", ["bindings", "queue", "commitDeadline", "commitTimeout", "liveVote"]],
+    ["R1859", "omit the shutdown fixture's receipt owner",
+      "    saveReceipts: { hasPending", "    omittedSaveReceipts: { hasPending",
+      ["bindings", "receipt", "commitDeadline", "commitTimeout", "retirement", "liveVote"]],
+    ["R1860", "omit the shutdown fixture's hasPending method",
+      "    saveReceipts: { hasPending(", "    saveReceipts: { omittedHasPending(",
+      ["bindings", "receipt", "commitDeadline", "commitTimeout", "retirement", "liveVote"]],
+    ["R1861", "omit the queued updater deadline slice",
+      '      "armQueuedUpdaterDeferralDeadline",\n', "", ["bindings", "queuedDeadline", "retirement"]],
+    ["R1862", "omit the shutdown response deadline slice",
+      '      "armShutdownResponseDeadline",\n', "", ["bindings", "queuedDeadline"]],
+    ["R1863", "omit the Main shutdown response timeout binding",
+      "    shutdownResponseTimeoutSource, shutdownCommitTimeoutSource,",
+      "    shutdownCommitTimeoutSource,", ["bindings", "queuedDeadline"]],
+    ["R1864", "omit the shutdown fixture's timer creation",
+      "    setTimeout(callback, delay) {\n      const deadline =",
+      "    omittedSetTimeout(callback, delay) {\n      const deadline =",
+      ["bindings", "queuedDeadline", "commitDeadline", "commitTimeout"]],
+    ["R1865", "omit the shutdown fixture's timer cleanup",
+      "    clearTimeout(handle) {\n      if (handle == null) return;",
+      "    omittedClearTimeout(handle) {\n      if (handle == null) return;",
+      ["bindings", "queuedDeadline", "commitDeadline", "commitTimeout"]],
+    ["R1866", "omit the shutdown commit deadline slice",
+      '      "armShutdownCommitDeadline",\n', "", ["bindings", "commitDeadline", "commitTimeout"]],
+    ["R1867", "omit the Main shutdown commit timeout binding",
+      "    shutdownResponseTimeoutSource, shutdownCommitTimeoutSource,",
+      "    shutdownResponseTimeoutSource,", ["bindings", "commitDeadline", "commitTimeout"]],
+    ["R1868", "omit the shutdown fixture's page receipt retirement",
+      "    retireSaveReceiptsForPage(...args) {", "    omittedRetireSaveReceiptsForPage(...args) {",
+      ["bindings", "retirement"]],
+    ["R1869", "omit the live document vote slice",
+      '      "shutdownNeedsLiveDocumentVote",\n', "", ["bindings", "receipt", "liveVote"]],
+    ["R1870", "accept a closing VM slice without checking its identifier contract",
+      "  assert.equal(digest, closingSliceDigests[name],\n" +
+      "    `Unreviewed closing VM slice ${name}: check for undeclared sliced identifiers`);\n",
+      "", ["guard"]],
+    ["R1871", "omit the closing fixture's renderer crash state",
+      "    isDestroyed: () => false, isCrashed: () => false, isLoading: () => loading,",
+      "    isDestroyed: () => false, isLoading: () => loading,",
+      ["bindings", "commitDeadline", "commitTimeout", "liveVote"]],
+    ["R1872", "omit the fixture's initial commit ingress owner",
+      "    shutdownCommitIngressBlocked: false, shutdownCommitIngressOwnerId: 0,",
+      "    shutdownCommitIngressBlocked: false,", ["bindings"]],
+    ["R1873", "omit the fixture's commit sequence",
+      "    shutdownCommitSeq: 0, staleShutdownCommitTimeoutCount:",
+      "    staleShutdownCommitTimeoutCount:", ["bindings", "commitDeadline", "commitTimeout"]],
+    ["R1874", "omit the fixture's stale commit timeout counter",
+      "    shutdownCommitSeq: 0, staleShutdownCommitTimeoutCount: 0, shutdownCommitTimeoutCount: 0,",
+      "    shutdownCommitSeq: 0, shutdownCommitTimeoutCount: 0,", ["bindings", "commitDeadline", "commitTimeout"]],
+    ["R1875", "omit the fixture's current commit timeout counter",
+      "    shutdownCommitSeq: 0, staleShutdownCommitTimeoutCount: 0, shutdownCommitTimeoutCount: 0,",
+      "    shutdownCommitSeq: 0, staleShutdownCommitTimeoutCount: 0,", ["bindings", "commitTimeout"]],
+    ["R1876", "claim a live editor page for a revisionless fixture approval",
+      "    wc: target, approvalRendererGeneration: 1, approvalRendererPageSession: null,",
+      '    wc: target, approvalRendererGeneration: 1, approvalRendererPageSession: "owned",',
+      ["receipt", "liveVote"]],
+    ["R1877", "drop the timer handle's unref accounting",
+      "      const handle = { unref() { deadline.unrefs++; } };",
+      "      const handle = { unref() {} };", ["queuedDeadline", "commitDeadline", "commitTimeout"]],
+    ["R1878", "treat clearing an empty deadline slot as clearing an owned handle",
+      "    clearTimeout(handle) {\n      if (handle == null) return;",
+      "    clearTimeout(handle) {", ["commitDeadline", "commitTimeout"]],
+    ["R1879", "bypass the fixture's assembled binding check",
+      'function assertClosingBindings(sandbox, extra = "") {\n',
+      'function assertClosingBindings(sandbox, extra = "") {\n  return;\n', ["bindings"]],
+    ["R1880", "leave the updater fixture without its live page session",
+      '    approvalRendererPageSession: "owned",\n', "", ["commitDeadline", "commitTimeout"]],
+  ].map(([id, what, from, to, fails]) => ({
+    id, what, file: PROFILE_ENTRY_TEST, from, to, suite: PROFILE_FIXTURE_SUITE,
+    expect: fails.map(name => profileFixtureChecks[name]),
+    mustPass: Object.entries(profileFixtureChecks)
+      .filter(([name]) => !fails.includes(name)).map(([, check]) => check),
+    requireMustPassAssertions: true, requireExactFailures: true,
+  })),
+  {
+    id: "R1680",
+    what: "redraw after an accepted Visual paragraph insertion in a reusable gap",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-mounted-insertion",
+    from: "      if (patchGapParagraph(target, projection, edit, sequence, result.splice, block, blocks, text)) return;",
+    to: "      // Force the existing redraw after exactly the same source and selection transaction.",
+    expect: [/^mounted paragraph insertion retains existing media without redraw$/],
+    mustPass: [/^mounted paragraph insertion preserves exact source, placement, caret, Undo\/Redo and Save$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1636",
+    what: "force a redraw after removing the last letter between mounted Mermaid fences",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-mermaid-delete",
+    from: "    if (!apply) return false;\n    const blocks = new Map(session.renderedBlocks().map(entry => [entry.from, entry]));",
+    to: "    if (apply || !apply) return false;\n    const blocks = new Map(session.renderedBlocks().map(entry => [entry.from, entry]));",
+    expect: [/^Mermaid Delete retains both diagrams and the image without redrawing$/],
+    mustPass: [/^Mermaid Delete reopens the exact gap and Save preserves all other bytes$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1635",
+    what: "refuse a cell character that completes an autolink or emoji shortcode",
+    file: path.join(ROOT, "src", "inline-formatting.js"),
+    suite: "test:visual-table-keys",
+    from: "        if (input.type !== 'insertText') return null;\n        const from = offsets[plan.from]",
+    to: "        if (input.type !== 'insertText' || input.type === 'insertText') return null;\n        const from = offsets[plan.from]",
+    expect: [/^live Table types autolinks and emoji shortcodes literally$/],
+    mustPass: [/^typing within admitted bold text preserves exact delimiters$/,
+      /^native cell composition cannot leave unsaved rendered text$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1634",
+    what: "reconstruct popup comment witnesses from stale source offsets",
+    file: path.join(ROOT, "src", "inline-formatting.js"),
+    suite: "test:visual-table-popup",
+    from: "  function visualCellShape(element, provenance, captureOffsets = false) {",
+    to: "  function visualCellShape(element, provenance, captureOffsets = false, source) {",
+    also: [
+      { file: path.join(ROOT, "src", "inline-formatting.js"),
+        from: "const copy = fragment ? root.ownerDocument.createComment(fragment.content) : node.cloneNode();",
+        to: "const copy = fragment ? root.ownerDocument.createComment(source === undefined ? fragment.content : source.slice(fragment.sourceStart + 4, fragment.sourceEnd - 3)) : node.cloneNode();" },
+      { file: path.join(ROOT, "src", "inline-formatting.js"),
+        from: "const witness = visualCellShape(cell, witnessProvenance);",
+        to: "const witness = visualCellShape(cell, witnessProvenance, false, text);" },
+    ],
+    expect: [/^typing before a comment keeps formatting after it available$/],
+    mustPass: [/^Shift\+Enter refuses a selection that crosses a hidden comment$/,
+      /^Update changes only the chosen cell and retains BOM, CRLF and the escaped sibling$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1633",
+    what: "restore the right edge of a cell formatting selection past a line break",
+    file: path.join(ROOT, "src", "inline-formatting.js"),
+    suite: "test:visual-table-popup",
+    from: "const first = textPoint(element, start), last = textPoint(element, end, true);",
+    to: "const first = textPoint(element, start), last = textPoint(element, end);",
+    expect: [/^restored selection ends before the line break$/],
+    mustPass: [/^Table draft Shift\+Enter inserts a break inside the same cell$/,
+      /^Update changes only the chosen cell and retains BOM, CRLF and the escaped sibling$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1632",
+    what: "reuse a table mutated by non-cancelable composition during source repair",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-table-keys",
+    from: "    const targetCell = event.target.closest('td,th');\n    const table = targetCell && targetCell.closest('table');\n    const body = mapping?.blocks.find(entry => entry.from === host?.block.from ||\n      entry.type === 'table' && entry.body === table)?.body;",
+    to: "    const body = mapping?.blocks.find(entry => entry.from === host?.block.from)?.body;",
+    expect: [/^native cell composition cannot leave unsaved rendered text$/],
+    mustPass: [/^cell composition never becomes document source$/,
+      /^typing within admitted bold text preserves exact delimiters$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1631",
+    what: "let a draft cell line break erase protected fragments in the selection",
+    file: path.join(ROOT, "src", "inline-formatting.js"),
+    suite: "test:visual-table-popup",
+    from: "          if (lineBreak && !range.collapsed) {\n            const removed = document.createTreeWalker(range.cloneContents(),",
+    to: "          if (false && lineBreak && !range.collapsed) {\n            const removed = document.createTreeWalker(range.cloneContents(),",
+    expect: [/^Shift\+Enter refuses a selection that crosses a hidden comment$/],
+    mustPass: [/^Table draft Shift\+Enter inserts a break inside the same cell$/,
+      /^Update changes only the chosen cell and retains BOM, CRLF and the escaped sibling$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1630",
+    what: "treat Shift+Enter in the main Visual cell as list continuation",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-table-keys",
+    from: "      if (!submitTableInput(event.shiftKey ? 'insertLineBreak' : 'insertParagraph') &&",
+    to: "      if (!submitTableInput('insertParagraph') &&",
+    expect: [/^main Visual Shift\+Enter writes an exact cell line break$/],
+    mustPass: [/^main Visual Enter continues the list inside the cell$/, /^typing replaces the new cell list item placeholder$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1629",
+    what: "do not route ordinary Enter to the verified Visual cell list",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-table-keys",
+    from: "      if (!submitTableInput(event.shiftKey ? 'insertLineBreak' : 'insertParagraph') &&",
+    to: "      if (!(event.shiftKey && submitTableInput('insertLineBreak')) &&",
+    expect: [/^main Visual Enter continues the list inside the cell$/],
+    mustPass: [/^the main Visual toolbar formats part of one cell as a list$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1628",
+    what: "let Shift+Enter navigate away from the Visual Table draft cell",
+    file: RENDERER,
+    suite: "test:visual-table-popup",
+    from: "          if (session.selection.visual && cell.engine.enter(event.shiftKey)) {",
+    to: "          if (!event.shiftKey && session.selection.visual && cell.engine.enter(false)) {",
+    expect: [/^Table draft Shift\+Enter inserts a break inside the same cell$/],
+    mustPass: [/^Markdown delimiters typed in Visual Table stay literal$/,
+      /^Update changes only the chosen cell and retains BOM, CRLF and the escaped sibling$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1627",
+    what: "reinterpret typed Markdown delimiters when the Visual Table has formatting controls",
+    file: RENDERER,
+    suite: "test:visual-table-popup",
+    from: "      formatWithControls: session.selection.visual === true,",
+    to: "      formatWithControls: false,",
+    expect: [/^Markdown delimiters typed in Visual Table stay literal$/],
+    mustPass: [/^Visual Table offers a separate cell formatting toolbar$/,
+      /^Table draft Shift\+Enter inserts a break inside the same cell$/,
+      /^Update changes only the chosen cell and retains BOM, CRLF and the escaped sibling$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1626",
+    what: "hide the separate formatting toolbar in the Visual Table draft",
+    file: RENDERER,
+    suite: "test:visual-table-popup",
+    from: "    tableCellFormatActions.hidden = !selection.visual;",
+    to: "    tableCellFormatActions.hidden = true;",
+    expect: [/^Visual Table offers a separate cell formatting toolbar$/],
+    mustPass: [/^opening the owned Table draft does not change exact source$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1625",
+    what: "leave a Visual edit warning visible with no way to dismiss it",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-warning",
+    from: "  notice.append(status, dismissWarning);",
+    to: "  notice.append(status);",
+    expect: [/^the Visual warning can be dismissed without moving the caret$/],
+    mustPass: [/^a no-op Undo keeps the Visual warning$/, /^a successful Undo clears the warning$/,
+      /^changing the owner retires the warning without editing either document$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1624",
+    what: "redraw unrelated media when an empty Code label becomes JavaScript",
+    file: RENDERER,
+    suite: "test:visual-fence-relabel",
+    from: "  if (relabel && ((!relabel.local && !relabel.projectWholeRelabel) || relabel.element !== old || relabel.end !== next.to ||",
+    to: "  if (relabel && (!relabel.local || relabel.element !== old || relabel.end !== next.to ||",
+    expect: ["LF", "CRLF"].map(label =>
+      new RegExp(`^unlabeled ${label} relabel replaces only the selected PRE and keeps media$`)),
+    mustPass: [/^unlabeled emoji fence uses the renderer prepass fallback$/,
+      /^mixed fence at 100% relabels locally and retains the other duplicate$/,
+      /^LF relabel inserts only the JavaScript label$/, /^CRLF relabel Undo restores all original bytes$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "R1604",
+    what: "lose the focused read-only code on Escape from its language picker",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-fence-relabel",
+    from: "      }, false, restoreUnchangedCodeFocus, stillCurrent);",
+    to: "      }, false, null, stillCurrent);",
+    expect: [/^code picker Escape preserves the read-only focus without editing$/],
+    mustPass: [/^code redraw preserves direction against unchanged rendered emoji text$/,
+      /^live duplicate code selection overrides the previously focused fence$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1605",
+    what: "lose the focused read-only code when applying its current language",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-fence-relabel",
+    from: "          if (result.status !== 'changed') { restoreUnchangedCodeFocus(); return; }",
+    to: "          if (result.status !== 'changed') return;",
+    expect: [/^code picker unchanged Apply preserves the read-only focus without editing$/],
+    mustPass: [/^code picker Escape preserves the read-only focus without editing$/,
+      /^live duplicate code selection overrides the previously focused fence$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1602",
+    what: "prefer the last focused fence over the current noncollapsed selection",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-fence-relabel",
+    from: "      if (!selection.isCollapsed) {\n        const fence = node =>",
+    to: "      if (!selection.isCollapsed && !contextTarget) {\n        const fence = node =>",
+    also: [{
+      file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+      from: "      const context = selection.isCollapsed ? contextTarget : null;",
+      to: "      const context = contextTarget;",
+    }],
+    expect: [/^live duplicate code selection overrides the previously focused fence$/],
+    mustPass: [/^code redraw preserves direction against unchanged rendered emoji text$/,
+      /^one Undo restores the mixed fence at 100%$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1603",
+    what: "restore code selection only when rendered text matches literal fence source",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-fence-relabel",
+    from: "    const matchingText = code.textContent === renderedText;",
+    to: "    const matchingText = code.textContent === viewport.code.text || code.textContent === viewport.code.text + '\\n';",
+    expect: [/^code redraw preserves direction against unchanged rendered emoji text$/],
+    mustPass: [/^live duplicate code selection overrides the previously focused fence$/,
+      /^one Undo restores the mixed fence at 100%$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1600",
+    what: "discard the exact code focus handoff after replacing a fence",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-fence-relabel",
+    from: "      restoreCodeCaret({ ...caret, owner, source: session.source }, viewport, viewport.after);",
+    to: "      // Do not focus the updated fence.",
+    expect: [100, 50].map(zoom =>
+      new RegExp(`^mixed fence at ${zoom}% keeps the exact read-only target focused and situated$`)),
+    mustPass: [100, 50].flatMap(zoom => [
+      new RegExp(`^mixed fence at ${zoom}% changes only the second label$`),
+      new RegExp(`^mixed fence at ${zoom}% relabels locally and retains the other duplicate$`),
+      new RegExp(`^one Undo restores the mixed fence at ${zoom}%$`),
+    ]),
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "R1601",
+    what: "force read-only code bodies through a document redraw for a bare-label splice",
+    file: RENDERER,
+    suite: "test:visual-fence-relabel",
+    from: "  if (relabel && ((!relabel.local && !relabel.projectWholeRelabel) || relabel.element !== old || relabel.end !== next.to ||",
+    to: "  if (relabel && (!next.node || (!relabel.local && !relabel.projectWholeRelabel) || relabel.element !== old || relabel.end !== next.to ||",
+    expect: [100, 50].map(zoom =>
+      new RegExp(`^mixed fence at ${zoom}% relabels locally and retains the other duplicate$`)),
+    mustPass: [100, 50].flatMap(zoom => [
+      new RegExp(`^mixed fence at ${zoom}% changes only the second label$`),
+      new RegExp(`^mixed fence at ${zoom}% keeps the exact read-only target focused and situated$`),
+      new RegExp(`^one Undo restores the mixed fence at ${zoom}%$`),
+    ]),
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "R1801",
+    what: "trust stale editor state while Exit waits for Save, discard consent, or preview",
+    file: RENDERER,
+    from: "  const hasLiveExitEdit = () => hasUnsavedChanges ||\n    !sameReloadDocument(markdownEditor.value, editSessionBaseline?.document ?? originalMarkdown);",
+    to: "  const hasLiveExitEdit = () => hasUnsavedChanges;",
+    also: {
+      from: "  const exitSourceIsCurrent = () => markdownEditor.value === exitText &&\n    window.CustomTabs.getSourceRevision?.(tab) === exitRevision;",
+      to: "  const exitSourceIsCurrent = () => true;",
+    },
+    suite: "test:reading-mode",
+    expect: [
+      /^Exit asks about native text that arrived without an input notification$/,
+      /^Exit does not cross late native text written while the old preview waits$/,
+      /^Exit discard approval cannot consume text that arrived while the question was open$/,
+    ],
+    mustPass: [/^mode exit captures after both the save wait and discard confirmation$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1802",
+    what: "ignore an open contextual draft and omit its producer wakeup",
+    file: RENDERER,
+    from: "    (forSaveSettlement || allowOpenContext || !hasOpenContextualEditor());",
+    to: "    true;",
+    also: {
+      from: "  if (wasOpen) window.dispatchEvent(new Event(PENDING_SAVE_STATUS_EVENT));",
+      to: "  void wasOpen;",
+    },
+    suite: "test:save-receipts",
+    expect: [
+      /^contextual editor text blocks destructive reads and closing the editor wakes shutdown$/,
+    ],
+    mustPass: [/^renderer retries ACK and release without applying the Save to later editor text twice$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1803",
+    what: "allow no-revision shutdown fallback despite a live document page",
+    file: MAIN,
+    from: '  if (shutdownNeedsLiveDocumentVote()) {\n    settleShutdown(record, false, "live-document-vote-unavailable");',
+    to: '  if (false) {\n    settleShutdown(record, false, "live-document-vote-unavailable");',
+    also: [{
+      file: MAIN,
+      from: "    if (shutdownNeedsLiveDocumentVote()) {\n      revokeShutdownAuthorization();",
+      to: "    if (false) {\n      revokeShutdownAuthorization();",
+    }],
+    suite: "test:save-receipts",
+    expect: [
+      /^shutdown refuses fallback approval from a live document page even after its receipt released$/,
+      /^layout failure close boundary: unknown$/,
+      /^shutdown deadline: vote-timeout$/,
+      /^shutdown deadline: vote-save-deferral-redispatch$/,
+      /^shutdown deadline: vote-request-transport-failure$/,
+      /^shutdown deadline: vote-response-transport-failure$/,
+      /^shutdown deadline: commit-deadline-scoped$/,
+      /^shutdown deadline: commit-deadline-transport-failure$/,
+    ],
+    mustPass: [
+      /^Main reserves the actual selected owner, not a generically known tab$/,
+      /^layout failure close boundary: durable$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1804",
+    what: "stop receipt settlement when folding an acknowledged Save throws",
+    file: RENDERER,
+    from: "      console.error('Could not present the Save settlement conflict:', recoveryError);\n    }\n  }\n  entry.phase = 'releasing';",
+    to: "      console.error('Could not present the Save settlement conflict:', recoveryError);\n    }\n    return;\n  }\n  entry.phase = 'releasing';",
+    suite: "test:save-receipts",
+    expect: [
+      /^a local Save fold failure keeps the current draft conflicted and releases the receipt$/,
+      /^a failed conflict warning cannot strand an acknowledged receipt$/,
+    ],
+    mustPass: [/^renderer retries ACK and release without applying the Save to later editor text twice$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1805",
+    what: "silently accept replacement characters for malformed UTF-8 on disk",
+    file: MAIN,
+    from: '    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);',
+    to: '    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);',
+    suite: "test:open-bom-preservation",
+    expect: [/^malformed UTF-8 cannot become the editable disk baseline$/],
+    mustPass: [/^shipping initial-open reads retain exact Markdown BOMs, endings and UTF-16 text$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1806",
+    what: "allow a close awaiting Save to reuse stale byte-equal authority",
+    file: TABS,
+    from: "      if (pendingStatus?.pending && !dirty &&\n          state?.sourceRevision !== closingSourceRevision) {",
+    to: "      if (false) {",
+    suite: "test:shutdown-lifecycle-source",
+    expect: [/^lifecycle source a same-byte edit while Save was pending requires a fresh tab close$/],
+    mustPass: [/^lifecycle source background close remains independent of a held durable layout write$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1807",
+    what: "lose an in-flight write disposition when its renderer page retires",
+    file: path.join(SRC, "save-receipts.js"),
+    from: '        if (row.phase === "submitted") row.retired = true;',
+    to: "        void row;",
+    suite: "test:save-receipts",
+    expect: [/^a submitted write records its disposition after page retirement without gaining new receipt authority$/],
+    mustPass: [/^a live slot blocks reuse and a lost final reply survives unrelated saves$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1808",
+    what: "read Save bytes from an independently opened pathname between matching stats",
+    file: MAIN,
+    from:
+      '      const handle = await fs.promises.open(filePath, "r");\n' +
+      "      try {\n" +
+      "        const before = await handle.stat();\n" +
+      "        if (!before.isFile()) throw saveCompletionConflictError();\n" +
+      "        const bytes = await handle.readFile();\n" +
+      "        const after = await handle.stat();\n" +
+      "        const named = await fs.promises.stat(filePath);\n" +
+      "        if (after.isFile() && named.isFile() &&\n" +
+      "            sameDiskVersion(before, after) && sameDiskVersion(after, named)) {\n" +
+      "          return Object.freeze({ bytes, stats: after });\n" +
+      "        }\n" +
+      "      } finally {\n" +
+      "        await handle.close();\n" +
+      "      }",
+    to:
+      "      const before = await fs.promises.stat(filePath);\n" +
+      "      const bytes = await fs.promises.readFile(filePath);\n" +
+      "      const after = await fs.promises.stat(filePath);\n" +
+      "      if (before.isFile() && after.isFile() && sameDiskVersion(before, after)) {\n" +
+      "        return Object.freeze({ bytes, stats: after });\n" +
+      "      }",
+    suite: "test:open-bom-preservation",
+    expect: [/^Save readback refuses bytes from another descriptor during a pathname ABA$/],
+    mustPass: [/^shipping Save readback still compares raw source without BOM restoration or normalization$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1809",
+    what: "select a clean Reload result after a late producer took custody of text",
+    file: TABS,
+    from: "      if (!isBackground && window.hasUnsettledDocumentProducer?.()) {",
+    to: "      if (false) {",
+    suite: "test:save-receipts",
+    expect: [/^a late foreground producer vetoes clean Reload after attestation$/],
+    mustPass: [/^without a late producer clean Reload reaches the foreground selection$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1810",
+    what: "discard equally minimal Merge alignments before testing for ambiguity",
+    file: TABS,
+    from: "      while (baseEnd > 0 && textEnd > 0 && base[baseEnd - 1] === text[textEnd - 1]) {",
+    to: "      while (baseEnd > from && textEnd > from && base[baseEnd - 1] === text[textEnd - 1]) {",
+    suite: "test:save-receipts",
+    expect: [/^Merge refuses an equally valid repeated-line alignment that can overlap the other edit$/],
+    mustPass: [/^exact Merge preserves the BOM, duplicate text, and untouched newline spellings$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1811",
+    what: "let toolbar Exit treat a changed same-byte source as its original Save wait",
+    file: RENDERER,
+    from: "  if (!open && checkedSaveRevision && !hasLiveExitEdit() &&\n      window.CustomTabs.getSourceRevision?.(tab) !== checkedSaveRevision.source) {",
+    to: "  if (false) {",
+    suite: "test:reading-mode",
+    expect: [/^same-byte edits during a Save wait require a fresh toolbar Exit$/],
+    mustPass: [/^mode exit captures after both the save wait and discard confirmation$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1812",
+    what: "record exclusive create only after all post-create validation succeeds",
+    file: MAIN,
+    from: "            onCreated: () => { writeStarted = true; },\n          });",
+    to: "            onCreated: () => {},\n          });\n          writeStarted = opened.created;",
+    suite: "test:save-receipts",
+    expect: [/^Save reports uncertain when validation fails after exclusive create$/],
+    mustPass: [/^denied exclusive create leaves no file and reports not-written$/,
+      /^successful exclusive create verifies the exact saved bytes$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1813",
+    what: "apply a staged disk refresh without rechecking the outgoing editor",
+    file: TABS,
+    from: "    if (waited && !mayReadOutgoingEditor()) return false;\n    if (stagedRefresh) {",
+    to: "    if (stagedRefresh) {",
+    suite: "test:save-receipts",
+    expect: [/^late Visual composition vetoes active-tab disk adoption and editor replacement$/],
+    mustPass: [/^a settled active editor lets the refreshed exact source reach replacement$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1814",
+    what: "limit F22 Save correlation preflight to the listener and hide the receipt delivery and ACK",
+    file: path.join(ROOT, "test", "test-tab-refresh.js"),
+    from: "  const saveResultCorrelation = hasSaveResultCorrelationContract(\n    mainSource,\n    saveHandlerSource,",
+    to: "  const saveResultCorrelation = hasSaveResultCorrelationContract(\n    saveHandlerSource,\n    saveHandlerSource,",
+    suite: "test:save-receipts",
+    expect: [/^F22 preflight follows the real Save v2 delivery and receipt handlers$/],
+    mustPass: [/^F22 Save matching rejects decoy identity, unprojected results and unbound ACKs$/,
+      /^successful exclusive create verifies the exact saved bytes$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1815",
+    what: "let an old same-id and same-generation vote settle the replacement dispatch",
+    file: MAIN,
+    from: "  if (!matchesRequest || !matchesGeneration || !matchesDispatch) {",
+    to: "  if (!matchesRequest || !matchesGeneration) {",
+    suite: "test:save-receipts",
+    expect: [/^shutdown deadline: vote-timeout-replay$/, /^shutdown deadline: vote-timeout$/],
+    mustPass: [/^shutdown deadline: vote-save-deferral-redispatch$/,
+      /^shutdown deadline: vote-ready-after-fallback$/,
+      /^shutdown deadline: vote-request-transport-failure$/,
+      /^shutdown deadline: vote-response-transport-failure$/,
+      /^shutdown deadline: commit-deadline-scoped$/,
+      /^shutdown deadline: commit-deadline-transport-failure$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1816",
+    what: "treat the fresh vote requested by READY as late to the Save-deferred fallback",
+    file: MAIN,
+    from: "      record.fallbackCause = null;\n      record.saveProtocolDeferred = false;\n      wc.send(QUIT_APPROVAL_REQUEST, {",
+    to: "      wc.send(QUIT_APPROVAL_REQUEST, {",
+    suite: "test:save-receipts",
+    expect: [/^shutdown deadline: vote-ready-after-fallback$/],
+    mustPass: [/^shutdown deadline: vote-timeout-replay$/, /^shutdown deadline: vote-timeout$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1817",
+    what: "revoke the live page's readiness when sending one close vote fails",
+    file: MAIN,
+    from: "      if (shutdownNeedsLiveDocumentVote()) {\n        // A send failure cannot authorize this close,",
+    to: "      if (false) {\n        // A send failure cannot authorize this close,",
+    suite: "test:save-receipts",
+    expect: [/^shutdown deadline: vote-request-transport-failure$/],
+    mustPass: [/^shutdown deadline: vote-response-transport-failure$/, /^shutdown deadline: vote-timeout-replay$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1818",
+    what: "absorb every repeated close even after the only producer retry is lost",
+    file: MAIN,
+    from: "    if (pendingShutdown === record && !forceFresh && !fallbackCause &&",
+    to: "    if (false && pendingShutdown === record && !forceFresh && !fallbackCause &&",
+    suite: "test:save-receipts",
+    expect: [/^shutdown deadline: vote-lost-producer-retry$/],
+    mustPass: [/^shutdown deadline: vote-request-transport-failure$/, /^shutdown deadline: vote-timeout-replay$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1819",
+    what: "wait for a receipt release even when running against a pre-receipt Main",
+    file: path.join(ROOT, "bench", "native-actions.js"),
+    from: "    if (request.token === undefined) sample.resolveSaveAck(sample.saveAckAccepted);",
+    to: "    /* No Save sample can finish on the ACK. */",
+    suite: "test:corpus",
+    expect: [/^native Save comparison completes legacy samples on the correlated ACK$/],
+    mustPass: [/^native Save comparison waits for the matching receipt release after ACK$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1820",
+    what: "park updater approval indefinitely while later Close gestures are held behind it",
+    file: MAIN,
+    from: "    if (isUpdaterShutdownReason(record.reason)) {\n      // Unlike an ordinary Close, an updater holds later user gestures and",
+    to: "    if (false) {\n      // Unlike an ordinary Close, an updater holds later user gestures and",
+    suite: "test:save-receipts",
+    expect: [/^shutdown deadline: vote-deferred-updater-(lost|current)-retry$/],
+    mustPass: [/^shutdown deadline: vote-lost-producer-retry$/, /^shutdown deadline: vote-timeout-replay$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1821",
+    what: "leave Install latched behind an ordinary Close that deferred on an editor producer",
+    file: MAIN,
+    from: "function armQueuedUpdaterDeferralDeadline(record) {\n  const intent = queuedShutdown;\n  if (!intent",
+    to: "function armQueuedUpdaterDeferralDeadline(record) {\n  const intent = queuedShutdown;\n  if (true || !intent",
+    suite: "test:save-receipts",
+    expect: [/^shutdown deadline: vote-close-first-updater-lost-retry$/,
+      /^shutdown deadline: vote-close-first-updater-current-retry$/,
+      /^shutdown deadline: vote-close-first-updater-requeue$/],
+    mustPass: [/^shutdown deadline: vote-lost-producer-retry$/,
+      /^shutdown deadline: vote-deferred-updater-(lost|current)-retry$/,
+      /^shutdown deadline: vote-timeout-replay$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1822",
+    what: "ignore changed owned Visual fields at destructive admission without removing field tracking or wakeups",
+    file: RENDERER,
+    from: "  return visualSurface?.hasChangedFieldDraft() === true;",
+    to: "  return false;",
+    suite: "test:save-receipts",
+    expect: [
+      /^owned Visual image typing blocks departure, Save, Advanced and shutdown while an earlier Save settles$/,
+      /^owned Visual image Browse blocks departure, Save, Advanced and shutdown while an earlier Save settles$/,
+      /^owned Visual code language blocks departure, Save, Advanced and shutdown while an earlier Save settles$/,
+      /^a field that changes during a reserved repaint can still apply to its exact code projection$/,
+      /^Cancel after a late repaint veto restores Reader bookmark admission under a fresh generation$/,
+      /^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/,
+      /^an older Insert Image cancellation cannot repaint or erase a newer gap$/,
+      /^consuming Insert Image Cancel releases its dismissed entry before repaint retirement$/,
+      /^a failed Insert Image recovery cannot hand its pending gap to a later repaint$/,
+      /^a failed Insert Image recovery drops detached caret and field authority before any later bind$/,
+      /^mounted Insert Image listeners and a pending Browse cannot retain a failed projection$/,
+      /^an unbound Insert Image caret cannot transfer to a different generation$/,
+      /^an Insert Image recovery gap expires if the exact document owner changes before bind$/,
+      /^an Insert Image recovery cannot reclaim newer viewer focus while its bind is pending$/,
+      /^a current full-render error detaches every Visual authority without blocking current source reads or edits$/,
+      /^a delayed full-render error cannot retire a newer generation or a same-generation successor owner$/,
+    ],
+    mustPass: [
+      /^Visual unchanged, reverted, read-only and unowned fields are not producers$/,
+      /^retiring a Visual field never wakes shutdown or gives late Browse authority over a successor$/,
+      /^Table remains a Save and shutdown blocker without a Visual field$/,
+      /^contextual editor text blocks destructive reads and closing the editor wakes shutdown$/,
+      /^a superseded repaint cannot replace the field projection or carry its reservation past Cancel and patch$/,
+      /^a same-generation repaint and field lose authority when the active tab retires or its admission changes$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1823",
+    what: "strand an exact code projection when a changed field prevents a reserved repaint",
+    file: RENDERER,
+    from: "      (visualRepaintReservation?.generation === renderGeneration && visualRepaintReservation.projection === projection &&\n" +
+      "        isVisualFieldOwnerCurrent(visualRepaintReservation.owner)));",
+    to: "      false);",
+    suite: "test:save-receipts",
+    expect: [/^a field that changes during a reserved repaint can still apply to its exact code projection$/,
+      /^full Visual (normal|error) refusal: (ineffective Close|reentrant Code)$/],
+    mustPass: [/^a superseded repaint cannot replace the field projection or carry its reservation past Cancel and patch$/,
+      /^owned Visual code language blocks departure, Save, Advanced and shutdown while an earlier Save settles$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1824",
+    what: "let a same-generation Visual repaint cross a retired or replaced document owner",
+    file: RENDERER,
+    from: "      if (!isCurrentRender() || !isVisualFieldOwnerCurrent(repaintOwner)) {",
+    to: "      if (!isCurrentRender()) {",
+    suite: "test:save-receipts",
+    expect: [/^a same-generation repaint and field lose authority when the active tab retires or its admission changes$/],
+    mustPass: [/^a field that changes during a reserved repaint can still apply to its exact code projection$/,
+      /^a superseded repaint cannot replace the field projection or carry its reservation past Cancel and patch$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1825",
+    what: "leave Reader bookmark admission on an obsolete generation after explicit field resolution",
+    file: RENDERER,
+    from: "        if (fieldSettled) refreshVetoedVisualRepaint(restoreGap);",
+    to: "        if (fieldSettled) restoreGap?.();",
+    suite: "test:save-receipts",
+    expect: [/^Cancel after a late repaint veto restores Reader bookmark admission under a fresh generation$/,
+      /^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/,
+      /^consuming Insert Image Cancel releases its dismissed entry before repaint retirement$/,
+      /^a failed Insert Image recovery cannot hand its pending gap to a later repaint$/,
+      /^a failed Insert Image recovery drops detached caret and field authority before any later bind$/,
+      /^mounted Insert Image listeners and a pending Browse cannot retain a failed projection$/,
+      /^an unbound Insert Image caret cannot transfer to a different generation$/,
+      /^an Insert Image recovery gap expires if the exact document owner changes before bind$/,
+      /^an Insert Image recovery cannot reclaim newer viewer focus while its bind is pending$/],
+    mustPass: [/^a field that changes during a reserved repaint can still apply to its exact code projection$/,
+      /^a same-generation repaint and field lose authority when the active tab retires or its admission changes$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1826",
+    what: "restore an Insert Image gap on the projection the recovery repaint will retire",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "          if (generation == null) openGap(at, null, reuse);\n" +
+      "          // The old binding is about to retire; only this repaint may restore the gap.\n" +
+      "          else pendingCaret = { owner, source: opened.source, focus: document.activeElement, gapAt: at,\n" +
+      "            reuseGap: reuse, repaintGeneration: generation, ownsGap };",
+    to: "          openGap(at, null, reuse);",
+    suite: "test:save-receipts",
+    expect: [/^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/,
+      /^a failed Insert Image recovery cannot hand its pending gap to a later repaint$/,
+      /^a failed Insert Image recovery drops detached caret and field authority before any later bind$/,
+      /^mounted Insert Image listeners and a pending Browse cannot retain a failed projection$/,
+      /^an unbound Insert Image caret cannot transfer to a different generation$/,
+      /^an Insert Image recovery gap expires if the exact document owner changes before bind$/,
+      /^an Insert Image recovery cannot reclaim newer viewer focus while its bind is pending$/],
+    mustPass: [/^ordinary Insert Image Cancel restores its gap without repainting$/,
+      /^an older Insert Image cancellation cannot repaint or erase a newer gap$/,
+      /^Cancel after a late repaint veto restores Reader bookmark admission under a fresh generation$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1827",
+    what: "replace the live viewer on render failure without revoking its old Visual authority",
+    file: RENDERER,
+    from: "    if (!retireVisualProjection(true)) {",
+    to: "    if (false && !retireVisualProjection(true)) {",
+    suite: "test:save-receipts",
+    expect: [/^a current full-render error detaches every Visual authority without blocking current source reads or edits$/,
+      /^full Visual error refusal: (ineffective Close|reentrant Code|newer generation|replaced owner|replaced projection|changed Source)$/,
+      /^a failed Insert Image recovery cannot hand its pending gap to a later repaint$/,
+      /^a failed Insert Image recovery drops detached caret and field authority before any later bind$/,
+      /^mounted Insert Image listeners and a pending Browse cannot retain a failed projection$/,
+      /^a full-render error retires detached Visual composition without settling it or blocking current reads$/,
+      /^a failed Visual composition repair cannot restore the retired caret or heading viewport$/,
+      /^empty Visual recovery respects commit-time focus: (newer control|no control|retired control|failure after recovery)$/],
+    mustPass: [/^a delayed full-render error cannot retire a newer generation or a same-generation successor owner$/,
+      /^a field that changes during a reserved repaint can still apply to its exact code projection$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1848",
+    what: "strand an exact mounted code projection when a normal full Visual patch refuses retirement",
+    file: RENDERER,
+    from: "    retainRefusedVisualRepaint(generation, repaintOwner, repaintProjection);\n    hideLoadingScreenFor(generation);",
+    to: "    retainRefusedVisualRepaint(generation, repaintOwner, null);\n    hideLoadingScreenFor(generation);",
+    suite: "test:save-receipts",
+    expect: [/^full Visual normal refusal: ineffective Close$/, /^full Visual normal refusal: reentrant Code$/],
+    mustPass: [/^full Visual error refusal: (ineffective Close|reentrant Code)$/,
+      /^full Visual normal refusal: (newer generation|replaced owner|replaced projection|changed Source)$/,
+      /^a field that changes during a reserved repaint can still apply to its exact code projection$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1849",
+    what: "strand an exact mounted code projection when a full Visual render error refuses retirement",
+    file: RENDERER,
+    from: "      retainRefusedVisualRepaint(generation, repaintOwner, repaintProjection);\n      hideLoadingScreenFor(generation);",
+    to: "      retainRefusedVisualRepaint(generation, repaintOwner, null);\n      hideLoadingScreenFor(generation);",
+    suite: "test:save-receipts",
+    expect: [/^full Visual error refusal: ineffective Close$/, /^full Visual error refusal: reentrant Code$/],
+    mustPass: [/^full Visual normal refusal: (ineffective Close|reentrant Code)$/,
+      /^full Visual error refusal: (newer generation|replaced owner|replaced projection|changed Source)$/,
+      /^a current full-render error detaches every Visual authority without blocking current source reads or edits$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1850",
+    what: "leave unadmitted raw HTML registered after a full render error refuses to replace the preview",
+    file: RENDERER,
+    from: "    if (!retireVisualProjection(true)) {",
+    to: "    if (!retireVisualProjection(true)) {\n" +
+      "      if (stagedRawHtmlDocuments && rawHtmlDocuments === ownedRawHtmlDocuments) rawHtmlDocuments = stagedRawHtmlDocuments;",
+    suite: "test:save-receipts",
+    expect: [/^full Visual error refusal: ineffective Close$/, /^full Visual error refusal: reentrant Code$/,
+      /^full Visual error refusal: replaced owner$/, /^full Visual error refusal: replaced projection$/,
+      /^full Visual error refusal: changed Source$/],
+    mustPass: [/^full Visual normal refusal: (ineffective Close|reentrant Code)$/,
+      /^full Visual error refusal: newer generation$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1851",
+    what: "restore raw HTML from the refused preview over a newer render's registry",
+    file: RENDERER,
+    from: "    if (!retireVisualProjection(true)) {",
+    to: "    if (!retireVisualProjection(true)) {\n" +
+      "      if (stagedRawHtmlDocuments) rawHtmlDocuments = ownedRawHtmlDocuments;",
+    suite: "test:save-receipts",
+    expect: [/^full Visual error refusal: newer generation$/],
+    mustPass: [/^full Visual error refusal: (ineffective Close|reentrant Code)$/,
+      /^full Visual normal refusal: (newer generation|ineffective Close)$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1852",
+    what: "retain the raw iframe registry after an admitted error unmounts its Viewer",
+    file: RENDERER,
+    from: "    rawHtmlDocuments = new Map();\n    if (!ownsRawHtmlRender()) {",
+    to: "    if (!ownsRawHtmlRender()) {",
+    suite: "test:save-receipts",
+    expect: [/^admitted full-render errors retire the unmounted raw HTML registry without another bind$/],
+    mustPass: [/^a stale pre-patch catch leaves the exact admitted raw HTML map and Viewer untouched$/,
+      /^a newer owner admitted during error replacement keeps its exact registry, frame and navigation$/,
+      /^full Visual error refusal: ineffective Close$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1853",
+    what: "let a stale pre-patch catch restore its old registry over an admitted map",
+    file: RENDERER,
+    from: "    console.error('Error rendering markdown:', error);\n    if (!isCurrentRender()",
+    to: "    console.error('Error rendering markdown:', error);\n" +
+      "    if (stagedRawHtmlDocuments && (!ownsRawHtmlRender() || rawHtmlDocuments !== ownedRawHtmlDocuments)) {\n" +
+      "      rawHtmlDocuments = ownedRawHtmlDocuments;\n" +
+      "    }\n    if (!isCurrentRender()",
+    suite: "test:save-receipts",
+    expect: [/^a stale pre-patch catch leaves the exact admitted raw HTML map and Viewer untouched$/],
+    mustPass: [/^admitted full-render errors retire the unmounted raw HTML registry without another bind$/,
+      /^a newer owner admitted during error replacement keeps its exact registry, frame and navigation$/,
+      /^full Visual error refusal: ineffective Close$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1854",
+    what: "unconditionally discard a newer registry after replacing the old Viewer with an error",
+    file: RENDERER,
+    from: "    viewer.replaceChildren(box);\n    if (rawHtmlDocuments !== ownedRawHtmlDocuments) {",
+    to: "    viewer.replaceChildren(box);\n    if (false) {",
+    suite: "test:save-receipts",
+    expect: [/^a newer owner admitted during error replacement keeps its exact registry, frame and navigation$/],
+    mustPass: [/^admitted full-render errors retire the unmounted raw HTML registry without another bind$/,
+      /^a stale pre-patch catch leaves the exact admitted raw HTML map and Viewer untouched$/,
+      /^full Visual error refusal: ineffective Close$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1855",
+    what: "resume a full patch after its synchronous Reading notification admitted a successor",
+    file: RENDERER,
+    from: "  // The Reading notification is synchronous and may admit a successor.\n" +
+      "  if (ownsPatch?.() === false) return false;",
+    to: "  /* Continue the old patch after the Reading notification. */",
+    suite: "test:save-receipts",
+    expect: [/^a newer owner admitted from the Reading notification survives the old full patch$/,
+      /^a newer owner admitted from the Reading notification survives the old light patch$/],
+    mustPass: [/^a newer owner admitted from the Reading notification survives error retirement$/,
+      /^a newer owner admitted during error replacement keeps its exact registry, frame and navigation$/,
+      /^full Visual normal refusal: ineffective Close$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1856",
+    what: "notify Reading about a failed render before retiring the displaced scroll and TOC",
+    file: RENDERER,
+    from: "    editorScroll.retirePreview(scrollSource);\n    buildTableOfContents([]);\n    tocTracking.retirePreview();\n" +
+      "    // Notify last: the listener may publish a successor's scroll and TOC.\n    retireReadingPresentation();",
+    to: "    retireReadingPresentation();\n" +
+      "    editorScroll.retirePreview(scrollSource);\n    buildTableOfContents([]);\n    tocTracking.retirePreview();",
+    suite: "test:save-receipts",
+    expect: [/^a newer owner admitted from the Reading notification survives error retirement$/],
+    mustPass: [/^a newer owner admitted from the Reading notification survives the old full patch$/,
+      /^a newer owner admitted from the Reading notification survives the old light patch$/,
+      /^admitted full-render errors retire the unmounted raw HTML registry without another bind$/,
+      /^a newer owner admitted during error replacement keeps its exact registry, frame and navigation$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1857",
+    what: "let the light patch resume after the Reading notification admitted a successor",
+    file: RENDERER,
+    from: "  const patched = patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading, mermaidCount, ownsLightPatch);",
+    to: "  const patched = patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading, mermaidCount);",
+    suite: "test:save-receipts",
+    expect: [/^a newer owner admitted from the Reading notification survives the old light patch$/],
+    mustPass: [/^a newer owner admitted from the Reading notification survives the old full patch$/,
+      /^a newer owner admitted from the Reading notification survives error retirement$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1828",
+    what: "allow an older form to restore over a newer insertion gap",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "      const ownsGap = () => latest() && gapRevision === openedGapRevision && session === opened.session &&",
+    to: "      const ownsGap = () => latest() && session === opened.session &&",
+    suite: "test:save-receipts",
+    expect: [/^an older Insert Image cancellation cannot repaint or erase a newer gap$/],
+    mustPass: [/^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/,
+      /^ordinary Insert Image Cancel restores its gap without repainting$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1829",
+    what: "let a full-render error discard the exact successor owner at the same render generation",
+    file: RENDERER,
+    from: "    if (!isCurrentRender() || (repaintOwner && !isVisualFieldOwnerCurrent(repaintOwner))) {",
+    to: "    if (!isCurrentRender()) {",
+    suite: "test:save-receipts",
+    expect: [/^a delayed full-render error cannot retire a newer generation or a same-generation successor owner$/],
+    mustPass: [/^a current full-render error detaches every Visual authority without blocking current source reads or edits$/,
+      /^a same-generation repaint and field lose authority when the active tab retires or its admission changes$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1830",
+    what: "carry an unbound Image cancellation caret into a later render generation",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "      if (caret.repaintGeneration === rendered.generation) {",
+    to: "      {",
+    suite: "test:save-receipts",
+    expect: [/^an unbound Insert Image caret cannot transfer to a different generation$/],
+    mustPass: [/^an Insert Image recovery gap expires if the exact document owner changes before bind$/,
+      /^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1831",
+    what: "restore an Image cancellation caret after exact document authority changes before binding",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "        if (caret.ownsGap() && ownsFocus) restoreCaret(caret);",
+    to: "        if (ownsFocus) restoreCaret(caret);",
+    suite: "test:save-receipts",
+    expect: [/^an Insert Image recovery gap expires if the exact document owner changes before bind$/],
+    mustPass: [/^a failed Insert Image recovery cannot hand its pending gap to a later repaint$/,
+      /^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1832",
+    what: "let a pending Image cancellation caret reclaim newer viewer focus",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "    if (pendingCaret?.repaintGeneration != null) pendingCaret.retired = true;",
+    to: "    /* Keep the queued gap regardless of later focus. */",
+    suite: "test:save-receipts",
+    expect: [/^an Insert Image recovery cannot reclaim newer viewer focus while its bind is pending$/],
+    mustPass: [/^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/,
+      /^ordinary Insert Image Cancel restores its gap without repainting$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1833",
+    what: "let Image cancellation take current viewer focus without a focusin in this document",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "      const ownsFocus = !caret.retired && (focus === document.body || focus === caret.focus);",
+    to: "      const ownsFocus = !caret.retired;",
+    suite: "test:save-receipts",
+    expect: [/^an Insert Image recovery cannot reclaim newer viewer focus while its bind is pending$/],
+    mustPass: [/^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/,
+      /^an Insert Image recovery gap expires if the exact document owner changes before bind$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1834",
+    what: "leave the detached Visual composition read guard active after full-render failure",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "        // Detachment need not deliver compositionend or blur to the old writing host.\n" +
+      "        composing = repairNeeded = false;",
+    to: "        repairNeeded = false;",
+    suite: "test:save-receipts",
+    expect: [/^a full-render error retires detached Visual composition without settling it or blocking current reads$/],
+    mustPass: [/^a current full-render error detaches every Visual authority without blocking current source reads or edits$/,
+      /^a delayed full-render error cannot retire a newer generation or a same-generation successor owner$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1835",
+    what: "let an empty fallback steal newer focus after failed Visual repair or Image recovery",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "    if (!caret && !blocks.size && document.hasFocus() &&\n" +
+      "        (!recovering || document.activeElement === document.body)) openGap(session.source.length);",
+    to: "    if (!caret && !blocks.size && document.hasFocus()) openGap(session.source.length);",
+    suite: "test:save-receipts",
+    expect: [/^a failed Insert Image recovery cannot hand its pending gap to a later repaint$/,
+      /^empty Visual recovery respects commit-time focus: (newer control|failure after recovery)$/],
+    mustPass: [/^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/,
+      /^an Insert Image recovery cannot reclaim newer viewer focus while its bind is pending$/,
+      /^empty Visual recovery respects commit-time focus: (no control|retired control)$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1836",
+    what: "let a queued Visual composition completion act after its writing host has failed",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "        compositionFinish = compositionCaret = null;\n        compositionErrorRevision++;",
+    to: "        compositionCaret = null;\n        compositionErrorRevision++;",
+    suite: "test:save-receipts",
+    expect: [/^a full-render error retires detached Visual composition without settling it or blocking current reads$/],
+    mustPass: [/^a current full-render error detaches every Visual authority without blocking current source reads or edits$/,
+      /^a field that changes during a reserved repaint can still apply to its exact code projection$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1837",
+    what: "allow a failed composition repair to run a detached heading viewport callback",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "            if (!finish.retired && errorRevision === compositionErrorRevision) {",
+    to: "            if (!finish.retired) {",
+    suite: "test:save-receipts",
+    expect: [/^a failed Visual composition repair cannot restore the retired caret or heading viewport$/],
+    mustPass: [/^a full-render error retires detached Visual composition without settling it or blocking current reads$/,
+      /^a current full-render error detaches every Visual authority without blocking current source reads or edits$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1838",
+    what: "keep a detached Visual composition caret available for a later binding",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "        if (pendingCaret?.compositionRepair) pendingCaret = null;",
+    to: "        /* Keep the failed repair's pending caret. */",
+    suite: "test:save-receipts",
+    expect: [/^a failed Visual composition repair cannot restore the retired caret or heading viewport$/,
+      /^empty Visual recovery respects commit-time focus: (no control|retired control|failure after recovery)$/],
+    mustPass: [/^a full-render error retires detached Visual composition without settling it or blocking current reads$/,
+      /^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1839",
+    what: "keep the unbound Insert Image pending caret alive after its repaint fails",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "        if (pendingCaret?.repaintGeneration != null) pendingCaret = null;",
+    to: "        /* Keep the failed image recovery's pending caret. */",
+    suite: "test:save-receipts",
+    // The pending caret no longer owns the consumed form's projection.
+    expect: [/^a failed Insert Image recovery drops detached caret and field authority before any later bind$/],
+    mustPass: [/^mounted Insert Image listeners and a pending Browse cannot retain a failed projection$/,
+      /^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/,
+      /^an unbound Insert Image caret cannot transfer to a different generation$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1840",
+    // The former failed-retirement edit is vacuous for a consumed Cancel:
+    // its entry must already be released before the repaint can retire anything.
+    what: "keep the dismissed Insert Image field entry and projection callbacks after consuming Cancel",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "          return recover?.(generation) ?? false;\n        } finally {\n          if (latest === entry) release(entry);",
+    to: "          return recover?.(generation) ?? false;\n        } finally {\n          /* Keep the consumed entry until retirement. */",
+    suite: "test:save-receipts",
+    expect: [/^consuming Insert Image Cancel releases its dismissed entry before repaint retirement$/],
+    mustPass: [/^a failed Insert Image recovery drops detached caret and field authority before any later bind$/,
+      /^mounted Insert Image listeners and a pending Browse cannot retain a failed projection$/,
+      /^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/,
+      /^a current full-render error detaches every Visual authority without blocking current source reads or edits$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1841",
+    what: "let a mounted Insert Image input listener capture the original projection callback",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "          watchInput(input, entry);",
+    to: "          input.addEventListener('input', () => { if (applyAction) publishChange(entry); });\n" +
+      "          input.addEventListener('change', () => { if (applyAction) publishChange(entry); });",
+    suite: "test:save-receipts",
+    expect: [/^mounted Insert Image listeners and a pending Browse cannot retain a failed projection$/],
+    mustPass: [/^a failed Insert Image recovery drops detached caret and field authority before any later bind$/,
+      /^owned Visual image typing blocks departure, Save, Advanced and shutdown while an earlier Save settles$/,
+      /^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1842",
+    what: "let a pending Insert Image Browse retain the original projection callback",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "  function watchBrowse(picker, input, entry, browse) {\n" +
+      "    picker.addEventListener('click', async () => {\n" +
+      "      const current = () => owns(entry);",
+    to: "  function watchBrowse(picker, input, entry, browse, applyAction) {\n" +
+      "    picker.addEventListener('click', async () => {\n" +
+      "      const current = () => !!applyAction && owns(entry);",
+    also: [{
+      file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+      from: "        watchBrowse(picker, input, entry, browse);",
+      to: "        watchBrowse(picker, input, entry, browse, applyAction);",
+    }],
+    suite: "test:save-receipts",
+    expect: [/^mounted Insert Image listeners and a pending Browse cannot retain a failed projection$/],
+    mustPass: [/^a failed Insert Image recovery drops detached caret and field authority before any later bind$/,
+      /^owned Visual image Browse blocks departure, Save, Advanced and shutdown while an earlier Save settles$/,
+      /^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1843",
+    what: "let a visible Visual warning retain its detached selection after failed recovery",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    from: "    if (failed) warningFocus = null;",
+    to: "    /* Leave the old selection attached to the visible warning. */",
+    suite: "test:save-receipts",
+    expect: [/^mounted Insert Image listeners and a pending Browse cannot retain a failed projection$/],
+    mustPass: [/^a failed Insert Image recovery drops detached caret and field authority before any later bind$/,
+      /^empty Visual recovery respects commit-time focus: (newer control|no control|retired control|failure after recovery)$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1844",
+    what: "leave the committed editor-scroll mapping alive after the preview is replaced by a render error",
+    file: RENDERER,
+    suite: "test:save-receipts",
+    from: "    editorScroll.retirePreview(scrollSource);",
+    to: "    /* Leave the prior scroll mapping suspended, not retired. */",
+    expect: [/^a failed Insert Image recovery drops detached caret and field authority before any later bind$/],
+    mustPass: [/^the current preview still synchronizes scroll and keeps the exact admitted TOC button$/,
+      /^a delayed full-render error cannot retire a newer generation or a same-generation successor owner$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1845",
+    what: "leave mounted TOC controls targeting discarded headings after the preview is replaced by a render error",
+    file: RENDERER,
+    suite: "test:save-receipts",
+    from: "    buildTableOfContents([]);\n    tocTracking.retirePreview();",
+    to: "    /* Leave the old outline mounted against the discarded preview. */",
+    expect: [/^a failed Insert Image recovery drops detached caret and field authority before any later bind$/],
+    mustPass: [/^the current preview still synchronizes scroll and keeps the exact admitted TOC button$/,
+      /^a delayed full-render error cannot retire a newer generation or a same-generation successor owner$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1846",
+    what: "let a detached code-copy timer retain a superseded editor-scroll Source",
+    file: RENDERER,
+    suite: "test:save-receipts",
+    from: "  const sourceReference = scrollSource && codeBlocks.length ? new WeakRef(scrollSource) : null;",
+    to: "  const sourceReference = scrollSource && codeBlocks.length ? { deref: () => scrollSource } : null;",
+    expect: [/^a pending copy timer cannot own a superseded preview mapping$/],
+    mustPass: [/^the current preview still synchronizes scroll and keeps the exact admitted TOC button$/,
+      /^a failed Insert Image recovery drops detached caret and field authority before any later bind$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1847",
+    what: "let a detached text receipt's offsets retain the Source that bound other preview nodes",
+    file: path.join(ROOT, "src", "editor-scroll.js"),
+    suite: "test:save-receipts",
+    from: "      const rootView = offsetView(this.text, segments, cr);",
+    to: "      const rootView = { text: this.text, at: offset => {\n" +
+      "        const original = this.originalOffset(offset, segments);\n" +
+      "        return original - upperBound(cr, original - 1, 'offset');\n" +
+      "      }, exact: offset => this.exactOriginalOffset(offset, segments) };",
+    expect: [/^a pending copy timer cannot own a superseded preview mapping$/],
+    mustPass: [/^the current preview still synchronizes scroll and keeps the exact admitted TOC button$/,
+      /^a failed Insert Image recovery drops detached caret and field authority before any later bind$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1599",
+    what: "hide the unpackaged Visual POC directory behind a release macro",
+    file: PKG,
+    from: '      "src/index.html",',
+    to: '      "src/index.html",\n      "poc/wysiwyg${/*}",',
+    suite: "test:packaging",
+    expect: [/^Visual POC exclusion requires macro-free build\.files$/],
+    mustPass: [/^popup-preload\.js is in build\.files$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1598",
+    what: "allow the unpackaged Visual POC directory into the release",
+    file: PKG,
+    from: '      "src/index.html",',
+    to: '      "src/index.html",\n      "poc/wysiwyg",',
+    suite: "test:packaging",
+    expect: [/^poc\/wysiwyg\/markaloo\.mjs exists but is intentionally excluded from build\.files$/,
+      /^poc\/wysiwyg\/markaloo\.css exists but is intentionally excluded from build\.files$/],
+    mustPass: [/^popup-preload\.js is in build\.files$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1597",
+    what: "allow the unpackaged Visual POC stylesheet into the release",
+    file: PKG,
+    from: '      "src/index.html",',
+    to: '      "src/index.html",\n      "poc/wysiwyg/markaloo.css",',
+    suite: "test:packaging",
+    expect: [/^poc\/wysiwyg\/markaloo\.css exists but is intentionally excluded from build\.files$/],
+    mustPass: [/^poc\/wysiwyg\/markaloo\.mjs exists but is intentionally excluded from build\.files$/,
+      /^popup-preload\.js is in build\.files$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1596",
+    what: "allow the unpackaged Visual POC module into the release",
+    file: PKG,
+    from: '      "src/index.html",',
+    to: '      "src/index.html",\n      "poc/wysiwyg/markaloo.mjs",',
+    suite: "test:packaging",
+    expect: [/^poc\/wysiwyg\/markaloo\.mjs exists but is intentionally excluded from build\.files$/],
+    mustPass: [/^poc\/wysiwyg\/markaloo\.css exists but is intentionally excluded from build\.files$/,
+      /^popup-preload\.js is in build\.files$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1595",
+    what: "discard all but the first line of a collected NOTICE attribution",
+    file: NOTICES_GEN,
+    from: '      text: fs.readFileSync(path.join(dir, found[0]), "utf8").replace(/\\r\\n/g, "\\n").trim(),',
+    to: '      text: fs.readFileSync(path.join(dir, found[0]), "utf8").replace(/\\r\\n/g, "\\n").trim().split("\\n", 1)[0],',
+    suite: "test:packaging",
+    expect: [/^the NOTICE collector preserves the complete multiline attribution$/],
+    mustPass: [/^the NOTICE collector detects a NOTICE file and ignores a licence-only package$/,
+      /^no dependency ships a NOTICE file that the notices omit$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1594",
+    what: "return no notices text after successfully collecting the components",
+    file: NOTICES_GEN,
+    from: "  return render(components);",
+    to: "  // Proof only: emit an empty notices document after a successful collection.\n  return \"\";",
+    suite: "test:packaging",
+    expect: [/^generated notices contain text for the packaging checks$/],
+    mustPass: [/^the third-party notices file exists$/,
+      /^the notices generator runs$/,
+      /^the NOTICE collector detects a NOTICE file and ignores a licence-only package$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "R1593",
+    what: "accept a reported final sentinel stall as clean",
+    file: path.join(ROOT, "test", "test-render-patch.js"),
+    from: "  const noStalls = Array.isArray(report.stalls) && report.stalls.length === 0;",
+    to: "  // Proof only: disregard the reported final observation stall.\n  const noStalls = true;",
+    suite: "test:patch",
+    expect: [/^contract: patch rejects a stalled terminal observation with no error hits$/],
+    mustPass: [/^contract: held patch probe records only the live renderer round-trip stall$/,
+      /^contract: patch final sentinel reports no stalls$/,
+      /^the error sentinel was demonstrably watching both channels$/,
+      /^nothing rendered a visible error at any point during the suite$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
   {
     id: "CORPUS-REQUIRED-CELL",
     what: "let the corpus finish successfully after dropping a required cell",
@@ -3672,6 +4938,36 @@ const REVERTS = [
       /^Trusted Enter creates exact blank lines in the current document below: Gap before heading\.$/,
       /^Insert table applies at the clicked boundary: redirect after a closed (js|mermaid) fence$/,
       /^Insert table applies at the clicked boundary: two-pixel right-button movement on a legal blank$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "TABLE-PROTECTED-RANGE-PREFLIGHT",
+    what: "avoid raw-table source lexing for ordinary tables next to ordinary code fences",
+    file: path.join(SRC, "table-marked.js"),
+    from: "    if (!/\\|[ \\t]*`{3}|[\\r\\n]`{3,}[ \\t\\r\\n]*\\|/.test(text)) return [];",
+    to: "",
+    suite: "test:raw-table-protection",
+    expect: [/^ordinary tables next to code fences do not construct a protected-range lexer$/],
+    mustPass: [
+      /^unfinished inline raw cell keeps its exact literal extent without a pipe closer$/,
+      /^padded body column 1 CRLF keeps literal spans$/,
+      /^raw discovery respects app HTML blocks without losing root coordinates$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "TABLE-PROTECTED-RANGE-LONE-CR",
+    what: "admit a raw table preceded by a lone CR before source normalization",
+    file: path.join(SRC, "table-marked.js"),
+    from: "  const mayHaveRaw = text => /(?:^|[\\r\\n])\\uFEFF?\\|[^\\r\\n]*(?:[\\r\\n][ \\t]*)*`{3}/.test(text);",
+    to: "  const mayHaveRaw = text => /(?:^|\\n)\\uFEFF?\\|[^\\r\\n]*(?:\\r?\\n[ \\t]*)*`{3}/.test(text);",
+    suite: "test:raw-table-protection",
+    expect: [/^raw protection recognizes a table after lone CR in mixed-BOM source$/],
+    mustPass: [
+      /^ordinary tables next to code fences do not construct a protected-range lexer$/,
+      /^unfinished inline raw cell keeps its exact literal extent without a pipe closer$/,
+      /^padded body column 1 CRLF keeps literal spans$/,
     ],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
@@ -5608,7 +6904,7 @@ const REVERTS = [
     suite: "test:packaging",
     expect: [/^default fixture source controls preserve SPLIT admission and original failure evidence$/],
     expectedFixtureFailure: {
-      passed: 1220,
+      passed: 1217,
       assertion: "rendererLossCommitSetupContracts  -> AssertionError [ERR_ASSERTION]: " +
         "The renderer-loss commit fixture joins a fresh ready page and refuses the old generation or a frozen page",
     },
@@ -6667,8 +7963,8 @@ const REVERTS = [
     id: "R1210",
     what: "preserve scrolling by default so ordinary editor input cannot claim its newer driving intent",
     file: RENDERER,
-    from: "function noteActiveContentMutation({ preserveScrollOwner = false } = {}) {",
-    to: "function noteActiveContentMutation({ preserveScrollOwner = true } = {}) {",
+    from: "function noteActiveContentMutation({ preserveScrollOwner = false, viewportMutation } = {}) {",
+    to: "function noteActiveContentMutation({ preserveScrollOwner = true, viewportMutation } = {}) {",
     suite: "test:editor-history",
     expect: [
       /^ordinary editor input still claims the editor and invalidates current source and geometry$/,
@@ -7110,11 +8406,71 @@ const REVERTS = [
     suite: "test:packaging",
     expect: [/^Delete column is bound once and differs deliberately from insertion availability$/],
     mustPass: [
-      /^shared structure toolbar ships six visible native named static-SVG buttons in the accepted order$/,
+      /^shared structure toolbar ships seven visible native named static-SVG buttons in the accepted order$/,
       /^column-removal contracts extract the actual shared confirmation transaction and attribute-only labeler$/,
       /^the shared-table source contracts locate complete live functions$/,
     ],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "TABLE-COLUMN-NUMBERING", what: "start the selected column at zero instead of one",
+    file: RENDERER,
+    from: "const replacement = createTableCell(session, row, columnState, column, String(index + 1), null);",
+    to: "const replacement = createTableCell(session, row, columnState, column, String(index), null);",
+    suite: "test:table-cells-source",
+    expect: [/^confirmed column numbers follow current body order including the added row$/],
+    mustPass: [
+      /^number confirmation uses the moved column and locks the draft until consent$/,
+      /^number confirmation cannot mutate the draft after changed literal value$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "TABLE-COLUMN-NUMBERING-PADDING", what: "retain fence-only line breaks when a numbered cell becomes plain",
+    file: path.join(SRC, "table-cell-editor.js"),
+    from: "if (span.kind === 'raw' && !value.raw) {",
+    to: "if (false && span.kind === 'raw' && !value.raw) {",
+    suite: "test:table-cells-source",
+    expect: [
+      /^plain numbering collapses only the replaced raw slot's vertical padding$/,
+      /^plain numbering also collapses vertical padding when it commits a moved column$/,
+    ],
+    mustPass: [
+      /^numbering source fixture owns vertically padded raw content in the selected cell$/,
+      /^confirmed column numbers follow current body order including the added row$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "TABLE-RAW-ADOPTION-WHITESPACE", what: "compare raw neighbors only against Unicode-trimmed native cells",
+    file: path.join(SRC, "table-cell-editor.js"),
+    from: "    const rawToNative = before.hasRaw && actual.token.type === 'table';\n" +
+      "    if (actual.rows.length !== expected.length || actual.rows.some((row, r) =>\n" +
+      "      row.cells.length !== expected[r].length || row.cells.some((cell, c) => {\n" +
+      "        const text = expected[r][c];\n" +
+      "        if (cell.text === text) return false;\n" +
+      "        // Native text trims Unicode whitespace; only the candidate receipt can\n" +
+      "        // prove those source characters survived the loss of the last fence.\n" +
+      "        return !rawToNative || cell.text !== text.trim() ||\n" +
+      "          row.syntax.cells.length !== row.cells.length ||\n" +
+      "          checked.view.offsets[row.start] !== row.syntax.span.start ||\n" +
+      "          cell.syntax?.kind !== 'inline' ||\n" +
+      "          candidate.slice(cell.syntax.content.start, cell.syntax.content.end).replace(/\\\\\\|/g, '|') !== text;\n" +
+      "      }))) fail('tableCells.invalid');",
+    to: "    if (JSON.stringify(actual.rows.map(row => row.cells.map(cell => cell.text))) !== " +
+      "JSON.stringify(expected)) fail('tableCells.invalid');",
+    suite: "test:table-cells-source",
+    expect: [
+      /^numbering the last fence preserves the exact NBSP neighbor in native source$/,
+      /^deleting the last fenced row preserves the exact NBSP in the surviving row$/,
+    ],
+    mustPass: [
+      /^raw adoption fixture owns the fence and the exact NBSP neighbor$/,
+      /^numbering the last fence also preserves ASCII tab padding$/,
+      /^numbering one of two fences preserves the NBSP neighbor and remaining raw row$/,
+      /^plain numbering also collapses vertical padding when it commits a moved column$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
   },
   {
     id: "R1187", what: "accept a changed column identity value after confirmation",
@@ -8049,8 +9405,8 @@ const REVERTS = [
   {
     id: "R1122", what: "discard exact mixed newline spelling at the tab adoption boundary",
     file: TABS,
-    from: "    installReadingCache(tab, state, content);\n    state.foldedLive = normaliseNewlines(content);",
-    to: "    installReadingCache(tab, state, normaliseNewlines(content));\n    state.foldedLive = normaliseNewlines(content);",
+    from: "    installReadingCache(tab, state, content);\n    state.foldedLive = state.normalisedContent;",
+    to: "    installReadingCache(tab, state, normaliseNewlines(content));\n    state.foldedLive = state.normalisedContent;",
     suite: "test:table-cells-adoption",
     expect: [/^exact editor adoption retains BOM and mixed newline spelling instead of refitting repeated rows$/],
     mustPass: [
@@ -8753,12 +10109,18 @@ const REVERTS = [
     what: "measure before makeHeadersCollapsible on the full-render path (same defect, other call site)",
     file: RENDERER,
     from:
-      "    // Make headers collapsible\n" +
-      "    makeHeadersCollapsible();",
+      "    if (!headingsWrapped) {\n" +
+      "      buildTableOfContents();\n" +
+      "      makeHeadersCollapsible();\n" +
+      "    }",
     to:
-      "    applyTableBreakout();\n" +
-      "    // Make headers collapsible\n" +
-      "    makeHeadersCollapsible();",
+      "    if (!headingsWrapped) {\n" +
+      "      buildTableOfContents();\n" +
+      "      applyTableBreakout();\n" +
+      "      makeHeadersCollapsible();\n" +
+      "    } else {\n" +
+      "      applyTableBreakout();\n" +
+      "    }",
     also: {
       file: RENDERER,
       from:
@@ -8966,8 +10328,8 @@ const REVERTS = [
     suite: "test:tabs",
     what: "resync originalMarkdown from the stale textarea after a successful view-mode save",
     file: RENDERER,
-    from: "    } else if (sameReloadDocument(originalMarkdown, decision.savedContent)) {\n      originalMarkdown = decision.savedContent;\n      setDocumentDirtyState(false);",
-    to: "    } else if (sameReloadDocument(originalMarkdown, decision.savedContent)) {\n      originalMarkdown = markdownEditor.value;\n      setDocumentDirtyState(false);",
+    from: "    } else if (tabs.getActiveTab().content === decision.savedContent) {\n      originalMarkdown = decision.savedContent;\n      setDocumentDirtyState(false);",
+    to: "    } else if (tabs.getActiveTab().content === decision.savedContent) {\n      originalMarkdown = markdownEditor.value;\n      setDocumentDirtyState(false);",
     expect: [
       /a successful view-mode save does not overwrite the in-memory document/,
       /F22 shutdown defers its approval until a pending save settles instead of prompting concurrently/,
@@ -9172,14 +10534,10 @@ const REVERTS = [
     file: RENDERER,
     from:
       "      originalMarkdown = decision.savedContent;\n" +
-      "      setDocumentDirtyState(\n" +
-      "        !sameReloadDocument(markdownEditor.value, decision.savedContent)\n" +
-      "      );",
+      "      setDocumentDirtyState(tabs.getActiveTab().hasUnsavedChanges);",
     to:
       "      originalMarkdown = markdownEditor.value;\n" +
-      "      setDocumentDirtyState(\n" +
-      "        !sameReloadDocument(markdownEditor.value, decision.savedContent)\n" +
-      "      );",
+      "      setDocumentDirtyState(tabs.getActiveTab().hasUnsavedChanges);",
     expect: [
       /^foreground Save keeps the renderer baseline on the bytes actually written$/,
     ],
@@ -9201,9 +10559,7 @@ const REVERTS = [
     file: RENDERER,
     from:
       "      originalMarkdown = decision.savedContent;\n" +
-      "      setDocumentDirtyState(\n" +
-      "        !sameReloadDocument(markdownEditor.value, decision.savedContent)\n" +
-      "      );",
+      "      setDocumentDirtyState(tabs.getActiveTab().hasUnsavedChanges);",
     to:
       "      originalMarkdown = decision.savedContent;\n" +
       "      setDocumentDirtyState(false);",
@@ -9217,18 +10573,15 @@ const REVERTS = [
     requireExactFailures: true,
   },
   {
-    // Both reviewers found this independently. custom-tabs.js owns the
-    // save-markdown-result channel and used to drop replies for background
-    // documents, which stranded the promise the exit path waits on.
+    // Drop the background result before ACK so Main still owes its delivery.
     id: "R98",
     suite: "test:tabs",
     what: "swallow save results for background documents instead of passing every result to the renderer",
-    file: TABS,
-    from: "      let decision = null;\n      if (rendererSaveHandler) {",
+    file: RENDERER,
+    from: "  entry.phase = 'acknowledging';\n  updateSaveControls();\n  while (savePageActive) {",
     to:
-      "      const savedTab = data && typeof data.path === \"string\" ? findTabByPath(data.path) : null;\n" +
-      "      if (savedTab && savedTab !== getActiveTab()) return; /* reverted for proof: background reply dropped */\n" +
-      "      let decision = null;\n      if (rendererSaveHandler) {",
+      "  if (currentFilePath !== entry.path) return;\n" +
+      "  entry.phase = 'acknowledging';\n  updateSaveControls();\n  while (savePageActive) {",
     expect: [
       /the first successful save result is delivered while the other physical tab remains active and settles the saved tab/,
     ],
@@ -9333,8 +10686,8 @@ const REVERTS = [
     // scope pins intact and allow only this exact Main variant for the proof.
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",',
-      to: '  "main": "291f90953b2c6503f77e74778b5d8aa6a7fbbedde44f147241591f374018c906",',
+      from: '  "main": "0383d049c90c3f52ddfd8f02db9696ead647dbc78f92c99bbb6af65e825ebb0d",',
+      to: '  "main": "e5c8ac3cd04ff0b8fc3a507cf0118a888a12768def1128603a9e85c7d285c4fa",',
     }],
     expect: [/^focused queue serialises two same-path Save operations$/],
     mustPass: [
@@ -11530,6 +12883,11 @@ const REVERTS = [
       "    box.appendChild(\n" +
       "      document.createTextNode(errorText(error, i18n('render.unknownError')))\n" +
       "    );\n" +
+      "    if (!ownsRawHtmlRegistry()) {\n" +
+      "      hideLoadingScreenFor(generation);\n" +
+      "      return;\n" +
+      "    }\n" +
+      "    noteViewerMutation();\n" +
       "    viewer.replaceChildren(box);",
     to:
       "    viewer.innerHTML =\n" +
@@ -14631,7 +15989,8 @@ const REVERTS = [
     file: RENDERER,
     from:
       "    clearFailedSave(stateKey);\n" +
-      "    reloadConflicts.delete(stateKey);",
+      "    if (decision.keepConflict) reloadConflicts.add(stateKey);\n" +
+      "    else reloadConflicts.delete(stateKey);",
     to:
       "    failedSaves.clear();\n" +
       "    failedSaveOwners.clear();\n" +
@@ -14677,9 +16036,9 @@ const REVERTS = [
     what: "declare a locally moved view-mode document clean after its authorized latest save result",
     file: RENDERER,
     from:
-      "    } else if (sameReloadDocument(originalMarkdown, decision.savedContent)) {\n      originalMarkdown = decision.savedContent;\n      setDocumentDirtyState(false);\n    } else {\n      setDocumentDirtyState(true);\n    }",
+      "    } else if (tabs.getActiveTab().content === decision.savedContent) {\n      originalMarkdown = decision.savedContent;\n      setDocumentDirtyState(false);\n    } else {\n      setDocumentDirtyState(true);\n    }",
     to:
-      "    } else if (sameReloadDocument(originalMarkdown, decision.savedContent)) {\n      originalMarkdown = decision.savedContent;\n      setDocumentDirtyState(false);\n    } else {\n      setDocumentDirtyState(false);\n    }",
+      "    } else if (tabs.getActiveTab().content === decision.savedContent) {\n      originalMarkdown = decision.savedContent;\n      setDocumentDirtyState(false);\n    } else {\n      setDocumentDirtyState(false);\n    }",
     expect: [
       /^an authorized latest save result keeps a locally moved view-mode store dirty$/,
     ],
@@ -14703,15 +16062,13 @@ const REVERTS = [
       "    } else {\n" +
       "      setDocumentDirtyState(true);\n" +
       "    }\n" +
-      "    if (\n" +
-      "      hasPendingSaveFor(decision.path)",
+      "    console.log('File saved successfully');",
     to:
       "    } else {\n" +
       "      originalMarkdown = decision.savedContent;\n" +
       "      setDocumentDirtyState(true);\n" +
       "    }\n" +
-      "    if (\n" +
-      "      hasPendingSaveFor(decision.path)",
+      "    console.log('File saved successfully');",
     expect: [
       /^an authorized latest save result does not replace a newer local view-mode edit$/,
     ],
@@ -20927,7 +22284,7 @@ const REVERTS = [
           what: "stop reporting the code-block wrap as a viewer mutation",
           file: path.join(SRC, "renderer.js"),
           from:
-            "    noteViewerMutation();\n" +
+            "    if (viewer.contains(pre)) noteViewerMutation();\n" +
             "    pre.parentNode.insertBefore(container, pre);",
           to: "    pre.parentNode.insertBefore(container, pre);",
           suite: "test:tables",
@@ -21710,8 +23067,8 @@ const REVERTS = [
           what: "stop restoring the mermaid source attribute on the light-format path",
           file: RENDERER,
           from:
-            "  if (patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading, mermaidCount) === false) return false;\n  restoreMermaidSourceAttributes();",
-          to: "  if (patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading, mermaidCount) === false) return false;",
+            "  rawHtmlDocuments = stagedRawHtmlDocuments;\n  restoreMermaidSourceAttributes();\n  applyRawHtmlDocuments();",
+          to: "  rawHtmlDocuments = stagedRawHtmlDocuments;\n  applyRawHtmlDocuments();",
           suite: "test:security",
           expect: [
             /^N18 a flowchart arrow diagram still carries its source after render \(light-format\)$/,
@@ -21787,9 +23144,11 @@ const REVERTS = [
           what: "stop restoring the mermaid source attribute on the full path",
           file: RENDERER,
           from:
-            "  if (generation !== renderGeneration) { hideLoadingScreenFor(generation); return; }\n  patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading);\n  restoreMermaidSourceAttributes();",
+            "  stagedRawHtmlDocuments = repaintProjection = null;\n" +
+            "  restoreMermaidSourceAttributes();\n  applyRawHtmlDocuments();",
           to:
-            "  if (generation !== renderGeneration) { hideLoadingScreenFor(generation); return; }\n  patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading);",
+            "  stagedRawHtmlDocuments = repaintProjection = null;\n" +
+            "  applyRawHtmlDocuments();",
           suite: "test:security",
           expect: [
             /^N18 a flowchart arrow diagram still carries its source after render \(full\)$/,
@@ -22270,7 +23629,7 @@ const REVERTS = [
           file: RENDERER,
           from:
             "    const mermaidEl = editTarget.classList && editTarget.classList.contains('mermaid')\n      ? editTarget\n      : editTarget.querySelector('.mermaid');",
-          to: "    const mermaidEl = editTarget.querySelector('.mermaid');",
+          to: "    const mermaidEl = editTarget?.querySelector('.mermaid');",
           suite: "test:mermaid",
           expect: [
             /^editing an undrawn diagram rewrites the markdown, not just the picture$/,
@@ -22525,6 +23884,221 @@ const REVERTS = [
             /^a same-source raw-HTML diagram cannot redirect an edit at a real fence$/,
           ],
         },
+        {
+          id: "R1606",
+          what: "let an invalid live Mermaid draft leave its error graphic in the document",
+          file: RENDERER,
+          from: "const result = await renderMermaidDialogDraft('mermaid-tpl-prev-' + request, code);",
+          to: "const result = await mermaid.render('mermaid-tpl-prev-' + request, code);",
+          suite: "test:mermaid",
+          expect: [/^invalid live Mermaid draft reports an error without leaving artwork in the document$/],
+          mustPass: [/^invalid Mermaid submission leaves no error artwork in the document$/,
+            /^the dialog preview renders a hostile message as text, not markup$/],
+        },
+        {
+          id: "R1607",
+          what: "let an invalid Mermaid submission leave its error graphic in the document",
+          file: RENDERER,
+          from: "await renderMermaidDialogDraft('mermaid-validate-' + session, code);",
+          to: "await mermaid.render('mermaid-validate-' + session, code);",
+          suite: "test:mermaid",
+          expect: [/^invalid Mermaid submission leaves no error artwork in the document$/],
+          mustPass: [/^invalid live Mermaid draft reports an error without leaving artwork in the document$/,
+            /^the dialog preview renders a hostile message as text, not markup$/],
+        },
+        {
+          id: "R1608",
+          what: "retain the temporary Mermaid render hosts and their artwork after rejection",
+          file: RENDERER,
+          from: "    return await mermaid.render(renderId, code, stage);\n  } finally {\n    stage.remove();",
+          to: "    return await mermaid.render(renderId, code, stage);\n  } finally {\n    // Deliberately retain the scratch host.",
+          suite: "test:mermaid",
+          expect: [/^invalid live Mermaid draft reports an error without leaving artwork in the document$/,
+            /^invalid Mermaid submission leaves no error artwork in the document$/,
+            /^Mermaid dialog renders release their scratch hosts$/],
+          mustPass: [/^the dialog preview renders a hostile message as text, not markup$/],
+        },
+        {
+          id: "R1609",
+          what: "allow a Mermaid draft render to reuse an authored heading ID",
+          file: RENDERER,
+          from: "    return await mermaid.render(renderId, code, stage);",
+          to: "    return await mermaid.render(id + '-Draft', code, stage);",
+          suite: "test:mermaid",
+          expect: [/^Mermaid draft rendering cannot draw into a document node with the same ID$/],
+          mustPass: [/^invalid live Mermaid draft reports an error without leaving artwork in the document$/,
+            /^invalid Mermaid submission leaves no error artwork in the document$/],
+        },
+        {
+          id: "R1610",
+          what: "put a newly inserted document heading ahead of Mermaid's global cleanup target",
+          file: RENDERER,
+          from: "  document.body.prepend(stage);",
+          to: "  document.body.appendChild(stage);",
+          suite: "test:mermaid",
+          expect: [/^Mermaid draft cleanup preserves the replacement heading published during the draw$/],
+          mustPass: [/^the Mermaid draft race replaces an authored heading while its scratch wrapper is live$/,
+            /^Mermaid scratch IDs do not change generated heading slugs$/,
+            /^Mermaid dialog renders release their scratch hosts$/],
+        },
+        {
+          id: "R1611",
+          what: "let a parked Mermaid scratch ID reserve a Markdown heading slug",
+          file: RENDERER,
+          from: "  if (!match || !mermaidDialogStages.size || !isMermaidDialogScratch(match)) return match;",
+          to: "  return match;",
+          suite: "test:mermaid",
+          expect: [/^heading slug allocation ignores live Mermaid scratch descendant IDs$/,
+            /^older Mermaid scratch IDs stay private after the other draft starts$/,
+            /^newer Mermaid scratch IDs stay private after the first draft tears down$/],
+          mustPass: [/^in-flight Mermaid draft has a connected lowercase child ID while a native draw is parked$/,
+            /^a durable same-ID node remains reserved behind Mermaid scratch$/],
+        },
+        {
+          id: "R1612",
+          what: "publish draft Mermaid SVG IDs and styles in the Reader document",
+          file: RENDERER,
+          from: "    const root = artwork.attachShadow({ mode: 'open' });",
+          to: "    const root = artwork;",
+          suite: "test:mermaid",
+          expect: [/^live Mermaid preview artwork cannot claim or style a document heading$/],
+          mustPass: [/^live Mermaid preview draws while a new document heading takes the draft SVG ID$/,
+            /^Mermaid draft cleanup preserves the replacement heading published during the draw$/],
+        },
+        {
+          id: "R1613",
+          what: "let the artwork wrapper shrink a percentage-width Mermaid preview",
+          file: RENDERER,
+          from: "    artwork.style.display = 'contents';",
+          to: "    artwork.style.minWidth = '0';",
+          suite: "test:mermaid",
+          expect: [/^isolated Mermaid preview retains native flexible width at both pane sizes$/],
+          mustPass: [/^Mermaid preview sizing fixture draws a flexible SVG across two measurable pane widths$/,
+            /^live Mermaid preview artwork cannot claim or style a document heading$/],
+        },
+        {
+          id: "R1614",
+          what: "treat a Mermaid scratch match as free even when it masks a durable ID",
+          file: RENDERER,
+          from: "    if (candidate.id === id && !isMermaidDialogScratch(candidate)) return candidate;",
+          to: "    // Deliberately ignore durable matches behind the scratch subtree.",
+          suite: "test:mermaid",
+          expect: [/^heading slug allocation ignores live Mermaid scratch descendant IDs$/,
+            /^a durable same-ID node remains reserved behind Mermaid scratch$/],
+          mustPass: [/^in-flight Mermaid draft has a connected lowercase child ID while a native draw is parked$/,
+            /^Mermaid draft cleanup preserves the replacement heading published during the draw$/],
+        },
+        {
+          id: "R1615",
+          what: "protect only the last Mermaid scratch host while preview and Apply overlap",
+          file: RENDERER,
+          from: "  for (const stage of mermaidDialogStages) {\n    if (stage.contains(element)) return true;\n  }\n  return false;",
+          to: "  return Array.from(mermaidDialogStages).at(-1)?.contains(element) ?? false;",
+          suite: "test:mermaid",
+          expect: [/^older Mermaid scratch IDs stay private after the other draft starts$/],
+          mustPass: [/^real Mermaid preview and Apply retain overlapping scratch hosts in either order$/,
+            /^newer Mermaid scratch IDs stay private after the first draft tears down$/,
+            /^overlapping Mermaid drafts each release their own scratch host$/],
+        },
+        {
+          id: "R1616",
+          what: "unregister both Mermaid scratch hosts when the older draft tears down",
+          file: RENDERER,
+          from: "    mermaidDialogStages.delete(stage);",
+          to: "    mermaidDialogStages.clear();",
+          suite: "test:mermaid",
+          expect: [/^newer Mermaid scratch IDs stay private after the first draft tears down$/],
+          mustPass: [/^real Mermaid preview and Apply retain overlapping scratch hosts in either order$/,
+            /^older Mermaid scratch IDs stay private after the other draft starts$/,
+            /^overlapping Mermaid drafts each release their own scratch host$/],
+        },
+        {
+          id: "R1617",
+          what: "allow a closed Mermaid dialog to publish the result of a pending preview",
+          file: RENDERER,
+          from: "  mermaidPreviewCounter += 1;",
+          to: "  // The closed dialog no longer invalidates in-flight preview publication.",
+          suite: "test:mermaid",
+          expect: [/^closing overlapping Mermaid drafts prevents late publication and source adoption$/],
+          mustPass: [/^real Mermaid preview and Apply retain overlapping scratch hosts in either order$/,
+            /^overlapping Mermaid drafts each release their own scratch host$/],
+        },
+        {
+          id: "R1618",
+          what: "start Mermaid Insert validation for a draft whose original document is no longer active",
+          file: RENDERER,
+          from: "  if (legacyInsert && refuseStaleLegacyMermaidInsert(insertOwner)) return;\n  let code",
+          to: "  let code",
+          suite: "test:mermaid",
+          expect: [/^legacy Mermaid Insert refuses a changed owner before starting validation$/],
+          mustPass: [/^legacy Mermaid Insert still adds one undoable fence for its opening document$/,
+            /^the legacy Mermaid Insert race switches owned documents with the same live draft$/,
+            /^legacy Mermaid Insert refuses a changed owner after parked validation$/],
+        },
+        {
+          id: "R1619",
+          what: "adopt a legacy Mermaid Insert into another document after validation resumes",
+          file: RENDERER,
+          from: "  if (legacyInsert && refuseStaleLegacyMermaidInsert(insertOwner)) return;\n  if (!validated) return;",
+          to: "  if (!validated) return;",
+          suite: "test:mermaid",
+          expect: [/^legacy Mermaid Insert refuses a changed owner after parked validation$/],
+          mustPass: [/^legacy Mermaid Insert still adds one undoable fence for its opening document$/,
+            /^the legacy Mermaid Insert race switches owned documents with the same live draft$/,
+            /^legacy Mermaid Insert refuses a changed owner before starting validation$/],
+        },
+        {
+          id: "R1620",
+          what: "mount Cytoscape's architecture layout inside an authored cy element",
+          file: VENDOR_MERMAID,
+          from: 'let u=ut("body").append("div").attr("style","display:none"),h=Ll({container:u.node(),',
+          to: 'let u=ut("body").append("div").attr("id","cy").attr("style","display:none"),h=Ll({container:document.getElementById("cy"),',
+          suite: "test:mermaid",
+          expect: [/^architecture Preview leaves authored cy and the neighboring heading untouched$/,
+            /^architecture Apply validation leaves authored cy and the neighboring heading untouched$/],
+          mustPass: [/^real architecture Preview and Apply work without an authored cy ID$/,
+            /^architecture drafts draw on the same admitted source with or without an authored cy ID$/,
+            /^mindmap Preview leaves authored cy and the neighboring heading untouched$/,
+            /^mindmap Apply validation leaves authored cy and the neighboring heading untouched$/],
+        },
+        {
+          id: "R1621",
+          what: "accept a legacy Mermaid Insert after a reload changes the same tab's document generation",
+          file: RENDERER,
+          from: "owner.sequence === fileOpenSequence &&\n      owner.generation === currentSaveDocumentIdentity()?.documentGeneration",
+          to: "owner.sequence === fileOpenSequence",
+          suite: "test:mermaid",
+          expect: [/^legacy Mermaid Insert refuses an accepted reload in its opening tab$/],
+          mustPass: [/^legacy Mermaid Insert fixture reloads the same tab while the draft remains open$/,
+            /^legacy Mermaid Insert still adds one undoable fence for its opening document$/,
+            /^legacy Mermaid Insert is retired by switching away and back to its opening tab$/],
+        },
+        {
+          id: "R1622",
+          what: "let a legacy Mermaid Insert survive switching away and returning to the same admitted tab",
+          file: RENDERER,
+          from: "owner.tab === currentDocumentActionOwner() && owner.sequence === fileOpenSequence &&",
+          to: "owner.tab === currentDocumentActionOwner() &&",
+          suite: "test:mermaid",
+          expect: [/^legacy Mermaid Insert is retired by switching away and back to its opening tab$/],
+          mustPass: [/^legacy Mermaid Insert fixture returns to the same admitted document after another tab$/,
+            /^legacy Mermaid Insert still adds one undoable fence for its opening document$/,
+            /^legacy Mermaid Insert refuses an accepted reload in its opening tab$/],
+        },
+        {
+          id: "R1623",
+          what: "mount Cytoscape's cose-bilkent layout inside an authored cy element",
+          file: VENDOR_MERMAID,
+          from: 'let r=ut("body").append("div").attr("style","display:none"),n=Ll({container:r.node(),',
+          to: 'let r=ut("body").append("div").attr("id","cy").attr("style","display:none"),n=Ll({container:document.getElementById("cy"),',
+          suite: "test:mermaid",
+          expect: [/^mindmap Preview leaves authored cy and the neighboring heading untouched$/,
+            /^mindmap Apply validation leaves authored cy and the neighboring heading untouched$/],
+          mustPass: [/^real mindmap Preview and Apply work without an authored cy ID$/,
+            /^mindmap drafts draw on the same admitted source with or without an authored cy ID$/,
+            /^architecture Preview leaves authored cy and the neighboring heading untouched$/,
+            /^architecture Apply validation leaves authored cy and the neighboring heading untouched$/],
+        },
   // ============================================
   // F22 - the shutdown approval protocol
   //
@@ -22548,7 +24122,7 @@ const REVERTS = [
     expect: [
       /^a native close with nothing unsaved is held, checked with the renderer and then completed$/,
       /^an unsaved edit that exists only in the renderer stops the native close$/,
-      /^a renderer that cannot work out the answer says so, and the main process asks$/,
+      /^an unreadable live renderer refuses destructive fallback$/,
       /^a renderer that has stopped answering is escalated to the main process, not waited on forever$/,
       /^two close gestures while one is pending ask once and close once$/,
       /^an installed updater silent refusal withdraws authorization and the next dirty close asks$/,
@@ -22556,8 +24130,8 @@ const REVERTS = [
       /^a committed navigation invalidates a dispatch and the replacement READY issues a fresh request$/,
       /^navigation revokes the granted clean approval without another terminal continuation$/,
       /^a separately initialized physical document asks before closing its live-only edit and Cancel leaves it open$/,
-      /^a synchronous shutdown send failure clears dispatch and falls back without authorizing$/,
-      /^cancelling a send fallback keeps the app alive and a later request remains possible$/,
+      /^a synchronous shutdown send failure clears dispatch and refuses destructive fallback$/,
+      /^refusing a live page on send failure keeps the app alive and a later request remains possible$/,
       /^a synchronous overlay probe throw clears its token and routes the held close to fallback$/,
       /^an installed updater error cancels its commit watcher and leaves the next dirty close unauthorized$/,
       /^an updater commit arriving behind another question remains a required fresh question$/,
@@ -22718,18 +24292,10 @@ const REVERTS = [
     id: "R549",
     suite: "test:shutdown-response",
     what:
-      "accept a stale lower request id after the same-id response cache has had its first right of refusal",
+      "accept a stale lower request id with a newer dispatch token",
     file: TABS,
-    from:
-      "    if (\n" +
-      "      id < highestShutdownRequestId ||\n" +
-      "      (id === highestShutdownRequestId && !retryingPendingSave)\n" +
-      "    ) {",
-    to:
-      "    if (\n" +
-      "      false || /* reverted for proof: stale lower id accepted */\n" +
-      "      (id === highestShutdownRequestId && !retryingPendingSave)\n" +
-      "    ) {",
+    from: "      id < highestShutdownRequestId ||",
+    to: "      false || /* reverted for proof: stale lower id accepted */",
     expect: [
       /^SHUTDOWN contract malformed foreign-generation and stale requests change no response scan or cache$/,
       /^SHUTDOWN contract the older duplicate stays silent without a scan or cache change$/,
@@ -23096,7 +24662,7 @@ const REVERTS = [
       '      console.error("[CustomTabs] Could not check for unsaved changes:", error);\n' +
       "      return; /* reverted for proof: no answer at all */",
     expect: [
-      /^a renderer that cannot work out the answer says so, and the main process asks$/,
+      /^an unreadable live renderer refuses destructive fallback$/,
     ],
     mustPass: [
       // A renderer that CAN answer still does, before and after.
@@ -23123,7 +24689,7 @@ const REVERTS = [
       // The renderer that comes back still answers, which is what separates
       // "the net is missing" from "the protocol is broken".
       /^a renderer that recovers answers the next question itself$/,
-      /^a renderer that cannot work out the answer says so, and the main process asks$/,
+      /^an unreadable live renderer refuses destructive fallback$/,
     ],
   },
   {
@@ -23302,6 +24868,7 @@ const REVERTS = [
       "    !!data &&\n" +
       "    Number.isSafeInteger(data.gen) &&\n" +
       "    data.gen === approvalRendererGeneration &&\n" +
+      "    record.dispatchedTo !== 0 &&\n" +
       "    record.dispatchedTo === approvalRendererGeneration;",
     to: "  const matchesGeneration = true; /* reverted for proof: generation unchecked */",
     expect: [
@@ -23319,7 +24886,8 @@ const REVERTS = [
     from:
       "    const cached = shutdownResponses.get(id);\n" +
       "    if (cached) {\n" +
-      "      window.markaloo.respondToQuitApproval(cached);\n" +
+      "      latestShutdownDispatchToken = dispatchToken;\n" +
+      "      window.markaloo.respondToQuitApproval({ ...cached, dispatchToken });\n" +
       "      return;\n" +
       "    }",
     to: "    const cached = null; /* reverted for proof: duplicate answer is recomputed */",
@@ -23735,9 +25303,11 @@ const REVERTS = [
     file: MAIN,
     from:
       "function declineIntent(intent, why) {\n" +
+      "  intent?.cancelQueuedDeferralDeadline?.();\n" +
       "  const onDeclined = intent && intent.onDeclined;",
     to:
       "function declineIntent(intent, why) {\n" +
+      "  intent?.cancelQueuedDeferralDeadline?.();\n" +
       "  const onDeclined = null; /* reverted for proof: a declined intent is never told */",
     expect: [
       /^a portable commit re-asks about an edit made after the install approval and Cancel keeps it$/,
@@ -23747,6 +25317,24 @@ const REVERTS = [
       /^a successful portable spawn commits once, unreferences once, and then quits$/,
       /^the portable batch refuses a missing download and acknowledges only after starting it$/,
     ],
+  },
+  {
+    id: "R1881",
+    what: "require the R594 callback declaration to immediately follow the declineIntent signature",
+    file: HARNESS,
+    suite: "test:shutdown-lifecycle-source",
+    from:
+      "    from:\n" +
+      '      "function declineIntent(intent, why) {\\n" +\n' +
+      '      "  intent?.cancelQueuedDeferralDeadline?.();\\n" +\n' +
+      '      "  const onDeclined = intent && intent.onDeclined;",',
+    to:
+      "    from:\n" +
+      '      "function declineIntent(intent, why) {\\n" +\n' +
+      '      "  const onDeclined = intent && intent.onDeclined;",',
+    expect: [/^lifecycle source R594 locates the exact decline callback after timer cancellation$/],
+    mustPass: [/^lifecycle source R594 replacement preserves the real decline timer cancellation$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
     id: "R595",
@@ -24107,7 +25695,7 @@ const REVERTS = [
       "the fold reading a hidden textarea and losing every view-mode edit made afterwards",
     file: TABS,
     from:
-      "    if (wrapper) return wrapper.classList.contains(\"split-view\");\n" +
+      "    if (wrapper) return wrapper.classList.contains(\"split-view\") || wrapper.classList.contains(\"visual-edit\");\n" +
       "    return !!window.isEditMode;",
     to: "    return !!window.isEditMode; /* reverted for proof: the shadow flag decides */",
     expect: [
@@ -24376,7 +25964,9 @@ const REVERTS = [
       "leave a commit outstanding when the renderer holding it dies, stranding the intents behind " +
       "it with no dialog, no close and nothing left that could ever answer",
     file: MAIN,
-    from: '  finishShutdownCommit(pendingShutdownCommit, false, "renderer-unusable");',
+    from: '  finishShutdownCommit(pendingShutdownCommit, false, "renderer-unusable", {\n' +
+      '    refusedCommitDocument: pendingShutdownCommit?.document,\n' +
+      '  });',
     to: "  /* reverted for proof: a lost renderer leaves its commit outstanding */",
     expect: [
       /^a renderer that dies mid-commit fails the commit closed instead of running it$/,
@@ -24408,12 +25998,12 @@ const REVERTS = [
       "        pendingShutdownCommit,\n" +
       "        false,\n" +
       '        "unresponsive-during-commit",\n' +
-      '        { fallbackCause: "unresponsive" },\n' +
+      '        { fallbackCause: "unresponsive", refusedCommitDocument: pendingShutdownCommit.document },\n' +
       "      );\n" +
       "    }",
     to: "    /* reverted for proof: a wedged renderer leaves its commit outstanding */",
     expect: [
-      /^an unresponsive notification cancels the real held commit and asks once in the main process$/,
+      /^an unresponsive notification cancels the real held commit without destructive consent for a live page$/,
       /^a commit settled by an unresponsive renderer does not leave the document frozen$/,
     ],
     mustPass: [
@@ -25229,8 +26819,8 @@ const REVERTS = [
     to: "  if (!record || record.consumed || record.inFlight) return false;",
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",',
-      to: '  "main": "c5d5da49c74deb4416522870bae2b751382d288ab1ba5585a6d59cdb1e48f063",',
+      from: '  "main": "0383d049c90c3f52ddfd8f02db9696ead647dbc78f92c99bbb6af65e825ebb0d",',
+      to: '  "main": "946e21f6f6f54c106ca548b44dfd096c954d9574f610482535413b77c77ceddf",',
     }],
     expect: [
       /^F22 missing-file poll cannot send while the production retry callback owns attempt two$/,
@@ -25278,8 +26868,8 @@ const REVERTS = [
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
       from:
         '{\n' +
-        '  "suite": "922af9dac4a2344b514e697310bc4e05dc3940a1c2bf6a33d028b1fcc727a036",\n' +
-        '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",\n' +
+        '  "suite": "04fd7c2eb39ab47b231338ccc9b60eb717d49ed7dda5eddfab11800f584948f9",\n' +
+        '  "main": "0383d049c90c3f52ddfd8f02db9696ead647dbc78f92c99bbb6af65e825ebb0d",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
         '  "closedRegistration": "0b1bc610dc956875a2bd47067a3ade856f8d43c8c23a029064d425350b04d606",\n' +
@@ -25289,8 +26879,8 @@ const REVERTS = [
         '}\n',
       to:
         '{\n' +
-        '  "suite": "21c1fc0503059a8b7e5e394e82fe8630cf79e394fea2a68c30449a55a244153e",\n' +
-        '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",\n' +
+        '  "suite": "eb53c3026919293dcb65fbd2877b8829dd5822ac9b9e7016fcb71582a986b08c",\n' +
+        '  "main": "0383d049c90c3f52ddfd8f02db9696ead647dbc78f92c99bbb6af65e825ebb0d",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
         '  "closedRegistration": "0b1bc610dc956875a2bd47067a3ade856f8d43c8c23a029064d425350b04d606",\n' +
@@ -25335,8 +26925,8 @@ const REVERTS = [
       "    left.dev !== right.dev ||\n",
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",',
-      to: '  "main": "3f45c0fe5bdd8e5ae22a0e68a84e4b93ab81ae97373b07e3361b15dfcaef0d21",',
+      from: '  "main": "0383d049c90c3f52ddfd8f02db9696ead647dbc78f92c99bbb6af65e825ebb0d",',
+      to: '  "main": "de280a416e186551562842d6cc090714d7bea5b7da762c81c983e5694021d85e",',
     }],
     expect: [
       /^F22 ctime-only metadata drift preserves a real tab reselection with accepted main and renderer owners$/,
@@ -26981,8 +28571,8 @@ const REVERTS = [
           id: "R731",
           what: "adopt staged Mermaid output after its caller's generation is superseded",
           file: RENDERER,
-          from: "    if (!isCurrent()) return adopted;",
-          to: "    // Superseded staged output is incorrectly admitted.",
+          from: "  if (!isCurrent()) return adopted;",
+          to: "  // Superseded staged output is incorrectly admitted.",
           suite: "test:mermaid",
           expect: [/^Mermaid stale staged output neither replaces a live SVG nor enters adopted results$/],
           mustPass: [
@@ -26998,8 +28588,8 @@ const REVERTS = [
           id: "R732",
           what: "serialize staged Mermaid output and lose its native post-render bindings",
           file: RENDERER,
-          from: "      node.replaceChildren(...clone.childNodes);",
-          to: "      node.innerHTML = clone.innerHTML;",
+          from: "    node.replaceChildren(...clone.childNodes);",
+          to: "    node.innerHTML = clone.innerHTML;",
           suite: "test:mermaid",
           expect: [/^Mermaid staged native output retains its post-render bindings$/],
           mustPass: [
@@ -27598,8 +29188,8 @@ const REVERTS = [
           id: "R757",
           what: "defer restored-entry protection release until a durable old layout still has live refs, resurrecting a closed tab",
           file: MAIN,
-          from: "  await persistLiveDocumentSession();\n  if (!isApprovalSender(event)) {",
-          to: "  await persistLiveDocumentSession();\n  if (data.entries.some(layout => !admittedDocumentReference(layout.documentRef))) return true;\n  for (const id of seen) protectedSessionEntries.delete(id);\n  if (!isApprovalSender(event)) {",
+          from: '    throw new Error("Document layout sender changed during persistence");\n  }\n  return outcome;',
+          to: '    throw new Error("Document layout sender changed during persistence");\n  }\n  if (outcome === true && data.entries.every(layout => admittedDocumentReference(layout.documentRef))) {\n    for (const id of seen) protectedSessionEntries.delete(id);\n  }\n  return outcome;',
           also: [{
             from: "  for (const id of seen) {\n    protectedSessionEntries.delete(id);\n    unavailableSessionEntries.delete(id);\n  }",
             to: "  /* reverted for proof: protection remains until after persistence */",
@@ -27752,8 +29342,8 @@ const REVERTS = [
           to: '  openFile(path.join(__dirname, "..", "docs", "USER-GUIDE.md"), {',
           also: [{
             file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-            from: '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",',
-            to: '  "main": "6d314d5fbe7cc63a3cb2c5dc592cfd0faabbd05efea52156922421007210b331",',
+            from: '  "main": "0383d049c90c3f52ddfd8f02db9696ead647dbc78f92c99bbb6af65e825ebb0d",',
+            to: '  "main": "dcc561cd548fdfd819cc8f8b07812b4f4a3516725874714f7e5cd5fbf6a5c57b",',
           }],
           suite: "test:sec08-dialog-extra-evidence",
           expect: [/^SEC-08 packaged User Guide opens the actual extra-resource with a main-issued document reference$/],
@@ -27919,18 +29509,16 @@ const REVERTS = [
         },
         {
           id: "R778",
-          what: "automatically reissue a permanently failing layout commit instead of asking the explicit close-or-cancel question",
+          what: "automatically reissue a failed layout commit instead of keeping the editor open for an explicit retry",
           file: MAIN,
-          from: '    finishShutdownCommit(attempt, false, data.why || "renderer",\n      data.why === "session-layout-persistence-failed"\n        ? { fallbackCause: "session-persistence" } : {});',
-          to: '    finishShutdownCommit(attempt, false, data.why || "renderer");',
-          suite: "test:sec08-dialog-extra-evidence",
+          from: "        reraise: false, refusedCommitDocument: attempt.document,",
+          to: "        reraise: true, refusedCommitDocument: attempt.document,",
+          suite: "test:save-receipts",
           expect: [
-            /^SEC-08 persistent layout failure asks once and Cancel stops automatic shutdown retries$/,
-            /^SEC-08 explicit layout-loss approval exits without falsely claiming durable session persistence$/,
+            /^layout failure close boundary: (app-quit|window-close|ctrl-q|updater|dirty|new-page|invalid-anchor|invalid-admission|transport-error|wrong-write-revision|detached|composition-in-transit|stale-thaw)$/,
           ],
           mustPass: [
-            /^SEC-08 real layout write failures remain rejected and cannot approve normal quit$/,
-            /^SEC-08 normal quit persists the live viewport before freezing new layout submissions$/,
+            /^layout failure close boundary: (durable|unknown)$/,
           ],
           requireMustPassAssertions: true, requireExactFailures: true,
         },
@@ -27979,18 +29567,15 @@ const REVERTS = [
         },
         {
           id: "R781",
-          what: "bypass the actual fixed Save port and its synchronous delivery-failure boundary",
-          file: RENDERER,
-          from: "    window.markaloo.saveMarkdown({",
-          to: "    ipcRenderer.send('save-markdown-file', {",
-          suite: F22_QUEUE_EVIDENCE_SUITE,
-          expect: [
-            /^SEC-08 actual same-task Saves use the fixed transport only after correlated pending entries exist$/,
-            /^SEC-08 an actual Save dispatch throw settles its pending entry without writing or losing edits$/,
-          ],
+          what: "let the fixed preload Save port submit text that cannot be encoded exactly",
+          file: path.join(SRC, "main-preload.js"),
+          from: '    if (typeof request.content !== "string" || !request.content.isWellFormed() ||',
+          to: '    if (typeof request.content !== "string" ||',
+          suite: "test:save-receipts",
+          expect: [/^the fixed Save port refuses malformed text before submitting a body$/],
           mustPass: [
-            /^focused queue serialises two same-path Save operations$/,
-            /^SEC-08 actual Save outcomes acknowledge through the fixed port without stranded Main deliveries$/,
+            /^successful exclusive create verifies the exact saved bytes$/,
+            /^the fixed ACK port refuses changed content without consuming its receipt$/,
           ],
           requireMustPassAssertions: true, requireExactFailures: true,
         },
@@ -28012,17 +29597,15 @@ const REVERTS = [
         },
         {
           id: "R783",
-          what: "acknowledge actual Save results through raw IPC instead of the fixed port",
-          file: RENDERER,
-          from: "  window.markaloo\n    .acknowledgeSaveResult({",
-          to: "  ipcRenderer\n    .invoke('save-markdown-result-ack', {",
-          suite: F22_QUEUE_EVIDENCE_SUITE,
-          expect: [
-            /^SEC-08 actual Save outcomes acknowledge through the fixed port without stranded Main deliveries$/,
-          ],
+          what: "have the fixed preload ACK port forward a claimed receipt without binding the returned text",
+          file: path.join(SRC, "main-preload.js"),
+          from: "    if (request.success && await hashSaveSource(request.savedContent) !== request.saveBodyHash) return false;",
+          to: "    // Reverted for proof: trust the claimed body hash.",
+          suite: "test:save-receipts",
+          expect: [/^the fixed ACK port refuses changed content without consuming its receipt$/],
           mustPass: [
-            /^focused queue two same-path Save operations reached main-process settlement$/,
-            /^SEC-08 actual same-task Saves use the fixed transport only after correlated pending entries exist$/,
+            /^successful exclusive create verifies the exact saved bytes$/,
+            /^the fixed Save port refuses malformed text before submitting a body$/,
           ],
           requireMustPassAssertions: true, requireExactFailures: true,
         },
@@ -28061,10 +29644,10 @@ const REVERTS = [
         },
         {
           id: "R786",
-          what: "turn synchronous Save validation failure into an unobserved promise rejection",
+          what: "turn synchronous Save reservation failure into an asynchronous rejection",
           file: path.join(SRC, "main-preload.js"),
-          from: "  saveMarkdown(request) {",
-          to: "  async saveMarkdown(request) {",
+          from: "  reserveSave(request) {",
+          to: "  reserveSave(request) {\n    if (request === null) return Promise.reject(new TypeError('Invalid Save transport request'));",
           suite: "test:sec08-owned-read-evidence",
           expect: [
             /^SEC-08 Save and reload transport reject malformed requests before any IPC$/,
@@ -28494,8 +30077,8 @@ const REVERTS = [
           id: "R813",
           what: "turn an unreadable dirty-file snapshot into a clean empty shutdown response",
           file: path.join(SRC, "main-preload.js"),
-          from: 'copyControlMessage(request, ["id", "gen", "dirtyFiles", "revision", "pendingSaves"])',
-          to: 'copyControlMessage({ ...request, dirtyFiles: request?.dirtyFiles ?? [] }, ["id", "gen", "dirtyFiles", "revision", "pendingSaves"])',
+          from: 'copyControlMessage(request, ["id", "gen", "dirtyFiles", "revision", "pendingSaves", "dispatchToken"])',
+          to: 'copyControlMessage({ ...request, dirtyFiles: request?.dirtyFiles ?? [] }, ["id", "gen", "dirtyFiles", "revision", "pendingSaves", "dispatchToken"])',
           suite: "test:sec08-owned-read-evidence",
           expect: [
             /^SEC-08 fixed shutdown and diagnostic requests preserve synchronous channels and refusal correlations$/,
@@ -30132,8 +31715,8 @@ const REVERTS = [
           to: "        ...record.descriptor, diskVersion: record.descriptor.diskVersion,\n",
           also: [{
             file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-            from: '  "main": "a67033d55b705d3be967f34c0de748a03b54ba98fc3473bf2bb22a218df4e8cf",',
-            to: '  "main": "b9d546e7464b8c9305b4400b476e1f1871f515e6819bea0cf2c731505c2cb54c",',
+            from: '  "main": "0383d049c90c3f52ddfd8f02db9696ead647dbc78f92c99bbb6af65e825ebb0d",',
+            to: '  "main": "fac34a5c8ec0356fdaf0c09eed1ce42faabf9727a9b2a5ce8f74b074b54aef1b",',
           }],
           suite: "test:sec08-tab-authority-create-evidence",
           expect: [
@@ -30231,15 +31814,13 @@ const REVERTS = [
         },
         {
           id: "R901",
-          what: "acknowledge an authenticated Save outcome without releasing its native delivery and correlation pins",
+          what: "retain the native delivery after receipt acknowledgement until final release",
           file: MAIN,
-          from: "  releaseSaveOutcomeDelivery(record);\n  return true;\n});\n\n" +
-            "// ============================================\n// IPC HANDLERS - File Watching",
-          to: "  return true;\n});\n\n" +
-            "// ============================================\n// IPC HANDLERS - File Watching",
+          from: "  if (row.scope) releaseSaveOutcomeDelivery(pendingSaveOutcomeDeliveries.get(row.scope.correlationKey), true);\n  return true;",
+          to: "  return true;",
           suite: "test:sec08-tab-authority-terminal-evidence",
           expect: [
-            /^SEC-08 tab authority accepted native Save ACK releases delivery and correlation pins before any matched bookkeeping query$/,
+            /^SEC-08 native Save ACK retires delivery but keeps its correlation until final release$/,
           ],
           mustPass: [
             /^SEC-08 renderer ordinary authenticated Save still settles once without new metadata checks$/,
@@ -30537,7 +32118,8 @@ const REVERTS = [
           id: "R922", what: "truncate every checked Save descriptor before writing the complete draft",
           file: MAIN,
           from: [
-            '        const saveBytes = Buffer.from(content, "utf8");',
+            '        const saveBytes = body.bytes;',
+            '        writeStarted = true;',
             '        let written = 0;',
             '        while (written < saveBytes.length) {',
             '          const count = fs.writeSync(opened.handle.fd, saveBytes,',
@@ -30549,7 +32131,8 @@ const REVERTS = [
             '          fs.ftruncateSync(opened.handle.fd, saveBytes.length);',
             '        }',
           ].join("\n"),
-          to: '        fs.ftruncateSync(opened.handle.fd, 0);\n        fs.writeFileSync(opened.handle.fd, content, "utf8");',
+          to: '        const saveBytes = body.bytes;\n        writeStarted = true;\n' +
+            '        fs.ftruncateSync(opened.handle.fd, 0);\n        fs.writeFileSync(opened.handle.fd, saveBytes);',
           suite: "test:packaging",
           expect: [
             /^growing Save does not truncate its checked descriptor$/,
@@ -31376,8 +32959,8 @@ const REVERTS = [
         {
           id: "R978", what: "keep local consent current after the selected document changes",
           file: TABS,
-          from: "    return () =>\n      !isDocumentFrozen() && intent === dialogDecisionIntent &&",
-          to: "    return () => true ||\n      !isDocumentFrozen() && intent === dialogDecisionIntent &&",
+          from: "    return () =>\n      !isDocumentFrozen() && window.prepareOwnedEditorRead?.(false, allowOpenContext) !== false &&",
+          to: "    return () => true ||\n      !isDocumentFrozen() && window.prepareOwnedEditorRead?.(false, allowOpenContext) !== false &&",
           suite: "test:dialogs",
           expect: [
             /^editing during async exit consent preserves the newer text$/,
@@ -31787,7 +33370,7 @@ const REVERTS = [
         {
           id: "R1020", what: "leave a background editor's discard checkpoint behind the accepted Save",
           file: TABS,
-          from: "        baseline: editor.open\n          ? { document: savedContent, history: decision.editorHistory, dirty: false }\n          : null,",
+          from: "        baseline: editor.open\n          ? { document: savedContent, exactDocument: savedContent, history: decision.editorHistory, dirty: false }\n          : null,",
           to: "        baseline: editor.baseline,",
           suite: "test:document-editor-save",
           expect: [/^discard after a background Save restores saved bytes and its history checkpoint$/],
@@ -32787,6 +34370,7 @@ const unusableTabsTranscripts = Object.freeze([
   ["stdout", "tabs-unusable.stdout.log"], ["stderr", "tabs-unusable.stderr.log"],
 ]);
 function runSuite(suite) {
+  if (suite === PROFILE_FIXTURE_SUITE) return runProfileFixtureProofs();
   const virtual = VIRTUAL_SUITES[suite];
   const npmScript = virtual ? virtual.npmScript : suite || "test:tables";
   if (virtual?.environment.SEC08_OWNED_METADATA_FOCUSED_HARNESS === "1") {
@@ -32823,6 +34407,49 @@ function runSuite(suite) {
   };
   actualSuiteRuns.set(run, { suite, stdout: result.stdout, stderr: result.stderr });
   return run;
+}
+
+function runProfileFixtureProofs() {
+  // The remaining entry tests include real startup admission. Never invoke
+  // the npm wrapper for these fixture-only mutations, even on the pinned Node.
+  const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap",
+    "--test-name-pattern=^profile fixture ", PROFILE_ENTRY_TEST], {
+    cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  });
+  const stdout = result.stdout || "";
+  const outcomes = [...stdout.matchAll(/^(not )?ok (\d+) - (profile fixture .+)\r?$/gm)];
+  const total = Object.keys(profileFixtureChecks).length;
+  const passed = outcomes.filter(([, failed]) => !failed).length;
+  const failed = outcomes.length - passed;
+  const names = new Set(outcomes.map(([, , , name]) => name));
+  const hasCount = (field, value) =>
+    [...stdout.matchAll(new RegExp(`^# ${field} (\\d+)\\r?$`, "gm"))]
+      .map(([, count]) => Number(count)).join(",") === String(value);
+  const accounted = outcomes.length === total && names.size === total &&
+    outcomes.every(([, , index], i) => Number(index) === i + 1) &&
+    Object.values(profileFixtureChecks).every(check => [...names].some(name => check.test(name))) &&
+    hasCount("tests", total) && hasCount("pass", passed) && hasCount("fail", failed) &&
+    ["cancelled", "skipped", "todo"].every(field => hasCount(field, 0));
+  return {
+    stdout: accounted
+      ? [...outcomes.map((outcome, i) => {
+        const [, failure, , name] = outcome;
+        if (!failure) return `PASS ${name}`;
+        const diagnostic = stdout.slice(outcome.index, outcomes[i + 1]?.index);
+        const error = diagnostic.match(/^  error: ([^\r\n]+)(?:\r?\n((?: {4}[^\r\n]*\r?\n|\r?\n)*))?/m);
+        const detail = /^\|[-+]?$/.test(error?.[1])
+          ? error[2]?.replace(/^ {4}/gm, "").replace(/\r\n/g, "\n").trimEnd()
+          : error?.[1];
+        return `FAIL ${name}${detail ? `  -> ${JSON.stringify(detail)}` : ""}`;
+      }),
+        `=== ${passed} passed, ${failed} failed ===`, ""].join("\n")
+      : stdout,
+    stderr: result.stderr || "",
+    exitCode: result.status ?? 1,
+    signal: result.signal,
+    executionError: result.error ? String(result.error) :
+      accounted ? null : "Profile fixture TAP did not account for the exact selected cases",
+  };
 }
 
 function retainUnusableTabsTranscript(run, suite) {
@@ -33817,8 +35444,8 @@ function proveCompanionTranscriptRoles() {
     REVERTS.filter((r) => Number.isSafeInteger(r.expectedFailureCount) && !SYNTAX_REVERT_IDS.includes(r.id))
       .map((r) => r.id)
       .join(",") ===
-        "CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
-        "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
+        "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
+        "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +
         "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW,0140-EDITOR-CELL-HIT," +
@@ -33828,11 +35455,13 @@ function proveCompanionTranscriptRoles() {
         "R1525,R1526,R1527,MODE-TALL-TABLE-BOOKMARK,MODE-TALL-TABLE-BODY-PRIORITY,MODE-TALL-TABLE-SINGLE-RESTORE,MODE-TALL-TABLE-BROWSER-ANCHOR,MODE-TALL-TABLE-HISTORY-SEAL,MODE-TALL-TABLE-SPLIT-FIT,MODE-TALL-TABLE-PIN,MODE-TALL-TABLE-HANDLES,MODE-TALL-TABLE-HEADER-CLEARANCE,MODE-TALL-TABLE-PIN-LIMIT,MODE-DIAGRAM-EXIT,MODE-DIAGRAM-EXIT-INSET,R1528,R1529,R1530,R1531,R1532,R1533,R1534,R1535,R1536," +
         "R1499,R1500,R1501,R1490,R1491,R1492,R1493,R1494,R1495,R1477,R1478,R1479,R1480,R1397," +
         "R1329," +
-        "R1223,R1224,R1225,R1226,R1227,R1228,R1229,R1230,R1231,R1232,R1233,R1234,R1235,R1236,R1237,R1238,R1239,R1240,R1241,R1242,R1243,R1244,R1245,R1246,R1247,R1248,R1249,R1250,R1251,R1252,R1253,R1254,R1255,R1548,R1549,R1256,R1257,R1258,R1259,R1260,R1261,R1262,R1263,R1264,R1265,R1266,R1267,R1268,R1269,R1270,R1271,R1272,R1273,R1274,R1275,R1276,R1277,R1278,R1279,R1280,R1281,R1282,R1283,R1284,R1285,R1286,R1287,R1288,R1289,R1290,R1291,R1292,R1293,R1294,R1295,R1296,R1297,R1298,R1222,R1216,R1217,R1218,R1219,R1220,R1221,R1215,R1212,R1213,R1214,R1199,R1198,R1197,R1196,R1195,R1524,R1194,R1193,R1190,R1191,R1192,R1189,R1185,R1186,R1187,R1188,R1169,R1170,R1171,R1172,R1173,R1174,R1175,R1176,R1177,R1178,R1179,R1181,R1182,R1183,R1184,R1164,R1165,R1166,R1167,R1168,R1160,R1161,R1162,R1163," +
+        "R1223,R1224,R1225,R1226,R1227,R1228,R1229,R1230,R1231,R1232,R1233,R1234,R1235,R1236,R1237,R1238,R1239,R1240,R1241,R1242,R1243,R1244,R1245,R1246,R1247,R1248,R1249,R1250,R1251,R1252,R1253,R1254,R1255,R1548,R1549,R1256,R1257,R1258,R1259,R1260,R1261,R1262,R1263,R1264,R1265,R1266,R1267,R1268,R1269,R1270,R1271,R1272,R1273,R1274,R1275,R1276,R1277,R1278,R1279,R1280,R1281,R1282,R1283,R1284,R1285,R1286,R1287,R1288,R1289,R1290,R1291,R1292,R1293,R1294,R1295,R1296,R1297,R1298,R1222,R1216,R1217,R1218,R1219,R1220,R1221,R1215,R1212,R1213,R1214,R1199,R1198,R1197,R1196,R1195,R1524,R1194,R1193,R1190,R1191,R1192,R1189,R1185,R1186," +
+        "TABLE-COLUMN-NUMBERING,TABLE-COLUMN-NUMBERING-PADDING,TABLE-RAW-ADOPTION-WHITESPACE,R1187,R1188,R1169,R1170,R1171,R1172,R1173,R1174,R1175,R1176,R1177,R1178,R1179,R1181,R1182,R1183,R1184,R1164,R1165,R1166,R1167,R1168,R1160,R1161,R1162,R1163," +
         "R1146,R1136,R1137,R1138,R1139,R1140,R1141,R1116,R1117,R1118,R1119,R1120,R1121,R1122,R1123,R1124,R1125,R1115,R1111,R1112,R1113," +
         "R68,R72,R88,R89,R91,R94,R101,R449,R451,R452,R454,R455,R456,R457,R458,R459,R460,R467,R469,R947,R504,R1521,R450,R185," +
         "R1557,R1558,R1561,R1562,R1563,R1564,R1565,R1566,PREVIEW-TABLE-UPDATE,PREVIEW-TABLE-EXACT,R1567,R1568,R1569,R1570,R1571,R1572,R1573,R1574,R1575,R1576,R1577,R1559,R1560,R220," +
-        "R319,R320,R434,R445,R530,R549,R596,R659,R685,R709,R710,R711,R712,R714,R715,R716,R717,R718,R719,R720,R721,R722,R723,R724,R725,R726,R727,R728,R729,R730,R731,R732,R735,R736,R737,R738,R739,R740,R741,R742,R743,R744,R745,R746,R747,R748,R749,R750,R751,R752,R753,R754,R755,R756,R759,R760,R820,R821,R831,R840,R841,R845,R849,R853,R856,R857,R858,R860,R871,R876,R877,R878,R879,R880,R881,R882,R883,R884,R885,R886,R887,R888,R889,R890,R891,R892,R893,R894,R895,R896,R897,R898,R899,R900,R901,R902,R903,R904,R905,R906,R907,R908,R909,R910,R911,R912,R913,R914,R915,R916,R917,R918,R919,R920,R921,R922,R923,R924,R925,R926,R927,R928,R929,R930,R931,R932,R933,R934,R935,R936,R937,R938,R939,R940,R941,R942,R943,R948,R949,R950,R951,R954,R955,R956,R957,R958,R959,R960,R961,R962,R963,R964,R965,R966,R967,R968,R969,R970,R971,R972,R973,R974,R975,R976,R977,R978,R979,R980,R981,R982,R983,R984,R1000,R1001,R1002,R1003,R1004,R1005,R1006,R1007,R1008,R1009,R1010,R1011,R1012,R1013,R1014,R1015,R1016,R1017,R1018,R1019,R1020,R1021,R1022,R1023,R1024,R1025,R1026,R1027,R1028,R1029,R1030,R1031,R1032,R1033,R1034,R1035,R1036,R1037,R1038,R1039,R1040,R1041,R1042,R1043,R1044,R1045,R1046,R1047,R1048,R1049,R1050,R1051,R1052,R1053";
+        "R319,R320,R434,R445,R530,R549,R1881," +
+        "R596,R659,R685,R709,R710,R711,R712,R714,R715,R716,R717,R718,R719,R720,R721,R722,R723,R724,R725,R726,R727,R728,R729,R730,R731,R732,R735,R736,R737,R738,R739,R740,R741,R742,R743,R744,R745,R746,R747,R748,R749,R750,R751,R752,R753,R754,R755,R756,R759,R760,R820,R821,R831,R840,R841,R845,R849,R853,R856,R857,R858,R860,R871,R876,R877,R878,R879,R880,R881,R882,R883,R884,R885,R886,R887,R888,R889,R890,R891,R892,R893,R894,R895,R896,R897,R898,R899,R900,R901,R902,R903,R904,R905,R906,R907,R908,R909,R910,R911,R912,R913,R914,R915,R916,R917,R918,R919,R920,R921,R922,R923,R924,R925,R926,R927,R928,R929,R930,R931,R932,R933,R934,R935,R936,R937,R938,R939,R940,R941,R942,R943,R948,R949,R950,R951,R954,R955,R956,R957,R958,R959,R960,R961,R962,R963,R964,R965,R966,R967,R968,R969,R970,R971,R972,R973,R974,R975,R976,R977,R978,R979,R980,R981,R982,R983,R984,R1000,R1001,R1002,R1003,R1004,R1005,R1006,R1007,R1008,R1009,R1010,R1011,R1012,R1013,R1014,R1015,R1016,R1017,R1018,R1019,R1020,R1021,R1022,R1023,R1024,R1025,R1026,R1027,R1028,R1029,R1030,R1031,R1032,R1033,R1034,R1035,R1036,R1037,R1038,R1039,R1040,R1041,R1042,R1043,R1044,R1045,R1046,R1047,R1048,R1049,R1050,R1051,R1052,R1053";
   const toolbarAllowanceIsRecordScoped =
     REVERTS.filter((r) =>
       exactShutdownTailForMutation(r) === TOOLBAR_PROOF_ONLY_SHUTDOWN_TAIL,
@@ -34500,7 +36129,7 @@ function proveSuiteNames() {
     ...new Set(
       REVERTS.filter((r) => {
         if (!r.suite) return false;
-        return !declared.has(r.suite) && !VIRTUAL_SUITES[r.suite];
+        return r.suite !== PROFILE_FIXTURE_SUITE && !declared.has(r.suite) && !VIRTUAL_SUITES[r.suite];
       }).map((r) => `${r.id} -> ${r.suite}`),
     ),
   ];

@@ -681,6 +681,7 @@ function sanitizeTableHtml(html) {
 // its raw HTML into the page as prose, which is strictly the worse failure.
 // Matching it costs nothing and contains the blast radius to "the zoom hint was
 // not honoured" rather than "the document is wrecked".
+const MERMAID_FENCE = /```mermaid[\r\n]+([\s\S]*?)```/g;
 const RAW_HTML_FENCE = /@@@html(?:\([^)\r\n]*\))?[ \t]*[\r\n]+([\s\S]*?)[\r\n][ \t]*@@@[ \t]*/g;
 
 function eachRawHtmlBlock(content, replacer, scrollSource = null) {
@@ -739,14 +740,14 @@ function buildRawHtmlDocument(code) {
 // from the same author in the same document, so the worst case is that author
 // substituting their own content. What makes an @@@html block safe to render at
 // all is the opaque-origin sandbox, not this key.
-function rawHtmlIframeMarkup(code) {
+function rawHtmlIframeMarkup(code, documents) {
   const key = _blockHash(code);
-  const existing = rawHtmlDocuments.get(key);
+  const existing = documents.get(key);
   if (existing) {
     // Two byte-identical blocks in one document legitimately need two frames.
     existing.count += 1;
   } else {
-    rawHtmlDocuments.set(key, { doc: buildRawHtmlDocument(code), count: 1 });
+    documents.set(key, { doc: buildRawHtmlDocument(code), count: 1 });
   }
   return `<iframe class="raw-html-block" data-rawhtml-key="${escapeHtml(key)}" sandbox="allow-scripts" style="width:100%;border:none;display:block;min-height:50px;"></iframe>`;
 }
@@ -931,7 +932,7 @@ const UI_STRINGS = {
   'tableCells.update': 'Update the document',
   'tableCells.createTitle': 'Insert table',
   'tableCells.mode': 'This table action has an unsupported mode. Close the popup and try again.',
-  'tableCells.columnsScope': 'Columns change every row. Edit the whole table to insert, delete or move a column.',
+  'tableCells.columnsScope': 'Edit the whole table to insert, delete, move or number a column.',
   'tableCells.columnProjection': 'These combined changes cannot preserve the original table source. Your draft is unchanged. Adjust the changes or edit the Markdown directly.',
   'tableCells.insertLeft': 'Insert column left',
   'tableCells.insertRight': 'Insert column right',
@@ -941,6 +942,10 @@ const UI_STRINGS = {
   'tableCells.columnHeader': 'Column ${column}: ${header}',
   'tableCells.deleteColumnMessage': 'Delete ${column}? The document changes only when you choose Update the document.',
   'tableCells.deleteColumnCreateMessage': 'Delete ${column}? The document changes only when you choose Insert into the document.',
+  'tableCells.numberColumn': 'Number column',
+  'tableCells.numberColumnTitle': 'Number column?',
+  'tableCells.numberColumnMessage': 'Replace all data values in ${column} with sequential numbers 1 through ${count}? The document changes only after you choose Update the document.',
+  'tableCells.numberColumnCreateMessage': 'Replace all data values in ${column} with sequential numbers 1 through ${count}? The document changes only after you choose Insert into the document.',
   'tableCells.minimumColumns': 'A table needs at least one column.',
   'tableCells.selectCell': 'Select a cell first.',
   'tableCells.recoverRows': 'Add row in selected scope',
@@ -958,6 +963,7 @@ const UI_STRINGS = {
   'tableCells.insertMenuStale': 'The document changed while the menu was open. Choose Insert Table again at the intended location.',
   'tableCells.scope': '${rows} rows, ${columns} columns. Only these cells will be updated.',
   'tableCells.help': 'Tab: next cell. Enter / Shift+Enter: next / previous row. Ctrl+Enter: update. Escape: cancel.',
+  'tableCells.visualHelp': 'Select text to format. Tab: next cell. Enter: next row or list item. Shift+Enter: line break. Ctrl+Enter: apply. Escape: cancel.',
   'tableCells.row': 'Row ${row}',
   'tableCells.header': 'Header',
   'tableCells.insertAbove': 'Insert row above',
@@ -968,6 +974,13 @@ const UI_STRINGS = {
   'tableCells.removeCreateMessage': 'Remove ${row}? The document changes only when you choose Insert into the document.',
   'tableCells.headerMessage': 'This is the header. Header row removal is not allowed.',
   'tableCells.rowActions': 'Table structure',
+  'tableCells.formatActions': 'Cell formatting',
+  'tableCells.formatBold': 'Bold selected cell text',
+  'tableCells.formatItalic': 'Italicize selected cell text',
+  'tableCells.formatCode': 'Format selected cell text as inline code',
+  'tableCells.formatBullet': 'Create a bulleted list from selected cell text',
+  'tableCells.formatNumber': 'Create a numbered list from selected cell text',
+  'tableCells.formatSelection': 'Select text in one editable cell that supports this format.',
   'tableCells.moveActions': 'Move',
   'tableCells.moveUp': 'Move row up',
   'tableCells.moveDown': 'Move row down',
@@ -1431,6 +1444,8 @@ function admitReadingPresentation(source, associations, admission, bookmarks = a
   }
 }
 function publishReadingPresentation(source) {
+  if (window.markaloo?.wysiwygPocEnabled && visualRendered?.generation === renderGeneration && visualRendered.source === source.original &&
+      visualRendered.sequence === fileOpenSequence) refreshVisualSurface(false);
   const observation = typeof readingPublicationObservation === 'undefined' ? null : readingPublicationObservation;
   const operation = observation && observation.sequence < Number.MAX_SAFE_INTEGER ? ++observation.sequence : 0;
   if (observation) {
@@ -2080,6 +2095,7 @@ window.readingLocationAdapter = Object.freeze({
 return async function changeCurrentDocumentEditor(open) {
   if (!mayMutateRendererDocument('toggle-edit-mode')) return;
   fileMenu.classList.remove('visible');
+  if (window.markaloo?.wysiwygPocEnabled && visualSurface?.composing) return;
   const tab = currentDocumentActionOwner();
   if (!tab) {
     console.warn('Cannot open an editor without an admitted document');
@@ -2109,6 +2125,7 @@ return async function changeCurrentDocumentEditor(open) {
   // displaying content no store held. Measured, three clicks, silent.
   let discardOnExit = false;
   let exitConsent = null;
+  let checkedSaveRevision = null;
   // A save dispatched moments ago is still in flight: nothing is cleared until
   // `save-markdown-result` comes back. Exiting inside that window used to warn
   // that the changes would be DISCARDED - when the user had just asked to save
@@ -2123,6 +2140,7 @@ return async function changeCurrentDocumentEditor(open) {
   if (isEditMode) {
     const inFlight = pendingSaveFor(currentFilePath);
     if (inFlight) {
+      checkedSaveRevision = { source: window.CustomTabs.getSourceRevision?.(tab) };
       let timer = null;
       let settled;
       try {
@@ -2146,7 +2164,19 @@ return async function changeCurrentDocumentEditor(open) {
   }
   if (!mayMutateRendererDocument('toggle-edit-mode-after-await')) return;
   if (!isCurrent()) return;
-  if (isEditMode && hasUnsavedChanges) {
+  if (!prepareOwnedEditorRead()) return;
+  const hasLiveExitEdit = () => hasUnsavedChanges ||
+    !sameReloadDocument(markdownEditor.value, editSessionBaseline?.document ?? originalMarkdown);
+  if (!open && checkedSaveRevision && !hasLiveExitEdit() &&
+      window.CustomTabs.getSourceRevision?.(tab) !== checkedSaveRevision.source) {
+    showNotification('The document changed while Save was pending. Click Exit again to confirm.', 5000);
+    return;
+  }
+  let exitText = !open ? markdownEditor.value : null;
+  let exitRevision = !open ? window.CustomTabs.getSourceRevision?.(tab) : null;
+  const exitSourceIsCurrent = () => markdownEditor.value === exitText &&
+    window.CustomTabs.getSourceRevision?.(tab) === exitRevision;
+  if (!open && hasLiveExitEdit()) {
     // Let consent name the text already in the editor, not the older cache
     // that a pending preview would otherwise replace while the question is open.
     try {
@@ -2155,12 +2185,15 @@ return async function changeCurrentDocumentEditor(open) {
         showNotification('The document could not be checked. Please try again.', 5000);
         return;
       }
+      if (!hasUnsavedChanges) setDocumentDirtyState(true);
     } catch (error) {
       console.error('Cannot reconcile editor content for exit confirmation:', error);
       return;
     }
+    exitText = markdownEditor.value;
+    exitRevision = window.CustomTabs.getSourceRevision?.(tab);
     const consent = await confirmUnsavedAction(i18n('confirm.unsavedExit'), 'Discard and leave edit mode');
-    if (!consent.approved || !consent.isCurrent() || !isCurrent() ||
+    if (!consent.approved || !consent.isCurrent() || !isCurrent() || !exitSourceIsCurrent() ||
         hasPendingSaveFor(currentFilePath)) {
       return;
     }
@@ -2173,7 +2206,8 @@ return async function changeCurrentDocumentEditor(open) {
   if (pendingPresentation) await pendingPresentation;
   if (!isCurrent() || readingRenderCompletion ||
       (!open && hasPendingSaveFor(currentFilePath)) ||
-      (!open && hasUnsavedChanges && !exitConsent) ||
+      (!open && !prepareOwnedEditorRead()) ||
+      (!open && (!exitSourceIsCurrent() || (hasLiveExitEdit() && !exitConsent))) ||
       (exitConsent && !exitConsent.isCurrent()) ||
       !mayMutateRendererDocument('toggle-edit-mode-before-layout')) return;
   const captureGeneration = renderGeneration, captureRevision = readingPresentationRevision;
@@ -2251,6 +2285,13 @@ return async function changeCurrentDocumentEditor(open) {
   };
 
   if (isEditMode) {
+    if (window.markaloo?.wysiwygPocEnabled && visualSurface && advancedSequence !== fileOpenSequence) {
+      exactTypingSource = window.CustomTabs.snapshotExactEditorContent();
+      captureEditSessionBaseline(true, exactTypingSource);
+      refreshVisualSurface();
+      retainCurrentDocumentEditor();
+      return;
+    }
     // Enter edit mode
     // Entering edit mode halves the viewer's width, so any widened table is now
     // sized against space it no longer has. `resize` does not fire for a layout
@@ -2317,7 +2358,8 @@ return async function changeCurrentDocumentEditor(open) {
         console.warn('Reading position could not be preserved after leaving edit mode: unverified mode bookmark');
       }
     }
-    const previewPending = previewDebounceTimer !== null;
+    const previewPending = previewDebounceTimer !== null ||
+      (window.markaloo?.wysiwygPocEnabled && visualProjectedDraft?.sequence === sequence);
     cancelEditorDeferredWork();
 
     if (discardOnExit) {
@@ -2395,7 +2437,8 @@ function rememberReadingMermaidSvg(pre) {
 
 const editorScroll = window.createEditorScroll({
   editor: markdownEditor, preview: viewer,
-  active: () => isEditMode, frozen: frozenForShutdown,
+  active: () => isEditMode && !contentWrapper.classList.contains('visual-edit'),
+  frozen: frozenForShutdown,
   // Watcher ownership also advances on Save; only document admission fences this map.
   identity: () => fileOpenSequence, scale: scrollerScale,
   presentation: readingPresentationContext, readingSourceIdentity,
@@ -2492,9 +2535,17 @@ function publishReadingViewportInput(event) {
   // whose bubbling/composed path happens to contain body or document.
   const root = element === document.documentElement || element === document.body ||
     (element !== contentWrapper && element.contains(contentWrapper));
-  const reading = element === contentWrapper || element === viewer || viewer.contains(element);
+  // Wheel and touch pans can start on the sticky toolbar or editable blocks.
+  const visualPan = window.markaloo?.wysiwygPocEnabled && (event.type === 'wheel' || event.type === 'touchstart') &&
+    element.closest('#wysiwyg-surface:not([hidden]), .wysiwyg-editing #viewer');
+  // A focused Visual toolbar button does not consume document-scroll keys.
+  // Space activates the button, and a select owns its own arrow keys.
+  const visualScrollKey = window.markaloo?.wysiwygPocEnabled && event.type === 'keydown' && event.key !== ' ' &&
+    element.closest('#wysiwyg-surface:not([hidden]) .wysiwyg-toolbar button');
+  const reading = visualPan || visualScrollKey || element === contentWrapper || element === viewer || viewer.contains(element);
   if (!editor && !root && !reading) return;
-  if (!editor && element.closest('button, input, textarea, select, [contenteditable], [role="dialog"], .context-menu')) return;
+  if (!editor && !visualPan && !visualScrollKey &&
+      element.closest('button, input, textarea, select, [contenteditable], [role="dialog"], .context-menu')) return;
   if (event.type === 'wheel' && !event.deltaX && !event.deltaY) return;
   if (event.type === 'pointerdown' && event.button !== 0) return;
   if (event.type === 'keydown') {
@@ -3293,7 +3344,8 @@ function isCurrentEditorHistory(context) {
 }
 
 function editorHistoryComposing() {
-  return !!isCurrentEditorHistory(editorComposition);
+  return !!isCurrentEditorHistory(editorComposition) ||
+    !!(window.markaloo?.wysiwygPocEnabled && visualSurface?.composing);
 }
 
 function cancelEditorHistoryGroup() {
@@ -3417,17 +3469,19 @@ function historyRestore(snapshot) {
 function historyUndo() {
   if (editorHistoryComposing()) return;
   if (!mayMutateRendererDocument('history-undo')) return;
+  if (window.markaloo?.wysiwygPocEnabled && hasVisualFieldDraft()) return;
   if (undoHistory.length === 0) return;
   cancelEditorDeferredWork();
   const currentContent = isEditMode ? markdownEditor.value : originalMarkdown;
   const entry = undoHistory.at(-1);
   const reverse = historyCurrentFor(entry, currentContent);
+  const viewport = {};
+  if (window.markaloo?.wysiwygPocEnabled) prepareVisualHistory(entry, reverse, viewport);
   const prevContent = historyApply(entry);
   undoHistory.pop();
   redoHistory.push(reverse);
   updateEditorHistoryControls();
   const scrollPos = contentWrapper.scrollTop;
-  const viewport = {};
 
   undoRedoRendering = true;
   if (isEditMode) {
@@ -3460,17 +3514,19 @@ function historyUndo() {
 function historyRedo() {
   if (editorHistoryComposing()) return;
   if (!mayMutateRendererDocument('history-redo')) return;
+  if (window.markaloo?.wysiwygPocEnabled && hasVisualFieldDraft()) return;
   if (redoHistory.length === 0) return;
   cancelEditorDeferredWork();
   const currentContent = isEditMode ? markdownEditor.value : originalMarkdown;
   const entry = redoHistory.at(-1);
   const reverse = historyCurrentFor(entry, currentContent);
+  const viewport = {};
+  if (window.markaloo?.wysiwygPocEnabled) prepareVisualHistory(entry, reverse, viewport);
   const nextContent = historyApply(entry);
   redoHistory.pop();
   undoHistory.push(reverse);
   updateEditorHistoryControls();
   const scrollPos = contentWrapper.scrollTop;
-  const viewport = {};
 
   undoRedoRendering = true;
   if (isEditMode) {
@@ -3723,9 +3779,14 @@ function setDocumentDirtyState(value) {
   return hasUnsavedChanges;
 }
 
-function noteActiveContentMutation({ preserveScrollOwner = false } = {}) {
+function noteActiveContentMutation({ preserveScrollOwner = false, viewportMutation } = {}) {
   hideDocumentContextMenus();
-  readingViewport.invalidate();
+  if (viewportMutation && readingViewport.isPermitCurrent(viewportMutation.before)) {
+    // Renew only across this mutation's own invalidation, never across a reentrant viewport action.
+    viewportMutation.after = readingViewport.beginRequest();
+  } else {
+    readingViewport.invalidate();
+  }
   // History changes the source, not which pane the reader chose to drive it.
   if (preserveScrollOwner) editorScroll.start();
   else editorScroll.changed();
@@ -4157,8 +4218,8 @@ if (navForwardBtn) navForwardBtn.addEventListener('click', navigateForward);
 // Keep ordinary scrolling when no history destination is available. Consume
 // a valid navigation request before its async question, even if later cancelled.
 document.addEventListener('keydown', (e) => {
-  // Don't trigger if typing in input/textarea or if modifier keys are pressed
-  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  if (e.defaultPrevented || e.isComposing || editorHistoryComposing() ||
+      e.target.isContentEditable || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
   if (e.ctrlKey || e.altKey || e.metaKey) return;
 
   const target = e.key === 'ArrowLeft' ? navigationIndex - 1
@@ -5083,27 +5144,24 @@ async function getMermaidBoundaryMetadata(source, diagramType) {
   return parsed;
 }
 
-async function runMermaidAtDocumentScale(options, isCurrent = () => true) {
+function mermaidDocumentMeasurement(node, source = node.dataset.mermaidSrc) {
+  const style = getComputedStyle(node);
+  if (typeof source !== 'string' || !source) throw new Error('Mermaid source is unavailable for measurement');
+  return { node, source, id: node.id, width: node.offsetWidth || viewer.clientWidth,
+    font: style.font, lineHeight: style.lineHeight };
+}
+
+function viewerMermaidColumnWidth() {
+  const { paddingLeft, paddingRight } = getComputedStyle(viewer);
+  return Math.round(viewer.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight));
+}
+
+async function measureMermaidAtDocumentScale(entries, options, isCurrent) {
   if (!isCurrent()) return [];
   const dark = mermaidDesiredDark;
   // Mermaid writes viewport measurements into SVG coordinates. Measure outside
   // the zoomed viewer, without shrinking live diagrams and disturbing its
   // scroll anchoring. Keep each diagram's layout-space width and typography.
-  const entries = [...options.nodes].filter(node => viewer.contains(node)).map(node => {
-    const style = getComputedStyle(node);
-    const source = node.dataset.mermaidSrc;
-    if (typeof source !== 'string' || !source) {
-      throw new Error('Mermaid source is unavailable for measurement');
-    }
-    return {
-      node,
-      source,
-      id: node.id,
-      width: node.offsetWidth || viewer.clientWidth,
-      font: style.font,
-      lineHeight: style.lineHeight,
-    };
-  });
   const stage = document.createElement('div');
   stage.className = 'markdown-body mermaid-measurement';
   stage.inert = true;
@@ -5118,7 +5176,11 @@ async function runMermaidAtDocumentScale(options, isCurrent = () => true) {
       clone.style.setProperty('zoom', '1', 'important');
       clone.style.setProperty('transform', 'none', 'important');
       clone.style.boxSizing = 'border-box';
-      clone.style.width = `${entry.width}px`;
+      clone.style.setProperty('width', `${entry.width}px`, entry.pinWidth ? 'important' : '');
+      if (entry.pinWidth) {
+        clone.style.setProperty('min-width', '0', 'important');
+        clone.style.setProperty('max-width', 'none', 'important');
+      }
       clone.style.font = entry.font;
       clone.style.lineHeight = entry.lineHeight;
       entry.clone = clone;
@@ -5136,21 +5198,82 @@ async function runMermaidAtDocumentScale(options, isCurrent = () => true) {
         if (parsed) applyMermaidDarkBoundaries(svg, parsed);
       }
     }
-    const adopted = [];
-    if (!isCurrent()) return adopted;
-    for (const { node, clone, source, id } of entries) {
-      if (!viewer.contains(node) || node.dataset.mermaidSrc !== source ||
-          node.id !== id || !clone.querySelector('svg')) continue;
-      noteViewerMutation();
-      node.replaceChildren(...clone.childNodes);
-      rememberReadingMermaidSvg(node);
-      node.setAttribute('data-processed', 'true');
-      adopted.push(node);
-    }
-    return adopted;
+    return entries;
   } finally {
     stage.remove();
   }
+}
+
+function measureCollapsedVisualMermaid(entries) {
+  const sections = new Map(), breakouts = new Map();
+  for (const { node } of entries) {
+    const wrapper = readingDiagramWrappers.get(node);
+    if (wrapper === node.parentElement && wrapper.classList.contains('mermaid-breakout')) {
+      breakouts.set(wrapper, wrapper.getAttribute('class'));
+    }
+    for (let parent = node.parentElement; parent && parent !== viewer; parent = parent.parentElement) {
+      if (parent.matches('.collapsible-section.collapsed') &&
+          readingCollapsibleSections.get(parent.previousElementSibling)?.section === parent) {
+        sections.set(parent, parent.getAttribute('style'));
+      }
+    }
+  }
+  // Measure in the actual containing blocks: authored sizes can depend on
+  // multiple ancestors. Only expose layout, never focus or a painted frame.
+  try {
+    for (const section of sections.keys()) {
+      section.style.setProperty('visibility', 'hidden', 'important');
+      section.style.setProperty('display', 'flow-root', 'important');
+    }
+    // A reused wrapper may still carry the previous SVG's measured width.
+    for (const wrapper of breakouts.keys()) wrapper.classList.remove('mermaid-breakout');
+    for (const entry of entries) {
+      const width = entry.node.offsetWidth;
+      if (!width) continue;
+      entry.width = width;
+      entry.pinWidth = true;
+    }
+  } finally {
+    for (const [wrapper, classes] of breakouts) wrapper.setAttribute('class', classes);
+    for (const [section, style] of sections) {
+      if (style === null) section.removeAttribute('style');
+      else section.setAttribute('style', style);
+    }
+  }
+}
+
+async function runMermaidAtDocumentScale(options, isCurrent = () => true, preWrapMeasurements = null) {
+  if (!isCurrent()) return [];
+  const columnDelta = preWrapMeasurements ? viewerMermaidColumnWidth() - preWrapMeasurements.columnWidth : 0;
+  const hidden = [];
+  const entries = [...options.nodes].filter(node => viewer.contains(node)).map(node => {
+    const now = mermaidDocumentMeasurement(node);
+    const before = preWrapMeasurements?.entries.get(node);
+    if (before && !node.offsetWidth && before.source === now.source && before.id === now.id) {
+      // Fences retain their measured gutter. Raw HTML can respond to viewport
+      // units or a containing block even when the viewer width is unchanged.
+      if (diagramFenceBodies.has(node)) now.width = Math.max(1, before.width + columnDelta);
+      else {
+        now.width = before.width;
+        hidden.push(now);
+      }
+    }
+    return now;
+  });
+  if (hidden.length) measureCollapsedVisualMermaid(hidden);
+  const measured = await measureMermaidAtDocumentScale(entries, options, isCurrent);
+  const adopted = [];
+  if (!isCurrent()) return adopted;
+  for (const { node, clone, source, id } of measured) {
+    if (!viewer.contains(node) || node.dataset.mermaidSrc !== source ||
+        node.id !== id || !clone.querySelector('svg')) continue;
+    noteViewerMutation();
+    node.replaceChildren(...clone.childNodes);
+    rememberReadingMermaidSvg(node);
+    node.setAttribute('data-processed', 'true');
+    adopted.push(node);
+  }
+  return adopted;
 }
 
 function updateMermaidTheme(isDark) {
@@ -5517,7 +5640,7 @@ viewer.addEventListener('click', (e) => {
       const targetId = hrefAttr.substring(1); // Remove the # symbol
 
       // Try to find the target element by ID
-      let targetElement = document.getElementById(targetId);
+      let targetElement = getDocumentElementById(targetId);
 
       // An in-document anchor must resolve to *document content*. The app's own
       // chrome owns plain ids like #viewer, #toc and #search, and
@@ -5888,7 +6011,7 @@ function reloadCurrentFile() {
   documentPathKey = identity.pathKey;
   const requestPath = canonicalReloadPath(currentFilePath);
   if (!requestPath) return false;
-  return reloadRequests.dispatch({
+  const requested = reloadRequests.dispatch({
     filePath: currentFilePath,
     requestPath,
     tabId,
@@ -5898,6 +6021,8 @@ function reloadCurrentFile() {
     rendererGeneration: identity.rendererGeneration,
     selectionGeneration: activeFileSelectionGeneration,
   });
+  if (requested && window.markaloo?.wysiwygPocEnabled) dismissRetiredVisualDialogs(true);
+  return requested;
 }
 
 // Before printToPDF: main signals renderer to drop dark mode for a clean light export
@@ -5965,7 +6090,19 @@ function setEditorPresentation(open, enabled = true) {
   tableColumnSizing.cancel();
   tableCellSession?.sizing?.dispose();
   isEditMode = open;
-  contentWrapper.classList.toggle('split-view', open);
+  if (window.markaloo?.wysiwygPocEnabled && visualSurface) {
+    const visual = open && advancedSequence !== fileOpenSequence;
+    contentWrapper.classList.toggle('split-view', open && !visual);
+    contentWrapper.classList.toggle('visual-edit', visual);
+    contentWrapper.classList.toggle('wysiwyg-editing', open);
+    if (open && notesSearchBar.classList.contains('visible')) resetNotesSearch();
+    if (!open) {
+      visualSurface.hide();
+      advancedSequence = null;
+    }
+  } else {
+    contentWrapper.classList.toggle('split-view', open);
+  }
   // Admission supplies this flag before the incoming tab becomes active.
   refreshBtn.disabled = !enabled;
   for (const button of [toggleEditBtn, openEditorBtn]) {
@@ -6024,9 +6161,15 @@ function retainCurrentDocumentEditor() {
 
 function clearDocumentEditor() {
   if (!mayMutateRendererDocument('clear-document-editor')) return;
+  if (window.markaloo?.wysiwygPocEnabled) {
+    visualRepaintReservation = null;
+    visualSurface?.hide();
+    visualOpaqueGuard?.clear();
+  }
   hideDocumentContextMenus();
   cancelEditorDeferredWork();
   editorModeRevision++;
+  if (window.markaloo?.wysiwygPocEnabled) dismissRetiredVisualDialogs();
   tableCellSession?.sizing?.refresh();
   editSessionBaseline = null;
   originalMarkdown = '';
@@ -6057,11 +6200,1370 @@ function captureEditSessionBaseline(force, exactDocument = originalMarkdown) {
 // stays on, so a discard restores THIS tab and never the previous tab's text.
 window.rebaseEditSession = content => captureEditSessionBaseline(false, content);
 
+let visualSurface = null, visualMermaid = null, visualOpaqueGuard = null, advancedSequence = null;
+let visualRendered = null;
+let visualRepaintReservation = null;
+let visualProjectedDraft = null;
+let visualHeadingEdit = null;
+const visualCanonical = new WeakMap();
+const visualHistoryCarets = new WeakMap();
+const visualHistoryHeadings = new WeakMap();
+const visualRoot = '../poc/wysiwyg/';
+
+async function loadVisualSurface() {
+  const packages = ['orderedmap', 'prosemirror-commands', 'prosemirror-model',
+    'prosemirror-schema-list', 'prosemirror-state', 'prosemirror-transform', 'prosemirror-view'];
+  const map = document.createElement('script');
+  map.type = 'importmap';
+  map.textContent = JSON.stringify({ imports: Object.fromEntries([
+    ['marked', `${visualRoot}node_modules/marked/lib/marked.esm.js`],
+    ...packages.map(name => [name, `${visualRoot}node_modules/${name}/dist/index.js`]),
+  ]) });
+  document.head.append(map);
+  const module = await import('../poc/wysiwyg/markaloo.mjs');
+  const styles = document.createElement('link');
+  styles.rel = 'stylesheet';
+  styles.href = `${visualRoot}markaloo.css`;
+  await new Promise((resolve, reject) => {
+    styles.onload = resolve;
+    styles.onerror = () => reject(new Error('Visual Markdown stylesheet did not load'));
+    document.head.append(styles);
+  });
+  visualMermaid = module;
+  visualOpaqueGuard = module.createOpaqueGuard(visualOpaqueRanges);
+  visualSurface = module.createSurface(viewer, {
+    commit: commitVisualSource,
+    current: isCurrentVisualSource,
+    captureFieldOwner: captureVisualFieldOwner,
+    isFieldOwnerCurrent: isVisualFieldOwnerCurrent,
+    render: renderVisualSource,
+    patchPlainText: patchVisualPlainText,
+    patchStyle: patchVisualStyle,
+    patchCode: patchVisualCode,
+    patchImage: patchVisualImage,
+    patchImageInsert: patchVisualImageInsert,
+    patchGapParagraph: patchVisualGapParagraph,
+    stageMermaidParagraphRemoval: stageVisualMermaidParagraphRemoval,
+    restoreImageViewport: restoreVisualImageViewport,
+    captureHeadingViewport(sequence, source, from) {
+      if (!ownsVisualSource(sequence, source)) return null;
+      const heading = currentVisualHeading(source, from);
+      if (heading?.body !== document.activeElement) return null;
+      const anchor = captureVisualContextViewport(sequence, source, source, from, 'h1,h2,h3,h4,h5,h6');
+      return anchor.from === from && anchor.type === 'heading'
+        ? { anchor, permit: readingViewport.capturePermit() } : null;
+    },
+    restoreHeadingViewport: restoreVisualContextViewport,
+    isViewportPermitCurrent: readingViewport.isPermitCurrent,
+    stageProseRange: stageVisualProseRange,
+    formatTableCell: formatVisualTableCell,
+    keepsSpecialBlocks: keepsVisualCodeSpecialBlocks,
+    noteAttribute: noteReadingAttribute,
+    expandAncestors: element => expandToHeader(null, element),
+    expandShortcodes: parseEmojis,
+    pickImagePath: () => window.markaloo.pickVisualImagePath(),
+    codeLanguages: typeof Prism === 'undefined' ? [] : Object.keys(Prism.languages)
+      .filter(name => !['plain', 'plaintext', 'text', 'txt', 'none', 'mermaid'].includes(name) &&
+        bundledTableCodeLanguage(name) === name).sort(),
+    opaqueRanges: visualOpaqueGuard.ranges,
+    contextual: openVisualContextual,
+    advanced: () => switchVisualPresentation(true),
+    done: () => changeCurrentDocumentEditor(false),
+    save: saveMarkdownFile,
+    editingStatusChanged: (fieldSettled, restoreGap) => {
+      try {
+        if (fieldSettled) refreshVetoedVisualRepaint(restoreGap);
+      } finally {
+        window.dispatchEvent(new Event(PENDING_SAVE_STATUS_EVENT));
+      }
+    },
+    fieldDraftRetired: () => showNotification('The Visual field editor lost its document target. No field changes were applied.', 8000),
+    undo: historyUndo,
+    redo: historyRedo,
+  });
+  exitEditBtn.title = 'Return to Visual Markdown';
+  const label = exitEditBtn.querySelector('span');
+  label.removeAttribute('data-i18n');
+  label.textContent = 'Visual';
+  for (const button of [toggleEditBtn, openEditorBtn]) {
+    button.setAttribute('aria-controls', 'wysiwyg-surface');
+  }
+}
+
+function refreshVisualSurface(renderIfMissing = true) {
+  if (!visualSurface || !isEditMode || advancedSequence === fileOpenSequence ||
+      frozenForShutdown() || !currentDocumentActionOwner()) return;
+  const exact = window.CustomTabs.snapshotExactEditorContent();
+  const rendered = visualRendered?.sequence === fileOpenSequence && visualRendered.source === exact &&
+    visualRendered.generation === renderGeneration ? visualRendered : null;
+  // Source adoption can republish the previous Reader frame before the visual
+  // transaction has returned. That frame cannot replace the writing session.
+  if (!rendered && !renderIfMissing) return;
+  visualSurface.show(fileOpenSequence, exact, rendered);
+  if (!rendered) renderVisualSource(exact);
+}
+
+function prepareOwnedEditorRead(forSaveSettlement = false, allowOpenContext = false) {
+  return !editorHistoryComposing() && !visualSurface?.composing &&
+    (forSaveSettlement || !hasVisualFieldDraft()) &&
+    (forSaveSettlement || allowOpenContext || !hasOpenContextualEditor());
+}
+
+function hasVisualFieldDraft() {
+  return visualSurface?.hasChangedFieldDraft() === true;
+}
+
+function captureVisualFieldOwner() {
+  const identity = currentSaveDocumentIdentity();
+  return { tab: window.CustomTabs?.getActiveTab(), sequence: fileOpenSequence,
+    key: saveDocumentIdentityKey(identity), ref: identity?.documentRef };
+}
+
+function isVisualFieldOwnerCurrent(owner) {
+  const live = captureVisualFieldOwner();
+  return live.tab === owner.tab && live.sequence === owner.sequence && live.key === owner.key &&
+    live.ref === owner.ref;
+}
+
+function refreshVetoedVisualRepaint(restoreGap) {
+  let reservation = visualRepaintReservation;
+  if (reservation?.vetoed && reservation.generation === renderGeneration) {
+    const ownsRepaint = () => reservation && visualRepaintReservation === reservation &&
+      reservation.generation === renderGeneration && reservation.projection === visualRendered &&
+      isVisualFieldOwnerCurrent(reservation.owner) &&
+      ownsVisualSource(reservation.projection.sequence, reservation.projection.source);
+    // The retired request's generation and viewport permit are not reusable.
+    if (ownsRepaint()) {
+      renderVisualSource(reservation.projection.source, true, null, null, false, generation => {
+        try {
+          if (!ownsRepaint() || (restoreGap && !restoreGap(generation))) return false;
+          visualRepaintReservation = null;
+          return true;
+        } finally {
+          // Render completion can outlive consumption of the recovery authority.
+          reservation = restoreGap = null;
+        }
+      });
+      return;
+    }
+    visualRepaintReservation = null;
+  }
+  restoreGap?.();
+}
+
+function hasOpenContextualEditor() {
+  return !!tableCellSession || mermaidTemplateOverlay?.classList.contains('visible') === true;
+}
+window.prepareOwnedEditorRead = prepareOwnedEditorRead;
+window.hasUnsettledDocumentProducer = () =>
+  editorHistoryComposing() || !!visualSurface?.composing || hasOpenContextualEditor() || hasVisualFieldDraft();
+
+window.installMergedEditorSource = (before, merged, disk) => {
+  cancelEditorDeferredWork();
+  if (before !== merged) historyPushExact(before);
+  originalMarkdown = disk;
+  editSessionBaseline = Object.freeze({
+    document: disk, exactDocument: disk, history: historySnapshot(), dirty: false,
+  });
+  markdownEditor.value = merged;
+  exactTypingSource = merged;
+  const stateKey = fileTrackingPathKey(currentFilePath);
+  clearFailedSave(stateKey);
+  clearReloadConflict(currentFilePath);
+  setDocumentDirtyState(merged !== disk);
+  retainCurrentDocumentEditor();
+  if (window.markaloo?.wysiwygPocEnabled && advancedSequence !== fileOpenSequence) {
+    refreshVisualSurface();
+  } else {
+    renderMarkdown(merged, 'full').catch(error => console.error('Could not repaint the merged draft:', error));
+  }
+  updateSaveControls();
+};
+
+function switchVisualPresentation(openAdvanced) {
+  if (!isEditMode || !currentDocumentActionOwner()) return false;
+  if (visualSurface.composing || editorHistoryComposing()) return true;
+  if (openAdvanced === (advancedSequence === fileOpenSequence)) return true;
+  if (hasVisualFieldDraft()) {
+    showNotification('Apply or cancel the Visual field edit before changing editor mode.', 5000);
+    return true;
+  }
+  ++editorModeRevision;
+  cancelEditorDeferredWork();
+  hideDocumentContextMenus();
+  if (tableCellSession) closeTableCellEditor();
+  closeMermaidTemplateDialog();
+  advancedSequence = openAdvanced ? fileOpenSequence : null;
+  contentWrapper.classList.toggle('split-view', openAdvanced);
+  contentWrapper.classList.toggle('visual-edit', !openAdvanced);
+  for (const button of [toggleEditBtn, openEditorBtn]) {
+    button.setAttribute('aria-controls', openAdvanced ? 'editorPanel' : 'wysiwyg-surface');
+  }
+  if (openAdvanced) {
+    visualSurface.hide();
+    const source = window.CustomTabs.snapshotExactEditorContent();
+    editorScroll.enter(false);
+    markdownEditor.focus({ preventScroll: true });
+    renderMarkdown(source, 'full', { preservePosition: true });
+  } else {
+    editorScroll.leave();
+    applyTableBreakout();
+    refreshVisualSurface();
+  }
+  return true;
+}
+
+function isCurrentVisualSource(sequence, source) {
+  return sequence === fileOpenSequence && isEditMode && advancedSequence !== sequence &&
+    !frozenForShutdown() && !!currentDocumentActionOwner() &&
+    window.CustomTabs.snapshotExactEditorContent() === source;
+}
+
+function renderVisualSource(source, recovery = false, afterRender = null, restoreFromPermit = null,
+  visualImageFallback = false, prepareFieldRecovery = null) {
+  if (!isCurrentVisualSource(fileOpenSequence, source)) return;
+  if (afterRender && visualHeadingEdit?.source === source && visualHeadingEdit.sequence === fileOpenSequence) {
+    restoreFromPermit ??= visualHeadingEdit.viewport?.after;
+  }
+  const options = { preservePosition: true, visualEdit: true, restoreFromPermit, visualImageFallback, prepareFieldRecovery };
+  const initial = renderMarkdown(source, recovery ? 'full' : null, options);
+  const generation = renderGeneration;
+  return Promise.all([initial, options.completion]).then(() => {
+    if (renderGeneration === generation) afterRender?.(options.restorePermit);
+  }).catch(error => {
+    console.error('Could not render the accepted Visual draft:', error);
+    visualSurface?.notify('The preview could not refresh. The exact draft is still available in Advanced.');
+  });
+}
+
+function canPatchVisualProjection(sequence, projection, source) {
+  return isCurrentVisualSource(sequence, source) && !readingRenderCompletion &&
+    projection === visualRendered && projection.sequence === sequence && projection.generation === renderGeneration &&
+    !notesPanel.classList.contains('visible') && !searchPanel.classList.contains('visible');
+}
+
+function keepsVisualCodeSpecialBlocks(before, after, splice) {
+  if (!before.includes('```mermaid') && !after.includes('```mermaid')) return true;
+  return visualSpecialBlockWitness(before, after, splice) !== null;
+}
+
+function visualSpecialBlockWitness(before, after, splice, expectedFence = null) {
+  const spans = exact => {
+    const source = editorScroll.source(exact);
+    source.prepare(parseEmojis, marked, RAW_HTML_FENCE);
+    const matches = [];
+    source.replaceSpecial('mermaid', MERMAID_FENCE, (match, body, offset) => {
+      matches.push({ match, body, from: source.originalOffset(offset), to: source.originalOffset(offset + match.length) });
+      return match;
+    });
+    return matches;
+  };
+  // The full renderer can close a preceding Mermaid opener using the
+  // backticks of a newly inserted fence, even outside the edited block.
+  const prior = spans(before), next = spans(after);
+  const delta = after.length - before.length;
+  let replacement = null;
+  const valid = prior.length === next.length && prior.every(({ match, from, to }, index) => {
+    if (expectedFence?.from === from && expectedFence.to === to) {
+      replacement = next[index];
+      return replacement.from === from && replacement.to === to + delta;
+    }
+    if (to > splice.from && from < splice.to) return false;
+    const shift = from >= splice.to ? delta : 0;
+    return next[index].match === match && next[index].from === from + shift && next[index].to === to + shift;
+  });
+  return valid && (!expectedFence || replacement) ? { replacement } : null;
+}
+
+function admitVisualProjection(projection, entry, body, type, source, keepTableLinks = false) {
+  const index = projection.blocks.indexOf(entry);
+  return admitVisualProjectionRange(projection, index, 1, [
+    { ...entry, body, type, to: entry.to + source.length - projection.source.length },
+  ], source, keepTableLinks);
+}
+
+function admitVisualProjectionRange(projection, index, count, replacement, source, keepTableLinks = false) {
+  const delta = source.length - projection.source.length;
+  const blocks = projection.blocks.slice(0, index).concat(replacement,
+    projection.blocks.slice(index + count).map(block =>
+      delta ? { ...block, from: block.from + delta, to: block.to + delta } : block));
+  visualProjectedDraft = { sequence: projection.sequence };
+  return visualRendered = { ...projection, source, blocks, tableLinks: keepTableLinks ? projection.tableLinks : undefined };
+}
+
+function beginProjectedViewerMutation() {
+  // Reader/Advanced bindings are rebuilt at the next presentation boundary.
+  if (readingDisplay) retireReadingPresentation();
+  noteViewerMutation();
+}
+
+function isCanonicalPlainText(body) {
+  if (body.childNodes.length !== 1 || body.firstChild.nodeType !== Node.TEXT_NODE) return false;
+  const canonical = document.createElement(body.tagName);
+  canonical.textContent = body.firstChild.data;
+  canonical.dataset.blockHash = _blockHash(canonical.outerHTML);
+  return visualCanonical.get(body) === canonical.outerHTML && body.dataset.blockHash === canonical.dataset.blockHash;
+}
+
+function patchVisualPlainText(sequence, projection, body, from, to, text, source) {
+  if (!canPatchVisualProjection(sequence, projection, source) ||
+      !viewer.contains(body) || document.activeElement !== body) return null;
+  const entry = projection.blocks.find(block => block.body === body && block.from === from && block.to === to);
+  if (!entry || !isCanonicalPlainText(body)) return null;
+  const edit = visualHeadingEdit;
+  const heading = entry.type === 'heading';
+  if (heading ? edit?.heading !== entry || edit.source !== source || edit.sequence !== sequence :
+    entry.type !== 'paragraph' || body.tagName !== 'P') return null;
+  const row = heading && tocEntries.find(item => item.header === body);
+  if (heading && !row) return null;
+  const canonical = document.createElement(body.tagName);
+  canonical.textContent = text;
+  canonical.dataset.blockHash = _blockHash(canonical.outerHTML);
+  beginProjectedViewerMutation();
+  body.firstChild.data = text;
+  body.dataset.blockHash = canonical.dataset.blockHash;
+  visualCanonical.set(body, canonical.outerHTML);
+  if (row) {
+    row.item.textContent = text;
+    visualHeadingEdit = null;
+  }
+  // The local plain-line proof excludes reference definitions on either side of this edit.
+  return { projection: admitVisualProjection(projection, entry, body, entry.type, source, true),
+    permit: row ? edit.viewport?.after : null };
+}
+
+function patchVisualStyle(sequence, projection, previous, next, source, viewport) {
+  if (!canPatchVisualProjection(sequence, projection, source)) return null;
+  const entry = projection.blocks.find(block => block.from === previous.from && block.to === previous.to &&
+    block.body === viewport.style.element);
+  const old = entry?.body;
+  if (!old || !viewer.contains(old) || !isCanonicalPlainText(old) ||
+      old.textContent !== next.node.textContent) return null;
+  const tag = next.type === 'paragraph' ? 'P' : `H${next.node.attrs.level}`;
+  const stage = document.createElement('template');
+  stage.innerHTML = sanitizeHtml(marked.parse(normaliseReloadSnapshot(source.slice(next.from, next.to))));
+  const body = stage.content.firstElementChild;
+  if (stage.content.children.length !== 1 || body?.tagName !== tag ||
+      body.childNodes.length !== 1 || body.firstChild.nodeType !== Node.TEXT_NODE ||
+      body.textContent !== old.textContent || body.attributes.length) return null;
+  const sections = planVisualStyleSections(old);
+  if (!sections) return null;
+  body.dataset.blockHash = _blockHash(body.outerHTML);
+  const canonical = body.outerHTML;
+  beginProjectedViewerMutation();
+  if (!canPatchVisualProjection(sequence, projection, source) || !viewer.contains(old)) return null;
+  old.replaceWith(body);
+  visualCanonical.set(body, canonical);
+  const updated = admitVisualProjection(projection, entry, body, next.type, source, true);
+  buildTableOfContents();
+  sections.apply(body);
+  return { projection: updated, body };
+}
+
+function planVisualStyleSections(replaced) {
+  const blocks = [], sections = new Map();
+  const level = node => /^H[1-6]$/.test(node.tagName) ? Number(node.tagName[1]) : 0;
+  function read(parent) {
+    for (const child of parent.children) {
+      if (!child.matches('.collapsible-section[data-mv-collapsible]')) {
+        blocks.push(child);
+        continue;
+      }
+      const heading = child.previousElementSibling;
+      const owned = readingCollapsibleSections.get(heading);
+      if (!owned || owned.section !== child || owned.attributes !== readingAttributeSignature(child) ||
+          !read(child)) return false;
+      sections.set(heading, child);
+    }
+    return true;
+  }
+  if (!read(viewer) || !blocks.includes(replaced)) return null;
+  return {
+    apply(body) {
+      // Compute the post-edit fold tree from the same heading ranks as the
+      // full render, but move only nodes whose actual parent/order changed.
+      const existing = new Map(sections), desired = new Map(), stack = [];
+      const root = [];
+      for (const prior of blocks) {
+        const node = prior === replaced ? body : prior;
+        const rank = level(node);
+        if (rank) while (stack.at(-1)?.rank >= rank) stack.pop();
+        (stack.at(-1)?.children ?? root).push(node);
+        if (rank) {
+          const section = { heading: node, rank, children: [], prior };
+          stack.push(section);
+          desired.set(node, section);
+        }
+      }
+      let mediaMoved = false;
+      function attach(parent, children) {
+        let at = parent.firstElementChild;
+        const wanted = new Set(children);
+        for (const node of children) {
+          while (at && !wanted.has(at)) at = at.nextElementSibling;
+          if (node === at) at = at.nextElementSibling;
+          else if (node.parentNode) {
+            if (!mediaMoved && node.parentElement !== parent &&
+                (node.matches('.table-container,.mermaid-container') || node.querySelector('.table-container,.mermaid-container'))) {
+              mediaMoved = true;
+            }
+            parent.moveBefore(node, at);
+          }
+          else parent.insertBefore(node, at);
+        }
+      }
+      const childrenOf = blocks => blocks.flatMap(node => {
+        const section = desired.get(node);
+        return section?.wrapper ? [node, section.wrapper] : [node];
+      });
+      for (const { heading, children, prior } of desired.values()) {
+        if (!children.length) continue;
+        const previousSection = existing.get(prior);
+        const wrapper = previousSection ?? document.createElement('div');
+        existing.delete(prior);
+        desired.get(heading).wrapper = wrapper;
+        if (heading !== prior || !previousSection) {
+          const collapsed = !!collapsedHeaders.get(_collapseKey(heading.id));
+          wrapper.className = collapsed ? 'collapsible-section collapsed' : 'collapsible-section';
+          wrapper.dataset.mvCollapsible = '1';
+          wrapper.dataset.forHeader = heading.id;
+          heading.classList.toggle('collapsed', collapsed);
+          noteReadingAttribute(heading, 'class');
+          readingCollapsibleSections.set(heading, { section: wrapper, attributes: readingAttributeSignature(wrapper) });
+        }
+      }
+      attach(viewer, childrenOf(root));
+      for (const { children, wrapper } of desired.values()) {
+        if (wrapper) attach(wrapper, childrenOf(children));
+      }
+      for (const [heading, section] of existing) {
+        section.remove();
+        readingCollapsibleSections.delete(heading);
+      }
+      readingCollapsibleSections.delete(replaced);
+      if (level(body)) readingPseudoRecords.set(body, getComputedStyle(body, '::before').content);
+      if (mediaMoved) scheduleTableBreakout();
+    },
+  };
+}
+
+function stageVisualImage(raw) {
+  if (/[\r\n]|@@@/.test(raw) || parseEmojis(raw) !== raw) return null;
+  const stage = document.createElement('template');
+  stage.innerHTML = sanitizeHtml(marked.parse(normaliseReloadSnapshot(raw)));
+  const body = stage.content.firstElementChild;
+  if (stage.content.children.length !== 1 || body?.tagName !== 'P' || body.attributes.length ||
+      body.childNodes.length !== 1 || body.firstChild.tagName !== 'IMG' ||
+      !body.firstChild.hasAttribute('src') || [...stage.content.childNodes].some(node =>
+        node !== body && (node.nodeType !== Node.TEXT_NODE || node.data.trim()))) return null;
+  body.dataset.blockHash = _blockHash(body.outerHTML);
+  return { body, image: body.firstChild, canonical: body.outerHTML };
+}
+
+function patchVisualImage(sequence, projection, from, to, image, next, source) {
+  if (!canPatchVisualProjection(sequence, projection, source)) return null;
+  const index = projection.blocks.findIndex(block => block.from === from && block.to === to);
+  const old = projection.blocks[index]?.body;
+  if (old?.tagName !== 'P' || image.tagName !== 'IMG') return null;
+  const parent = old.parentElement;
+  if (parent !== viewer && readingCollapsibleSections.get(parent?.previousElementSibling)?.section !== parent) return null;
+  const canonicalOld = () => {
+    const root = old.firstChild;
+    if (old.childNodes.length !== 1) return false;
+    if (root !== image) {
+      const zoom = readingGeneratedContainers.get(image);
+      if (!zoom || root !== zoom.wrapper || root.childNodes.length !== 2 ||
+          root.firstChild !== image || root.lastChild !== zoom.control ||
+          zoom.attributes !== readingAttributeSignature(root) || zoom.controlMarkup !== zoom.control.outerHTML) return false;
+    }
+    const body = old.cloneNode(false);
+    const bare = image.cloneNode(false);
+    bare.removeAttribute('tabindex');
+    bare.removeAttribute('data-wysiwyg-image-selected');
+    body.append(bare);
+    return visualCanonical.get(old) === body.outerHTML;
+  };
+  if (!canonicalOld()) return null;
+
+  const staged = next && stageVisualImage(source.slice(next.from, next.to));
+  if (next && !staged) return null;
+  const previous = old.previousSibling, following = old.nextSibling;
+  beginProjectedViewerMutation();
+  if (!canPatchVisualProjection(sequence, projection, source) || !viewer.contains(old) ||
+      old.parentElement !== parent || old.previousSibling !== previous || old.nextSibling !== following ||
+      !canonicalOld()) return null;
+  const replacement = [];
+  if (staged) {
+    old.replaceWith(staged.body);
+    visualCanonical.set(staged.body, staged.canonical);
+    initImageZoom([staged.image]);
+    replacement.push({ ...projection.blocks[index], body: staged.body, to: next.to });
+  } else old.remove();
+  return { projection: admitVisualProjectionRange(projection, index, 1, replacement, source), image: staged?.image };
+}
+
+function projectedImageInsertionSlot(previous, following, gap, requireCanonicalSlot = false) {
+  const ownedSection = section => {
+    const record = section && readingCollapsibleSections.get(section.previousElementSibling);
+    return !!record && record.section === section &&
+      (!requireCanonicalSlot || record.attributes === readingAttributeSignature(section));
+  };
+  const ownedParent = parent => {
+    if (!requireCanonicalSlot) return parent === viewer || ownedSection(parent);
+    for (; parent !== viewer; parent = parent.parentElement) {
+      if (!ownedSection(parent)) return false;
+    }
+    return true;
+  };
+  const outer = ({ body }) => {
+    const wrapper = readingDiagramWrappers.get(body) ?? readingGeneratedContainers.get(body)?.wrapper;
+    if (!viewer.contains(body) || wrapper && wrapper !== body.parentElement) return null;
+    const root = wrapper ?? body;
+    return ownedParent(root.parentElement) ? root : null;
+  };
+  const left = previous && outer(previous), right = following ? outer(following) : null;
+  if (previous && !left || following && !right) return null;
+  const skipGap = node => node && node === gap ? node.nextElementSibling : node;
+  const isEmptyPad = node => node?.tagName === 'P' && !node.hasChildNodes() &&
+    node.attributes.length === 1 && node.dataset.blockHash === _blockHash('<p></p>');
+  const fencePads = (entry, wrapper) => {
+    if (!entry || !diagramFenceBodies.has(entry.body) || readingDiagramWrappers.get(entry.body) !== wrapper) return null;
+    // Restoring a fenced placeholder inside Marked's <p> leaves an empty
+    // paragraph on each side of its <pre>. Keep both on the fence's side.
+    const sibling = wrapper.previousElementSibling;
+    const before = sibling === gap && gap ? gap.previousElementSibling : sibling;
+    const after = skipGap(wrapper.nextElementSibling);
+    return isEmptyPad(before) && isEmptyPad(after) ? { before, after } : null;
+  };
+  let parent = left?.parentElement ?? viewer;
+  let reference = skipGap(left ? left.nextElementSibling : viewer.firstElementChild);
+  const leftPads = fencePads(previous, left), rightPads = fencePads(following, right);
+  if (requireCanonicalSlot && (previous?.type === 'mermaid' && !leftPads || following?.type === 'mermaid' && !rightPads)) return null;
+  if (leftPads?.after === reference && reference !== right) reference = skipGap(reference.nextElementSibling);
+  if (left?.matches('h1,h2,h3,h4,h5,h6')) {
+    // The full renderer puts a newly added body inside the preceding
+    // heading's section, not in the next heading's parent.
+    if (!ownedSection(reference) || reference.previousElementSibling !== left) return null;
+    parent = reference;
+    reference = skipGap(parent.firstElementChild);
+  }
+  let logicalNext = reference;
+  for (let section = parent; !logicalNext && section !== viewer; section = section.parentElement) {
+    if (!ownedSection(section)) return null;
+    logicalNext = skipGap(section.nextElementSibling);
+  }
+  if (rightPads?.before === logicalNext) logicalNext = right;
+  if (logicalNext !== right) return null;
+  return { parent, reference, left, right, leftPads, rightPads };
+}
+
+function patchVisualImageInsert(sequence, projection, splice, next, source, previous, following, gap) {
+  if (!canPatchVisualProjection(sequence, projection, source)) return null;
+  const { from, to, insert } = splice;
+  const end = from + insert.length;
+  if (from !== to || next.from < from || next.to > end ||
+      source !== projection.source.slice(0, from) + insert + projection.source.slice(from)) return null;
+  const index = projection.blocks.findIndex(block => block.from >= from);
+  const at = index < 0 ? projection.blocks.length : index;
+  const left = projection.blocks[at - 1], right = projection.blocks[at];
+  const matches = (entry, block, delta) => !entry && !block ||
+    !!entry && !!block && entry.from + delta === block.from && entry.to + delta === block.to;
+  if (!matches(left, previous, 0) || !matches(right, following, insert.length)) return null;
+  const slot = projectedImageInsertionSlot(left, right, gap);
+  if (!slot) return null;
+  const staged = stageVisualImage(source.slice(next.from, next.to));
+  if (!staged) return null;
+  beginProjectedViewerMutation();
+  const current = projectedImageInsertionSlot(left, right, gap);
+  if (!canPatchVisualProjection(sequence, projection, source) ||
+      current?.parent !== slot.parent || current.reference !== slot.reference) return null;
+  slot.parent.insertBefore(staged.body, slot.reference);
+  visualCanonical.set(staged.body, staged.canonical);
+  initImageZoom([staged.image]);
+  const entry = { body: staged.body, from: next.from, to: next.to, type: 'paragraph' };
+  // A validated standalone image at an isolated block boundary cannot change link definitions.
+  return { projection: admitVisualProjectionRange(projection, at, 0, [entry], source, true), image: staged.image };
+}
+
+function provesVisualGapParagraph(before, after, from, insert, paragraphAt, raw) {
+  const preprocess = exact => {
+    const prepared = editorScroll.source(exact);
+    prepared.prepare(parseEmojis, marked, RAW_HTML_FENCE);
+    if (/\]:|MERMAID_BLOCK_|RAWHTML_BLOCK_/.test(prepared.text)) return null;
+    const span = (start, end) => [prepared.originalOffset(start), prepared.originalOffset(end)];
+    const protectedSpans = prepared.protected.map(({ start, end }) => span(start, end));
+    const replace = prefix => (match, body, offset) => {
+      const index = protectedSpans.length;
+      protectedSpans.push(span(offset, offset + match.length));
+      return `${prefix}0_${index}_`;
+    };
+    prepared.replaceSpecial('mermaid', MERMAID_FENCE, replace('MERMAID_BLOCK_'));
+    prepared.replaceSpecial('raw', RAW_HTML_FENCE, replace('RAWHTML_BLOCK_'));
+    prepared.replace(/\r\n?/g, () => '\n');
+    let lo = 0, hi = prepared.text.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (prepared.originalOffset(mid) < from) lo = mid + 1;
+      else hi = mid;
+    }
+    if (prepared.originalOffset(lo) !== from || !prepared.exactOriginalOffset(lo) ||
+        (lo < prepared.text.length && prepared.originalOffset(lo + 1) === from)) return null;
+    return { text: prepared.text, at: lo, spans: protectedSpans };
+  };
+  const old = preprocess(before), next = preprocess(after);
+  const delta = insert.length, normalized = normaliseReloadSnapshot(insert);
+  if (!old || !next || old.at !== next.at ||
+      next.text !== old.text.slice(0, old.at) + normalized + old.text.slice(old.at) ||
+      old.spans.length !== next.spans.length || old.spans.some(([start, end], i) => {
+        const shift = start >= from ? delta : 0;
+        return (start < from && end > from) || next.spans[i][0] !== start + shift || next.spans[i][1] !== end + shift;
+      })) return false;
+
+  // The source model's rescan precedes renderer preprocessing. Lex that
+  // transformed input too: a placeholder can change a Markdown block boundary.
+  const parser = window.MarkalooTableMarked.create(marked);
+  const records = text => {
+    const tokens = parser.lexer(text);
+    if (Object.keys(tokens.links).length) return null;
+    const blocks = [];
+    let at = 0;
+    for (const token of tokens) {
+      if (!token.raw || !text.startsWith(token.raw, at)) return null;
+      if (token.type !== 'space') blocks.push({ at, type: token.type, raw: token.raw.replace(/\n+$/, '') });
+      at += token.raw.length;
+    }
+    return at === text.length ? blocks : null;
+  };
+  const oldBlocks = records(old.text), newBlocks = records(next.text);
+  const at = next.at + normaliseReloadSnapshot(insert.slice(0, paragraphAt - from)).length;
+  const index = newBlocks?.findIndex(block => block.at === at && block.type === 'paragraph' && block.raw === raw);
+  return !!oldBlocks && index >= 0 && newBlocks.length === oldBlocks.length + 1 &&
+    oldBlocks.every(({ at, type, raw }, i) => {
+      const block = newBlocks[i + Number(i >= index)];
+      return block.type === type && block.raw === raw && block.at === at + (i >= index ? normalized.length : 0);
+    });
+}
+
+function patchVisualGapParagraph(sequence, projection, splice, next, source, previous, following, gap, live) {
+  const current = () => canPatchVisualProjection(sequence, projection, source) &&
+    visualSurface?.owner === sequence && !visualSurface.composing &&
+    projection.tab === currentDocumentActionOwner() && !!projection.documentKey &&
+    projection.documentKey === saveDocumentIdentityKey(currentSaveDocumentIdentity()) &&
+    live() && viewer.getElementsByClassName('wysiwyg-gap').length === 1 && gap.classList.contains('wysiwyg-gap');
+  if (!current()) return null;
+  const before = projection.source, { from, to, insert } = splice;
+  const end = from + insert.length;
+  const bom = Number(before.charCodeAt(0) === 0xfeff);
+  if (!insert || !Number.isSafeInteger(from) || from !== to || from < bom || from > before.length ||
+      (before[from - 1] === '\r' && before[from] === '\n') || next.from < from || next.to > end ||
+      source !== before.slice(0, from) + insert + before.slice(to)) return null;
+  const raw = source.slice(next.from, next.to);
+  const leading = insert.slice(0, next.from - from), trailing = insert.slice(next.to - from);
+  if (next.type !== 'paragraph' || raw !== next.node.textContent || raw.trim() !== raw ||
+      !/^[A-Za-z0-9][A-Za-z0-9 .,!]*$/.test(raw) ||
+      /[^\r\n]/.test(leading) || /[^\r\n]/.test(trailing) ||
+      (next.from !== bom && !normaliseReloadSnapshot(source.slice(Math.max(bom, next.from - 4), next.from)).endsWith('\n\n')) ||
+      (next.to !== source.length && !/^(?:\n\n|\n$)/.test(normaliseReloadSnapshot(source.slice(next.to, next.to + 4))))) return null;
+  const index = projection.blocks.findIndex(block => block.from >= from);
+  const at = index < 0 ? projection.blocks.length : index;
+  const left = projection.blocks[at - 1], right = projection.blocks[at];
+  const matches = (entry, block, delta) => !entry && !block ||
+    !!entry && !!block && entry.from + delta === block.from && entry.to + delta === block.to;
+  if (left?.to > from || !matches(left, previous, 0) || !matches(right, following, insert.length) ||
+      projection.blocks.some((block, i) => i > 0 && projection.blocks[i - 1].to > block.from)) return null;
+  const mountedSlot = () => {
+    const slot = projectedImageInsertionSlot(left, right, gap, true);
+    return slot && gap.parentElement === slot.parent && gap.nextElementSibling === slot.reference ? slot : null;
+  };
+  const slot = mountedSlot();
+  if (!slot) return null;
+  const stage = document.createElement('template');
+  try {
+    if (!provesVisualGapParagraph(before, source, from, insert, next.from, raw)) return null;
+    stage.innerHTML = sanitizeHtml(marked.parse(raw));
+  } catch (error) {
+    console.error('Could not stage the accepted Visual paragraph insertion; redrawing:', error);
+    return null;
+  }
+  const body = stage.content.firstElementChild;
+  if (body?.tagName !== 'P' || body.attributes.length || body.childNodes.length !== 1 ||
+      body.firstChild.nodeType !== Node.TEXT_NODE || body.firstChild.data !== raw ||
+      [...stage.content.childNodes].some(node => node !== body &&
+        (node.nodeType !== Node.TEXT_NODE || node.data.trim()))) return null;
+  body.dataset.blockHash = _blockHash(body.outerHTML);
+  const canonical = body.outerHTML;
+  beginProjectedViewerMutation();
+  const finalSlot = mountedSlot();
+  if (!current() || !finalSlot || ['parent', 'reference', 'left', 'right'].some(key => finalSlot[key] !== slot[key]) ||
+      ['leftPads', 'rightPads'].some(key => finalSlot[key]?.before !== slot[key]?.before ||
+        finalSlot[key]?.after !== slot[key]?.after)) return null;
+  slot.parent.insertBefore(body, gap);
+  visualCanonical.set(body, canonical);
+  const entry = { body, from: next.from, to: next.to, type: 'paragraph' };
+  return { projection: admitVisualProjectionRange(projection, at, 0, [entry], source, true), body };
+}
+
+function stageVisualMermaidParagraphRemoval(sequence, projection, splice, block, source, element) {
+  const { from, to, insert } = splice;
+  const before = projection.source;
+  if (!canPatchVisualProjection(sequence, projection, source) || block.type !== 'paragraph' ||
+      insert !== '' || to !== from + 1 || block.from !== from || block.to !== to) return null;
+  const index = projection.blocks.findIndex(entry => entry.from === from && entry.to === to);
+  const old = projection.blocks[index], left = projection.blocks[index - 1], right = projection.blocks[index + 1];
+  if (old?.body !== element || old.type !== 'paragraph' || !left || !right ||
+      !diagramFenceBodies.has(left.body) || !diagramFenceBodies.has(right.body)) return null;
+  const rightWrapper = readingDiagramWrappers.get(right.body);
+  if (!readingDiagramWrappers.has(left.body) || !rightWrapper) return null;
+  const letter = before[from];
+  if (!/^[A-Za-z]$/.test(letter ?? '') || block.node?.textContent !== letter ||
+      source !== before.slice(0, from) + before.slice(to)) return null;
+  const mountedSlot = () => {
+    if (!canPatchVisualProjection(sequence, projection, source) || document.activeElement !== element ||
+        element.tagName !== 'P' || element.textContent !== letter || !isCanonicalPlainText(element)) return null;
+    const slot = projectedImageInsertionSlot(left, right, element);
+    return slot && element.parentElement === slot.parent && rightWrapper.parentElement === slot.parent &&
+      element.nextElementSibling === slot.reference ? slot : null;
+  };
+  const slot = mountedSlot();
+  if (!slot) return null;
+  return () => {
+    const ready = mountedSlot();
+    if (ready?.parent !== slot.parent || ready.reference !== slot.reference) return null;
+    beginProjectedViewerMutation();
+    const live = mountedSlot();
+    if (live?.parent !== slot.parent || live.reference !== slot.reference) return null;
+    const canonical = projectedImageInsertionSlot(left, right, element, true);
+    const gapSlot = canonical?.reference && canonical.parent === live.parent &&
+      canonical.reference === live.reference ? { parent: live.parent, reference: live.reference } : null;
+    // Keep both fences' generated wrappers, empty pads and mounted SVGs in place.
+    element.remove();
+    if (!canPatchVisualProjection(sequence, projection, source)) return null;
+    return { projection: admitVisualProjectionRange(projection, index, 1, [], source, true), gapSlot };
+  };
+}
+
+function stageVisualProseRange(sequence, projection, from, to, next, source, inlineCode) {
+  if (!canPatchVisualProjection(sequence, projection, source)) return null;
+  const first = projection.blocks.findIndex(block => block.from === from);
+  const last = projection.blocks.findIndex(block => block.to === to);
+  if (first < 0 || last < first) return null;
+  const old = projection.blocks.slice(first, last + 1).map(block => block.body);
+  const parent = old[0].parentElement;
+  if (parent !== viewer && readingCollapsibleSections.get(parent?.previousElementSibling)?.section !== parent) return null;
+  const mounted = () => viewer.contains(parent) && old.every((body, i) => body.tagName === 'P' &&
+    body.parentElement === parent && (!i || old[i - 1].nextSibling === body));
+  if (!mounted()) return null;
+  for (const body of old) {
+    const undecorated = body.cloneNode(true);
+    undecorated.removeAttribute('contenteditable');
+    if (visualCanonical.get(body) !== undecorated.outerHTML) return null;
+  }
+
+  const previous = projection.source.slice(from, to), raw = source.slice(from, next.at(-1).to);
+  // Keep the detached parser out of the full renderer's fence, HTML and
+  // emoji preprocessing. The source session already proved the full parse.
+  if (inlineCode && (old.length !== 1 || next.length !== 1 || next[0].type !== 'paragraph')) return null;
+  if ([previous, raw].some(text =>
+    (inlineCode ? /[\r\n]|@@@/ : /[`<@]/).test(text) || parseEmojis(text) !== text)) return null;
+  const stage = document.createElement('div');
+  stage.innerHTML = sanitizeHtml(marked.parse(normaliseReloadSnapshot(raw)));
+  if ([...stage.childNodes].some(node => node.nodeType !== Node.ELEMENT_NODE &&
+      !(node.nodeType === Node.TEXT_NODE && !node.data.trim()))) return null;
+  const bodies = [...stage.children];
+  if (bodies.length !== next.length || bodies.some((body, i) => next[i].type === 'paragraph' ?
+    body.tagName !== 'P' || body.attributes.length : !['UL', 'OL'].includes(body.tagName) ||
+      [...body.childNodes].some(node => node.nodeType === Node.ELEMENT_NODE ? node.tagName !== 'LI' :
+        node.nodeType !== Node.TEXT_NODE || !!node.data.trim()) ||
+      [...body.attributes].some(attr => body.tagName !== 'OL' || attr.name !== 'start') ||
+      [...body.children].some(item => item.attributes.length))) return null;
+  const canonical = bodies.map(body => {
+    body.dataset.blockHash = _blockHash(body.outerHTML);
+    return body.outerHTML;
+  });
+  const bom = Number(projection.source.charCodeAt(0) === 0xfeff);
+  const prefix = normaliseReloadSnapshot(projection.source.slice(Math.max(bom, from - 4), from));
+  const suffix = normaliseReloadSnapshot(projection.source.slice(to, to + 4));
+  const atEnd = projection.source.length - to <= 2 && (suffix === '' || suffix === '\n');
+  // A multiline reference title can cross blank lines after renderer preprocessing.
+  // Don't project a span that could change where such a title or definition ends.
+  const referenceSyntax = /[\[\]"'()\\]/;
+  const referenceSafe = !referenceSyntax.test(previous) && !referenceSyntax.test(raw) &&
+    (from === bom || prefix.endsWith('\n\n')) &&
+    (atEnd || suffix.startsWith('\n\n'));
+  if (!referenceSafe && (projection.source.includes(']:') || source.includes(']:'))) return null;
+  const replacement = next.map(({ from, to, type }, index) => ({ from, to, type, body: bodies[index] }));
+  return {
+    bodies,
+    apply() {
+      if (!canPatchVisualProjection(sequence, projection, source)) return null;
+      beginProjectedViewerMutation();
+      if (!canPatchVisualProjection(sequence, projection, source) || !mounted()) return null;
+      old[0].replaceWith(...bodies);
+      for (const body of old.slice(1)) body.remove();
+      bodies.forEach((body, i) => visualCanonical.set(body, canonical[i]));
+      return admitVisualProjectionRange(projection, first, old.length, replacement, source, true);
+    },
+  };
+}
+
+function patchVisualCode(sequence, projection, previous, next, source, relabel) {
+  if (!canPatchVisualProjection(sequence, projection, source)) return null;
+  const entry = projection.blocks.find(block => block.from === previous.from && block.to === previous.to);
+  if (!entry || !viewer.contains(entry.body)) return null;
+  const old = entry.body;
+  if (relabel && ((!relabel.local && !relabel.projectWholeRelabel) || relabel.element !== old || relabel.end !== next.to ||
+      relabel.from !== next.from || relabel.to !== entry.to)) return null;
+  let root = old;
+  if (previous.type === 'code') {
+    const produced = readingGeneratedContainers.get(old);
+    const text = relabel?.text ?? previous.node?.textContent;
+    if (old.tagName !== 'PRE' || !visualCanonical.has(old) || !produced?.wrapper ||
+        produced.wrapper !== old.parentElement || produced.code !== old.firstElementChild ||
+        text === undefined || (produced.code.textContent !== text && produced.code.textContent !== text + '\n') ||
+        !produced.controls.every(control => control.parentElement === produced.wrapper)) return null;
+    root = produced.wrapper;
+  } else if (old.tagName !== 'P' || !isCanonicalPlainText(old)) return null;
+  const parent = root.parentElement;
+  if (parent !== viewer && readingCollapsibleSections.get(parent?.previousElementSibling)?.section !== parent) return null;
+
+  const raw = source.slice(next.from, next.to);
+  if (parseEmojis(raw) !== raw || raw.includes('```mermaid') || new RegExp(RAW_HTML_FENCE).test(raw)) return null;
+  const tokens = marked.lexer(raw);
+  const text = relabel?.text ?? next.node.textContent;
+  const lang = relabel?.language ?? next.node.attrs.lang;
+  if (tokens.length !== 1 || tokens[0].type !== 'code' || tokens[0].text !== text ||
+      (tokens[0].lang ?? '') !== lang) return null;
+  const stage = document.createElement('div');
+  stage.innerHTML = sanitizeHtml(marked.parser(tokens));
+  const body = stage.firstElementChild, code = body?.firstElementChild;
+  if (stage.children.length !== 1 || body.tagName !== 'PRE' ||
+      body.children.length !== 1 || code?.tagName !== 'CODE') return null;
+  body.dataset.blockHash = _blockHash(body.outerHTML);
+  const canonical = body.outerHTML;
+  highlightCodeElement(code);
+  if (code.textContent !== text && code.textContent !== text + '\n') return null;
+  addCodeBlockCopyButtons(null, body);
+
+  beginProjectedViewerMutation();
+  if (!canPatchVisualProjection(sequence, projection, source) || !viewer.contains(root) ||
+      root.parentElement !== parent || (root !== old && old.parentElement !== root)) return null;
+  root.replaceWith(stage.firstElementChild);
+  visualCanonical.set(body, canonical);
+  return { projection: admitVisualProjection(projection, entry, body, 'code', source, !!relabel), body };
+}
+
+function stageVisualTable(sequence, before, candidate, from, cellTarget = null) {
+  const projection = visualRendered;
+  if (!projection || !canPatchVisualProjection(sequence, projection, before) ||
+      [...viewer.querySelectorAll('.mermaid')].some(pre => pre.dataset.mermaidSrc &&
+        !mermaidSvgCache.has(pre.dataset.mermaidSrc))) return null;
+  const entry = projection.blocks.find(block => block.from === from && block.body.tagName === 'TABLE');
+  if (!entry) return null;
+  const old = entry.body;
+  const wrapper = readingGeneratedContainers.get(old)?.wrapper;
+  const parent = wrapper?.parentElement;
+  const mounted = () => wrapper?.contains(old) && wrapper.parentElement === parent && viewer.contains(wrapper);
+  if (!mounted() || tableColumnSizing.isDragging(wrapper) ||
+      (parent !== viewer && readingCollapsibleSections.get(parent?.previousElementSibling)?.section !== parent)) return null;
+  const range = { from, to: entry.to, kind: 'Table', localTableCell: !!cellTarget };
+  const end = entry.to + candidate.length - before.length;
+  const render = raw => {
+    // The structural editor's local path remains plain-only. The cell path
+    // separately proves a standard table and uses its admitted reference map.
+    if (cellTarget ? /@@@|`{3}/.test(raw) : /[\[<`@\\]/.test(raw) || parseEmojis(raw) !== raw) return null;
+    const text = normaliseReloadSnapshot(raw);
+    const lexer = new marked.Lexer(marked.defaults);
+    if (cellTarget?.links) Object.assign(lexer.tokens.links, cellTarget.links);
+    const renderedText = cellTarget ? parseEmojis(text) : text;
+    const tokens = lexer.lex(renderedText);
+    if (tokens.length !== 1 || tokens[0].type !== 'table' ||
+        (cellTarget && tokens[0].raw.trimEnd() !== renderedText.trimEnd())) return null;
+    const stage = document.createElement('div');
+    stage.innerHTML = sanitizeHtml(marked.parser(tokens));
+    const body = stage.firstElementChild;
+    if (stage.children.length !== 1 || body?.tagName !== 'TABLE' ||
+        (!cellTarget && body.querySelector('th *, td *'))) return null;
+    body.dataset.blockHash = _blockHash(body.outerHTML);
+    return body;
+  };
+  const previous = render(before.slice(from, entry.to));
+  if (!previous || previous.outerHTML !== visualCanonical.get(old)) return null;
+  const body = render(candidate.slice(from, end));
+  if (!body) return null;
+  const canonical = body.outerHTML;
+  if (cellTarget) {
+    const { row, column, cell } = cellTarget;
+    const next = body.rows[row]?.cells[column];
+    if (old.rows[row]?.cells[column] !== cell || next?.tagName !== cell.tagName ||
+        (!cellTarget.input && next.textContent !== cell.textContent)) return null;
+    if (cellTarget.input) next.normalize();
+    const oldRows = previous.rows, nextRows = body.rows;
+    if (oldRows.length !== nextRows.length ||
+        [...oldRows].some((line, r) => {
+          const cells = nextRows[r].cells;
+          return line.cells.length !== cells.length || [...line.cells].some((prior, c) =>
+            (r !== row || c !== column) && prior.outerHTML !== cells[c].outerHTML);
+        })) return null;
+    return {
+      range,
+      apply() {
+        if (!canPatchVisualProjection(sequence, projection, candidate) || !mounted() ||
+            old.rows[row]?.cells[column] !== cell) return null;
+        beginProjectedViewerMutation();
+        cell.replaceChildren(...next.childNodes);
+        old.dataset.blockHash = body.dataset.blockHash;
+        visualCanonical.set(old, canonical);
+        // The admitted cell splice cannot alter definitions outside this table.
+        return admitVisualProjection(projection, entry, old, entry.type, candidate, true);
+      },
+      layout() {
+        applyWideContentLayout(wrapper, false);
+      },
+    };
+  }
+  addTableMaximizeButtons(body);
+  const replacement = body.parentElement;
+  return {
+    range,
+    apply() {
+      if (!canPatchVisualProjection(sequence, projection, candidate) || !mounted()) return null;
+      beginProjectedViewerMutation();
+      if (!canPatchVisualProjection(sequence, projection, candidate) || !mounted()) return null;
+      wrapper.replaceWith(replacement);
+      visualCanonical.set(body, canonical);
+      return admitVisualProjection(projection, entry, body, entry.type, candidate);
+    },
+    layout() {
+      tableColumnSizing.refresh();
+      applyWideContentLayout(replacement, false);
+    },
+  };
+}
+
+function formatVisualTableCell(sequence, exact, cell, selection, command, input) {
+  const refused = 'This cell or selection cannot be formatted safely. Select text within one cell or use Advanced.';
+  if (!ownsVisualSource(sequence, exact) || !cell || !input && selection.collapsed ||
+      !cell.contains(selection.startContainer) || !cell.contains(selection.endContainer)) return { reason: refused };
+  const table = cell.closest('table');
+  const projection = visualRendered;
+  const entry = projection?.blocks.find(block => block.body === table && block.type === 'table');
+  if (!entry || !canPatchVisualProjection(sequence, projection, exact)) return { reason: refused };
+  const row = cell.parentElement.rowIndex, column = cell.cellIndex;
+  if (table.rows[row]?.cells[column] !== cell) return { reason: refused };
+  const rawTable = exact.slice(entry.from, entry.to);
+  // A bracket can acquire reference meaning after a formatting delimiter is
+  // added. Only the shipping parse knows which document definitions are live.
+  if (!projection.tableLinks && rawTable.includes('[')) return { reason: refused };
+  const model = MarkalooTableCells.index(rawTable, marked, protectTableSource);
+  const record = model.tables.length === 1 && model.tables[0];
+  if (!record?.writable || record.start !== 0 || rawTable.slice(model.view.offsets[record.end]).trim() ||
+      record.syntax?.value?.hasRaw || record.rows.length !== table.rows.length ||
+      record.rows.some((line, index) => line.cells.length !== table.rows[index].cells.length)) return { reason: refused };
+  const sourceCell = record.rows[row]?.cells[column];
+  if (!sourceCell) return { reason: refused };
+  const from = model.view.offsets[sourceCell.start], to = model.view.offsets[sourceCell.end];
+  const raw = rawTable.slice(from, to);
+  const formatted = MarkalooInlineFormatting.formatVisualCellSelection({
+    cell, range: selection, text: sourceCell.text, raw, command, input, marked, links: projection.tableLinks,
+    transform: parseEmojis, sanitize: sanitizeTableHtml,
+  });
+  const text = input ? formatted?.source : formatted;
+  if (text == null || text === raw) return { reason: refused };
+  let checked;
+  try {
+    checked = MarkalooTableCells.replaceCells({ mode: TableCellMode.UPDATE_TABLE, model, table: record, rows: record.rows },
+      [{ cell: sourceCell, text }], marked, protectTableSource);
+  } catch (error) {
+    if (!error.message?.startsWith('tableCells.')) throw error;
+    return { reason: refused };
+  }
+  if (checked !== rawTable.slice(0, from) + text + rawTable.slice(to)) return { reason: refused };
+  const candidate = exact.slice(0, entry.from) + checked + exact.slice(entry.to);
+  const stage = stageVisualTable(sequence, exact, candidate, entry.from,
+    { row, column, cell, input: !!input, links: projection.tableLinks });
+  if (!stage) return { reason: refused };
+  const anchor = captureVisualContextViewport(sequence, exact, candidate, entry.from, 'table');
+  const viewportMutation = { before: readingViewport.capturePermit(), after: null };
+  const local = visualSurface.replaceContextualBlock(sequence, exact, candidate, stage.range, stage.apply,
+    undefined, viewportMutation);
+  if (local?.status !== 'changed') return { reason: local?.reason ?? refused };
+  finishVisualContextUpdate('Table', sequence, candidate, anchor, viewportMutation, false, local, stage);
+  return { projected: local.projected === true, caret: input ? formatted.caret : undefined };
+}
+
+async function stageVisualMermaid(visual, candidate, isDialogCurrent) {
+  const { sequence, exact, range } = visual;
+  const projection = visualRendered;
+  if (!projection || !canPatchVisualProjection(sequence, projection, exact) || mermaidSettleResolve) return null;
+  const entry = projection.blocks.find(block => block.from === range.from && block.to === range.to &&
+    block.type === 'mermaid' && block.body.matches('pre.mermaid'));
+  if (!entry) return null;
+  const pre = entry.body, wrapper = readingDiagramWrappers.get(pre);
+  const originalSvg = renderedBookmarkSvgs.get(pre);
+  const parent = wrapper?.parentElement;
+  const prior = pre.dataset.mermaidSrc;
+  const mounted = () => wrapper === pre.parentElement && wrapper.parentElement === parent && viewer.contains(pre) &&
+    pre.dataset.mermaidSrc === prior && originalSvg === pre.firstElementChild;
+  if (!parent || !originalSvg || !mounted() || !pre.offsetWidth ||
+      !wrapper.querySelector(':scope > button.mermaid-maximize-btn') ||
+      !visualCanonical.has(pre) || diagramFenceBodies.get(pre) === undefined) return null;
+
+  // Use the full renderer's prepared fence, not the dialog's raw Markdown.
+  const prepared = visualSpecialBlockWitness(exact, candidate, range, range)?.replacement?.body.trim();
+  if (!prepared) return null;
+  const stage = document.createElement('div');
+  stage.innerHTML = sanitizeHtml(mermaidPreMarkup(prepared));
+  const canonical = stage.firstElementChild;
+  if (!canonical?.matches('pre.mermaid')) return null;
+  // HTML parsing normalizes line endings even when the exact fence keeps CRLF.
+  const next = canonical.dataset.mermaidSrc || canonical.textContent.trim();
+  if (!next) return null;
+  const hash = _blockHash(canonical.outerHTML);
+  canonical.dataset.blockHash = hash;
+  const guard = (before, after) => before === exact && after === candidate;
+  const theme = mermaidRunSeq, dark = mermaidDesiredDark;
+  const drawingGeometry = () => {
+    // The full renderer measures a changed root fence before adding its
+    // breakout and heading wrappers. Match that column, not the old SVG's box.
+    return { ...mermaidDocumentMeasurement(pre, next), width: viewerMermaidColumnWidth() };
+  };
+  const geometry = drawingGeometry();
+  if (!(geometry.width > 0)) return null;
+  const sameDrawingContext = () => {
+    if (!mounted() || mermaidRunSeq !== theme || mermaidDesiredDark !== dark ||
+        document.body.classList.contains('dark-mode') !== dark) return false;
+    const now = drawingGeometry();
+    return now.id === geometry.id && now.width === geometry.width &&
+      now.font === geometry.font && now.lineHeight === geometry.lineHeight;
+  };
+  const isCurrent = () => isDialogCurrent() && canPatchVisualProjection(sequence, projection, exact) &&
+    sameDrawingContext();
+  const [measured] = await queueMermaidWork(() =>
+    measureMermaidAtDocumentScale([geometry], { suppressErrors: false }, isCurrent));
+  if (!measured || !isCurrent() || measured.clone.children.length !== 1) return null;
+  const svg = measured.clone.firstElementChild;
+  if (svg?.localName !== 'svg' || svg.namespaceURI !== 'http://www.w3.org/2000/svg' ||
+      svg.getAttribute('aria-roledescription') === 'error') return null;
+  return {
+    range,
+    guard,
+    apply() {
+      if (!canPatchVisualProjection(sequence, projection, candidate) || !sameDrawingContext()) return null;
+      beginProjectedViewerMutation();
+      if (!canPatchVisualProjection(sequence, projection, candidate) || !sameDrawingContext()) return null;
+      pre.dataset.mermaidSrc = next;
+      pre.dataset.blockHash = hash;
+      pre.replaceChildren(svg);
+      visualCanonical.set(pre, canonical.outerHTML);
+      diagramFenceBodies.set(pre, canonical.innerHTML);
+      rememberReadingMermaidSvg(pre);
+      mermaidSvgCache.set(next, pre.innerHTML);
+      return admitVisualProjection(projection, entry, pre, entry.type, candidate);
+    },
+    layout() {
+      applyMermaidBreakout(publishBreakoutBudget(), false, wrapper);
+    },
+  };
+}
+
+function renderNoteDraft() {
+  if (visualSurface && isEditMode && advancedSequence !== fileOpenSequence) {
+    renderVisualSource(window.CustomTabs.snapshotExactEditorContent());
+  } else {
+    renderMarkdown(markdownEditor.value);
+  }
+}
+
+function prepareVisualHistory(entry, reverse, viewport) {
+  if (!visualSurface || !isEditMode || advancedSequence === fileOpenSequence) return;
+  viewport.visualEdit = true;
+  visualHeadingEdit = null;
+  if (typeof entry === 'string') return;
+  const caret = visualSurface.captureHistoryCaret();
+  if (caret) visualHistoryCarets.set(reverse, caret);
+  const identity = visualHistoryHeadings.get(entry);
+  if (identity) {
+    const { from, currentEnd, targetEnd } = identity;
+    const heading = currentVisualHeading(reverse.source, from, currentEnd);
+    if (heading) {
+      visualHeadingEdit = { heading, source: entry.source, sequence: fileOpenSequence, delta: targetEnd - currentEnd };
+    }
+    visualHistoryHeadings.set(reverse, { from, currentEnd: targetEnd, targetEnd: currentEnd });
+  }
+  visualSurface.restoreHistoryCaret(entry.source, visualHistoryCarets.get(entry));
+}
+
+function currentVisualHeading(source, from, to = null) {
+  if (visualRendered?.source !== source || visualRendered.sequence !== fileOpenSequence ||
+      visualRendered.generation !== renderGeneration) return null;
+  return visualRendered.blocks.find(block => block.from === from && (to === null || block.to === to) &&
+    block.body.matches('h1,h2,h3,h4,h5,h6'));
+}
+
+function ownsVisualSource(sequence, source) {
+  return visualSurface?.owner === sequence && !visualSurface.composing && isCurrentVisualSource(sequence, source);
+}
+
+function captureVisualContextViewport(sequence, source, candidate, blockStart, selector, removing = false, insertion = null) {
+  const scroller = getViewerScroller();
+  const witness = { scroller, scrollTop: scroller.scrollTop, scrollLeft: scroller.scrollLeft };
+  if (visualRendered?.source !== source || visualRendered.sequence !== sequence ||
+      visualRendered.generation !== renderGeneration) return witness;
+  const { blocks } = visualRendered;
+  const target = !insertion && blocks.find(block => block.from === blockStart && block.body.matches(selector));
+  if (!target && !insertion) return witness;
+  const port = scroller.getBoundingClientRect();
+  const toolbar = document.getElementById('wysiwyg-surface');
+  const top = Math.max(port.top, toolbar.getBoundingClientRect().bottom);
+  const visible = body => {
+    if (!body || !viewer.contains(body)) return null;
+    const rect = body.getBoundingClientRect();
+    return rect.height > 0 && rect.bottom > top && rect.top < port.bottom ? rect : null;
+  };
+  if (insertion) {
+    const previous = blocks.findLast(block => block.to <= blockStart);
+    const following = blocks.find(block => block.from >= blockStart);
+    const bom = Number(source.charCodeAt(0) === 0xfeff);
+    const leftAdjacent = /^[\t \r\n]*$/.test(source.slice(previous?.to ?? bom, blockStart));
+    const rightAdjacent = /^[\t \r\n]*$/.test(source.slice(blockStart, following?.from ?? source.length));
+    const edgeInView = offset => offset >= top && offset <= port.bottom;
+    // Neither the far end of a tall neighbor nor a mapped block across
+    // intervening opaque source can establish that the seam is visible.
+    witness.revealImage = leftAdjacent && rightAdjacent && (!blocks.length || !!visible(insertion.gap)) ||
+      leftAdjacent && edgeInView(visible(previous?.body)?.bottom) ||
+      rightAdjacent && edgeInView(visible(following?.body)?.top);
+  }
+  const targetRect = visible(target?.body);
+  if (targetRect && !removing) {
+    return { ...witness, from: blockStart, type: target.type, offset: targetRect.top - port.top };
+  }
+  // The edited block can change height above the visible block.
+  for (const block of blocks) {
+    const rect = visible(block.body);
+    if (!rect) continue;
+    const delta = block.from >= (insertion ? blockStart : target.to) ? candidate.length - source.length : 0;
+    const from = block.from + delta, to = block.to + delta;
+    if (source.slice(block.from, block.to) === candidate.slice(from, to)) {
+      return { ...witness, from, to, type: block.type, offset: rect.top - port.top };
+    }
+  }
+  // Opaque multi-root markup may have no source mapping. Only reuse the exact
+  // retained node, not a match by text or position in the rebuilt viewer.
+  for (const node of flatViewerChildren(viewer)) {
+    if (removing && node === target.body) continue;
+    const hash = _getBlockHash(node);
+    const rect = hash && visible(node);
+    if (rect) return { ...witness, node, hash, offset: rect.top - port.top };
+  }
+  // A tall image can be the only thing in view. Keep its replacement
+  // insertion gap on screen instead of restoring into unrelated content.
+  return removing && targetRect
+    ? { ...witness, imageGap: true, offset: Math.max(targetRect.top, top) - port.top } : witness;
+}
+
+function restoreVisualContextViewport(witness, sequence, source, permit, gap) {
+  if (!witness || !ownsVisualSource(sequence, source) || !readingViewport.isPermitCurrent(permit) ||
+      visualRendered?.source !== source || visualRendered.sequence !== sequence ||
+      visualRendered.generation !== renderGeneration || getViewerScroller() !== witness.scroller) return;
+  const { scroller, from, to, type, offset, node, hash } = witness;
+  const anchor = from != null ? visualRendered.blocks.find(block =>
+    block.from === from && block.type === type && (to == null || block.to === to))?.body :
+    witness.imageGap ? gap : node && _getBlockHash(node) === hash ? node : null;
+  if (anchor && viewer.contains(anchor) && anchor.getClientRects().length) {
+    const shift = anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset;
+    if (Math.abs(shift) > 1) scroller.scrollTop += shift / scrollerScale(scroller);
+  } else {
+    scroller.scrollTop = witness.scrollTop;
+  }
+  scroller.scrollLeft = witness.scrollLeft;
+}
+
+function restoreVisualImageViewport(sequence, source, anchor, permit, image, gap) {
+  const restore = () => {
+    restoreVisualContextViewport(anchor, sequence, source, permit, gap);
+    if (!anchor?.revealImage || image !== document.activeElement || !ownsVisualSource(sequence, source) ||
+        !readingViewport.isPermitCurrent(permit) || getViewerScroller() !== anchor.scroller) return;
+    const { scroller } = anchor;
+    const port = scroller.getBoundingClientRect();
+    const top = Math.max(port.top, document.getElementById('wysiwyg-surface').getBoundingClientRect().bottom);
+    const rect = image.getBoundingClientRect();
+    const revealHeight = Math.min(rect.height, port.bottom - top - 4);
+    if (revealHeight <= 0) return;
+    // Keep partially visible images in place. Otherwise reveal the nearest
+    // part that fits without trying to scroll an oversized image into view.
+    const shift = rect.top >= port.bottom ? rect.top + revealHeight - port.bottom + 2 :
+      rect.bottom <= top ? rect.bottom - revealHeight - top - 2 : 0;
+    if (shift) scroller.scrollTop += shift / scrollerScale(scroller);
+  };
+  restore();
+  if (image && !image.complete && readingViewport.isPermitCurrent(permit)) {
+    const retire = () => {
+      image.removeEventListener('load', settle);
+      image.removeEventListener('error', settle);
+      document.removeEventListener('focusin', retire, true);
+      window.removeEventListener('blur', retire);
+      window.removeEventListener('reading-viewport-invalidated', retire);
+    };
+    const settle = () => {
+      retire();
+      if (viewer.contains(image)) restore();
+    };
+    image.addEventListener('load', settle);
+    image.addEventListener('error', settle);
+    // Tab can scroll a focused control into view without a wheel/scroll key.
+    document.addEventListener('focusin', retire, true);
+    window.addEventListener('blur', retire);
+    window.addEventListener('reading-viewport-invalidated', retire);
+  }
+}
+
+function finishVisualContextUpdate(kind, sequence, candidate, anchor, viewportMutation, restoreFocus, local, stage) {
+  const restore = permit => {
+    restoreVisualContextViewport(anchor, sequence, candidate, permit);
+    if (restoreFocus) visualSurface.restoreContextualFocus(sequence, candidate, restoreFocus);
+  };
+  let recovery = false;
+  if (local?.projected && ownsVisualSource(sequence, candidate)) {
+    try {
+      stage.layout();
+      restore(viewportMutation?.after);
+      return;
+    } catch (error) {
+      console.error(`Could not finish the projected Visual ${kind} update:`, error);
+      recovery = true;
+    }
+  }
+  renderVisualSource(candidate, recovery, restore, viewportMutation?.after);
+}
+
+function dismissRetiredVisualDialogs(notify = false) {
+  const table = tableCellSession?.selection;
+  const staleTable = table?.visual && !table.isCurrent();
+  const staleMermaid = visualMermaidContext && !visualMermaidContext.isCurrent();
+  if (staleTable) closeTableCellEditor();
+  if (staleMermaid) closeMermaidTemplateDialog();
+  if (notify && (staleTable || staleMermaid)) {
+    showNotification('The contextual editor was closed without applying changes. Reopen it to try again.', 8000);
+  }
+}
+
+function visualOpaqueRanges(source) {
+  return [...Array.from(source.matchAll(new RegExp(RAW_HTML_FENCE)), match =>
+    ({ from: match.index, to: match.index + match[0].length })),
+    ...window.MarkalooTableMarked.protectedRanges(source, marked, RAW_HTML_FENCE)
+      .map(({ start, end }) => ({ from: start, to: end }))]
+    .sort((left, right) => left.from - right.from);
+}
+
+function commitVisualSource(sequence, before, candidate, validation, splice, viewportMutation) {
+  if (!mayMutateRendererDocument('visual-source-adopt') || !ownsVisualSource(sequence, before)) return false;
+  if (candidate === before) return true;
+  const commitProtection = visualOpaqueGuard.prepare(before, candidate, validation === 'local' ? splice : null);
+  if (!commitProtection) return false;
+  if (viewportMutation?.code) {
+    const code = viewportMutation.code;
+    const { from, to, end, element, projection } = code;
+    // A repaint can reserve a generation before replacing the mounted preview.
+    // Only the exact retained field projection can authorize a splice in that gap.
+    const mounted = projection === visualRendered && (projection?.generation === renderGeneration ||
+      (visualRepaintReservation?.generation === renderGeneration && visualRepaintReservation.projection === projection &&
+        isVisualFieldOwnerCurrent(visualRepaintReservation.owner)));
+    const target = mounted && projection?.source === before && projection.sequence === sequence &&
+      projection.blocks.find(block => block.from === from && block.to === to && block.body === element &&
+        block.type === 'code');
+    if (!target || !viewer.contains(element) || splice !== code.splice || splice.from < from || splice.to > to ||
+        end !== to + candidate.length - before.length) return false;
+    code.local = validation === 'local';
+    code.scrollLeft = element.scrollLeft;
+    const anchor = captureVisualContextViewport(sequence, before, candidate, from, 'pre');
+    viewportMutation.anchor = anchor.from === from ? { ...anchor, to: end } : anchor;
+    viewportMutation.before = readingViewport.capturePermit();
+  }
+  if (viewportMutation?.image) {
+    const image = viewportMutation.image;
+    viewportMutation.anchor = captureVisualContextViewport(sequence, before, candidate,
+      image.from, 'p', image.removing, image.inserting ? image : null);
+    viewportMutation.before = readingViewport.capturePermit();
+  }
+  if (viewportMutation?.style) {
+    const { from, to, element, type } = viewportMutation.style;
+    const target = visualRendered?.source === before && visualRendered.sequence === sequence &&
+      visualRendered.generation === renderGeneration &&
+      visualRendered.blocks.find(block => block.from === from && block.to === to && block.body === element);
+    if (!target || !viewer.contains(element) || !splice || splice.from < from || splice.to > to) return false;
+    const anchor = captureVisualContextViewport(sequence, before, candidate, from, 'p,h1,h2,h3,h4,h5,h6');
+    viewportMutation.anchor = anchor.from === from
+      ? { ...anchor, type, to: to + candidate.length - before.length } : anchor;
+    viewportMutation.before = readingViewport.capturePermit();
+  }
+  const caret = visualSurface.captureHistoryCaret();
+  const target = splice && caret && caret.endFrom == null && currentVisualHeading(before, caret.from);
+  const heading = target && target.from <= splice.from && splice.to <= target.to ? target : null;
+  const headingViewport = !viewportMutation && heading?.body === document.activeElement
+    ? { before: readingViewport.capturePermit() } : null;
+  if (visualSurface.mayAdoptField?.() === false || !window.CustomTabs.adoptExactEditorContent(candidate)) return false;
+  const delta = candidate.length - before.length;
+  visualHeadingEdit = heading ? { heading, source: candidate, sequence, delta, viewport: headingViewport } : null;
+  commitProtection();
+  cancelEditorDeferredWork();
+  historyPushExact(before);
+  const entry = undoHistory.at(-1);
+  if (caret) visualHistoryCarets.set(entry, caret);
+  if (heading) visualHistoryHeadings.set(entry, { from: heading.from, currentEnd: heading.to + delta, targetEnd: heading.to });
+  markdownEditor.value = candidate;
+  exactTypingSource = candidate;
+  const mutation = viewportMutation ?? headingViewport;
+  const tab = mutation?.code && window.CustomTabs.getActiveTab();
+  if (tab && tab.originalContent === originalMarkdown) {
+    noteActiveContentMutation({ viewportMutation: mutation });
+    setDocumentDirtyState(tab.hasUnsavedChanges);
+  } else {
+    setDocumentDirtyFromContent(candidate, mutation ? { viewportMutation: mutation } : undefined);
+  }
+  retainCurrentDocumentEditor();
+  return true;
+}
+
+function openVisualContextual(kind, sequence, exact, range) {
+  if (!mayMutateRendererDocument('visual-contextual-open') || !ownsVisualSource(sequence, exact)) return;
+  const tab = currentDocumentActionOwner(), mode = editorModeRevision;
+  const context = window.CustomTabs.captureDialogContext(tab, true);
+  const isCurrent = () => context() && mode === editorModeRevision && ownsVisualSource(sequence, exact);
+  if (kind === 'Table') {
+    const editing = range.kind === 'Table';
+    const source = markdownEditor.value;
+    const position = MarkalooTableCells.normalise(exact.slice(0, editing ? range.from : range.to)).length;
+    const start = source.lastIndexOf('\n', position - 1) + 1;
+    const newline = source.indexOf('\n', start);
+    const sourceLine = { start, end: newline === -1 ? source.length : newline };
+    openTableCellEditor(editing ? TableCellMode.UPDATE_TABLE : TableCellMode.INSERT, undefined,
+      { visual: true, isCurrent, source, sourceLine, origin: 'markdown', sequence, tab, mode,
+        insertionPoint: position, originalTableStart: range.from });
+  } else {
+    const editing = range.kind === 'Mermaid';
+    const target = editing && visualMermaid.mermaidTarget(exact, range);
+    if (editing && !target) {
+      visualSurface.notify('This Mermaid fence is not directly editable. Use Advanced.');
+      return;
+    }
+    openMermaidTemplateDialog(target ? target.body : null, editing ? 'edit' : 'insert',
+      { isCurrent, sequence, exact, range });
+  }
+}
+
+if (window.markaloo?.wysiwygPocEnabled) {
+  loadVisualSurface().catch(error => {
+    console.error('Could not load the Visual Markdown POC:', error);
+    showNotification('Visual Markdown POC did not load. The existing editor is available.', 6000);
+  });
+}
+
 toggleEditBtn.addEventListener('click', () => changeCurrentDocumentEditor(true));
 openEditorBtn.addEventListener('click', () => changeCurrentDocumentEditor(true));
 
 // Exit edit mode button (in editor header)
 exitEditBtn.addEventListener('click', () => {
+  if (visualSurface && advancedSequence === fileOpenSequence && switchVisualPresentation(false)) return;
   if (isEditMode) changeCurrentDocumentEditor(false);
 });
 
@@ -6224,6 +7726,7 @@ markdownEditor.addEventListener('compositionend', () => {
     editorComposition = null;
     if (historyDebounceTimer !== null) scheduleEditorHistoryExpiry(composition);
     updateEditorHistoryControls();
+    window.dispatchEvent(new Event(PENDING_SAVE_STATUS_EVENT));
   });
 });
 
@@ -6384,14 +7887,23 @@ let nextSaveRequestId = 1;
 let nextSaveSequence = 1;
 const saveRequestSession = reloadRequestSession;
 const MAX_PENDING_SAVE_CORRELATIONS = 128;
+const saveReleaseWitnesses = Array(MAX_PENDING_SAVE_CORRELATIONS).fill(null);
+let savePageActive = true;
 let pendingSaveStatusRevision = 0;
 const PENDING_SAVE_STATUS_EVENT = 'markaloo-pending-save-status-changed';
-const latestSaveSequenceByDocument = new Map();
 const lastSettledSaveSequenceByDocument = new Map();
-const saveResultDecisions = new WeakMap();
 const appliedRendererSaveDecisions = new WeakSet();
-const pendingSaveTrackingReconciliations = new Set();
-const settledSaveResultAcknowledgements = new Map();
+
+window.addEventListener('pagehide', () => {
+  savePageActive = false;
+  for (const entry of pendingSaves.values()) {
+    clearTimeout(entry.controlTimer);
+    clearTimeout(entry.settlementNoticeTimer);
+  }
+  pendingSaves.clear();
+  saveReleaseWitnesses.fill(null);
+  lastSettledSaveSequenceByDocument.clear();
+}, { once: true });
 
 function saveDocumentIdentityKey(identity) {
   if (
@@ -6445,24 +7957,50 @@ function allocatePositiveSafeInteger(counterName) {
   return value;
 }
 
-function settleUndeliveredSave(entry, error) {
-  if (!entry || !pendingSaves.has(entry.requestId)) return false;
-  pendingSaves.delete(entry.requestId);
-  if (entry.settled) return false;
-  entry.settled = true;
+function settleUndeliveredSave(entry, refusal) {
+  if (!entry || pendingSaves.get(entry.requestId) !== entry || entry.saveToken) return false;
   const stateKey = fileTrackingPathKey(entry.path);
   failedSaves.set(stateKey, null);
   failedSaveOwners.set(stateKey, entry.identityKey);
-  publishPendingSaveStatusChange({ settlement: true });
-  entry.resolve(false);
-  releaseSaveOrderingState(entry.identityKey);
-  console.error('Save request was not delivered:', error);
-  showMessageDialog('File could not be saved', i18n('alert.saveFailed') + error);
+  if (refusal.saveBlocked) markReloadConflict(entry.path);
+  finishPendingSave(entry, false);
+  console.error('Save request was not delivered:', refusal);
+  showMessageDialog('File could not be saved', i18n('alert.saveFailed') + refusal.error);
   return true;
 }
 
 function pendingSaveCapacityAvailable() {
   return pendingSaves.size < MAX_PENDING_SAVE_CORRELATIONS;
+}
+
+function finishPendingSave(entry, success) {
+  clearTimeout(entry.settlementNoticeTimer);
+  pendingSaves.delete(entry.requestId);
+  releaseSaveOrderingState(entry.identityKey);
+  try {
+    publishPendingSaveStatusChange();
+  } finally {
+    entry.resolve(success);
+  }
+}
+
+function retrySaveControl(entry) {
+  const delay = Math.min(2000, entry.retryDelay || 125);
+  entry.retryDelay = delay * 2;
+  return new Promise(resolve => {
+    entry.controlTimer = setTimeout(resolve, delay);
+  });
+}
+
+function watchSaveSettlement(entry) {
+  entry.settlementNoticeTimer = setTimeout(() => {
+    if (!savePageActive || pendingSaves.get(entry.requestId) !== entry) return;
+    entry.settlementDelayed = true;
+    updateSaveControls();
+    if (pendingSaveMatchesPath(entry, currentFilePath)) {
+      showNotification('Still waiting for Save confirmation. Keep the editor open; you can copy your draft.', 10000);
+    }
+  }, 10000);
 }
 
 function currentSaveDocumentIdentity(filePath = currentFilePath) {
@@ -6509,14 +8047,15 @@ function getPendingSaveStatus(paths) {
   });
 }
 
-function publishPendingSaveStatusChange({ settlement = false } = {}) {
+function publishPendingSaveStatusChange() {
   pendingSaveStatusRevision += 1;
-  updateUnsavedIndicator(!settlement);
+  updateSaveControls();
+  updateUnsavedIndicator();
   window.dispatchEvent(new Event(PENDING_SAVE_STATUS_EVENT));
 }
 
 function isExpectedSaveResult(data) {
-  return !!settleSaveResult(data, false);
+  return saveRequestAuthorizesEntry(data, pendingSaves.get(data?.requestId));
 }
 
 // A promise that settles once every write currently in flight for `path` has
@@ -6548,6 +8087,11 @@ function hasPendingSaveFor(path) {
 
 function saveMarkdownFile() {
   if (!mayMutateRendererDocument('save-request')) return null;
+  if (visualSurface?.composing || editorHistoryComposing()) return null;
+  if (hasOpenContextualEditor() || hasVisualFieldDraft()) {
+    showNotification('Apply or cancel the contextual edit before saving.', 5000);
+    return null;
+  }
   if (!currentFilePath) {
     showMessageDialog('No document is open', i18n('alert.noFileOpen'));
     return;
@@ -6560,6 +8104,16 @@ function saveMarkdownFile() {
   }
 
   const tabs = window.CustomTabs;
+  if (isEditMode && tabs?.reviewSaveConflict &&
+      (reloadConflictFor(currentFilePath) || tabs.hasSaveConflict?.(currentFilePath))) {
+    tabs.reviewSaveConflict(currentFilePath, saveRequestSession).then(handled => {
+      if (!handled) showNotification('Finish the pending Save before reviewing the file conflict.', 5000);
+    }).catch(error => {
+      console.error('Could not review the Save conflict:', error);
+      showMessageDialog('Could not review the file conflict', 'Your draft is still open. No file was saved.');
+    });
+    return null;
+  }
   const sequence = allocatePositiveSafeInteger('sequence');
   if (!Number.isSafeInteger(sequence) || sequence <= 0) {
     console.error('Refusing save after sequence space was exhausted');
@@ -6622,6 +8176,14 @@ function saveMarkdownFile() {
   const requestIdentity = Object.freeze({
     ...identity,
     requestId,
+    sourceRevision: prepared.sourceRevision,
+    sourceLength: content.length,
+  });
+  const occupied = new Set(Array.from(pendingSaves.values(), save => save.saveSlot));
+  const saveSlot = saveReleaseWitnesses.findIndex((_, index) => !occupied.has(index));
+  const envelope = Object.freeze({
+    path: currentFilePath, requestId, saveRequestSession, saveRequest: requestIdentity,
+    saveSlot, previousRelease: saveReleaseWitnesses[saveSlot],
   });
   const entry = {
     requestId,
@@ -6633,35 +8195,64 @@ function saveMarkdownFile() {
     identity: requestIdentity,
     identityKey,
     sequence,
+    saveSlot,
+    saveToken: null,
+    phase: 'reserving',
     editorHistory: historyForEditorState(captureDocumentEditor()),
     failureCheckpoint: isEditMode && !hasPendingSaveForDocument(identityKey)
       ? editSessionBaseline : null,
     resolve: null,
-    settled: false,
   };
   entry.promise = new Promise((resolve) => {
     entry.resolve = resolve;
   });
   pendingSaves.set(requestId, entry);
-  latestSaveSequenceByDocument.set(identityKey, sequence);
-  publishPendingSaveStatusChange();
+  watchSaveSettlement(entry);
+  let reservation;
   try {
-    window.markaloo.saveMarkdown({
-      filePath: currentFilePath,
-      content: content,
-      requestId: requestId,
-      saveRequestSession,
-      saveRequest: requestIdentity,
-    });
+    reservation = window.markaloo.reserveSave(envelope);
+    if (reservation.accepted) {
+      entry.saveToken = reservation.token;
+      entry.phase = 'writing';
+    }
   } catch (error) {
-    settleUndeliveredSave(
-      entry,
-      `Save request delivery failed: ${
-        error && error.message ? error.message : String(error)
-      }`
-    );
+    console.error('Could not read Save reservation response:', error);
+  }
+  publishPendingSaveStatusChange();
+  if (!reservation) {
+    recoverSaveReservation(entry, envelope);
+  } else if (!reservation.accepted) {
+    settleUndeliveredSave(entry, reservation);
+  } else {
+    const request = { ...envelope, saveToken: entry.saveToken, content };
+    window.markaloo.saveMarkdown(request).catch(error => {
+      console.error('Could not submit exact Save text:', error);
+      // Cancellation may only win while the reservation is unsubmitted. It
+      // never changes the classification of a body Main already accepted.
+      window.markaloo.cancelSaveSubmission(request);
+    });
   }
   return entry.promise;
+}
+
+async function recoverSaveReservation(entry, envelope) {
+  while (savePageActive) {
+    try {
+      const result = await window.markaloo.recoverSaveReservation(envelope);
+      if (!savePageActive) return;
+      if (!result.accepted) {
+        settleUndeliveredSave(entry, result);
+      } else {
+        entry.saveToken = result.token;
+        entry.phase = 'writing';
+        window.markaloo.cancelSaveSubmission({ ...envelope, saveToken: result.token });
+      }
+      return;
+    } catch (error) {
+      console.error('Could not recover Save reservation:', error);
+      await retrySaveControl(entry);
+    }
+  }
 }
 
 // Save button click
@@ -6761,18 +8352,13 @@ document.addEventListener('keydown', async (e) => {
 
 function saveRequestAuthorizesEntry(data, entry) {
   const request = data && data.saveRequest;
-  const originalPathIdentityMatches =
-    entry &&
-    data &&
-    data.success === false &&
-    data.conflict === true &&
-    data.pathReplaced === true &&
-    typeof data.originalPathKey === 'string' &&
-    data.originalPathKey === entry.stateKey;
   return !!(
     entry &&
     request &&
     data.saveRequestSession === saveRequestSession &&
+    entry.saveToken && data.saveToken === entry.saveToken &&
+    data.saveSlot === entry.saveSlot &&
+    typeof data.saveResultToken === 'string' &&
     request.pageSession === saveRequestSession &&
     Number.isSafeInteger(data.requestId) &&
     data.requestId > 0 &&
@@ -6790,6 +8376,9 @@ function saveRequestAuthorizesEntry(data, entry) {
     Number.isSafeInteger(request.documentGeneration) &&
     request.documentGeneration > 0 &&
     request.documentGeneration === entry.identity.documentGeneration &&
+    request.documentRef === entry.identity.documentRef &&
+    request.sourceRevision === entry.identity.sourceRevision &&
+    request.sourceLength === entry.identity.sourceLength &&
     typeof request.pathKey === 'string' &&
     request.pathKey.length > 0 &&
     request.pathKey === entry.identity.pathKey &&
@@ -6798,91 +8387,11 @@ function saveRequestAuthorizesEntry(data, entry) {
     request.selectionGeneration > 0 &&
     request.selectionGeneration === entry.identity.selectionGeneration &&
     typeof data.path === 'string' &&
-    fileTrackingPathKey(data.path) === entry.spellingKey &&
-    (
-      canonicalReloadPath(data.path) === entry.stateKey ||
-      originalPathIdentityMatches
-    ) &&
-    (data.success !== true || data.savedContent === entry.content)
+    data.path === entry.path &&
+    (data.success === true ? data.diskDisposition === 'verified' && data.savedContent === entry.content
+      : data.success === false && data.savedContent === undefined &&
+        data.diskDisposition === (data.failurePhase === 'after-write' ? 'uncertain' : 'not-written'))
   );
-}
-
-function settledSaveResultMatches(data, remembered) {
-  const request = data && data.saveRequest;
-  return !!(
-    remembered &&
-    request &&
-    data.saveRequestSession === remembered.saveRequestSession &&
-    data.requestId === remembered.requestId &&
-    data.path === remembered.path &&
-    request.pageSession === remembered.pageSession &&
-    request.rendererGeneration === remembered.rendererGeneration &&
-    request.tabId === remembered.tabId &&
-    request.documentGeneration === remembered.documentGeneration &&
-    request.pathKey === remembered.pathKey &&
-    request.selectionGeneration === remembered.selectionGeneration &&
-    request.sequence === remembered.sequence &&
-    request.requestId === remembered.requestId
-  );
-}
-
-function acknowledgeSaveResult(data, remember = false) {
-  const request = data && data.saveRequest;
-  if (
-    !request ||
-    data.saveRequestSession !== saveRequestSession ||
-    !Number.isSafeInteger(data.requestId) ||
-    data.requestId <= 0 ||
-    !Number.isSafeInteger(data.saveResultAttempt) ||
-    data.saveResultAttempt <= 0
-  ) {
-    return false;
-  }
-  let remembered = settledSaveResultAcknowledgements.get(data.requestId);
-  if (remember) {
-    remembered = Object.freeze({
-      saveRequestSession: data.saveRequestSession,
-      requestId: data.requestId,
-      path: data.path,
-      pageSession: request.pageSession,
-      rendererGeneration: request.rendererGeneration,
-      tabId: request.tabId,
-      documentGeneration: request.documentGeneration,
-      pathKey: request.pathKey,
-      selectionGeneration: request.selectionGeneration,
-      sequence: request.sequence,
-    });
-    settledSaveResultAcknowledgements.set(data.requestId, remembered);
-    while (
-      settledSaveResultAcknowledgements.size >
-      MAX_PENDING_SAVE_CORRELATIONS
-    ) {
-      settledSaveResultAcknowledgements.delete(
-        settledSaveResultAcknowledgements.keys().next().value
-      );
-    }
-  }
-  if (!settledSaveResultMatches(data, remembered)) return false;
-  window.markaloo
-    .acknowledgeSaveResult({
-      saveRequestSession: data.saveRequestSession,
-      requestId: data.requestId,
-      path: data.path,
-      saveRequest: request,
-      saveResultAttempt: data.saveResultAttempt,
-    })
-    .then((accepted) => {
-      if (
-        accepted === true &&
-        settledSaveResultAcknowledgements.get(data.requestId) === remembered
-      ) {
-        settledSaveResultAcknowledgements.delete(data.requestId);
-      }
-    })
-    .catch((error) => {
-      console.error('Failed to acknowledge save outcome:', error);
-    });
-  return true;
 }
 
 function hasPendingSaveForDocument(identityKey) {
@@ -6894,46 +8403,18 @@ function hasPendingSaveForDocument(identityKey) {
 
 function releaseSaveOrderingState(identityKey) {
   if (hasPendingSaveForDocument(identityKey)) return;
-  latestSaveSequenceByDocument.delete(identityKey);
   lastSettledSaveSequenceByDocument.delete(identityKey);
 }
 
-function settleSaveResult(data, consume = true) {
-  if (!data || typeof data !== 'object') return null;
-  if (saveResultDecisions.has(data)) return saveResultDecisions.get(data);
-  const requestId = data.requestId;
-  const request = data.saveRequest;
-  if (
-    data.saveRequestSession !== saveRequestSession ||
-    !request ||
-    request.pageSession !== saveRequestSession ||
-    request.requestId !== requestId
-  ) {
-    return null;
-  }
-  const entry =
-    Number.isSafeInteger(requestId) && requestId > 0
-    ? pendingSaves.get(requestId)
-    : null;
-  if (!entry) return null;
-  if (!consume) return Object.freeze({ expected: true });
-
-  pendingSaves.delete(requestId);
-  if (entry.settled) return null;
-  entry.settled = true;
-  publishPendingSaveStatusChange({ settlement: true });
-  const authorized = saveRequestAuthorizesEntry(data, entry);
-  const latestSequence =
-    latestSaveSequenceByDocument.get(entry.identityKey) || 0;
+function settleSaveResult(data, entry) {
   const lastSettledSequence =
     lastSettledSaveSequenceByDocument.get(entry.identityKey) || 0;
   const mayMutate =
-    authorized &&
     data.settlementOnly !== true &&
-    entry.sequence === latestSequence &&
     entry.sequence > lastSettledSequence;
   const conflictAfterRequest = data.success === true &&
-    reloadConflictFor(entry.path);
+    (data.conflict === true || reloadConflictFor(entry.path) ||
+      canonicalReloadPath(entry.path) !== entry.stateKey);
   if (entry.sequence > lastSettledSequence) {
     lastSettledSaveSequenceByDocument.set(
       entry.identityKey,
@@ -6941,20 +8422,19 @@ function settleSaveResult(data, consume = true) {
     );
   }
 
-  const decision = Object.freeze({
-    requestId,
+  return Object.freeze({
+    requestId: entry.requestId,
     sequence: entry.sequence,
     identity: entry.identity,
     identityKey: entry.identityKey,
     stateKey: entry.stateKey,
     mayMutate,
-    settlementOnly: data.settlementOnly === true || !authorized,
+    settlementOnly: data.settlementOnly === true,
     success:
-      authorized &&
       data.settlementOnly !== true &&
-      data.success === true &&
-      !conflictAfterRequest,
-    conflict: data.conflict === true || conflictAfterRequest,
+      data.success === true,
+    keepConflict: conflictAfterRequest,
+    conflict: data.conflict === true || data.diskDisposition === 'uncertain' || conflictAfterRequest,
     deleted: data.deleted === true,
     failureCheckpoint: mayMutate && data.success === false &&
       data.conflict !== true && data.deleted !== true && data.failurePhase === 'pre-write'
@@ -6964,9 +8444,7 @@ function settleSaveResult(data, consume = true) {
         ? 'The document became conflicted during Save. Its in-memory copy was kept; review before saving.'
         : typeof data.error === 'string'
         ? data.error
-        : authorized
-          ? ''
-          : 'Save result identity did not match its request.',
+        : '',
     savedContent:
       data.success === true && typeof data.savedContent === 'string'
         ? data.savedContent
@@ -6976,10 +8454,6 @@ function settleSaveResult(data, consume = true) {
     diskVersion: data.diskVersion || null,
     path: typeof data.path === 'string' ? data.path : null,
   });
-  saveResultDecisions.set(data, decision);
-  entry.resolve(decision.success);
-  releaseSaveOrderingState(entry.identityKey);
-  return decision;
 }
 
 function applyRendererSaveResultDecision(decision) {
@@ -7009,40 +8483,21 @@ function applyRendererSaveResultDecision(decision) {
 
   if (decision.success) {
     clearFailedSave(stateKey);
-    reloadConflicts.delete(stateKey);
+    if (decision.keepConflict) reloadConflicts.add(stateKey);
+    else reloadConflicts.delete(stateKey);
     if (!isForCurrent) return true;
     if (isEditMode) {
       editSessionBaseline = Object.freeze({
-        document: decision.savedContent, history: decision.editorHistory, dirty: false,
+        document: decision.savedContent, exactDocument: decision.savedContent,
+        history: decision.editorHistory, dirty: false,
       });
       originalMarkdown = decision.savedContent;
-      setDocumentDirtyState(
-        !sameReloadDocument(markdownEditor.value, decision.savedContent)
-      );
-    } else if (sameReloadDocument(originalMarkdown, decision.savedContent)) {
+      setDocumentDirtyState(tabs.getActiveTab().hasUnsavedChanges);
+    } else if (tabs.getActiveTab().content === decision.savedContent) {
       originalMarkdown = decision.savedContent;
       setDocumentDirtyState(false);
     } else {
       setDocumentDirtyState(true);
-    }
-    if (
-      hasPendingSaveFor(decision.path) &&
-      !pendingSaveTrackingReconciliations.has(decision.identityKey)
-    ) {
-      pendingSaveTrackingReconciliations.add(decision.identityKey);
-      waitForPendingSaves(decision.path).then(() => {
-        pendingSaveTrackingReconciliations.delete(decision.identityKey);
-        const currentIdentity = currentSaveDocumentIdentity();
-        if (
-          currentIdentity &&
-          saveDocumentIdentityKey(currentIdentity) === decision.identityKey &&
-          !hasPendingSaveFor(decision.path) &&
-          !saveFailedFor(decision.path) &&
-          !reloadConflictFor(decision.path)
-        ) {
-          updateUnsavedIndicator();
-        }
-      });
     }
     console.log('File saved successfully');
   } else {
@@ -7077,24 +8532,89 @@ function applyRendererSaveResultDecision(decision) {
   return true;
 }
 
-function handleSaveMarkdownResult(event, data) {
-  const decision = settleSaveResult(data);
-  if (!decision) {
-    if (acknowledgeSaveResult(data, false)) {
-      console.log('Acknowledged duplicate save result');
-      return null;
+async function handleSaveMarkdownResult(event, data) {
+  const entry = pendingSaves.get(data?.requestId);
+  if (!saveRequestAuthorizesEntry(data, entry) || entry.phase !== 'writing') return;
+  entry.phase = 'acknowledging';
+  updateSaveControls();
+  while (savePageActive) {
+    try {
+      if (await window.markaloo.acknowledgeSaveResult(data)) break;
+      entry.phase = 'writing';
+      return; // Leave the genuine outcome eligible for its next delivery.
+    } catch (error) {
+      console.error('Save acknowledgement response was lost; retrying:', error);
+      await retrySaveControl(entry);
     }
-    console.log('Ignoring save result with foreign or stale identity');
-    return null;
   }
-  acknowledgeSaveResult(data, true);
-  if (!frozenForShutdown()) applyRendererSaveResultDecision(decision);
-  return decision;
+  if (!savePageActive) return;
+  entry.phase = 'acknowledged';
+  const predecessors = Array.from(pendingSaves.values()).filter(save =>
+    save.identityKey === entry.identityKey && save.sequence < entry.sequence);
+  if (predecessors.length) await Promise.all(predecessors.map(save => save.promise));
+  while (savePageActive && saveDocumentIdentityKey(currentSaveDocumentIdentity()) === entry.identityKey &&
+      (editorHistoryComposing() || visualSurface?.composing)) {
+    await retrySaveControl(entry);
+  }
+  if (!savePageActive) return;
+
+  entry.phase = 'applying';
+  let settled = false;
+  try {
+    const decision = settleSaveResult(data, entry);
+    if (window.CustomTabs?.applySaveResultDecision(decision) === true) {
+      settled = applyRendererSaveResultDecision(decision) && decision.success && !decision.keepConflict;
+    }
+  } catch (error) {
+    console.error('Could not settle Save in the editor:', error);
+    // Keep the exact live value, mark the owning tab for review, and allow
+    // the receipt to be released without claiming this was a clean Save.
+    try {
+      if (window.CustomTabs?.retainSaveSettlementConflict(entry.identity)) markReloadConflict(entry.path);
+      showMessageDialog('Save confirmation could not finish',
+        'The draft remains open. Activate Save to review it against the file on disk.');
+    } catch (recoveryError) {
+      console.error('Could not present the Save settlement conflict:', recoveryError);
+    }
+  }
+  entry.phase = 'releasing';
+  entry.retryDelay = 125;
+  while (savePageActive) {
+    try {
+      const witness = await window.markaloo.releaseSave(data);
+      if (!savePageActive) return;
+      if (witness) {
+        saveReleaseWitnesses[entry.saveSlot] = witness;
+        finishPendingSave(entry, settled);
+        return;
+      }
+    } catch (error) {
+      console.error('Save release response was lost; retrying:', error);
+    }
+    await retrySaveControl(entry);
+  }
 }
 
 documentEvents.on('save-markdown-result', handleSaveMarkdownResult);
 
 // Update unsaved indicator
+function updateSaveControls() {
+  const saves = pendingSaveEntriesFor(currentFilePath);
+  const pending = saves.length > 0;
+  const status = pending
+    ? saves.some(save => save.settlementDelayed) ? 'Still waiting for Save confirmation. Draft remains open.'
+      : saves.some(save => save.phase === 'reserving' || save.phase === 'writing')
+        ? 'Saving changes' : 'Confirming Save'
+    : reloadConflictFor(currentFilePath) || window.CustomTabs?.hasSaveConflict?.(currentFilePath)
+      ? 'File conflict. Activate Save to review.' : null;
+  for (const button of [saveButton, document.querySelector('#wysiwyg-surface [data-action="save"]')]) {
+    if (!button) continue;
+    button.setAttribute('aria-busy', String(pending));
+    if (status) button.setAttribute('aria-description', status);
+    else button.removeAttribute('aria-description');
+  }
+}
+
 function updateUnsavedIndicator(allowTrackingTransition = true) {
   const trackingBlocked =
     hasUnsavedChanges ||
@@ -7542,6 +9062,27 @@ function slugifyHeading(text) {
     .replace(/^-+|-+$/g, '');
 }
 
+// Apply can create its stage before an in-flight preview finishes.
+const mermaidDialogStages = new Set();
+
+function isMermaidDialogScratch(element) {
+  for (const stage of mermaidDialogStages) {
+    if (stage.contains(element)) return true;
+  }
+  return false;
+}
+
+function getDocumentElementById(id) {
+  const match = document.getElementById(id);
+  // During a live draw Mermaid needs the first global match to be its own.
+  // Reader IDs must ignore that temporary subtree, not authored lookalikes.
+  if (!match || !mermaidDialogStages.size || !isMermaidDialogScratch(match)) return match;
+  for (const candidate of document.querySelectorAll(`#${CSS.escape(id)}`)) {
+    if (candidate.id === id && !isMermaidDialogScratch(candidate)) return candidate;
+  }
+  return null;
+}
+
 function assignHeadingIds(headers) {
   const used = new Set();
   // Elements that survived incremental patching keep the id they were given on
@@ -7564,7 +9105,7 @@ function assignHeadingIds(headers) {
     const base = slugifyHeading(h.textContent) || 'section';
     let id = base;
     let n = 1;
-    while (used.has(id) || document.getElementById(id)) id = `${base}-${n++}`;
+    while (used.has(id) || getDocumentElementById(id)) id = `${base}-${n++}`;
     used.add(id);
     h.id = id;
     noteReadingAttribute(h, 'id');
@@ -7574,37 +9115,93 @@ function assignHeadingIds(headers) {
 let tocEntries = [];
 
 function buildTableOfContents(headers = viewer.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
-  tocEntries = [];
-
   if (headers.length === 0) {
-    indexList.innerHTML = '<div class="index-empty" data-i18n="noHeaders">' + i18n('noHeaders') + '</div>';
+    for (const entry of tocEntries) retireTocEntry(entry);
+    tocEntries = [];
+    if (!indexList.firstElementChild?.classList.contains('index-empty')) {
+      indexList.innerHTML = '<div class="index-empty" data-i18n="noHeaders">' + i18n('noHeaders') + '</div>';
+    }
     tocTracking.invalidate();
     return;
   }
 
-  assignHeadingIds(headers);
-  indexList.innerHTML = '';
-
-  headers.forEach((header) => {
-    const level = parseInt(header.tagName.substring(1));
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = `index-item level-${level}`;
-    item.textContent = header.textContent;
-    item.dataset.headerId = header.id;
-
-    item.addEventListener('click', () => {
-      if (header.isConnected && viewer.contains(header)) {
-        const intent = readingViewport.beginIntent();
-        void readingHistory.jump(header, 'start', intent, { view: true, before: () => expandToHeader(header.id) })
-          .catch(reportReadingHistoryError);
+  const preserveRows = window.markaloo?.wysiwygPocEnabled && contentWrapper.classList.contains('visual-edit');
+  const previous = new Map(preserveRows ? tocEntries.map(entry => [entry.header, entry]) : []);
+  if (preserveRows) {
+    const edit = visualHeadingEdit;
+    visualHeadingEdit = null;
+    if (edit && edit.source === visualRendered?.source && edit.sequence === fileOpenSequence &&
+        visualRendered.generation === renderGeneration && !edit.heading.body.isConnected) {
+      const { heading, delta } = edit;
+      const replacement = visualRendered.blocks.find(block => block.from === heading.from &&
+        block.to === heading.to + delta && Array.from(headers).includes(block.body))?.body;
+      const entry = previous.get(heading.body);
+      // The exact splice and rendered interval identify one edited heading,
+      // even when old or new labels repeat elsewhere.
+      if (entry && replacement && !replacement.id && !getDocumentElementById(heading.body.id)) {
+        replacement.id = heading.body.id;
+        noteReadingAttribute(replacement, 'id');
+        previous.delete(heading.body);
+        entry.header = replacement;
+        if (replacement.tagName !== heading.body.tagName) {
+          entry.item.classList.replace(`level-${heading.body.tagName.substring(1)}`, `level-${replacement.tagName.substring(1)}`);
+        }
+        previous.set(replacement, entry);
       }
-    });
-
-    indexList.appendChild(item);
-    tocEntries.push({ header, item });
+    }
+  } else {
+    for (const entry of tocEntries) retireTocEntry(entry);
+    indexList.innerHTML = '';
+  }
+  assignHeadingIds(headers);
+  const ordered = Array.from(headers, header => {
+    let entry = previous.get(header);
+    if (!entry) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = `index-item level-${header.tagName.substring(1)}`;
+      entry = { header, item };
+      entry.onClick = bindTocClick(entry);
+      item.addEventListener('click', entry.onClick);
+    }
+    if (entry.item.textContent !== header.textContent) entry.item.textContent = header.textContent;
+    if (entry.item.dataset.headerId !== header.id) entry.item.dataset.headerId = header.id;
+    previous.delete(header);
+    return entry;
   });
+  for (const entry of previous.values()) {
+    retireTocEntry(entry);
+    entry.item.remove();
+  }
+  if (indexList.firstElementChild?.classList.contains('index-empty')) indexList.firstElementChild.remove();
+  let next = indexList.firstElementChild;
+  for (const { item } of ordered) {
+    if (!next) indexList.appendChild(item);
+    else if (item === next) next = next.nextElementSibling;
+    else indexList.insertBefore(item, next);
+  }
+  tocEntries = ordered;
   tocTracking.invalidate();
+}
+
+function bindTocClick(entry) {
+  return () => {
+    const target = entry.header;
+    if (target?.isConnected && viewer.contains(target)) {
+      const intent = readingViewport.beginIntent();
+      void readingHistory.jump(target, 'start', intent, { view: true, before: () => {
+        expandToHeader(target.id);
+        if (window.markaloo?.wysiwygPocEnabled && isEditMode && visualSurface &&
+            advancedSequence !== fileOpenSequence) visualSurface.focusHeading(target);
+      } })
+        .catch(reportReadingHistoryError);
+    }
+  };
+}
+
+function retireTocEntry(entry) {
+  entry.item.removeEventListener('click', entry.onClick);
+  entry.header = entry.onClick = null;
 }
 
 const tocTracking = (() => {
@@ -7618,6 +9215,7 @@ const tocTracking = (() => {
   let active = null;
   let scroller = null;
   let maximum = 0;
+  let headingInset = 21;
   let listHeight = 0;
 
   function schedule() {
@@ -7657,7 +9255,6 @@ const tocTracking = (() => {
       if (headers.length !== tocEntries.length ||
           headers.some((header, i) => header !== tocEntries[i].header)) {
         buildTableOfContents(headers);
-        active = null;
       }
     }
     if (labelsDirty) {
@@ -7675,6 +9272,10 @@ const tocTracking = (() => {
     const scale = scrollerScale(scroller);
     const offset = scroller.scrollTop;
     maximum = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    headingInset = 21;
+    if (window.markaloo?.wysiwygPocEnabled && scroller.classList.contains('visual-edit')) {
+      headingInset += Number.parseFloat(scroller.style.getPropertyValue('--wysiwyg-toolbar-height')) || 0;
+    }
     const listTop = indexList.getBoundingClientRect().top;
     const listOffset = indexList.scrollTop;
     listHeight = indexList.clientHeight;
@@ -7699,7 +9300,7 @@ const tocTracking = (() => {
     let high = positions.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (positions[middle].top <= top + 21) low = middle + 1;
+      if (positions[middle].top <= top + headingInset) low = middle + 1;
       else high = middle;
     }
     // The integer-rounded extents can exceed the actual fractional maximum.
@@ -7776,7 +9377,20 @@ const tocTracking = (() => {
     schedule();
   }
 
-  return { invalidate, setEnabled };
+  function retirePreview() {
+    // The observers watch stable containers, but pending records and measured
+    // rows can still retain the replaced tree even before another frame runs.
+    mutations.takeRecords();
+    cancelAnimationFrame(frame);
+    frame = 0;
+    measuring = false;
+    setActive(null);
+    positions = [];
+    scroller = null;
+    membershipDirty = labelsDirty = geometryDirty = true;
+  }
+
+  return { invalidate, setEnabled, retirePreview };
 })();
 
 // Horizontal table wrappers own overflow, so CSS sticky cannot follow the
@@ -7995,6 +9609,7 @@ function makeHeadersCollapsible() {
   headers.forEach(header => readingPseudoRecords.set(header, getComputedStyle(header, '::before').content));
   if (headers.length === 0) return;
 
+  const focused = document.activeElement;
   headers.forEach(header => {
     // Ensure header has an id
     if (!header.id) return;
@@ -8021,7 +9636,11 @@ function makeHeadersCollapsible() {
     wrapper.dataset.mvCollapsible = '1'; // marks this wrapper as ours to unwrap
     wrapper.dataset.forHeader = header.id;
     header.after(wrapper);
-    sectionElements.forEach(el => wrapper.appendChild(el));
+    sectionElements.forEach(el => {
+      // A render awaiting Mermaid can already have received a new Tab focus.
+      if (el.contains(focused)) wrapper.moveBefore(el, null);
+      else wrapper.appendChild(el);
+    });
 
     // Restore collapsed state
     // Both arms matter. This used to only ADD the class, which was invisible
@@ -8086,11 +9705,8 @@ viewer.addEventListener('click', (e) => {
 });
 
 // Auto-expand collapsed sections when navigating via TOC
-function expandToHeader(headerId) {
-  // Find the header element
-  const target = document.getElementById(headerId);
-  if (!target) return;
-
+function expandToHeader(headerId, target = getDocumentElementById(headerId)) {
+  if (!target || !viewer.contains(target)) return;
   const headers = [];
 
   // Expand any collapsed ancestor sections that contain this header
@@ -8099,7 +9715,7 @@ function expandToHeader(headerId) {
     if (el.classList.contains('collapsible-section') && el.classList.contains('collapsed')) {
       const parentHeaderId = el.dataset.forHeader;
       if (parentHeaderId) {
-        const parentHeader = document.getElementById(parentHeaderId);
+        const parentHeader = getDocumentElementById(parentHeaderId);
         if (parentHeader && readingCollapsibleSections.get(parentHeader)?.section === el) {
           headers.push(parentHeader);
         }
@@ -8184,10 +9800,14 @@ function closeNotesPanel() {
   notesPanel.classList.remove('visible');
   notesPanel.inert = true;
   toggleNotesBtn.setAttribute('aria-expanded', 'false');
-  // Reset search state
+  resetNotesSearch();
+}
+
+function resetNotesSearch() {
   notesSearchBar.classList.remove('visible');
   notesSearchToggle.classList.remove('active');
   notesSearchInput.value = '';
+  filterNotesList('');
 }
 closeNotesBtn.addEventListener('click', () => setSidePanel('closed'));
 notesPanel.addEventListener('keydown', event => {
@@ -8317,23 +9937,10 @@ function updateNotesList() {
 
 // Notes panel search
 notesSearchToggle.addEventListener('click', () => {
-  const isVisible = notesSearchBar.classList.contains('visible');
-  notesSearchBar.classList.toggle('visible');
-  notesSearchToggle.classList.toggle('active');
-  if (!isVisible) {
-    notesSearchInput.value = '';
-    notesSearchInput.focus();
-    // Reset filter
-    notesList.querySelectorAll('.notes-item').forEach(item => {
-      item.classList.remove('search-hidden', 'search-highlight');
-    });
-  } else {
-    // Clear search on close
-    notesSearchInput.value = '';
-    notesList.querySelectorAll('.notes-item').forEach(item => {
-      item.classList.remove('search-hidden', 'search-highlight');
-    });
-  }
+  if (notesSearchBar.classList.contains('visible')) return resetNotesSearch();
+  notesSearchBar.classList.add('visible');
+  notesSearchToggle.classList.add('active');
+  notesSearchInput.focus();
 });
 
 notesSearchInput.addEventListener('input', () => {
@@ -8775,16 +10382,45 @@ function _mermaidNode(el) {
   return null;
 }
 
-function beginViewerPatch(scrollSource, viewportPermit, admission, modeReading) {
+function retireVisualProjection(failed = false) {
+  if (!window.markaloo?.wysiwygPocEnabled) return true;
+  const generation = renderGeneration, projection = visualRendered, owner = captureVisualFieldOwner();
+  if (visualSurface?.beforeRender(failed, () => generation === renderGeneration &&
+      projection === visualRendered && isVisualFieldOwnerCurrent(owner)) === false) return false;
+  visualRepaintReservation = null;
+  visualRendered = null;
+  visualProjectedDraft = null;
+  return true;
+}
+
+function retainRefusedVisualRepaint(generation, owner, projection) {
+  if (generation !== renderGeneration) return;
+  _lastRenderedContent = null;
+  if (!projection || projection !== visualRendered || !owner || !isVisualFieldOwnerCurrent(owner)) return;
+  const previous = visualRepaintReservation;
+  if ((projection.generation === generation - 1 ||
+      (previous?.projection === projection && isVisualFieldOwnerCurrent(previous.owner))) &&
+      ownsVisualSource(projection.sequence, projection.source)) {
+    visualRepaintReservation = { generation, projection, owner, vetoed: true };
+  }
+}
+
+function beginViewerPatch(scrollSource, viewportPermit, admission, modeReading, ownsPatch) {
+  if (!retireVisualProjection()) return false;
+  if (window.markaloo?.wysiwygPocEnabled && isEditMode && advancedSequence !== fileOpenSequence) editorScroll.start();
   modeReading?.prepare(scrollSource, admission, viewportPermit);
+  if (ownsPatch?.() === false) return false;
   // BEFORE flattenCollapsibleSections, not after, and not on exit. That call
   // mutates the live tree immediately, so an exception anywhere below would
   // leave #viewer half-rebuilt; an exit-only bump would then let a pending zoom
   // anchor be re-imposed against a partially mutated document. Bumping first
   // makes the invalidation unconditional.
   retireReadingPresentation();
+  // The Reading notification is synchronous and may admit a successor.
+  if (ownsPatch?.() === false) return false;
   noteViewerMutation();
   flattenCollapsibleSections();
+  return true;
 }
 
 // Read the same logical children as flattenCollapsibleSections without moving
@@ -8825,8 +10461,9 @@ function keepsPreviewDiagrams(temp, newEls, matchFor, scrollBindings, count) {
 
 // Patch viewer's top-level children in-place — only replace nodes that actually changed.
 // Unchanged nodes (same hash) are left untouched, preserving scroll position and event listeners.
-function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, admission = null, modeReading = null, mermaidCount = 0) {
-  if (!mermaidCount) beginViewerPatch(scrollSource, viewportPermit, admission, modeReading);
+function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, admission = null, modeReading = null,
+  mermaidCount = 0, ownsPatch = null) {
+  if (!mermaidCount && !beginViewerPatch(scrollSource, viewportPermit, admission, modeReading, ownsPatch)) return null;
   const temp = document.createElement('div');
   temp.innerHTML = newHtml;
   const scrollBindings = scrollSource?.detach(temp, sanitizeHtml);
@@ -8860,6 +10497,34 @@ function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, adm
 
   const newKeys = newEls.map((el) => keyOf(el, true));
   const oldKeys = oldEls.map((el) => keyOf(el, false));
+  const visual = window.markaloo?.wysiwygPocEnabled && scrollSource && admission
+    ? { source: scrollSource.original, sequence: admission.selection, generation: admission.generation,
+      tab: admission.tab, documentKey: saveDocumentIdentityKey(currentSaveDocumentIdentity()),
+      blocks: [], tableLinks: scrollSource.visualTableLinks } : null;
+  const crlf = visual ? Array.from(visual.source.matchAll(/\r\n/g), (match, i) => match.index - i) : [];
+  const exactOffset = normalized => {
+    let low = 0, high = crlf.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (crlf[middle] < normalized) low = middle + 1;
+      else high = middle;
+    }
+    return normalized + low;
+  };
+  const edit = visualHeadingEdit;
+  if (edit && edit.source === visual?.source && edit.sequence === visual.sequence) {
+    const { heading, delta } = edit;
+    const oldIndex = oldEls.indexOf(heading.body);
+    const newIndex = newEls.findIndex(node => {
+      const mapped = scrollBindings?.get(node);
+      return mapped?.root && exactOffset(mapped.start) === heading.from &&
+        exactOffset(mapped.end) === heading.to + delta;
+    });
+    if (oldIndex >= 0 && newIndex >= 0) {
+      // Do not exchange a changed heading with a same-text sibling.
+      oldKeys[oldIndex] = newKeys[newIndex] = null;
+    }
+  }
 
   // Match old blocks to new ones by longest common subsequence rather than by
   // position. The previous implementation compared index i to index i, which is
@@ -8884,7 +10549,7 @@ function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, adm
 
   if (mermaidCount) {
     if (!keepsPreviewDiagrams(temp, newEls, matchFor, scrollBindings, mermaidCount)) return false;
-    beginViewerPatch(scrollSource, viewportPermit, admission, modeReading);
+    if (!beginViewerPatch(scrollSource, viewportPermit, admission, modeReading, ownsPatch)) return null;
   }
 
   // Detaching the freshly parsed blocks in BULK, before any of them is
@@ -8963,6 +10628,17 @@ function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, adm
     const bookmarkCount = bookmarks.length;
     scrollSource?.adopt(fresh, node, scrollBindings);
     const fence = scrollBindings?.get(fresh), pre = fence?.kind === 'mermaid' && _mermaidNode(node);
+    if (visual && fence?.root && Number.isInteger(fence.start) && Number.isInteger(fence.end)) {
+      const canonical = fresh.outerHTML;
+      const body = node === fresh ? fresh : [...node.querySelectorAll(fresh.tagName)]
+        .find(element => visualCanonical.get(element) === canonical) || node;
+      // The LCS hash finds reuse candidates; equality of the canonical markup
+      // proves this live block was adopted from the same sanitized projection.
+      if (node === fresh || visualCanonical.get(body) === canonical) {
+        visualCanonical.set(body, canonical);
+        visual.blocks.push({ body, from: exactOffset(fence.start), to: exactOffset(fence.end), type: fence.kind });
+      }
+    }
     if (scrollSource?.readingTextSpecs.has(fresh)) {
       const association = readingBodyAssociation(fresh, node, scrollBindings);
       readingAssociations.push(association);
@@ -8987,6 +10663,7 @@ function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, adm
     }
     viewer.insertBefore(node, ref);
   }
+  if (visual) visualRendered = visual;
   if (scrollSource) admitReadingPresentation(scrollSource, readingAssociations, admission, bookmarks);
 
   resyncSearchAfterRender(viewportPermit);
@@ -9285,13 +10962,19 @@ function renderLightFormat(content, generation, viewportPermit, modeReading = nu
   if (generation !== renderGeneration) return;
   const scrollSource = editorScroll.source(content);
   const admission = captureReadingAdmission(scrollSource, generation);
+  const renderOwner = captureVisualFieldOwner();
+  const repaintOwner = window.markaloo?.wysiwygPocEnabled ? renderOwner : null;
+  const projection = repaintOwner && visualRendered;
+  const mountedRawHtmlDocuments = rawHtmlDocuments;
+  const ownsLightPatch = () => generation === renderGeneration && rawHtmlDocuments === mountedRawHtmlDocuments &&
+    isVisualFieldOwnerCurrent(renderOwner);
 
   // Both render paths protect complete raw cells before any text transforms.
   content = scrollSource.prepare(parseEmojis, marked, RAW_HTML_FENCE);
 
   // Extract and placeholder special blocks (same as full render)
   const mermaidBlocks = createBlockPlaceholders('MERMAID_BLOCK_');
-  content = scrollSource.replaceSpecial('mermaid', /```mermaid[\r\n]+([\s\S]*?)```/g, (match, code) =>
+  content = scrollSource.replaceSpecial('mermaid', MERMAID_FENCE, (match, code) =>
     mermaidBlocks.take(code.trim()));
 
   // Extract @@@html blocks
@@ -9306,17 +10989,25 @@ function renderLightFormat(content, generation, viewportPermit, modeReading = nu
   // Restore @@@html placeholders as sandboxed iframes. The document itself is
   // attached after sanitization by applyRawHtmlDocuments(); see the comment on
   // buildRawHtmlDocument().
-  rawHtmlDocuments = new Map();
-  html = scrollSource.restore(rawHtmlBlocksLF, 'raw', html, rawHtmlIframeMarkup, true);
+  const stagedRawHtmlDocuments = new Map();
+  html = scrollSource.restore(rawHtmlBlocksLF, 'raw', html,
+    code => rawHtmlIframeMarkup(code, stagedRawHtmlDocuments), true);
 
   // Sanitize last; nothing may be spliced in after this line. See the note on
   // the same call in renderMarkdownFull() for why data: image URIs need no
   // protect/restore dance here (SEC-28).
   html = sanitizeHtml(html);
 
-  if (generation !== renderGeneration) return;
+  if (!ownsLightPatch()) return;
 
-  if (patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading, mermaidCount) === false) return false;
+  const patched = patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading, mermaidCount, ownsLightPatch);
+  if (!ownsLightPatch()) return;
+  if (patched === null) {
+    retainRefusedVisualRepaint(generation, repaintOwner, projection);
+    return null;
+  }
+  if (patched === false) return false;
+  rawHtmlDocuments = stagedRawHtmlDocuments;
   restoreMermaidSourceAttributes();
   applyRawHtmlDocuments();
   applyNoteStyles();
@@ -9369,6 +11060,19 @@ function pendingTableCodeElements() {
         !element.closest('pre') && explicitTableCodeLanguage(element)));
 }
 
+function highlightCodeElement(el) {
+  if (typeof Prism === 'undefined' || el.classList.contains('prism-highlighted') ||
+      el.parentElement?.matches('pre.table-fenced-code-block') || el.closest('.table-source-warning')) return;
+  Prism.highlightElement(el);
+  el.classList.add('prism-highlighted');
+  const pre = el.parentElement;
+  noteReadingAttribute(pre, 'tabindex');
+  const produced = readingGeneratedContainers.get(pre) || { wrapper: null, controls: [] };
+  produced.code = el;
+  produced.decorations = [...el.querySelectorAll('span')];
+  readingGeneratedContainers.set(pre, produced);
+}
+
 function highlightNewElements(scrollSource) {
   if (typeof Prism === 'undefined') return;
   const pendingTableCode = pendingTableCodeElements();
@@ -9381,17 +11085,7 @@ function highlightNewElements(scrollSource) {
     if (!tables.has(table)) tables.set(table, { before: editorScroll.captureTableDecoration(table), elements: [] });
     tables.get(table).elements.push(element);
   }
-  document.querySelectorAll('pre code:not(.prism-highlighted)').forEach(el => {
-    if (el.parentElement?.matches('pre.table-fenced-code-block') || el.closest('.table-source-warning')) return;
-    Prism.highlightElement(el);
-    el.classList.add('prism-highlighted');
-    noteReadingAttribute(el.parentElement, 'tabindex');
-    const pre = el.parentElement;
-    const produced = readingGeneratedContainers.get(pre) || { wrapper: null, controls: [] };
-    produced.code = el;
-    produced.decorations = [...el.querySelectorAll('span')];
-    readingGeneratedContainers.set(pre, produced);
-  });
+  document.querySelectorAll('pre code:not(.prism-highlighted)').forEach(highlightCodeElement);
   for (const [table, { before, elements }] of tables) {
     const produced = readingGeneratedContainers.get(table);
     if (!produced) continue;
@@ -9418,6 +11112,12 @@ function highlightNewElements(scrollSource) {
 // Smart render dispatcher — chooses mode based on content diff
 let _lastRenderedContent = null;
 function renderMarkdown(content, forceMode = null, viewport = null) {
+  // A cosmetic repaint must not retire the projection a changed field still owns.
+  if (window.markaloo?.wysiwygPocEnabled && hasVisualFieldDraft()) {
+    const skipped = Promise.resolve();
+    if (viewport) viewport.completion = skipped;
+    return skipped;
+  }
   let resolveInitial, rejectInitial;
   const initial = new Promise((resolve, reject) => {
     resolveInitial = resolve;
@@ -9427,15 +11127,30 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
   initial.catch(() => {});
   let generation, rendered;
   try {
-    readingViewport.invalidate();
+    // A contextual fallback may carry its anchor across this render's own
+    // invalidation, not a newer viewport action dispatched during startup.
+    let restorePermit = null;
+    if (viewport?.restoreFromPermit && readingViewport.isPermitCurrent(viewport.restoreFromPermit)) {
+      restorePermit = readingViewport.beginRequest();
+    } else {
+      readingViewport.invalidate();
+    }
     const viewportPermit = readingViewport.capturePermit();
     // Capture this render's permission before yielding, not a successor's.
-    if (viewport) viewport.permit = viewportPermit;
+    if (viewport) {
+      viewport.permit = viewportPermit;
+      viewport.restorePermit = restorePermit;
+    }
     hideDocumentContextMenus(true);
     tableColumnSizing.reset();
     tableCellSession?.sizing?.refresh();
+    if (viewport?.prepareFieldRecovery && !viewport.prepareFieldRecovery(renderGeneration + 1)) {
+      resolveInitial();
+      return initial;
+    }
     generation = ++renderGeneration;
-    editorScroll.start();
+    // A Visual form can veto before the mounted frame is touched.
+    if (!window.markaloo?.wysiwygPocEnabled || !isEditMode || advancedSequence === fileOpenSequence) editorScroll.start();
     const previous = _lastRenderedContent;
     const mermaidCount = !forceMode && viewport?.editorPreview === true && !readingRenderCompletion &&
       readingDisplay?.finalized && readingDisplay.generation === generation - 1 &&
@@ -9449,7 +11164,7 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
       rendered = Promise.resolve();
     } else {
       rendered = renderMarkdownFull(content, generation, viewportPermit, viewport?.preservePosition === true,
-        viewport?.modeReading || null, resolveInitial);
+        viewport?.modeReading || null, resolveInitial, viewport?.visualEdit === true, viewport?.visualImageFallback === true);
     }
   } catch (error) {
     rendered = Promise.reject(error);
@@ -9468,18 +11183,50 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
 }
 
 // Full render pipeline
-async function renderMarkdownFull(content, generation, viewportPermit, preservePosition = false, modeReading = null, initialReady = null) {
+async function renderMarkdownFull(content, generation, viewportPermit, preservePosition = false,
+  modeReading = null, initialReady = null, visualEdit = false, visualImageFallback = false) {
   const scrollSource = editorScroll.source(content);
   const admission = captureReadingAdmission(scrollSource, generation);
+  const renderOwner = captureVisualFieldOwner();
+  const repaintOwner = window.markaloo?.wysiwygPocEnabled ? renderOwner : null;
+  // Visual edits skip the loading reservation but can still be refused by the mounted form.
+  let repaintProjection = null;
+  if (repaintOwner && generation === renderGeneration) {
+    const projection = visualRendered, previous = visualRepaintReservation;
+    if (projection && (projection.generation === generation - 1 ||
+        (previous?.generation === generation - 1 && previous.projection === projection &&
+          isVisualFieldOwnerCurrent(previous.owner)))) repaintProjection = projection;
+  }
   // Bare preview and benchmark renders may have no admitted tab.
   const isCurrentRender = () => generation === renderGeneration && (!admission ||
-    (admission.selection === fileOpenSequence && window.CustomTabs?.getActiveTab() === admission.tab));
+    (admission.selection === fileOpenSequence && window.CustomTabs?.getActiveTab() === admission.tab)) &&
+    (repaintOwner || isVisualFieldOwnerCurrent(renderOwner));
+  const ownsRawHtmlRender = () => isCurrentRender() && (!repaintOwner || isVisualFieldOwnerCurrent(repaintOwner));
   // Show loading screen
-  showLoadingScreenFor(generation);
+  if (!visualEdit) {
+    if (repaintOwner && generation === renderGeneration) {
+      visualRepaintReservation = repaintProjection
+        ? { generation, projection: repaintProjection, owner: repaintOwner } : null;
+    }
+    showLoadingScreenFor(generation);
+    // Give browser time to render the loading screen before heavy processing.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    if (repaintOwner) {
+      if (!isCurrentRender() || !isVisualFieldOwnerCurrent(repaintOwner)) {
+        if (visualRepaintReservation?.generation === generation) visualRepaintReservation = null;
+        hideLoadingScreenFor(generation);
+        return;
+      }
+      if (hasVisualFieldDraft()) {
+        if (visualRepaintReservation?.generation === generation) visualRepaintReservation.vetoed = true;
+        hideLoadingScreenFor(generation);
+        return;
+      }
+    }
+  }
 
-  // Give browser time to render the loading screen before heavy processing
-  await new Promise(resolve => setTimeout(resolve, 10));
-
+  let ownedRawHtmlDocuments = rawHtmlDocuments, stagedRawHtmlDocuments;
+  const ownsRawHtmlRegistry = () => rawHtmlDocuments === ownedRawHtmlDocuments && ownsRawHtmlRender();
   try {
     // Keep source positions while removing the BOM and expanding emoji.
     content = scrollSource.prepare(parseEmojis, marked, RAW_HTML_FENCE);
@@ -9488,7 +11235,7 @@ async function renderMarkdownFull(content, generation, viewportPermit, preserveP
     const mermaidBlocks = createBlockPlaceholders('MERMAID_BLOCK_');
 
     // Replace mermaid code blocks with placeholders (handle both \n and \r\n)
-    content = scrollSource.replaceSpecial('mermaid', /```mermaid[\r\n]+([\s\S]*?)```/g, (match, code) =>
+    content = scrollSource.replaceSpecial('mermaid', MERMAID_FENCE, (match, code) =>
       mermaidBlocks.take(code.trim()));
 
     // Extract @@@html blocks and replace with placeholders (bypasses DOMPurify)
@@ -9504,8 +11251,11 @@ async function renderMarkdownFull(content, generation, viewportPermit, preserveP
     // Replace @@@html placeholders with iframes. The sandbox attribute is what
     // makes this safe to offer at all - it is also re-applied by a DOMPurify
     // hook, so an iframe written directly into the markdown cannot opt out.
-    rawHtmlDocuments = new Map();
-    html = scrollSource.restore(rawHtmlBlocks, 'raw', html, rawHtmlIframeMarkup, true);
+    // Keep the stage private until the DOM patch is admitted. A stale catch
+    // then has nothing to roll back into another render's registry.
+    stagedRawHtmlDocuments = new Map();
+    html = scrollSource.restore(rawHtmlBlocks, 'raw', html,
+      code => rawHtmlIframeMarkup(code, stagedRawHtmlDocuments), true);
 
   // Sanitize last, once everything has been assembled, so that nothing can be
   // spliced in behind the sanitizer's back.
@@ -9549,14 +11299,28 @@ async function renderMarkdownFull(content, generation, viewportPermit, preserveP
   // superseded it, this branch returned, and the winning render took the
   // light-format path that never shows or hides the overlay - so the app booted
   // to a permanent "Loading..." screen with the document invisible behind it.
-  if (generation !== renderGeneration) { hideLoadingScreenFor(generation); return; }
-  patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading);
+  if (!ownsRawHtmlRegistry()) {
+    hideLoadingScreenFor(generation);
+    return;
+  }
+  if (patchViewerDOM(html, scrollSource, viewportPermit, admission, modeReading, 0, ownsRawHtmlRegistry) === null) {
+    retainRefusedVisualRepaint(generation, repaintOwner, repaintProjection);
+    hideLoadingScreenFor(generation);
+    return;
+  }
+  if (!ownsRawHtmlRegistry()) {
+    hideLoadingScreenFor(generation);
+    return;
+  }
+  ownedRawHtmlDocuments = rawHtmlDocuments = stagedRawHtmlDocuments;
+  stagedRawHtmlDocuments = repaintProjection = null;
   restoreMermaidSourceAttributes();
   applyRawHtmlDocuments();
 
   // Apply note styles immediately after DOM insertion (before async callbacks)
   applyNoteStyles();
 
+  let headingsWrapped = false;
   // Re-run mermaid on the new content, reusing cached SVGs for unchanged diagrams
   try {
     const mermaidElements = viewer.querySelectorAll('.mermaid');
@@ -9604,6 +11368,15 @@ async function renderMarkdownFull(content, generation, viewportPermit, preserveP
 
       // Only render new/changed diagrams
       if (toRender.length > 0) {
+        let preWrapMeasurements = null;
+        if (visualImageFallback && tocEntries.some(({ header }) => collapsedHeaders.get(_collapseKey(header.id)))) {
+          // Keep the existing collapsed sections out of the tab order while Mermaid yields.
+          preWrapMeasurements = { columnWidth: viewerMermaidColumnWidth(),
+            entries: new Map(toRender.map(node => [node, mermaidDocumentMeasurement(node)])) };
+          buildTableOfContents();
+          makeHeadersCollapsible();
+          headingsWrapped = true;
+        }
         // Loaded outside the mutex: ensureMermaid() does not queue, and keeping
         // it here makes the 3.5MB fetch happen only for documents that actually
         // contain a diagram.
@@ -9625,7 +11398,7 @@ async function renderMarkdownFull(content, generation, viewportPermit, preserveP
           // the VALID diagram with no .mermaid-container and no pop-out button,
           // because the throw skipped the maximize-button loop further down.
           const adopted = await runMermaidAtDocumentScale({ nodes: toRender, suppressErrors: true },
-            () => generation === renderGeneration);
+            () => generation === renderGeneration, preWrapMeasurements);
           // Store newly rendered SVGs in cache
           adopted.forEach(el => {
             if (el.querySelector('svg')) {
@@ -9692,11 +11465,10 @@ async function renderMarkdownFull(content, generation, viewportPermit, preserveP
     // Initialize image zoom buttons
     initImageZoom();
 
-    // Build table of contents
-    buildTableOfContents();
-
-    // Make headers collapsible
-    makeHeadersCollapsible();
+    if (!headingsWrapped) {
+      buildTableOfContents();
+      makeHeadersCollapsible();
+    }
 
     // Deliberately AFTER makeHeadersCollapsible(): see the note at the other
     // call site. Measuring after collapse state is applied avoids measuring
@@ -9705,6 +11477,10 @@ async function renderMarkdownFull(content, generation, viewportPermit, preserveP
 
     // Scroll to top (skip during undo/redo to preserve position)
     if (!undoRedoRendering && !preservePosition && readingViewport.isPermitCurrent(viewportPermit)) viewer.parentElement.scrollTop = 0;
+
+    // Prism replaces the active text nodes. In Visual, finish before binding
+    // the exact-source caret so a subsequent keystroke has a live writing host.
+    if (visualEdit) highlightNewElements(scrollSource);
 
     // Empty or already-highlighted documents must not wait for idle work
     // that has nothing to do while the loading overlay still blocks input.
@@ -9761,11 +11537,22 @@ async function renderMarkdownFull(content, generation, viewportPermit, preserveP
     if (textReady) await textReady;
   } catch (error) {
     console.error('Error rendering markdown:', error);
-    if (!isCurrentRender()) { hideLoadingScreenFor(generation); return; }
+    if (!isCurrentRender() || (repaintOwner && !isVisualFieldOwnerCurrent(repaintOwner))) {
+      hideLoadingScreenFor(generation);
+      return;
+    }
+    if (rawHtmlDocuments !== ownedRawHtmlDocuments) {
+      hideLoadingScreenFor(generation);
+      return;
+    }
     // Replaces the whole tree without going through patchViewerDOM, so it needs
     // its own invalidation. A pending zoom anchor would usually be rejected
     // here anyway (its element is detached), but "usually" is not a guard.
-    noteViewerMutation();
+    if (!retireVisualProjection(true)) {
+      retainRefusedVisualRepaint(generation, repaintOwner, repaintProjection);
+      hideLoadingScreenFor(generation);
+      return;
+    }
     // Built from nodes rather than an innerHTML template, and themed rather
     // than hardcoded red - N12, the same two defects N10 fixed one line at a
     // time in insertTableFromDialog(). This one was strictly worse: it
@@ -9784,7 +11571,25 @@ async function renderMarkdownFull(content, generation, viewportPermit, preserveP
     box.appendChild(
       document.createTextNode(errorText(error, i18n('render.unknownError')))
     );
+    if (!ownsRawHtmlRegistry()) {
+      hideLoadingScreenFor(generation);
+      return;
+    }
+    noteViewerMutation();
     viewer.replaceChildren(box);
+    if (rawHtmlDocuments !== ownedRawHtmlDocuments) {
+      hideLoadingScreenFor(generation);
+      return;
+    }
+    rawHtmlDocuments = new Map();
+    if (!ownsRawHtmlRender()) {
+      hideLoadingScreenFor(generation);
+      return;
+    }
+    editorScroll.retirePreview(scrollSource);
+    buildTableOfContents([]);
+    tocTracking.retirePreview();
+    // Notify last: the listener may publish a successor's scroll and TOC.
     retireReadingPresentation();
     hideLoadingScreenFor(generation);
   }
@@ -10743,8 +12548,8 @@ const tableColumnSizing = createTableColumnSizing({
 });
 
 // Add maximize buttons to tables for popup view
-function addTableMaximizeButtons() {
-  const tables = viewer.querySelectorAll('.markdown-body table, #viewer table');
+function addTableMaximizeButtons(target = null) {
+  const tables = target ? [target] : viewer.querySelectorAll('.markdown-body table, #viewer table');
 
   // Use DocumentFragment to batch DOM operations
   const fragment = document.createDocumentFragment();
@@ -10796,7 +12601,7 @@ function addTableMaximizeButtons() {
   updates.forEach(({ table, container, maxBtn }) => {
     // Reparents a live node; see addCodeBlockCopyButtons for why the zoom
     // anchor has to be told.
-    noteViewerMutation();
+    if (table.isConnected) noteViewerMutation();
     table.parentNode.insertBefore(container, table);
     container.appendChild(table);
     container.appendChild(maxBtn);
@@ -10964,8 +12769,9 @@ function republishBreakoutBudgetForZoom(zoomFactor) {
   );
 }
 
-function applyMermaidBreakout({ splitView, available, zoomFactor }, trackReadingChanges = false) {
-  const diagrams = [...viewer.querySelectorAll('.mermaid-container')].filter(container => container.clientWidth > 0);
+function applyMermaidBreakout({ splitView, available, zoomFactor }, trackReadingChanges = false, target = null) {
+  const diagrams = (target ? [target] : [...viewer.querySelectorAll('.mermaid-container')])
+    .filter(container => container.clientWidth > 0);
   const before = [];
   if (trackReadingChanges) for (const container of diagrams) {
     const pre = container.querySelector(':scope > .mermaid');
@@ -11208,11 +13014,7 @@ if (typeof ResizeObserver === 'function') {
 }
 
 // Wrap standalone images with a zoom button
-function initImageZoom() {
-  const imgs = viewer.querySelectorAll(
-    '.markdown-body img, #viewer img'
-  );
-
+function initImageZoom(imgs = viewer.querySelectorAll('.markdown-body img, #viewer img')) {
   imgs.forEach(img => {
     if (img.parentNode.classList?.contains('img-zoom-container')) return;
 
@@ -11279,12 +13081,33 @@ window.revealApprovedDocumentFolder = revealApprovedDocumentFolder;
 
 // Add copy buttons to code blocks
 const codeBlockCopySources = new WeakMap();
-function addCodeBlockCopyButtons(scrollSource) {
-  const codeBlocks = viewer.querySelectorAll('.markdown-body pre, #viewer pre');
+function bindCodeBlockCopy(pre, table, copyBtn, codeElement) {
+  const showCopied = copied => {
+    const previous = table && editorScroll.captureTableDecoration(table);
+    copyBtn.querySelector('.copy-icon').style.display = copied ? 'none' : 'block';
+    copyBtn.querySelector('.check-icon').style.display = copied ? 'block' : 'none';
+    copyBtn.classList.toggle('copied', copied);
+    // Copy feedback changes owned table decoration, not document content.
+    if (table) editorScroll.sealTableDecoration(codeBlockCopySources.get(pre)?.deref(), table, previous);
+  };
+  copyBtn.addEventListener('click', async () => {
+    const textContent = codeElement.textContent;
+    if (await copyTextToClipboard(textContent)) {
+      showCopied(true);
+      setTimeout(() => showCopied(false), 2000);
+    }
+  });
+}
+
+function addCodeBlockCopyButtons(scrollSource, target = null) {
+  const codeBlocks = target ? [target] : viewer.querySelectorAll('.markdown-body pre, #viewer pre');
+  // A feedback timer can outlive a removed PRE and the Source that last
+  // adopted it. Only a live mapping should keep its other preview nodes.
+  const sourceReference = scrollSource && codeBlocks.length ? new WeakRef(scrollSource) : null;
 
   codeBlocks.forEach((pre) => {
     // Reused controls and their pending timers must follow the newly adopted Source.
-    codeBlockCopySources.set(pre, scrollSource);
+    codeBlockCopySources.set(pre, sourceReference);
     // Skip if already wrapped
     if (pre.parentNode.classList?.contains('code-block-container')) {
       return;
@@ -11313,23 +13136,7 @@ function addCodeBlockCopyButtons(scrollSource) {
       </svg>
     `;
 
-    const showCopied = copied => {
-      const previous = table && editorScroll.captureTableDecoration(table);
-      copyBtn.querySelector('.copy-icon').style.display = copied ? 'none' : 'block';
-      copyBtn.querySelector('.check-icon').style.display = copied ? 'block' : 'none';
-      copyBtn.classList.toggle('copied', copied);
-      // Copy feedback changes owned table decoration, not document content.
-      if (table) editorScroll.sealTableDecoration(codeBlockCopySources.get(pre), table, previous);
-    };
-    copyBtn.addEventListener('click', async () => {
-      // Get the raw text content (without formatting)
-      const textContent = codeElement.textContent;
-
-      if (await copyTextToClipboard(textContent)) {
-        showCopied(true);
-        setTimeout(() => showCopied(false), 2000);
-      }
-    });
+    bindCodeBlockCopy(pre, table, copyBtn, codeElement);
 
     // Wrap pre in container and add button
     //
@@ -11340,7 +13147,7 @@ function addCodeBlockCopyButtons(scrollSource) {
     // changing at all. Bumped per wrap rather than per pass: the early return
     // above means most calls wrap nothing, and invalidating an anchor for a
     // pass that changed nothing would disable the feature needlessly.
-    noteViewerMutation();
+    if (viewer.contains(pre)) noteViewerMutation();
     pre.parentNode.insertBefore(container, pre);
     container.appendChild(pre);
     container.appendChild(copyBtn);
@@ -12016,6 +13823,7 @@ function beginFileOpen(data, options = {}) {
           'The file target moved after approval. The earlier copy was kept.',
           8000
         );
+        if (window.markaloo?.wysiwygPocEnabled) dismissRetiredVisualDialogs(true);
         return null;
       }
       reloadPathAliases.set(incomingSpelling, approval.pathKey);
@@ -12147,6 +13955,7 @@ function beginFileOpen(data, options = {}) {
       'The file changed before its tracking owner could be confirmed. The earlier document was kept.',
       6000,
     );
+    if (window.markaloo?.wysiwygPocEnabled) dismissRetiredVisualDialogs(true);
     return null;
   }
 
@@ -12156,6 +13965,7 @@ function beginFileOpen(data, options = {}) {
   tableCellSession?.sizing?.refresh();
   editorScroll.reset();
   if (!isEditMode) editorScroll.leave();
+  if (window.markaloo?.wysiwygPocEnabled) dismissRetiredVisualDialogs();
   if (incomingEditor) {
     markdownEditor.scrollTop = incomingEditor.scrollTop;
     markdownEditor.scrollLeft = incomingEditor.scrollLeft;
@@ -13003,6 +14813,7 @@ documentEvents.on('file-reload-result', async (event, data) => {
       }
     });
 
+    if (window.markaloo?.wysiwygPocEnabled) dismissRetiredVisualDialogs();
     // Re-render the markdown
     const viewport = data.viewport || {};
     const initial = renderMarkdown(data.content, null, viewport);
@@ -13361,6 +15172,8 @@ function showContextMenu(x, y, event) {
   // Enable/disable formatting options (enabled when text is selected in any mode)
   // Check if right-clicked on an image (for note adding)
   const clickedImgForNote = rightClickTarget && (rightClickTarget.tagName === 'IMG' ? rightClickTarget : rightClickTarget.closest?.('img'));
+  const notesReadingOnly = contentWrapper.classList.contains('wysiwyg-editing');
+  ctxAddNote.style.display = notesReadingOnly ? 'none' : '';
 
   if (hasSelection) {
     ctxBold.classList.remove('disabled');
@@ -13392,7 +15205,7 @@ function showContextMenu(x, y, event) {
 
   // Show/hide Edit Note / Delete Note based on whether a noted element was right-clicked
   const clickedNote = rightClickTarget && rightClickTarget.closest?.('.noted-text, .noted-image, .note-label');
-  if (clickedNote) {
+  if (clickedNote && !notesReadingOnly) {
     ctxEditNote.style.display = '';
     ctxDeleteNote.style.display = '';
   } else {
@@ -13401,7 +15214,7 @@ function showContextMenu(x, y, event) {
   }
 
   // Show/hide "Find Note" based on whether a file is open
-  if (currentFilePath) {
+  if (currentFilePath && !notesReadingOnly) {
     ctxFindNote.style.display = '';
   } else {
     ctxFindNote.style.display = 'none';
@@ -13472,6 +15285,15 @@ function editOnlyTargetDecidedItems() {
 }
 
 function applyEditModeMenuGating() {
+  if (window.markaloo?.wysiwygPocEnabled && contentWrapper.classList.contains('visual-edit')) {
+    // The legacy preview commands can write through the hidden source editor
+    // without validating the live Visual selection or its protected ranges.
+    for (const item of [...editOnlyAlwaysVisibleItems(), ...editOnlyTargetDecidedItems()]) {
+      if (item && item !== ctxEditMermaid && item !== ctxEditTable) item.style.display = 'none';
+    }
+    if (ctxEditTable && !rightClickTarget?.closest('table')) ctxEditTable.style.display = 'none';
+    return;
+  }
   const display = isEditMode ? '' : 'none';
   editOnlyAlwaysVisibleItems().forEach((el) => {
     if (el) el.style.display = display;
@@ -14259,6 +16081,7 @@ ctxAddNote.addEventListener('click', () => {
 
 // Edit Note context menu click
 ctxEditNote.addEventListener('click', () => {
+  if (contentWrapper.classList.contains('wysiwyg-editing')) return;
   hideContextMenu();
   const noteEl = rightClickTarget && rightClickTarget.closest('.noted-text, .noted-image, .note-label');
   if (!noteEl || !currentFilePath) return;
@@ -14267,6 +16090,7 @@ ctxEditNote.addEventListener('click', () => {
 
 // Delete Note context menu click
 ctxDeleteNote.addEventListener('click', () => {
+  if (contentWrapper.classList.contains('wysiwyg-editing')) return;
   if (!mayMutateRendererDocument('context-note-delete')) return;
   hideContextMenu();
   const noteEl = rightClickTarget && rightClickTarget.closest('.noted-text, .noted-image, .note-label');
@@ -14288,7 +16112,7 @@ ctxDeleteNote.addEventListener('click', () => {
 
       clearTimeout(previewDebounceTimer);
       previewDebounceTimer = setTimeout(() => {
-        renderMarkdown(markdownEditor.value);
+        renderNoteDraft();
       }, 300);
 
       showNotification(i18n('notif.noteRemoved'), 1500);
@@ -14400,7 +16224,7 @@ noteSaveBtn.addEventListener('click', () => {
 
         clearTimeout(previewDebounceTimer);
         previewDebounceTimer = setTimeout(() => {
-          renderMarkdown(markdownEditor.value);
+          renderNoteDraft();
         }, 300);
 
         showNotification(i18n('notif.noteUpdated'), 1500);
@@ -14529,7 +16353,7 @@ noteSaveBtn.addEventListener('click', () => {
 
       clearTimeout(previewDebounceTimer);
       previewDebounceTimer = setTimeout(() => {
-        renderMarkdown(markdownEditor.value);
+        renderNoteDraft();
       }, 300);
 
       showNotification(i18n('notif.noteAdded'), 1500);
@@ -14604,7 +16428,7 @@ noteSaveBtn.addEventListener('click', () => {
 
       clearTimeout(previewDebounceTimer);
       previewDebounceTimer = setTimeout(() => {
-        renderMarkdown(markdownEditor.value);
+        renderNoteDraft();
       }, 300);
 
       showNotification(i18n('notif.noteAdded'), 1500);
@@ -14767,7 +16591,7 @@ function openEditTextDialog() {
       const capture = savedRange && editorScroll.captureTextRange(savedRange);
       const exact = window.CustomTabs.snapshotExactEditorContent();
       if (!tab || !capture || MarkalooTableCells.normalise(exact) !== capture.source) throw new Error('tableCells.mapping');
-      const contextCurrent = window.CustomTabs.captureDialogContext(tab);
+      const contextCurrent = window.CustomTabs.captureDialogContext(tab, true);
       const mode = editorModeRevision, sequence = fileOpenSequence;
       const session = { capture, exact, applied: false };
       session.isCurrent = () => editTextSession === session && !session.applied &&
@@ -15503,6 +17327,7 @@ ctxEditMermaid && ctxEditMermaid.addEventListener('click', () => {
   const mermaidEl = rightClickTarget?.closest('.mermaid-container')?.querySelector('.mermaid')
     || rightClickTarget?.closest('.mermaid');
   if (!mermaidEl) return;
+  if (visualSurface?.openContextual('Mermaid', mermaidEl)) return;
   // FALL BACK TO THE DIAGRAM ITSELF, NEVER TO ITS PARENT. A `.mermaid` is only
   // wrapped in a `.mermaid-container` once it has DRAWN - the wrap loop in
   // renderMarkdownFull tests for an <svg> - so an undrawn one (an empty fence,
@@ -15543,16 +17368,29 @@ const tableCellStart = document.getElementById('tableCellStart');
 const tableCellInsertLeft = document.getElementById('tableCellInsertLeft');
 const tableCellInsertRight = document.getElementById('tableCellInsertRight');
 const tableCellDeleteColumn = document.getElementById('tableCellDeleteColumn');
+const tableCellNumberColumn = document.getElementById('tableCellNumberColumn');
 const tableCellMoveUp = document.getElementById('tableCellMoveUp');
 const tableCellMoveDown = document.getElementById('tableCellMoveDown');
 const tableCellMoveLeft = document.getElementById('tableCellMoveLeft');
 const tableCellMoveRight = document.getElementById('tableCellMoveRight');
 const tableCellCounts = document.getElementById('tableCellCounts');
 const tableCellColumnScope = document.getElementById('tableCellColumnScope');
+const tableCellFormatActions = document.getElementById('tableCellFormatActions');
+const tableCellFormatButtons = [...tableCellFormatActions.querySelectorAll('[data-table-cell-format]')];
+tableCellFormatActions.setAttribute('aria-label', i18n('tableCells.formatActions'));
+for (const button of tableCellFormatButtons) {
+  const command = button.dataset.tableCellFormat;
+  labelTableCellAction(button, `tableCells.format${command[0].toUpperCase()}${command.slice(1)}`);
+  button.addEventListener('mousedown', event => event.preventDefault());
+  button.addEventListener('click', () => formatTableCellDraft(command));
+}
+document.addEventListener('selectionchange', () => {
+  if (tableCellDialog.open) refreshTableCellFormatting();
+});
 for (const [button, key] of [[tableCellInsertAbove, 'tableCells.insertAbove'],
   [tableCellInsertBelow, 'tableCells.insertBelow'], [tableCellRemoveAdded, 'tableCells.removeAdded'],
   [tableCellInsertLeft, 'tableCells.insertLeft'], [tableCellInsertRight, 'tableCells.insertRight'],
-  [tableCellDeleteColumn, 'tableCells.deleteColumn'],
+  [tableCellDeleteColumn, 'tableCells.deleteColumn'], [tableCellNumberColumn, 'tableCells.numberColumn'],
   [tableCellMoveUp, 'tableCells.moveUp'], [tableCellMoveDown, 'tableCells.moveDown'],
   [tableCellMoveLeft, 'tableCells.moveLeft'], [tableCellMoveRight, 'tableCells.moveRight']]) {
   labelTableCellAction(button, key);
@@ -15581,7 +17419,7 @@ function captureTableMenuSelection(x, y, event) {
   const tab = currentDocumentActionOwner(), source = markdownEditor.value;
   const mode = editorModeRevision, sequence = fileOpenSequence;
   const interaction = editorInteractionRevision;
-  const contextCurrent = window.CustomTabs.captureDialogContext(tab);
+  const contextCurrent = window.CustomTabs.captureDialogContext(tab, true);
   const selection = window.getSelection();
   const origin = rightClickTarget === markdownEditor ? 'markdown' : 'preview';
   const sourceLine = origin === 'markdown' ? editorScroll.sourceLineAt(x, y) : null;
@@ -15676,9 +17514,12 @@ function closeTableCellEditor() {
   session?.cells.forEach(cell => cell.engine?.dispose());
   if (tableCellDialog.open) tableCellDialog.close();
   tableCellGrid.replaceChildren();
-  if (session?.selection.isCurrent()) {
+  if (session?.selection.visual && session.selection.isCurrent()) {
+    visualSurface.restoreContextualFocus(session.selection.sequence, session.exact, tableCellDialog);
+  } else if (session?.selection.isCurrent()) {
     restoreTableMenuSelection(session.selection, true);
   }
+  if (session) window.dispatchEvent(new Event(PENDING_SAVE_STATUS_EVENT));
 }
 
 function showTableCellError(error) {
@@ -15783,6 +17624,8 @@ function refreshTableCellRowActions() {
     disabled || session.mode === TableCellMode.UPDATE_ROWS;
   tableCellDeleteColumn.disabled = disabled || session.mode === TableCellMode.UPDATE_ROWS ||
     !session.selectedCell || session.columns <= 1;
+  tableCellNumberColumn.disabled = disabled || session.mode === TableCellMode.UPDATE_ROWS ||
+    !session.selectedCell || !session.rows.some(row => row.editable && !row.header);
   const rowIndex = session?.rows.indexOf(row), column = session?.selectedCell?.column;
   tableCellMoveUp.disabled = disabled || !row?.editable || row.header ||
     !session.rows[rowIndex - 1]?.editable || session.rows[rowIndex - 1].header;
@@ -15793,6 +17636,38 @@ function refreshTableCellRowActions() {
   tableCellMoveRight.disabled = disabled || session.mode === TableCellMode.UPDATE_ROWS ||
     !session.selectedCell || column >= session.columns - 1;
   tableCellColumnScope.hidden = session?.mode !== TableCellMode.UPDATE_ROWS;
+  refreshTableCellFormatting();
+}
+
+function selectedTableCellFormat() {
+  const session = tableCellSession;
+  if (!session?.selection.visual || !session.ready || !tableCellDialog.open || session.confirmation ||
+      session.submitting || session.applied || session.sizing?.isComposing()) return null;
+  const selection = document.getSelection();
+  if (selection?.rangeCount !== 1 || selection.isCollapsed) return null;
+  const { commonAncestorContainer: node } = selection.getRangeAt(0);
+  const input = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('[data-table-cell]');
+  const cell = input && tableCellInputs.get(input);
+  return cell?.rowState.editable && !cell.literal && cell.input === input &&
+    tableCellGrid.contains(input) && session.rows.includes(cell.rowState) ? { session, cell } : null;
+}
+
+function refreshTableCellFormatting() {
+  const enabled = !!selectedTableCellFormat();
+  for (const button of tableCellFormatButtons) button.disabled = !enabled;
+}
+
+function formatTableCellDraft(command) {
+  try {
+    const target = selectedTableCellFormat();
+    if (!target) throw new Error('tableCells.formatSelection');
+    const { session, cell } = target;
+    requireTableCellMutation(session, 'table-cell-format');
+    if (!cell.engine.formatSelection(command)) throw new Error('tableCells.formatSelection');
+    session.sizing?.refresh();
+  } catch (error) {
+    showTableCellError(error);
+  }
 }
 
 function selectTableCell(session, cell) {
@@ -15842,18 +17717,20 @@ function finishTableCellDraftChange(session, focus, selected = null) {
 }
 
 function confirmTableCellRowRemoval(session, cell) {
-  return confirmTableCellRemoval(session, cell, 'row');
+  return confirmTableCellDraftAction(session, cell, 'row');
 }
 
 function confirmTableCellColumnRemoval(session, cell) {
-  return confirmTableCellRemoval(session, cell, 'column');
+  return confirmTableCellDraftAction(session, cell, 'column');
 }
 
-async function confirmTableCellRemoval(session, cell, kind) {
+async function confirmTableCellDraftAction(session, cell, kind) {
   if (tableCellSession !== session || !session.ready || session.submitting ||
       session.applied || session.confirmation) return;
   const columnRemoval = kind === 'column', row = cell.rowState;
-  const header = !columnRemoval && row.header, column = cell.column;
+  const numbering = kind === 'number', columnAction = columnRemoval || numbering;
+  const action = numbering ? 'table-column-number' : columnRemoval ? 'table-column-remove' : 'table-row-remove';
+  const header = !columnAction && row.header, column = cell.column;
   const columnState = cell.columnState;
   const pending = { controller: new AbortController() };
   const mode = session.mode, target = session.target, model = session.model;
@@ -15876,6 +17753,7 @@ async function confirmTableCellRemoval(session, cell, kind) {
       value, original: value.cell, input: value.input, container: value.container,
       engine: value.engine, rowState: value.rowState, columnState: value.columnState,
       column: value.column, html: value.input.innerHTML, initial: value.initial, provenance: value.provenance,
+      literalValue: value.input.value,
     })),
   }));
   const same = (values, expected) => values.length === expected.length &&
@@ -15905,36 +17783,45 @@ async function confirmTableCellRemoval(session, cell, kind) {
         before.value.container === before.container && before.value.engine === before.engine &&
         before.value.rowState === before.rowState && before.value.columnState === before.columnState &&
         before.value.column === before.column && before.input.innerHTML === before.html &&
+        before.input.value === before.literalValue &&
         before.value.initial === before.initial && before.value.provenance === before.provenance));
   const current = () => tableCellSession === session && tableCellDialog.open &&
     session.confirmation === pending && session.ready && !session.submitting && !session.applied &&
     selection.isCurrent() && session.mode === mode && session.rows.includes(row);
   let focus = cell;
   try {
-    if (!['row', 'column'].includes(kind)) throw new Error('tableCells.invalid');
-    requireTableCellMutation(session, columnRemoval ? 'table-column-remove' : 'table-row-remove');
+    if (!['row', 'column', 'number'].includes(kind)) throw new Error('tableCells.invalid');
+    requireTableCellMutation(session, action);
     if (currentSelectedTableCell(session) !== cell) throw new Error('tableCells.selectCell');
-    if (columnRemoval && mode === TableCellMode.UPDATE_ROWS) throw new Error('tableCells.columnsScope');
+    if (columnAction && mode === TableCellMode.UPDATE_ROWS) throw new Error('tableCells.columnsScope');
     if (columnRemoval && session.columns <= 1) throw new Error('tableCells.minimumColumns');
     const headerCell = rows.find(item => item.header)?.cells.find(item => item.columnState === columnState);
-    if (columnRemoval && !headerCell) throw new Error('tableCells.invalid');
-    const headerText = columnRemoval ? headerCell.input.textContent.trim() : '';
+    const dataRows = numbering ? rows.filter(item => item.editable && !item.header) : [];
+    if ((columnAction && !headerCell) || (numbering && !dataRows.length)) throw new Error('tableCells.invalid');
+    const headerText = columnAction
+      ? (numbering && headerCell.literal ? headerCell.input.value : headerCell.input.textContent).trim() : '';
     const columnName = i18n(headerText ? 'tableCells.columnHeader' : 'tableCells.columnNumber',
       { column: column + 1, header: headerText });
+    const choice = numbering ? 'number' : 'remove';
     session.confirmation = pending;
     tableCellGrid.inert = true;
     tableCellUpdate.disabled = true;
     refreshTableCellRowActions();
     const answer = await window.MarkalooDialogs.show({
-      title: i18n(columnRemoval ? 'tableCells.deleteColumnTitle' : header ? 'tableCells.header' : 'tableCells.removeTitle'),
-      message: i18n(columnRemoval
+      title: i18n(numbering ? 'tableCells.numberColumnTitle' :
+        columnRemoval ? 'tableCells.deleteColumnTitle' : header ? 'tableCells.header' : 'tableCells.removeTitle'),
+      message: i18n(numbering
+        ? mode === TableCellMode.INSERT ? 'tableCells.numberColumnCreateMessage' : 'tableCells.numberColumnMessage'
+        : columnRemoval
         ? mode === TableCellMode.INSERT ? 'tableCells.deleteColumnCreateMessage' : 'tableCells.deleteColumnMessage'
         : header ? 'tableCells.headerMessage' : mode === TableCellMode.INSERT
           ? 'tableCells.removeCreateMessage' : 'tableCells.removeMessage',
-        { row: row.label.textContent, column: columnName }),
+        // Insert the authored column name last so a header containing ${count} stays literal.
+        { count: dataRows.length, row: row.label.textContent, column: columnName }),
       buttons: header ? [{ id: 'close', label: i18n('tableCells.close'), style: 'primary' }] : [
         { id: 'cancel', label: i18n('cancel'), style: 'secondary' },
-        { id: 'remove', label: i18n(columnRemoval ? 'tableCells.deleteColumn' : 'tableCells.removeAdded'), style: 'danger' },
+        { id: choice, label: i18n(numbering ? 'tableCells.numberColumn' :
+          columnRemoval ? 'tableCells.deleteColumn' : 'tableCells.removeAdded'), style: 'danger' },
       ],
       defaultId: header ? 'close' : 'cancel',
       cancelId: header ? 'close' : 'cancel',
@@ -15943,14 +17830,19 @@ async function confirmTableCellRemoval(session, cell, kind) {
     });
     if (tableCellSession !== session || session.confirmation !== pending) return;
     if (!current() || !unchanged() ||
-        !mayMutateRendererDocument(columnRemoval ? 'table-column-remove-confirmed' : 'table-row-remove-confirmed') ||
+        !mayMutateRendererDocument(`${action}-confirmed`) ||
         window.CustomTabs.snapshotExactEditorContent() !== exact) {
       throw new Error('tableCells.stale');
     }
     if (currentSelectedTableCell(session) !== cell || cell.column !== column ||
         session.columnOrder[column] !== columnState) throw new Error('tableCells.stale');
     if (session.sizing?.isComposing()) throw new Error('tableCells.composing');
-    if (header || answer.choice !== 'remove' || answer.cause !== 'choice') return;
+    if (header || answer.choice !== choice || answer.cause !== 'choice') return;
+    if (numbering) {
+      focus = numberTableCellColumnDraft(session, cell, dataRows);
+      finishTableCellDraftChange(session, focus, focus);
+      return;
+    }
     if (columnRemoval) {
       if (session.columns <= 1) throw new Error('tableCells.minimumColumns');
       focus = removeTableCellColumnDraft(session, cell);
@@ -15978,6 +17870,33 @@ async function confirmTableCellRemoval(session, cell, kind) {
       }
     }
   }
+}
+
+function numberTableCellColumnDraft(session, selected, rows) {
+  const { column, columnState } = selected;
+  const replacements = [];
+  try {
+    for (const [index, row] of rows.entries()) {
+      const previous = row.cells[column];
+      if (previous?.columnState !== columnState || !previous.engine) throw new Error('tableCells.invalid');
+      const replacement = createTableCell(session, row, columnState, column, String(index + 1), null);
+      // Start a plain editor, but compare and commit against the original source cell.
+      replacement.cell = previous.cell;
+      replacement.initial = previous.initial;
+      replacement.initialSource = previous.initialSource;
+      replacements.push({ previous, replacement });
+      replacement.engine = attachTableCellInput(replacement, session);
+    }
+  } catch (error) {
+    for (const { replacement } of replacements) replacement.engine?.dispose();
+    throw error;
+  }
+  for (const { previous, replacement } of replacements) {
+    previous.engine.dispose();
+    previous.container.replaceWith(replacement.container);
+    previous.rowState.cells[column] = replacement;
+  }
+  return selected.rowState.cells[column];
 }
 
 function removeTableCellColumnDraft(session, cell) {
@@ -16044,10 +17963,15 @@ function changeTableCellColumns(action) {
   const session = tableCellSession;
   if (!session || !session.ready || session.submitting || session.applied || session.confirmation) return;
   try {
-    requireTableCellMutation(session, action === 'remove' ? 'table-column-remove' : 'table-column-insert');
+    requireTableCellMutation(session, action === 'number' ? 'table-column-number' :
+      action === 'remove' ? 'table-column-remove' : 'table-column-insert');
     if (session.mode === TableCellMode.UPDATE_ROWS) throw new Error('tableCells.columnsScope');
-    if (!['left', 'right', 'remove'].includes(action)) throw new Error('tableCells.invalid');
+    if (!['left', 'right', 'remove', 'number'].includes(action)) throw new Error('tableCells.invalid');
     const selected = currentSelectedTableCell(session);
+    if (action === 'number') {
+      session.sizing?.cancel();
+      return confirmTableCellDraftAction(session, selected, 'number');
+    }
     if (action === 'remove') {
       if (session.columns <= 1) throw new Error('tableCells.minimumColumns');
       session.sizing?.cancel();
@@ -16191,7 +18115,7 @@ function captureTableInsertionSelection(menu) {
   if (menu !== undefined && !menu?.isCurrent()) throw new Error('tableCells.insertMenuStale');
   const clicked = menu?.insertionPoint;
   const insertionPoint = clicked === undefined ? markdownEditor.selectionStart : clicked;
-  const isCurrent = window.CustomTabs.captureDialogContext(tab);
+  const isCurrent = window.CustomTabs.captureDialogContext(tab, true);
   return { tab, source, mode, sequence,
     origin: menu?.origin ?? 'markdown', insertionPoint,
     start: markdownEditor.selectionStart, end: markdownEditor.selectionEnd,
@@ -16204,14 +18128,15 @@ function captureTableInsertionSelection(menu) {
   };
 }
 
-function openTableCellEditor(mode, menu) {
+function openTableCellEditor(mode, menu, visualSelection = null) {
   hideContextMenu();
   let opened = null;
   try {
     MarkalooTableCells.validateMode(mode);
     if (tableCellSession) closeTableCellEditor();
     tableColumnSizing.cancel();
-    const selection = mode === TableCellMode.INSERT ? captureTableInsertionSelection(menu) : tableMenuSelection;
+    const selection = visualSelection ??
+      (mode === TableCellMode.INSERT ? captureTableInsertionSelection(menu) : tableMenuSelection);
     if (!selection?.isCurrent()) throw new Error('tableCells.stale');
     const exact = window.CustomTabs.snapshotExactEditorContent();
     const model = MarkalooTableCells.index(exact, marked, protectTableSource);
@@ -16243,6 +18168,9 @@ function openTableCellEditor(mode, menu) {
           ? MarkalooTableCells.resolveSourceLine(model, selection.sourceLine, mode)
           : MarkalooTableCells.resolvePreviewTable(model, selection.tableNode, viewer,
               node => editorScroll.tableSource(node), mode);
+        if (selection.visual && model.view.offsets[target.table.start] !== selection.originalTableStart) {
+          throw new Error('tableCells.mapping');
+        }
         break;
     }
     const session = { mode, selection, target, model, insertionOffset, columnOrder: [],
@@ -16251,11 +18179,13 @@ function openTableCellEditor(mode, menu) {
       nextColumnId: 1, ready: false, submitting: false, applied: false };
     tableCellSession = session;
     opened = session;
+    tableCellFormatActions.hidden = !selection.visual;
     const title = { [TableCellMode.INSERT]: 'tableCells.createTitle',
       [TableCellMode.UPDATE_TABLE]: 'tableCells.title', [TableCellMode.UPDATE_ROWS]: 'tableCells.selectedTitle' };
     document.getElementById('tableCellTitle').textContent = i18n(title[mode]);
     document.getElementById('tableCellHelp').textContent =
-      i18n(mode === TableCellMode.INSERT ? 'tableCells.createHelp' : 'tableCells.help');
+      i18n(selection.visual ? 'tableCells.visualHelp' :
+        mode === TableCellMode.INSERT ? 'tableCells.createHelp' : 'tableCells.help');
     tableCellUpdate.textContent = i18n(mode === TableCellMode.INSERT ? 'tableCells.insert' : 'tableCells.update');
     tableCellColumnScope.textContent = i18n('tableCells.columnsScope');
     tableCellError.textContent = '';
@@ -16369,6 +18299,27 @@ async function updateTableCells() {
     if (!session.selection.isCurrent() || !mayMutateRendererDocument('table-cell-adopt') ||
         window.CustomTabs.snapshotExactEditorContent() !== session.exact) throw new Error('tableCells.stale');
     if (session.sizing?.isComposing()) throw new Error('tableCells.composing');
+    if (session.selection.visual) {
+      const { sequence, originalTableStart } = session.selection;
+      const restoreFocus = session.mode === TableCellMode.UPDATE_TABLE &&
+        tableCellDialog.contains(document.activeElement) && tableCellDialog;
+      // Capture at Update, before adoption and modal close can move the viewer.
+      const anchor = session.mode === TableCellMode.UPDATE_TABLE &&
+        captureVisualContextViewport(sequence, session.exact, candidate, originalTableStart, 'table');
+      const viewportMutation = anchor && { before: readingViewport.capturePermit(), after: null };
+      const stage = viewportMutation?.before && stageVisualTable(sequence, session.exact, candidate, originalTableStart);
+      session.submitting = true;
+      const local = stage && visualSurface.replaceContextualBlock(sequence, session.exact,
+        candidate, stage.range, stage.apply, undefined, viewportMutation);
+      if (local ? local.status !== 'changed' :
+          !commitVisualSource(sequence, session.exact, candidate, undefined, undefined, viewportMutation)) {
+        throw new Error('tableCells.commitFailed');
+      }
+      session.applied = true;
+      closeTableCellEditor();
+      finishVisualContextUpdate('Table', sequence, candidate, anchor, viewportMutation, restoreFocus, local, stage);
+      return;
+    }
     session.submitting = true;
     // No await or event dispatch may split source adoption and its undo entry.
     if (!window.CustomTabs.adoptExactEditorContent(candidate)) throw new Error('tableCells.commitFailed');
@@ -16402,7 +18353,10 @@ async function updateTableCells() {
   }
 }
 
-ctxEditTable?.addEventListener('click', () => openTableCellEditor(TableCellMode.UPDATE_TABLE));
+ctxEditTable?.addEventListener('click', () => {
+  const table = rightClickTarget?.closest('table');
+  if (!visualSurface?.openContextual('Table', table)) openTableCellEditor(TableCellMode.UPDATE_TABLE);
+});
 ctxEditSelectedRows?.addEventListener('click', () => openTableCellEditor(TableCellMode.UPDATE_ROWS));
 tableCellUpdate.addEventListener('click', updateTableCells);
 tableCellStart.addEventListener('click', startTableCellCreation);
@@ -16412,6 +18366,7 @@ tableCellRemoveAdded.addEventListener('click', () => changeTableCellRows('remove
 tableCellInsertLeft.addEventListener('click', () => changeTableCellColumns('left'));
 tableCellInsertRight.addEventListener('click', () => changeTableCellColumns('right'));
 tableCellDeleteColumn.addEventListener('click', () => changeTableCellColumns('remove'));
+tableCellNumberColumn.addEventListener('click', () => changeTableCellColumns('number'));
 tableCellMoveUp.addEventListener('click', () => moveTableCell('row', -1));
 tableCellMoveDown.addEventListener('click', () => moveTableCell('row', 1));
 tableCellMoveLeft.addEventListener('click', () => moveTableCell('column', -1));
@@ -16463,6 +18418,7 @@ function attachTableCellInput(cell, session, restoreEmptyBaseline = false) {
       !session.applied && !session.confirmation && session.selection.isCurrent(),
     reportError: showTableCellError, clearError: () => { tableCellError.textContent = ''; },
     sourcePolicy: {
+      formatWithControls: session.selection.visual === true,
       pasteRawFence(text) {
         // Only whole-cell promotion from an exactly empty ordinary baseline can restore absence of a fence.
         const restoreEmptyBaseline = !cell.literal && cell.initialSource === '';
@@ -16486,6 +18442,10 @@ function attachTableCellInput(cell, session, restoreEmptyBaseline = false) {
           event.preventDefault(); updateTableCells();
         } else if (event.key === 'Enter' && !cell.literal) {
           event.preventDefault();
+          if (session.selection.visual && cell.engine.enter(event.shiftKey)) {
+            session.sizing?.refresh();
+            return;
+          }
           const next = session.rows[session.rows.indexOf(cell.rowState) + (event.shiftKey ? -1 : 1)];
           if (next?.editable) {
             next.cells[cell.column].input.focus();
@@ -16967,8 +18927,33 @@ const mermaidTemplatePreviewEl = document.getElementById('mermaidTemplatePreview
 let mermaidPreviewCounter = 0;
 let mermaidPreviewDebounce = null;
 
+async function renderMermaidDialogDraft(id, code) {
+  // Mermaid's own global ID lookups must not claim authored nodes.
+  let renderId = id + '-Draft';
+  while ([renderId, `d${renderId}`, `i${renderId}`].some(value => document.getElementById(value))) {
+    renderId += '-draft';
+  }
+  const stage = document.createElement('div');
+  // Mermaid leaves an error SVG in its render container on rejection. Keep
+  // scratch output measurable but out of the document's flow and hit testing.
+  stage.className = 'mermaid-dialog-stage';
+  stage.inert = true;
+  stage.setAttribute('aria-hidden', 'true');
+  stage.style.cssText = 'position:fixed;inset:0;overflow:clip;visibility:hidden;pointer-events:none';
+  // Mermaid's global cleanup takes the first match. The scratch wrapper must
+  // precede even an authored ID introduced by a reload during the draw.
+  document.body.prepend(stage);
+  mermaidDialogStages.add(stage);
+  try {
+    return await mermaid.render(renderId, code, stage);
+  } finally {
+    stage.remove();
+    mermaidDialogStages.delete(stage);
+  }
+}
+
 async function updateMermaidPreview() {
-  if (!mermaidTemplatePreviewEl) return;
+  if (!mermaidTemplatePreviewEl || !mermaidTemplateOverlay?.classList.contains('visible')) return;
   const request = ++mermaidPreviewCounter;
   const code = mermaidTemplateCode ? mermaidTemplateCode.value.trim() : '';
   const isCurrent = () => request === mermaidPreviewCounter && code === mermaidTemplateCode?.value.trim();
@@ -16989,13 +18974,22 @@ async function updateMermaidPreview() {
   }
   try {
     const { svg, parsed } = await queueMermaidWork(async () => {
-      const result = await mermaid.render('mermaid-tpl-prev-' + request, code);
+      const result = await renderMermaidDialogDraft('mermaid-tpl-prev-' + request, code);
       const parsed = mermaidDesiredDark ? await getMermaidBoundaryMetadata(code, result.diagramType) : null;
       return { svg: result.svg, parsed };
     });
     if (!isCurrent()) return;
-    mermaidTemplatePreviewEl.innerHTML = svg;
-    if (parsed) applyMermaidDarkBoundaries(mermaidTemplatePreviewEl.querySelector('svg'), parsed);
+    // Mermaid's SVG contains IDs and styles. Keep published artwork out of
+    // the document's ID and style scopes even after a later reload.
+    const artwork = document.createElement('div');
+    artwork.style.display = 'contents';
+    const root = artwork.attachShadow({ mode: 'open' });
+    root.innerHTML = svg;
+    const sizing = document.createElement('style');
+    sizing.textContent = 'svg { max-width: 100%; height: auto }';
+    root.prepend(sizing);
+    mermaidTemplatePreviewEl.replaceChildren(artwork);
+    if (parsed) applyMermaidDarkBoundaries(root.querySelector('svg'), parsed);
   } catch {
     if (!isCurrent()) return;
     mermaidTemplatePreviewEl.innerHTML = '<span class="mermaid-preview-error">Invalid diagram syntax</span>';
@@ -17007,11 +19001,19 @@ function scheduleMermaidPreview() {
   mermaidPreviewDebounce = setTimeout(updateMermaidPreview, 400);
 }
 
-function openMermaidTemplateDialog(code = null, mode = 'insert') {
+let visualMermaidContext = null;
+let legacyMermaidInsertOwner = null;
+function openMermaidTemplateDialog(code = null, mode = 'insert', visualContext = null) {
   if (!mermaidTemplateOverlay) return;
   mermaidDialogMode = mode;
+  visualMermaidContext = visualContext && { ...visualContext, opener: document.activeElement };
+  legacyMermaidInsertOwner = mode === 'insert' && !visualContext
+    ? { tab: currentDocumentActionOwner(), sequence: fileOpenSequence,
+        generation: currentSaveDocumentIdentity()?.documentGeneration }
+    : null;
   // Opening ENDS any session a parked submission still belongs to.
   mermaidDialogSession += 1;
+  mermaidDialogSubmitting = false;
 
   if (code !== null) {
     mermaidTemplateCode.value = code;
@@ -17034,21 +19036,56 @@ function openMermaidTemplateDialog(code = null, mode = 'insert') {
 }
 
 function closeMermaidTemplateDialog() {
+  const wasOpen = mermaidTemplateOverlay?.classList.contains('visible');
   mermaidTemplateOverlay && mermaidTemplateOverlay.classList.remove('visible');
+  clearTimeout(mermaidPreviewDebounce);
+  mermaidPreviewCounter += 1;
   // A dialog that is closed - submitted, cancelled, dismissed by its overlay or
   // by Escape - is no longer an edit session. Clearing this here means a stale
   // generation can never outlive the dialog that captured it, and bumping the
   // session token means a submission parked in validation can tell.
   editingMermaidGeneration = null;
+  visualMermaidContext = null;
+  legacyMermaidInsertOwner = null;
   mermaidDialogSession += 1;
+  mermaidDialogSubmitting = false;
+  if (wasOpen) window.dispatchEvent(new Event(PENDING_SAVE_STATUS_EVENT));
+}
+
+function dismissMermaidTemplateDialog() {
+  if (!mermaidTemplateOverlay?.classList.contains('visible')) return;
+  const visual = visualMermaidContext;
+  closeMermaidTemplateDialog();
+  if (visual) {
+    // Save can retire the transaction without replacing the current editor.
+    // Return to that editor, not to a retired opener.
+    visualSurface.restoreContextualFocus(visual.sequence, visual.exact, mermaidTemplateOverlay,
+      visual.isCurrent() ? visual.opener : null);
+  }
+}
+
+function refuseStaleLegacyMermaidInsert(owner) {
+  if (owner?.tab && owner.tab === currentDocumentActionOwner() && owner.sequence === fileOpenSequence &&
+      owner.generation === currentSaveDocumentIdentity()?.documentGeneration) return false;
+  closeMermaidTemplateDialog();
+  showNotification('The diagram insertion belongs to an earlier document. Reopen it to try again.', 4000);
+  return true;
 }
 
 async function insertMermaidFromDialog() {
   if (!mayMutateRendererDocument('mermaid-dialog-commit')) return;
   // Strip ``` code fences if user accidentally pasted the whole code block
-  let code = mermaidTemplateCode.value.trim();
-  code = code.replace(/^```mermaid\s*\r?\n?/i, '').replace(/\r?\n?```\s*$/, '').trim();
-  if (!code) return;
+  const visual = visualMermaidContext;
+  const legacyInsert = !visual && mermaidDialogMode === 'insert';
+  const insertOwner = legacyMermaidInsertOwner;
+  if (legacyInsert && refuseStaleLegacyMermaidInsert(insertOwner)) return;
+  let code = visual ? mermaidTemplateCode.value : mermaidTemplateCode.value.trim();
+  if (visual && code === visualMermaid.mermaidTarget(visual.exact, visual.range)?.body.replace(/\r\n?|\n/g, '\n')) {
+    closeMermaidTemplateDialog();
+    return;
+  }
+  if (!visual) code = code.replace(/^```mermaid\s*\r?\n?/i, '').replace(/\r?\n?```\s*$/, '').trim();
+  if (!code.trim()) return;
 
   // Reflect stripped code back to textarea so user sees what will be inserted
   if (mermaidTemplateCode.value.trim() !== code) {
@@ -17066,7 +19103,7 @@ async function insertMermaidFromDialog() {
   // had been closed - turned into an INSERT of a diagram nobody asked for.
   //
   // Two mechanisms, and they do different jobs. `mermaidDialogSubmitting`
-  // serialises the validation window, so a second Ctrl+Enter is dropped rather
+  // serialises validation within this dialog, so a second Ctrl+Enter is dropped rather
   // than racing. `mermaidDialogSession` is bumped by every open and every close,
   // so a submission that parked across either one can tell that the session it
   // belongs to is over and refuses to commit. The snapshot is what makes that
@@ -17076,6 +19113,7 @@ async function insertMermaidFromDialog() {
   if (mermaidDialogSubmitting) return;
   mermaidDialogSubmitting = true;
   const session = ++mermaidDialogSession;
+  const draft = mermaidTemplateCode.value;
   const mode = mermaidDialogMode;
   const editTarget = editingMermaidContainer;
   const editGeneration = editingMermaidGeneration;
@@ -17084,23 +19122,70 @@ async function insertMermaidFromDialog() {
   let validated = false;
   try {
     await ensureMermaid();
-    await mermaid.render('mermaid-validate-' + Date.now(), code);
+    await renderMermaidDialogDraft('mermaid-validate-' + session, code);
     validated = true;
   } catch (err) {
-    if (mermaidTemplatePreviewEl) {
+    if (session === mermaidDialogSession && mermaidTemplateCode.value === draft && mermaidTemplatePreviewEl) {
       const fallback = 'Invalid diagram syntax \u2014 fix errors before inserting';
       mermaidTemplatePreviewEl.replaceChildren(buildMermaidPreviewError(err, fallback));
     }
   }
   // Cleared as soon as the async window closes: everything below is synchronous
   // up to the commit, so it cannot interleave with another submission.
-  mermaidDialogSubmitting = false;
-  if (!validated) return;
+  if (session === mermaidDialogSession) mermaidDialogSubmitting = false;
   if (!mayMutateRendererDocument('mermaid-dialog-commit-after-await')) return;
 
   // The dialog this submission belongs to was closed, cancelled or reopened
   // while it was validating. Commit nothing.
   if (session !== mermaidDialogSession) return;
+  // Ctrl+O can admit another document while the dialog and its token stay live.
+  if (legacyInsert && refuseStaleLegacyMermaidInsert(insertOwner)) return;
+  if (!validated) return;
+  // The dialog may still be open, but validation only covers the submitted text.
+  if (mermaidTemplateCode.value !== draft) return;
+
+  if (visual) {
+    if (!visual.isCurrent()) {
+      showNotification('The diagram edit belongs to an earlier document state.', 4000);
+      return;
+    }
+    const candidate = visualMermaid.applyMermaid(visual.exact, visual.range, code);
+    if (candidate === null) {
+      showNotification('Could not apply the diagram without changing neighboring Markdown.', 4000);
+      return;
+    }
+    let stage = null;
+    const isDialogCurrent = () => session === mermaidDialogSession && mermaidTemplateCode.value === draft &&
+      visual.isCurrent();
+    if (mode === 'edit' && candidate !== visual.exact) {
+      mermaidDialogSubmitting = true;
+      try {
+        stage = await stageVisualMermaid(visual, candidate, isDialogCurrent);
+      } catch (error) {
+        console.error('Could not stage the projected Visual Mermaid update:', error);
+      } finally {
+        if (session === mermaidDialogSession) mermaidDialogSubmitting = false;
+      }
+    }
+    if (!isDialogCurrent() || !mayMutateRendererDocument('mermaid-dialog-commit-after-await')) return;
+    const editing = mode === 'edit' && candidate !== visual.exact;
+    const restoreFocus = editing && mermaidTemplateOverlay.contains(document.activeElement) && mermaidTemplateOverlay;
+    const anchor = editing && captureVisualContextViewport(visual.sequence, visual.exact,
+      candidate, visual.range.from, 'pre.mermaid');
+    const viewportMutation = anchor && { before: readingViewport.capturePermit(), after: null };
+    const local = viewportMutation?.before && stage && visualSurface.replaceContextualBlock(visual.sequence, visual.exact,
+      candidate, stage.range, stage.apply, stage.guard, viewportMutation);
+    if (local ? local.status !== 'changed' :
+        !commitVisualSource(visual.sequence, visual.exact, candidate, undefined, undefined, viewportMutation)) {
+      showNotification('Could not apply the diagram without changing neighboring Markdown.', 4000);
+      return;
+    }
+    closeMermaidTemplateDialog();
+    if (candidate !== visual.exact) {
+      finishVisualContextUpdate('Mermaid', visual.sequence, candidate, anchor, viewportMutation, restoreFocus, local, stage);
+    }
+    return;
+  }
 
   closeMermaidTemplateDialog();
   mermaidDialogMode = 'insert';
@@ -17263,8 +19348,8 @@ mermaidTemplateOverlay && mermaidTemplateOverlay.querySelectorAll('.mermaid-tpl-
 
 mermaidTemplateCode && mermaidTemplateCode.addEventListener('input', scheduleMermaidPreview);
 
-mermaidTemplateClose && mermaidTemplateClose.addEventListener('click', closeMermaidTemplateDialog);
-mermaidTemplateCancelBtn && mermaidTemplateCancelBtn.addEventListener('click', closeMermaidTemplateDialog);
+mermaidTemplateClose && mermaidTemplateClose.addEventListener('click', dismissMermaidTemplateDialog);
+mermaidTemplateCancelBtn && mermaidTemplateCancelBtn.addEventListener('click', dismissMermaidTemplateDialog);
 mermaidTemplateInsertBtn && mermaidTemplateInsertBtn.addEventListener('click', insertMermaidFromDialog);
 
 // Ctrl+Enter in dialog → insert
@@ -17277,7 +19362,7 @@ mermaidTemplateCode && mermaidTemplateCode.addEventListener('keydown', (e) => {
 
 // Close dialogs on overlay click
 mermaidTemplateOverlay && mermaidTemplateOverlay.addEventListener('click', (e) => {
-  if (e.target === mermaidTemplateOverlay) closeMermaidTemplateDialog();
+  if (e.target === mermaidTemplateOverlay) dismissMermaidTemplateDialog();
 });
 
 // ============================================
@@ -17472,6 +19557,7 @@ const ctxNotesPanelEdit = document.getElementById('ctxNotesPanelEdit');
 const ctxNotesPanelDelete = document.getElementById('ctxNotesPanelDelete');
 
 function showNotesPanelContextMenu(x, y, noteId, item, noteEl) {
+  if (contentWrapper.classList.contains('wysiwyg-editing')) return;
   notesPanelContextNoteId = noteId;
   positionContextMenu(notesPanelContextMenu, x, y, item && noteEl ?
     documentMenuPresentation(item, [noteEl], () =>
@@ -17501,6 +19587,7 @@ document.addEventListener('keydown', (e) => {
 
 // Edit note from notes panel
 ctxNotesPanelEdit.addEventListener('click', () => {
+  if (contentWrapper.classList.contains('wysiwyg-editing')) return;
   const nid = notesPanelContextNoteId;
   hideNotesPanelContextMenu();
   if (!nid || !currentFilePath) return;
@@ -17511,6 +19598,7 @@ ctxNotesPanelEdit.addEventListener('click', () => {
 
 // Delete note from notes panel
 ctxNotesPanelDelete.addEventListener('click', () => {
+  if (contentWrapper.classList.contains('wysiwyg-editing')) return;
   if (!mayMutateRendererDocument('notes-panel-delete')) return;
   const nid = notesPanelContextNoteId;
   hideNotesPanelContextMenu();
@@ -17531,7 +19619,7 @@ ctxNotesPanelDelete.addEventListener('click', () => {
 
       clearTimeout(previewDebounceTimer);
       previewDebounceTimer = setTimeout(() => {
-        renderMarkdown(markdownEditor.value);
+        renderNoteDraft();
       }, 300);
 
       showNotification(i18n('notif.noteRemoved'), 1500);

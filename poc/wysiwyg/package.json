@@ -1,0 +1,20 @@
+{
+  "name": "markaloo-wysiwyg-poc",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test source.test.mjs integration.test.mjs mounted-insertion.test.mjs seeded-deck.test.cjs",
+    "browser": "node browser-check.mjs",
+    "bench": "node browser-check.mjs --bench"
+  },
+  "dependencies": {
+    "marked": "18.0.10",
+    "prosemirror-commands": "1.7.1",
+    "prosemirror-model": "1.25.4",
+    "prosemirror-schema-list": "1.5.1",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-view": "1.41.4"
+  }
+}

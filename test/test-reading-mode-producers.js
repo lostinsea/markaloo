@@ -81,14 +81,16 @@ test("cache admission normalizes only at the boundary and returns the current la
 });
 test("actual initialization and every content writer maintain labels and fresh installation witnesses", () => {
   const { tab, sandbox: s } = cacheFixture();
+  const identity = { documentRef: "producer-document" };
   Object.assign(s, { cachedSpellingFor: (_tab, content) => content,
     inEditMode: () => true, renderTabs() {}, saveTabs() {},
-    activeTabId: 1, tabForDocumentIdentity: () => tab, snapshotActiveTab() {},
+    activeTabId: 1, tabForDocumentIdentity: value => value === identity ? tab : null, snapshotActiveTab() {},
     isDirty: owner => s.documentState.get(owner).dirty, diskVersionForAdoption: () => null });
   for (const name of ["defineDocumentAccessors", "foldDocumentContent", "adoptDocumentContent",
     "adoptExactEditorContent", "applySaveResultDecision"])
     vm.runInContext(declaration(tabsSource, name), s);
   const state = s.defineDocumentAccessors(tab, "initial");
+  state.admission = { ref: identity.documentRef };
   s.liveDocument = () => tab.content;
   assert.equal(s.admitReadingSource(tab, { source: "initial" }), state.readingKey);
   const routes = [
@@ -97,7 +99,9 @@ test("actual initialization and every content writer maintain labels and fresh i
     () => s.foldDocumentContent(tab, "fold"),
     () => s.adoptDocumentContent(tab, "adopt"),
     () => s.adoptExactEditorContent("exact"),
-    () => s.applySaveResultDecision({ mayMutate: true, success: true, savedContent: "exact" }),
+    () => assert.equal(s.applySaveResultDecision({
+      identity, mayMutate: true, success: true, savedContent: "exact",
+    }), true),
   ];
   for (const route of routes) {
     const witness = state.readingWitness, key = state.readingKey, content = state.content;

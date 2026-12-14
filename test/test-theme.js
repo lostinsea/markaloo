@@ -10049,6 +10049,15 @@ app.whenReady().then(async () => {
         count: INSERT_LAYOUT_REMOVED.length,
       },
       {
+        // The Mermaid popup companion and native preview sizing test verify the replacement.
+        why: "Mermaid preview SVG sizing moved from document CSS into its shadow root",
+        match: (u) => [
+          "styles.css {.mermaid-template-preview svg} max-width: 100%",
+          "styles.css {.mermaid-template-preview svg} height: auto",
+        ].includes(u),
+        count: 2,
+      },
+      {
         why: "left TOC layout and metric-stable active rows",
         match: (u) => [
           "styles.css {.content-wrapper} transition: margin-right 0.3s ease",

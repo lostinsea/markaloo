@@ -187,16 +187,17 @@ function observeApprovalReplies(win, generation, receive) {
 }
 
 async function requestApproval(win, generation, id) {
+  const dispatchToken = id; // Every synthetic request in this worker has a unique, increasing id.
   let started;
   let timedReply;
   const stop = observeApprovalReplies(win, generation, reply => {
-    if (reply.id === id) {
+    if (reply.id === id && reply.dispatchToken === dispatchToken) {
       timedReply = { answer: reply, elapsedMs: Number(process.hrtime.bigint() - started) / 1e6 };
     }
   });
   try {
     started = process.hrtime.bigint();
-    win.webContents.send("quit-approval-request", { id, reason: "window-close", gen: generation });
+    win.webContents.send("quit-approval-request", { id, reason: "window-close", gen: generation, dispatchToken });
     if (!await waitUntil(() => timedReply, 2000)) {
       throw new Error(`Approval control did not receive request ${id}`);
     }

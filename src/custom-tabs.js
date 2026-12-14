@@ -294,7 +294,6 @@
   // that point on this page cannot honestly answer "is anything unsaved?", so
   // it stops claiming it can.
   let frozenDocumentOperationsDropped = false;
-  const appliedTabSaveDecisions = new WeakSet();
   const queuedFrozenSaveRequests = new Set();
   const appliedDiskAdoptionApprovals = new WeakSet();
   const handedOffDiskAdoptionApprovals = new WeakSet();
@@ -440,6 +439,7 @@
       freshReadingKey();
     state.readingWitness = Object.freeze({});
     state.readingAdoption = null;
+    if (state.content !== content) state.sourceRevision += 1;
     state.content = content;
     state.normalisedContent = normalised;
   }
@@ -501,6 +501,7 @@
       pathKey: null,
       editor: freshEditorState(content),
       mutationRevision: 0,
+      sourceRevision: 0,
       generation: reservedGeneration === null
         ? ++nextDocumentGeneration
         : reservedGeneration,
@@ -545,7 +546,7 @@
   let documentRevision = 0;
   let dialogDecisionIntent = 0;
 
-  function captureDialogContext(tab = getActiveTab()) {
+  function captureDialogContext(tab = getActiveTab(), allowOpenContext = false) {
     const intent = ++dialogDecisionIntent;
     const selected = getActiveTab();
     const revision = documentRevision;
@@ -566,7 +567,8 @@
       : null;
     const identity = tab && identityKey(documentIdentity(tab, session));
     return () =>
-      !isDocumentFrozen() && intent === dialogDecisionIntent &&
+      !isDocumentFrozen() && window.prepareOwnedEditorRead?.(false, allowOpenContext) !== false &&
+      intent === dialogDecisionIntent &&
       getActiveTab() === selected && documentRevision === revision &&
       approvalRendererGeneration === generation &&
       window.getReloadRequestSession?.() === session &&
@@ -692,7 +694,7 @@
   // missing every view-mode edit made afterwards. That is silent data loss with
   // a five-second fuse.
   //
-  // `.content-wrapper.split-view` is toggled inside renderer.js's
+  // The split-view and dev-only visual-edit classes are toggled inside renderer.js's
   // `toggleEditMode()` in the same synchronous statement that flips its own
   // `isEditMode`, so it is the authoritative state and it can never be stale.
   // The shadow is consulted only where no wrapper exists at all - a headless or
@@ -702,7 +704,7 @@
       typeof document !== "undefined" && document.querySelector
         ? document.querySelector(".content-wrapper")
         : null;
-    if (wrapper) return wrapper.classList.contains("split-view");
+    if (wrapper) return wrapper.classList.contains("split-view") || wrapper.classList.contains("visual-edit");
     return !!window.isEditMode;
   }
 
@@ -1811,7 +1813,7 @@
     return true;
   }
 
-  function completeDiskAdoption(approval, tab, filePath) {
+  function completeDiskAdoption(approval, tab, filePath, { refuseUnresolved = false } = {}) {
     const session = window.getReloadRequestSession();
     const identity = documentIdentity(tab, session);
     const result = identity &&
@@ -1837,6 +1839,7 @@
         }
         tab.hasUnsavedChanges = isDirty(tab);
         notify("The file was read, but its earlier deletion remains unresolved. Keep the earlier copy.", 8000);
+        if (refuseUnresolved) return false;
       }
       return true;
     }
@@ -1885,6 +1888,7 @@
       reservedIdentity = null,
       allowUnsavedMutation = null,
       documentAdmission = null,
+      exactSource = false,
     } = {},
   ) {
     const supplied = normaliseDiskVersion(diskVersion);
@@ -1981,6 +1985,7 @@
         diskVersion: supplied,
         contentDigest,
         replaceDocument,
+        ...(exactSource ? { exactSource: true } : {}),
       });
       for (let resolved = 0; resolved <= 128; resolved += 1) {
         state = await window.prepareDocumentDiskAdoption(preparation);
@@ -2138,14 +2143,12 @@
     });
   }
 
-  // Pull newer content off disk into the tab's cache. Returns true when the
-  // cached copy was replaced.
-  function refreshTabFromDisk(
-    tab, stillCurrent = null, { deferCompletion = false } = {},
-  ) {
+  // Prepare a newer disk snapshot. The switch owns applying it and replacing
+  // the editor together, after its final check of the outgoing producer.
+  function refreshTabFromDisk(tab, stillCurrent) {
     if (!tab) return false;
     // Never discard edits the user has not saved yet.
-    if (isDirty(tab)) return false;
+    if (isDirty(tab) || window.getPendingSaveStatus?.(tab.filePath).pending) return false;
     const state = documentState.get(tab);
     const startingGeneration = state && state.generation;
     if (state && state.deletionTombstone) return false;
@@ -2184,7 +2187,7 @@
         tab.content !== startingContent ||
         !sameDiskVersion(tab.diskVersion, startingVersion) ||
         state.deletionTombstone ||
-        isDirty(tab) ||
+        isDirty(tab) || window.getPendingSaveStatus?.(filePath).pending ||
         (activeReadWitness && (
           activeTabId !== tab.id ||
           liveDocument() !== activeReadWitness.live ||
@@ -2239,71 +2242,35 @@
     };
     return readAndVerify().then((approval) => {
       if (!snapshot || !reservation) return false;
-      let grantCompleted = false;
-      let handedOff = false;
-      try {
-      if (!refreshRequestStillCurrent()) return false;
-      if (
-        !approval ||
-        !matchesDiskAdoptionApproval(
-          approval, tab, tab.filePath,
-          snapshot.content, snapshot.diskVersion,
-          { reservedIdentity: reservation },
-        )
-      ) {
-        if (state) {
-          state.reloadConflict = true;
-          bumpDocumentRevision(tab);
-        }
+      const refuseSnapshot = () => {
+        state.reloadConflict = true;
+        bumpDocumentRevision(tab);
         tab.hasUnsavedChanges = isDirty(tab);
         return false;
-      }
-      const prior = snapshotTabAdoption(tab, tab.filePath);
-      appliedDiskAdoptionApprovals.add(approval);
-      if (!adoptCleanDocument(
-        tab, snapshot.content, reservation.documentGeneration, prior,
-      )) {
-        appliedDiskAdoptionApprovals.delete(approval);
-        return false;
-      }
-      tab.mtimeMs = snapshot.modifiedTime;
-      tab.diskVersion = snapshot.diskVersion;
-      if (deferCompletion) {
-        handedOff = true;
-        return { approval, prior };
-      }
-      if (!completeDiskAdoption(approval, tab, tab.filePath)) {
-        restoreTabAdoption(tab, prior);
-        appliedDiskAdoptionApprovals.delete(approval);
-        return false;
-      }
-      grantCompleted = true;
-      registerTabDiskOwner(tab);
-      if (!approvedReloadSnapshotMatches(
-        approval, tab.filePath, tab.filePath,
-        documentIdentity(tab, window.getReloadRequestSession()),
-      )) {
-        const identity = documentIdentity(
-          tab, window.getReloadRequestSession(),
-        );
-        if (state) {
-          state.reloadConflict = true;
-          bumpTabMutationRevision(state);
-        }
-        tab.hasUnsavedChanges = true;
-        if (typeof window.reportAdoptionTrackingConflict === "function") {
-          window.reportAdoptionTrackingConflict(tab.filePath, identity);
-        }
-        bumpDocumentRevision(tab);
-        return false;
-      }
-      console.log("[CustomTabs] Reloaded from disk:", tab.filename);
-      return approval;
-      } finally {
-        if (approval && !grantCompleted && !handedOff) {
-          abandonDiskAdoption(approval.capability);
-        }
-      }
+      };
+      if (!approval) return refreshRequestStillCurrent() && refuseSnapshot();
+      return {
+        approval,
+        apply() {
+          if (!refreshRequestStillCurrent()) return false;
+          if (!matchesDiskAdoptionApproval(
+            approval, tab, tab.filePath,
+            snapshot.content, snapshot.diskVersion,
+            { reservedIdentity: reservation },
+          )) return refuseSnapshot();
+          const prior = snapshotTabAdoption(tab, tab.filePath);
+          appliedDiskAdoptionApprovals.add(approval);
+          if (!adoptCleanDocument(
+            tab, snapshot.content, reservation.documentGeneration, prior,
+          )) {
+            appliedDiskAdoptionApprovals.delete(approval);
+            return false;
+          }
+          tab.mtimeMs = snapshot.modifiedTime;
+          tab.diskVersion = snapshot.diskVersion;
+          return { approval, prior };
+        },
+      };
     }).catch((error) => {
       console.error("[CustomTabs] Failed to reload:", filePath, error);
       notify("The disk refresh failed. The in-memory copy was kept.", 6000);
@@ -2529,11 +2496,14 @@
 
   // Fold whatever the renderer currently holds back into the tab record.
   // Must run before anything trusts tab.content / tab.hasUnsavedChanges.
-  function snapshotActiveTab({ capturePosition = true, settledSaveFailure = false } = {}) {
+  function snapshotActiveTab({ capturePosition = true, settledSaveFailure = false, forSaveSettlement = false } = {}) {
     if (!activeTabId) return null;
     const currentTab = tabs.find((t) => t.id === activeTabId);
     if (!currentTab) return null;
     if (!mayMutateDocument("snapshot:active-tab")) return currentTab;
+    if (window.prepareOwnedEditorRead?.(forSaveSettlement) === false) {
+      throw new Error("Finish composing or close the contextual editor before leaving or saving this document.");
+    }
 
     if (capturePosition) {
       const scroller = getScroller();
@@ -2747,6 +2717,12 @@
       console.log("[CustomTabs] Large tab switch declined:", tab.filename);
       return;
     }
+    const mayReadOutgoingEditor = () => {
+      if (!activeTabId || window.prepareOwnedEditorRead?.() !== false) return true;
+      notify("Finish composing or close the contextual editor before switching tabs.", 5000);
+      return false;
+    };
+    if (!mayReadOutgoingEditor()) return false;
     // Admission has accepted this switch. Retire outgoing writes before even
     // the snapshot/disk path can await, without retiring either tab's lifetime.
     window.readingViewport.beginIntent();
@@ -2778,14 +2754,13 @@
           () => intent === latestTabSwitchIntent &&
             activeTabId === selectedAtStart &&
             tabs.includes(tab),
-          { deferCompletion: true },
         );
     const waited = !!maybeReloaded &&
       typeof maybeReloaded.then === "function";
-    autoReloaded = waited
+    const stagedRefresh = waited
       ? await maybeReloaded
       : maybeReloaded;
-    if (autoReloaded) ownApproval = autoReloaded.approval;
+    if (stagedRefresh) ownApproval = stagedRefresh.approval;
     if (
       intent !== latestTabSwitchIntent ||
       activeTabId !== selectedAtStart ||
@@ -2793,6 +2768,14 @@
       isDocumentFrozen()
     ) {
       return;
+    }
+    if (waited && !mayReadOutgoingEditor()) return false;
+    if (stagedRefresh) {
+      autoReloaded = stagedRefresh.apply();
+      if (!autoReloaded) {
+        abandonDiskAdoption(ownApproval.capability);
+        ownApproval = null;
+      }
     }
     // An active tab just refreshed from disk has a newer cache than the
     // still-unmoved renderer. Folding that old renderer copy now would turn
@@ -2829,6 +2812,7 @@
       ) {
         return;
       }
+      if (!mayReadOutgoingEditor()) return false;
     }
     if (autoReloaded) adoptionApproval = autoReloaded.approval;
     protectedState = isDirty(tab);
@@ -3202,6 +3186,15 @@
       let tabIndex = tabs.findIndex((t) => t.id === tabId);
       if (tabIndex === -1) return;
       let tab = tabs[tabIndex];
+      const pageSession = window.getReloadRequestSession?.();
+      const closingIdentity = documentIdentity(tab, pageSession);
+      if (!closingIdentity) {
+        notify("Document ownership is not ready. Retry closing this tab.", 6000);
+        return;
+      }
+      const canReadClosingEditor = () =>
+        tab.id !== activeTabId || window.prepareOwnedEditorRead?.() !== false;
+      const closingSourceRevision = documentState.get(tab)?.sourceRevision;
 
       // A save belongs to the tab generation that issued it. Do not remove
       // that generation while its write can still land: reopening the same
@@ -3222,13 +3215,25 @@
       // The tab may have moved or been closed through another path while this
       // close was waiting for its save result.
       tabIndex = tabs.findIndex((t) => t.id === tabId);
-      if (tabIndex === -1) return;
+      const currentIdentity = tabIndex !== -1 && documentIdentity(tab, window.getReloadRequestSession?.());
+      if (tabs[tabIndex] !== tab || !currentIdentity ||
+          currentIdentity.pageSession !== closingIdentity.pageSession ||
+          currentIdentity.rendererGeneration !== closingIdentity.rendererGeneration ||
+          currentIdentity.documentGeneration !== closingIdentity.documentGeneration ||
+          currentIdentity.documentRef !== closingIdentity.documentRef ||
+          currentIdentity.pathKey !== closingIdentity.pathKey) return;
       tab = tabs[tabIndex];
 
       // The active tab's cached state is only as fresh as the last switch, so
       // fold in the renderer's current state before trusting hasUnsavedChanges.
       if (tab.id === activeTabId) {
-        snapshotActiveTab();
+        try {
+          snapshotActiveTab();
+        } catch (error) {
+          console.error("[CustomTabs] Could not check editor text before closing:", error);
+          notify("The editor has unfinished input. The tab was kept open.", 6000);
+          return;
+        }
       }
       tab.hasUnsavedChanges = isDirty(tab);
 
@@ -3238,13 +3243,11 @@
           ? state.deletionTombstone
           : null;
       const dirty = isDirty(tab);
-      const pageSession =
-        typeof window.getReloadRequestSession === "function"
-          ? window.getReloadRequestSession()
-          : null;
-      const closingIdentity = documentIdentity(tab, pageSession);
-      if (!closingIdentity) {
-        notify("Document ownership is not ready. Retry closing this tab.", 6000);
+      // A clean result is not consent to close an intervening A→B→A edit.
+      // A new close can establish authority for the now-clean source.
+      if (pendingStatus?.pending && !dirty &&
+          state?.sourceRevision !== closingSourceRevision) {
+        notify("The document changed while Save was pending. Close the tab again to confirm.", 6000);
         return;
       }
 
@@ -3293,7 +3296,7 @@
           message: closeWarning,
           confirmLabel: dirty ? "Discard and close" : "Close tab",
         }, isCurrent);
-        if (!approved || !isCurrent()) return;
+        if (!approved || !canReadClosingEditor() || !isCurrent()) return;
         const currentDeletion = consultDocumentDeletionState(tab.filePath, closingIdentity);
         if (!currentDeletion || currentDeletion.revision !== acknowledgedRevision) {
           notify("The file changed during confirmation. Please try closing the tab again.", 6000);
@@ -3355,7 +3358,7 @@
               message: "This tab may be the only remaining copy of the file. Close the tab?",
               confirmLabel: "Close tab",
             }, isCurrent);
-            if (!approved || !isCurrent()) return;
+            if (!approved || !canReadClosingEditor() || !isCurrent()) return;
             const currentDeletion = consultDocumentDeletionState(tab.filePath, closingIdentity);
             if (!currentDeletion || currentDeletion.revision !== acknowledgedRevision) {
               notify("The file changed during confirmation. Please try closing the tab again.", 6000);
@@ -3513,8 +3516,8 @@
     // A source-splice transaction already owns every newline. Re-aligning it
     // against repeated lines would discard information the transaction kept.
     installReadingCache(tab, state, content);
-    state.foldedLive = normaliseNewlines(content);
-    state.dirty = !sameDocument(content, state.originalContent);
+    state.foldedLive = state.normalisedContent;
+    state.dirty = content !== state.originalContent;
     tab.hasUnsavedChanges = state.dirty;
     bumpDocumentRevision(tab);
     renderTabs();
@@ -3569,7 +3572,13 @@
         const request = pendingSessionLayout;
         pendingSessionLayout = null;
         try {
-          await window.markaloo.saveSessionLayout(request.layout);
+          const result = await window.markaloo.saveSessionLayout({
+            ...request.layout, layoutRevision: request.revision,
+          });
+          if (result?.status === "write-failed" && result.layoutRevision === request.revision) {
+            throw new Error(result.message);
+          }
+          if (result !== true) throw new Error("Document layout acknowledgement is invalid");
           durableSessionLayoutRevision = request.revision;
           sessionLayoutFailure = null;
         } catch (error) {
@@ -4018,6 +4027,8 @@
         : null;
     if (
       !tab ||
+      getActiveTab() !== tab ||
+      tab.filePath !== filePath ||
       !baseIdentity ||
       typeof tab.content !== "string" ||
       !Number.isSafeInteger(selectionGeneration) ||
@@ -4049,16 +4060,136 @@
     } else {
       nextPreparedSaveSequence = sequence;
     }
+    const state = documentState.get(tab);
     const identity = Object.freeze({
       ...baseIdentity,
       selectionGeneration,
       sequence,
     });
-    bumpTabMutationRevision(documentState.get(tab));
+    const sourceRevision = state.sourceRevision;
     return Object.freeze({
       identity,
       content: tab.content,
+      sourceRevision,
     });
+  }
+
+  function mergeExactSource(base, draft, disk) {
+    if (![base, draft, disk].every(text => text.isWellFormed())) return null;
+    if (draft === disk || disk === base) return draft;
+    if (draft === base) return disk;
+    function change(text) {
+      let from = 0, baseEnd = base.length, textEnd = text.length;
+      while (from < baseEnd && from < textEnd && base[from] === text[from]) from++;
+      while (baseEnd > 0 && textEnd > 0 && base[baseEnd - 1] === text[textEnd - 1]) {
+        baseEnd--;
+        textEnd--;
+      }
+      // Overlapping maximal unchanged edges admit different equally short
+      // splices. Guessing which occurrence changed can hide an actual conflict.
+      if (from > Math.min(baseEnd, textEnd)) return null;
+      // A CRLF boundary belongs to both code units, not to two edits.
+      if (base[from - 1] === "\r" && base[from] === "\n") from--;
+      if (base[baseEnd - 1] === "\r" && base[baseEnd] === "\n" && text[textEnd] === "\n") {
+        baseEnd++;
+        textEnd++;
+      }
+      return { from, to: baseEnd, insert: text.slice(from, textEnd) };
+    }
+    const draftChange = change(draft), diskChange = change(disk);
+    if (!draftChange || !diskChange) return null;
+    const [first, second] = [draftChange, diskChange].sort((a, b) => a.from - b.from);
+    if (first.to > second.from || first.from === second.from) return null;
+    const merged = base.slice(0, first.from) + first.insert + base.slice(first.to, second.from) +
+      second.insert + base.slice(second.to);
+    return merged.isWellFormed() ? merged : null;
+  }
+
+  function hasSaveConflict(filePath) {
+    const tab = getActiveTab();
+    return tab?.filePath === filePath && !!documentState.get(tab)?.reloadConflict;
+  }
+
+  async function reviewSaveConflict(filePath, pageSession) {
+    const tab = getActiveTab();
+    const state = tab && documentState.get(tab);
+    if (!state || tab.filePath !== filePath || !inEditMode() ||
+        !mayMutateDocument("save:review-conflict") ||
+        window.getPendingSaveStatus?.(filePath).pending ||
+        !window.installMergedEditorSource) return false;
+    const owner = documentIdentity(tab, pageSession);
+    if (!owner) return false;
+    const base = state.originalContent;
+    const request = { filePath, pageSession, rendererGeneration: owner.rendererGeneration,
+      owner, exactSource: true };
+    let draft, sourceResolved = true;
+    try {
+      snapshotActiveTab({ capturePosition: false });
+      draft = tab.content;
+    } catch (error) {
+      if (!(error instanceof NewlineAlignmentRefusal)) throw error;
+      draft = liveDocument();
+      sourceResolved = false;
+    }
+    const isCurrent = captureDialogContext(tab);
+    const disk = await window.markaloo.readOwnedTabDiskSnapshot(request);
+    if (!isCurrent()) return true;
+    const merged = disk && sourceResolved && !state.deletionTombstone
+      ? mergeExactSource(base, draft, disk.content) : null;
+    const buttons = [
+      { id: "cancel", label: "Keep draft", style: "secondary" },
+      { id: "copy-draft", label: sourceResolved ? "Copy Markdown draft" : "Copy native editor text", style: "secondary" },
+    ];
+    if (disk) buttons.push({ id: "copy-disk", label: "Copy exact disk text", style: "secondary" });
+    if (merged !== null) buttons.push({ id: "merge", label: "Merge into editor", style: "primary" });
+    const answer = await window.MarkalooDialogs.show({
+      title: "Review file conflict",
+      message: !disk ? "The original file could not be read. Your draft remains open."
+        : merged === null ? "The changes cannot be merged safely. Copy either version to compare them without changing the file."
+          : "Merge the non-overlapping changes into the editor without writing the file.",
+      fileName: safeDocumentLabel(tab.filename),
+      buttons, defaultId: "cancel", cancelId: "cancel", isCurrent,
+    });
+    if (answer.cause !== "choice" || !isCurrent()) return true;
+    if (answer.choice === "copy-draft" || (answer.choice === "copy-disk" && disk)) {
+      await navigator.clipboard.writeText(answer.choice === "copy-draft" ? draft : disk.content);
+      notify("Text copied. The file and draft were not changed.", 5000);
+      return true;
+    }
+    if (answer.choice !== "merge" || merged === null) return true;
+    const approval = await verifyDiskAdoption(tab, filePath, disk.content, disk.modifiedTime,
+      disk.diskVersion, { replaceDocument: false, exactSource: true,
+        allowUnsavedMutation: isCurrent, stillCurrent: isCurrent });
+    if (!approval) return true;
+    let completed = false;
+    try {
+      const checked = await window.markaloo.readOwnedTabDiskSnapshot(request);
+      if (!isCurrent() || !checked || checked.content !== disk.content ||
+          !sameDiskVersion(checked.diskVersion, disk.diskVersion) ||
+          !approvedReloadSnapshotMatches(approval, filePath, filePath) ||
+          !completeDiskAdoption(approval, tab, filePath, { refuseUnresolved: true })) {
+        notify("The disk or draft changed during Merge. Your draft was kept.", 6000);
+        return true;
+      }
+      completed = true;
+      if (state.deletionTombstone) return true;
+      installReadingCache(tab, state, merged);
+      installOriginalContent(state, disk.content);
+      state.foldedLive = normaliseNewlines(merged);
+      state.reloadConflict = state.saveFailure = false;
+      state.dirty = merged !== disk.content;
+      tab.hasUnsavedChanges = isDirty(tab);
+      tab.diskVersion = disk.diskVersion;
+      tab.mtimeMs = disk.modifiedTime;
+      bumpDocumentRevision(tab);
+      window.installMergedEditorSource(draft, merged, disk.content);
+      renderTabs();
+      saveTabs();
+      notify("Merged into the editor. The file has not been saved.", 5000);
+    } finally {
+      if (!completed) abandonDiskAdoption(approval.capability);
+    }
+    return true;
   }
 
   function tabForDocumentIdentity(identity) {
@@ -4158,28 +4289,37 @@
     if (!mayMutateDocument("ipc:save-result")) return false;
 
     const state = documentState.get(tab);
+    if (state.admission?.ref !== decision.identity.documentRef) return false;
     const recordFailure = !decision.success && !decision.deleted;
     if (recordFailure) {
       state.saveFailure = true;
       if (decision.conflict) state.reloadConflict = true;
     }
+    let liveSourceResolved = true;
     if (tab.id === activeTabId) {
-      snapshotActiveTab({ capturePosition: false, settledSaveFailure: recordFailure });
+      try {
+        snapshotActiveTab({ capturePosition: false, settledSaveFailure: recordFailure, forSaveSettlement: true });
+      } catch (error) {
+        if (!decision.success || !(error instanceof NewlineAlignmentRefusal)) throw error;
+        // The submitted bytes are verified, but the later native value is
+        // still in the textarea and cannot safely inherit those line endings.
+        liveSourceResolved = false;
+      }
     }
     if (decision.success) {
       const savedContent = decision.savedContent;
       if (typeof savedContent !== "string") return false;
       const currentContent = tab.content;
       installOriginalContent(state, savedContent);
-      state.reloadConflict = false;
+      state.reloadConflict = state.reloadConflict || decision.keepConflict || !liveSourceResolved;
       state.saveFailure = false;
-      if (sameDocument(currentContent, savedContent)) {
+      if (liveSourceResolved && currentContent === savedContent) {
         installReadingCache(tab, state, savedContent);
         state.dirty = false;
       } else {
         state.dirty = true;
       }
-      if (tab.id === activeTabId) state.foldedLive = liveDocument();
+      if (liveSourceResolved && tab.id === activeTabId) state.foldedLive = liveDocument();
       tab.hasUnsavedChanges = isDirty(tab);
       tab.diskVersion = diskVersionForAdoption(
         tab.filePath,
@@ -4197,7 +4337,7 @@
         ...editor,
         rendererMarkdown: editor.open ? savedContent : state.content,
         baseline: editor.open
-          ? { document: savedContent, history: decision.editorHistory, dirty: false }
+          ? { document: savedContent, exactDocument: savedContent, history: decision.editorHistory, dirty: false }
           : null,
       });
     } else {
@@ -4206,6 +4346,16 @@
     bumpDocumentRevision(tab);
     renderTabs();
     saveTabs();
+    return true;
+  }
+
+  function retainSaveSettlementConflict(identity) {
+    const tab = tabForDocumentIdentity(identity);
+    const state = tab && documentState.get(tab);
+    if (!state || state.admission?.ref !== identity.documentRef) return false;
+    state.reloadConflict = state.saveFailure = true;
+    tab.hasUnsavedChanges = true;
+    bumpDocumentRevision(tab);
     return true;
   }
 
@@ -4967,7 +5117,9 @@
   function noteActiveContentMutation() {
     const tab = activeTabForMutations;
     if (tab && tab.id === activeTabId) {
-      bumpTabMutationRevision(documentState.get(tab));
+      const state = documentState.get(tab);
+      if (state) state.sourceRevision += 1;
+      bumpTabMutationRevision(state);
     }
   }
 
@@ -5439,6 +5591,10 @@
       const isBackground = !!(
         targetTab && activeAfter && targetTab.id !== activeAfter.id
       );
+      if (!isBackground && window.hasUnsettledDocumentProducer?.()) {
+        notify("The editor has an unfinished edit. Its draft was kept; finish it before reloading.", 6000);
+        return;
+      }
       if (
         !isBackground &&
         startedSwitchIntent !== latestTabSwitchIntent
@@ -5872,30 +6028,12 @@
         }
         return;
       }
-      let decision = null;
       if (rendererSaveHandler) {
-        try {
-          const candidate = rendererSaveHandler(event, data);
-          if (candidate) decision = candidate;
-        } catch (error) {
+        Promise.resolve(rendererSaveHandler(event, data)).catch(error => {
           console.error("[CustomTabs] Save handler failed:", error);
-        }
+          notify("Save could not be confirmed in this window. Keep your changes open and copy them before restarting.", 8000);
+        });
       }
-      if (
-        !decision ||
-        decision.mayMutate !== true ||
-        appliedTabSaveDecisions.has(decision)
-      ) return;
-      const applyDecision = () => {
-        if (appliedTabSaveDecisions.has(decision)) return;
-        if (typeof window.applyRendererSaveResultDecision === "function") {
-          window.applyRendererSaveResultDecision(decision);
-        }
-        if (applySaveResultDecision(decision)) {
-          appliedTabSaveDecisions.add(decision);
-        }
-      };
-      applyDecision();
     };
     documentEvents.on("save-markdown-result", handleSaveResult);
   }
@@ -6199,6 +6337,7 @@
   // than the cached `hasUnsavedChanges` flag, so a background tab edited
   // before a switch is still reported.
   let highestShutdownRequestId = 0;
+  let latestShutdownDispatchToken = 0;
   let pendingSaveShutdownRetry = null;
   const PENDING_SAVE_STATUS_EVENT = "markaloo-pending-save-status-changed";
   // BOUNDED TO ONE ENTRY, AND PRUNED WHERE IT GROWS. Only the answer to the
@@ -6219,7 +6358,8 @@
     // Open-tab saves are the required blocker. Include a just-closed tab's
     // still-running write as well so shutdown never terminates the main process
     // in the middle of an operation the renderer has not yet settled.
-    return window.getPendingSaveStatus();
+    const status = window.getPendingSaveStatus();
+    return window.hasUnsettledDocumentProducer?.() ? { ...status, pending: true } : status;
   }
 
   function dirtyTabNames(
@@ -6295,8 +6435,9 @@
     if (status.pending) return;
     pendingSaveShutdownRetry.sent = true;
     window.markaloo.requestQuitApprovalRetry({
-      id: pendingSaveShutdownRetry.id,
-      gen: pendingSaveShutdownRetry.gen,
+      id: pendingSaveShutdownRetry.response.id,
+      gen: pendingSaveShutdownRetry.response.gen,
+      dispatchToken: pendingSaveShutdownRetry.response.dispatchToken,
       revision: documentRevision,
     });
   });
@@ -6431,9 +6572,7 @@
       // The fold is the re-read. It pulls the textarea (edit mode) or the live
       // copy (view mode) back into the tab, so an edit made since the answer
       // moves the revision here and is caught below rather than lost.
-      recheckedDirtyFiles = dirtyTabNames(true, {
-        failOnDroppedOperations: false,
-      });
+      recheckedDirtyFiles = dirtyTabNames(true, { failOnDroppedOperations: false });
     } catch (error) {
       console.error("[CustomTabs] Commit re-check failed:", error);
       reply(
@@ -6481,7 +6620,10 @@
     reply(true, "committed");
   });
 
-  window.markaloo.onQuitApprovalThaw(() => {
+  window.markaloo.onQuitApprovalThaw(data => {
+    if (data != null && (!shutdownFreeze || shutdownFreeze.id !== data.id ||
+        shutdownFreeze.gen !== data.gen)) return;
+    pendingSaveShutdownRetry = null;
     thawDocument("main-released");
     window.flushStartupDocumentIdleProbe?.();
   });
@@ -6494,9 +6636,10 @@
       shutdownFreeze.gen === data.gen &&
       data.gen === approvalRendererGeneration &&
       data.revision === documentRevision &&
+      !window.hasUnsettledDocumentProducer?.() &&
+      !shutdownFreeze.deferredOperationsOverflowed &&
       !sessionLayoutRunning && !pendingSessionLayout && !sessionLayoutFailure &&
-      durableSessionLayoutRevision === sessionLayoutRevision &&
-      !shutdownFreeze.deferredOperationsOverflowed
+      durableSessionLayoutRevision === sessionLayoutRevision
     );
     window.markaloo.respondToQuitVerification({
       id: data && data.id,
@@ -6511,49 +6654,44 @@
   // otherwise arrive before there was anything to receive it.
   //
   // EVERY PATH OUT OF THIS HANDLER ANSWERS, except the deliberate
-  // stale/malformed drop. A request that is accepted and then left unanswered
-  // strands the main process with no timeout to release it - the one failure
-  // this side can cause and cannot recover from - so an unreadable state is
-  // REPORTED as unreadable rather than becoming silence.
+  // stale/malformed drop. Report unreadable state explicitly rather than
+  // waiting for Main to time out.
   window.markaloo.onQuitApprovalRequest(data => {
     const id = data && data.id;
     const generation = data && data.gen;
+    const dispatchToken = data && data.dispatchToken;
     if (
       !Number.isSafeInteger(id) ||
       !Number.isSafeInteger(generation) ||
-      generation !== approvalRendererGeneration
+      generation !== approvalRendererGeneration ||
+      !Number.isSafeInteger(dispatchToken) ||
+      dispatchToken <= 0 ||
+      id < highestShutdownRequestId ||
+      dispatchToken < latestShutdownDispatchToken ||
+      (dispatchToken === latestShutdownDispatchToken && id !== highestShutdownRequestId)
     ) {
       console.log("[CustomTabs] Ignoring stale shutdown request:", id);
       return;
     }
 
     // A request can be re-dispatched with the same id when this document was
-    // briefly considered unavailable. Re-send the exact answer already
-    // observed for that id; recomputing after more edits would make one consent
-    // token mean two different document states.
-    const retryingPendingSave = !!(
-      pendingSaveShutdownRetry &&
-      pendingSaveShutdownRetry.id === id &&
-      pendingSaveShutdownRetry.gen === generation
-    );
+    // briefly considered unavailable. Keep its recorded document vote,
+    // but echo the new dispatch's identity, not the old transport envelope.
     const cached = shutdownResponses.get(id);
     if (cached) {
-      window.markaloo.respondToQuitApproval(cached);
+      latestShutdownDispatchToken = dispatchToken;
+      window.markaloo.respondToQuitApproval({ ...cached, dispatchToken });
       return;
     }
-    if (
-      id < highestShutdownRequestId ||
-      (id === highestShutdownRequestId && !retryingPendingSave)
-    ) {
-      console.log("[CustomTabs] Ignoring stale shutdown request:", id);
+    if (dispatchToken === latestShutdownDispatchToken) {
+      if (pendingSaveShutdownRetry) {
+        window.markaloo.respondToQuitApproval(pendingSaveShutdownRetry.response);
+      }
       return;
     }
-    if (id > highestShutdownRequestId) {
-      highestShutdownRequestId = id;
-      pendingSaveShutdownRetry = null;
-    } else if (retryingPendingSave) {
-      pendingSaveShutdownRetry = null;
-    }
+    highestShutdownRequestId = id;
+    latestShutdownDispatchToken = dispatchToken;
+    pendingSaveShutdownRetry = null;
     // A NEW QUESTION normally releases the old answer's freeze. Main can
     // explicitly retain it while a Windows installer hand-off is pending or
     // ambiguous; that hand-off may still kill this process, so making the
@@ -6566,18 +6704,16 @@
       dirtyFiles = dirtyTabNames(true);
     } catch (error) {
       if (error && error.code === "MARKALOO_PENDING_SAVE") {
-        pendingSaveShutdownRetry = {
+        const response = Object.freeze({
           id,
           gen: generation,
-          sent: false,
-        };
-        window.markaloo.respondToQuitApproval({
-          id,
-          gen: generation,
+          dispatchToken,
           dirtyFiles: null,
           pendingSaves: true,
           revision: documentRevision,
         });
+        pendingSaveShutdownRetry = { response, sent: false };
+        window.markaloo.respondToQuitApproval(response);
         return;
       }
       // An explicit "I do not know", never a silent yes: the main process
@@ -6597,7 +6733,7 @@
     // answer it displaces has become unreachable above.
     shutdownResponses.clear();
     shutdownResponses.set(id, response);
-    window.markaloo.respondToQuitApproval(response);
+    window.markaloo.respondToQuitApproval({ ...response, dispatchToken });
   });
 
   // ============================================
@@ -6781,6 +6917,9 @@
     },
     settleSessionLayout,
     getActiveDocumentIdentity,
+    getSourceRevision: tab => documentState.get(tab)?.sourceRevision,
+    hasSaveConflict,
+    reviewSaveConflict,
     getApprovalRendererGeneration: () => approvalRendererGeneration,
     getDocumentIdentityForTab,
     ownsDocumentIdentity,
@@ -6788,6 +6927,7 @@
     noteActiveContentMutation,
     prepareSaveRequest,
     applySaveResultDecision,
+    retainSaveSettlementConflict,
     getTabs: () => tabs,
     getActiveTabId: () => activeTabId,
   };

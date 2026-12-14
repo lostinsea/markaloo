@@ -79,12 +79,13 @@ function integration(text = "A sufficiently long ordinary reading paragraph.",
   vm.runInContext(renderer.slice(diagnosticsStart, diagnosticsEnd + 1), s);
   const beginPatch = declaration("beginViewerPatch"), patchEnd = beginPatch.indexOf("  noteViewerMutation();");
   assert.ok(patchEnd > 0);
-  vm.runInContext(patchReal ? beginPatch + "\n" + declaration("patchViewerDOM") :
-    beginPatch.slice(0, patchEnd) + "\n}", s);
+  vm.runInContext(declaration("retireVisualProjection") + "\n" +
+    (patchReal ? beginPatch + "\n" + declaration("patchViewerDOM") : beginPatch.slice(0, patchEnd) + "\n}"), s);
   if (!patchReal) s.patchViewerDOM = (_html, ...args) => s.beginViewerPatch(...args);
   if (patchReal) {
     Object.assign(s, { noteViewerMutation() {}, flattenCollapsibleSections() {}, resyncSearchAfterRender() {},
       sanitizeHtml: html => html, _BLOCK_WRAPPER_CLASSES: ["mermaid-container"],
+      visualHeadingEdit: null,
       escapeHtml: text => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;") });
     vm.runInContext(["_mermaidNode", "_blockHash", "_getBlockHash", "_lcsPairs", "mintPlaceholderNonce",
       "createBlockPlaceholders", "mermaidPreMarkup"].map(name => declaration(name)).join("\n"), s);
@@ -163,6 +164,7 @@ function installMode(a) {
     currentFilePath: "a.md", originalMarkdown: tab.content, markdownEditor: f.editor,
     fileTrackingPathKey: value => value, failedSaves: new Map(),
     hasUnsavedChanges: false, pendingSaveFor: () => null, hasPendingSaveFor: () => false,
+    visualSurface: null, mermaidTemplateOverlay: null, editorHistoryComposing: () => false,
     confirmUnsavedAction: async () => ({ approved: true, isCurrent: () => true }), i18n: value => value,
     hideDocumentContextMenus() {}, tableColumnSizing: { cancel() {}, refresh() {} }, tableCellSession: null,
     tableHeaderTracking: { isPinned: () => false, resetForModeChange() {}, syncModePosition: () => 0 },
@@ -184,7 +186,9 @@ function installMode(a) {
     },
   });
   f.editor.value = tab.content;
-  vm.runInContext(declaration("setEditorPresentation"), s);
+  vm.runInContext(["hasOpenContextualEditor", "hasVisualFieldDraft", "prepareOwnedEditorRead", "normaliseReloadSnapshot",
+    "sameReloadDocument", "setEditorPresentation"]
+    .map(name => declaration(name)).join("\n"), s);
   assert.equal(typeof s.window.changeCurrentDocumentEditor, "function", "the actual mode closure exports its consumer");
   s.changeCurrentDocumentEditor = s.window.changeCurrentDocumentEditor;
 }
@@ -247,10 +251,11 @@ test("Save settlement only transfers definitive refusal evidence and uncertain f
     const context = vm.createContext(state);
     vm.runInContext(["settleSaveResult", "applyRendererSaveResultDecision"].map(name => declaration(name)).join("\n"), context);
     const apply = (failurePhase = exposed, before = prior) => {
-      state.pendingSaves.set(1, { ...state.entry, failureCheckpoint: before });
+      const entry = { ...state.entry, failureCheckpoint: before };
       state.lastSettledSaveSequenceByDocument.clear();
+      if (!authorized) return undefined;
       const decision = state.settleSaveResult({ success: false, conflict, failurePhase, path: pathKey,
-        requestId: 1, saveRequestSession: "page", saveRequest: { pageSession: "page", requestId: 1 } });
+        requestId: 1, saveRequestSession: "page", saveRequest: { pageSession: "page", requestId: 1 } }, entry);
       state.applyRendererSaveResultDecision(decision);
       return state.failedSaves.get(pathKey);
     };
@@ -312,22 +317,25 @@ function mixedSaveResultFixture() {
   const cached = "# Exit mixed\n\nA\r\nC\n\nD\r\n\r\nF Unsaved witness.";
   const editor = { value: "# Exit mixed\n\nA\n\nC\n\nD\n\nF Unsaved witness." };
   const tab = { id: 1, originalContent: saved, hasUnsavedChanges: true };
-  const state = { content: cached, originalContent: saved, dirty: true, saveFailure: false, reloadConflict: false };
+  const state = { content: cached, originalContent: saved, dirty: true, saveFailure: false,
+    reloadConflict: false, admission: { ref: "fixture-ref" }, editor: { open: true } };
   Object.defineProperty(tab, "content", {
     get: () => state.content,
     set: value => { state.content = value; state.dirty = value !== saved; },
   });
-  const identity = {};
+  const identity = { documentRef: state.admission.ref };
   const notifications = [], updates = [];
   const ctx = vm.createContext({
     window: { markdownEditor: editor }, activeTabId: tab.id, tabs: [tab],
     documentState: new WeakMap([[tab, state]]), getActiveTab: () => tab, inEditMode: () => true,
     tabForDocumentIdentity: value => value === identity ? tab : null, mayMutateDocument: () => true,
     liveDocument: () => editor.value, newlineAlignmentDiagnosticsEnabled: false,
+    diskVersionForAdoption: () => null,
     notify: text => notifications.push(text), renderTabs: () => updates.push("render"),
     saveTabs: () => updates.push("persist"), bumpDocumentRevision: () => updates.push("revision"),
   });
   vm.runInContext([
+    tabSection("  function installOriginalContent(", "  function "),
     tabSection("  function normaliseNewlines(", "  // THE DIRTY ANSWER"),
     tabSection("  function isDirty(", "  // WHICH MODE"),
     // Spelling selection shares the production helper for cached normalised text.
@@ -362,16 +370,22 @@ for (const definitive of [true, false]) test(
     assert.equal(tab.hasUnsavedChanges, !definitive);
     assert.equal(ctx.isDirty(tab), !definitive);
   });
-test("Save result does not recover an unowned, successful or deleted result as a failed Save", () => {
-  const { ctx, state, notifications, updates, failure } = mixedSaveResultFixture();
+test("verified Save advances only its baseline and keeps unresolved later native text", () => {
+  const { ctx, tab, state, saved, cached, editor, notifications, updates, failure } = mixedSaveResultFixture();
+  const live = editor.value;
+  const submitted = "\uFEFF" + saved;
   assert.equal(ctx.applySaveResultDecision({ ...failure, identity: {} }), false);
+  assert.throws(() => ctx.applySaveResultDecision({ ...failure, deleted: true }), /line identity is ambiguous/);
+  assert.equal(ctx.applySaveResultDecision({ ...failure, success: true, savedContent: submitted }), true);
+  assert.equal(state.originalContent, submitted);
+  assert.equal(state.editor.baseline.exactDocument, submitted);
+  assert.equal(tab.content, cached);
+  assert.equal(editor.value, live);
   assert.equal(state.saveFailure, false);
-  for (const decision of [{ ...failure, success: true }, { ...failure, deleted: true }]) {
-    assert.throws(() => ctx.applySaveResultDecision(decision), /line identity is ambiguous/);
-    assert.equal(state.saveFailure, false);
-  }
+  assert.equal(state.reloadConflict, true);
+  assert.equal(tab.hasUnsavedChanges, true);
   assert.equal(notifications.length, 2);
-  assert.deepEqual(updates, []);
+  assert.deepEqual(updates, ["revision", "render", "persist"]);
 });
 test("owned Save protection is recorded before an unexpected snapshot error propagates", () => {
   const { ctx, state, notifications, updates, failure } = mixedSaveResultFixture();
@@ -755,7 +769,9 @@ test("View binds short and tall generated diagrams to distinct fence occurrences
       clone.replaceChildren(svg);
     }
   } } });
-  vm.runInContext(declaration("runMermaidAtDocumentScale"), s);
+  for (const name of ["mermaidDocumentMeasurement", "measureMermaidAtDocumentScale", "runMermaidAtDocumentScale"]) {
+    vm.runInContext(declaration(name), s);
+  }
   const adopted = await s.runMermaidAtDocumentScale({ nodes });
   f.doc.createElement = create;
   assert.equal(adopted.length, 3, "the actual cold Mermaid adoption accepted every fixture fence");
@@ -828,7 +844,10 @@ test("actual heading and Prism producers publish mixed formatted, code and table
   Object.defineProperty(heading, "id", { get: () => heading.getAttribute("id"),
     set: value => heading.setAttribute("id", value) });
   f.doc.getElementById = id => f.preview.querySelectorAll("*").find(node => node.getAttribute("id") === id) || null;
-  Object.defineProperty(code, "classList", { value: { add(name) { code.setAttribute("class", name); } } });
+  Object.defineProperty(code, "classList", { value: { ...code.classList, add(name) {
+    const names = (code.getAttribute("class") || "").split(/\s+/).filter(Boolean);
+    code.setAttribute("class", [...new Set([...names, name])].join(" "));
+  } } });
   f.doc.querySelectorAll = selector => {
     assert.equal(selector, "pre code:not(.prism-highlighted)");
     return [code];
@@ -839,8 +858,9 @@ test("actual heading and Prism producers publish mixed formatted, code and table
     element.parentNode.setAttribute("tabindex", "0");
   } };
   loadPrismProducer(f, s, code);
-  for (const name of ["slugifyHeading", "assignHeadingIds"])
-    vm.runInContext(declaration(name), s);
+  const headingIds = renderer.slice(renderer.indexOf("function slugifyHeading("), renderer.indexOf("let tocEntries ="));
+  assert.ok(headingIds, "the real heading ID producers are present");
+  vm.runInContext(headingIds, s);
   s.assignHeadingIds([heading]); s.highlightNewElements(); s.refreshReadingPresentation();
   assert.equal(heading.getAttribute("id"), "heading");
   assert.equal(code.querySelectorAll("span").length, 1, "the real producer sees actual replaced Prism DOM");
@@ -1771,6 +1791,81 @@ test("mode exit captures after both the save wait and discard confirmation", asy
   assert.ok(outerWrite, "discard really rendered and restored");
   assert.equal(outerWrite.request.top, -25, "capture used the final exit position, not the pre-wait position");
 });
+test("Exit asks about native text that arrived without an input notification", async () => {
+  const a = integration(); installMode(a); const { s, f } = a;
+  await s.changeCurrentDocumentEditor(true);
+  let finishSave, questions = 0;
+  s.pendingSaveFor = () => new Promise(resolve => { finishSave = resolve; });
+  s.confirmUnsavedAction = async () => {
+    questions++;
+    assert.equal(f.editor.value, late);
+    return { approved: false };
+  };
+  const exit = s.changeCurrentDocumentEditor(false);
+  const late = f.editor.value + "\nLate native draft";
+  f.editor.value = late;
+  assert.equal(s.hasUnsavedChanges, false, "no input event informed the dirty flag");
+  finishSave();
+  await exit;
+  assert.equal(questions, 1);
+  assert.equal(s.isEditMode, true);
+  assert.equal(f.editor.value, late);
+});
+test("Exit does not cross late native text written while the old preview waits", async () => {
+  const a = integration(); installMode(a); const { s, f } = a;
+  await s.changeCurrentDocumentEditor(true);
+  let finishPreview;
+  await vm.runInContext(`readingRenderCompletion = new Promise(resolve => {
+    window.finishExitPreview = () => { readingRenderCompletion = null; resolve(); };
+  }); true`, s);
+  finishPreview = s.window.finishExitPreview;
+  const exit = s.changeCurrentDocumentEditor(false);
+  const late = f.editor.value + "\nLate native draft";
+  f.editor.value = late;
+  finishPreview();
+  await exit;
+  assert.equal(s.isEditMode, true);
+  assert.equal(f.editor.value, late);
+});
+test("Exit discard approval cannot consume text that arrived while the question was open", async () => {
+  const a = integration(); installMode(a); const { s, f } = a;
+  await s.changeCurrentDocumentEditor(true);
+  f.editor.value += "\nText shown to the discard question";
+  s.hasUnsavedChanges = true;
+  let approve;
+  s.confirmUnsavedAction = () => new Promise(resolve => { approve = resolve; });
+  const exit = s.changeCurrentDocumentEditor(false);
+  assert.equal(typeof approve, "function", "Exit genuinely reached the question");
+  const late = f.editor.value + "\nText not shown to the discard question";
+  f.editor.value = late;
+  approve({ approved: true, isCurrent: () => true });
+  await exit;
+  assert.equal(s.isEditMode, true);
+  assert.equal(f.editor.value, late);
+});
+test("same-byte edits during a Save wait require a fresh toolbar Exit", async () => {
+  const a = integration(); installMode(a); const { s, f } = a;
+  await s.changeCurrentDocumentEditor(true);
+  const saved = f.editor.value;
+  let finishSave, revision = 0, warnings = 0;
+  s.window.CustomTabs.getSourceRevision = () => revision;
+  s.pendingSaveFor = () => new Promise(resolve => { finishSave = resolve; });
+  s.showNotification = message => { assert.match(message, /Click Exit again/); warnings++; };
+  const exit = s.changeCurrentDocumentEditor(false);
+  assert.equal(typeof finishSave, "function");
+  f.editor.value = saved + "\nBetween edits";
+  revision++;
+  f.editor.value = saved;
+  revision++;
+  finishSave();
+  await exit;
+  assert.equal(warnings, 1);
+  assert.equal(s.isEditMode, true);
+  assert.equal(f.editor.value, saved);
+  s.pendingSaveFor = () => null;
+  await s.changeCurrentDocumentEditor(false);
+  assert.equal(s.isEditMode, false);
+});
 test("layout-only mode changes keep the current nested horizontal offset", async () => {
   const a = integration("```\ncode\n```"); installMode(a);
   const pre = a.f.preview.querySelector("pre"), toggle = a.f.body.classList.toggle;
@@ -1843,6 +1938,7 @@ test("saved clean exit flushes a pending light preview with a private insertion 
   previous.scrollLeft = 23;
   const before = a.capture().location;
   f.editor.value = edited; s.originalMarkdown = edited; s.hasUnsavedChanges = false; s.previewDebounceTimer = 71;
+  s.captureEditSessionBaseline(true, edited);
   const warnings = [];
   s.console = { ...console, warn: (...args) => warnings.push(args) };
   installModeDispatcher(a, { light: true });
@@ -1861,6 +1957,7 @@ test("an already running saved preview completes before exit capture without ret
   a.decorate = () => focusModeAtom(a);
   f.editor.value = s.originalMarkdown = baseline.slice(0, 14) + "unique-prefix!" + baseline.slice(14);
   s.hasUnsavedChanges = false; s.previewDebounceTimer = null;
+  s.captureEditSessionBaseline(true, s.originalMarkdown);
   let comparisons = 0;
   const prepare = s.editorScroll.prepareModeTextCorrespondence;
   s.editorScroll.prepareModeTextCorrespondence = (...args) => { comparisons++; return prepare(...args); };
@@ -2424,18 +2521,30 @@ function installDeferredRender(a, { pending = true, failHighlight = false } = {}
   s.notesPanel = { classList: { contains: () => false } };
   s.updateShowNotesToggleVisibility = () => order.push("Notes");
   s.applyNoteStyles = () => order.push("Note styles");
+  s.buildTableOfContents = headers => assert.equal(headers.length, 0);
+  s.tocTracking = { retirePreview() {} };
   s.hideDocumentContextMenus = () => {};
   s.tableColumnSizing = { reset() {} }; s.tableCellSession = null;
   s.detectRenderMode = () => "full"; s._lastRenderedContent = null;
+  s.rawHtmlDocuments = new Map();
+  s.currentSaveDocumentIdentity = () => null;
   const full = declaration("renderMarkdownFull");
   const start = full.indexOf("    const textPending = typeof Prism");
   const guardStart = full.indexOf("  const isCurrentRender =");
   const guardEnd = full.indexOf("  // Show loading screen", guardStart);
+  const registryGuard = full.indexOf("  const ownsRawHtmlRegistry =");
+  const pipelineStart = full.indexOf("\n  try {", registryGuard);
   assert.ok(start >= 0, "the real finalizer and its error handler are extracted together");
   assert.ok(guardStart >= 0 && guardEnd > guardStart, "the actual captured-admission guard is extracted");
+  assert.ok(registryGuard >= 0 && pipelineStart > registryGuard, "the exact registry guard is extracted");
   loadPrismProducer(f, s, code);
-  vm.runInContext("async function finalize(scrollSource, generation, initialReady, admission) {\n" +
-    full.slice(guardStart, guardEnd) + "  try {\n" +
+  vm.runInContext(["saveDocumentIdentityKey", "captureVisualFieldOwner", "isVisualFieldOwnerCurrent"]
+    .map(name => declaration(name)).join("\n") +
+    "\nasync function finalize(scrollSource, generation, initialReady, admission) {\n" +
+    "  const repaintOwner = null, renderOwner = captureVisualFieldOwner();\n" +
+    "  const ownedRawHtmlDocuments = rawHtmlDocuments;\n" +
+    full.slice(guardStart, guardEnd) +
+    full.slice(registryGuard, pipelineStart) + "\n  try {\n" +
     full.slice(start, full.lastIndexOf("\n}")) + "\n}\n" + declaration("renderMarkdown"), s);
   s.renderMarkdownFull = (_content, generation, _permit, _preserve, _mode, initialReady) => {
     const r = a.rendered;

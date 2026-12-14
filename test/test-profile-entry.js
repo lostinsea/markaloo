@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
+const { createHash } = require("node:crypto");
 const { fork } = require("node:child_process");
 const { once } = require("node:events");
 const { test } = require("node:test");
@@ -51,6 +52,12 @@ const thawStart = MAIN.indexOf("function releaseShutdownFreeze(");
 const thawEnd = MAIN.indexOf("\nipcMain.on(QUIT_APPROVAL_COMMITTED", thawStart);
 assert(thawStart >= 0 && thawEnd > thawStart);
 const thawSource = MAIN.slice(thawStart, thawEnd);
+const shutdownResponseTimeoutSource =
+  MAIN.match(/^const SHUTDOWN_RESPONSE_TIMEOUT_MS = \d+;$/m)?.[0];
+assert(shutdownResponseTimeoutSource, "Actual Main shutdown response timeout");
+const shutdownCommitTimeoutSource =
+  MAIN.match(/^const SHUTDOWN_COMMIT_TIMEOUT_MS = \d+;$/m)?.[0];
+assert(shutdownCommitTimeoutSource, "Actual Main shutdown commit timeout");
 
 function mainFunction(name) {
   const source = MAIN.replace(/\r\n/g, "\n");
@@ -60,6 +67,85 @@ function mainFunction(name) {
   assert(start >= 0 && start === source.lastIndexOf(signature) && end > start,
     "One complete actual Main function: " + name);
   return source.slice(start, end + 3);
+}
+
+// VM compilation accepts unresolved names in uncalled branches. Pin each
+// reviewed slice so changing its identifier contract requires a fixture audit,
+// even if no current scenario reaches the new branch.
+const closingSliceDigests = {
+  consumer: "6bd2c6d8a458d411145de133093987fb1ba90c39f54681bb3efb6500bea4e9d4",
+  thaw: "3102dcae95acff93a7c473d2a4037ad4f0219efafc769f3ca7bfcdc7456ecdb1",
+  declineIntent: "5daa8ec1c913d786cd7ab523efb93c5bd8a2a847d4b7c2dca94c7dd994ad67ca",
+  requestShutdown: "08ee645455f793080fa58b0cb075838e52d2ec941a32ae06d4b121b230cc52c4",
+  queueShutdown: "bc664c6774387fa8e16fae8d14b195fd3904512413191253238ba989e7ec31e8",
+  armQueuedUpdaterDeferralDeadline: "221ede2515f233786ba3d8b99bff23dfd18537487eaf9ab3a44dfbbc2ca61fe0",
+  armShutdownResponseDeadline: "40781c318480b7bca5da6f657b0e52cc20089cb5c54d1c748f92787efa80b1f1",
+  settleShutdown: "a04f9dc010bfc2082375ac2a1bae2af19f03c691cbc6e3d1e0158a9924f4782f",
+  commitThenRun: "fa76d3e0b4e2435dd5740c3bd91ca1c446611ed7ee9e47a4131fd6cbe7cf0112",
+  armShutdownCommitDeadline: "c9742bbd559ba68e7f5fc76154c986b906e6a5a6a7aaf4a8017d6529271de47c",
+  shutdownNeedsLiveDocumentVote: "19e6a9f22387686684948ef59ddc8657b250dca4540aae8325f285fec3ced1b4",
+  finishShutdownCommit: "02f1da0a3019fa6e1bf7794c6411cb71b945cc87dfca99c6f5c5d0f8f009e6ae",
+  runApprovedContinuations: "948d584f31a07adae7a23b8a5c2abc3d17322ad494a88de46c3a149cc7058efc",
+  holdAbsorbedUserShutdown: "14e0832c5779c5783da910d23cc9bd1d22372d19ff21f80ebcfcc9440d9d5d2f",
+  replayAbsorbedUserShutdownAfterUpdaterCancel: "ff6030aca4b4f87e8e1a00118d152dea6a5aa552b1fa28a3f343d35dbefecfbe",
+  restartPendingShutdownAfterNavigation: "a17f061285a52a37e497a6c48c7d6f5904196ec6db4c21318f99e33078b87580",
+  navigation: "7f4bc53cbde64ee5830689695523316ee1c89d5b3ef0c65a7ff0c0a83a6ba530",
+  responsive: "f78dc260c6defa6e3616e14a75132a902793905e4d03e83ad82dd4511e3e8df1",
+  beforeQuit: "c0a55179808bee6b6910a3fab57b3aa9822595bc137a23ec282acb3ac3b433f7",
+  updater: "58c3f6290a5f825866e46937005efa9cbb32148eb557a5fe387e2e1d87ac06f9",
+};
+
+function checkedClosingSlice(name, source) {
+  const digest = createHash("sha256").update(source.replace(/\r\n/g, "\n")).digest("hex");
+  assert.equal(digest, closingSliceDigests[name],
+    `Unreviewed closing VM slice ${name}: check for undeclared sliced identifiers`);
+  return source;
+}
+
+// External bindings supplied by each fixture, audited against the pinned
+// slices. Unmodeled branches intentionally have no stand-ins, including native
+// fallback (askFallbackApproval, showShutdownDraftWarning), refused-commit
+// thaw (releaseRefusedCommitFreeze), portable handoff and telemetry.
+const closingBindings = `
+  QUIT_APPROVAL_THAW SHUTDOWN_CONTINUATION_PENDING absorbedUserShutdown absorbedUserShutdownSeq
+  activeDialogExtraBatch app approvalRendererGeneration approvalRendererPageSession approvalRendererState
+  beginShutdownTiming clearTimeout completeShutdownTiming console deletionEvidenceCapacityLatched
+  deletionEvidenceRevision dialog dispatchShutdownRequest fs grantShutdownAuthorization
+  hasCurrentShutdownAuthorization invalidateStartupDocumentGeneration isMarkalooInstalledUpdateLaunchPending
+  isMarkdownFile isSameShutdownDocumentSession isUpdaterShutdownReason knownDocumentOwners
+  lastShutdownCommitRefusedWhy lastShutdownSettleWhy latestAcceptedSaveSequenceByDocument
+  latestWatcherSelectionGeneration log mainWindow markShutdownTiming markalooUpdaterAttemptRetainsFreeze
+  nativeDocumentOpenTickets navigationInvalidatedShutdownCount overlayProbeOwner ownerRendererAvailable path
+  pendingShutdown pendingShutdownCommit queueStartupDocument queuedShutdown quitAfterFrozenUpdaterDocumentLoss
+  quitApprovedApp releaseDeletionDeliveriesForPage retireSaveReceiptsForPage revokeShutdownAuthorization
+  saveQueuePendingCount saveReceipts scheduleStartupDocumentPump setImmediate setTimeout shutdownCommitIngressBlocked
+  shutdownCommitIngressOwnerId shutdownCommitRefusedCount shutdownCommitSeq shutdownCommitTimeoutCount
+  shutdownContinuationEpoch shutdownDocumentSession shutdownOwnerWindow shutdownPendingContinuationCount
+  shutdownRank shutdownRequestSeq staleShutdownCommitTimeoutCount startupContext startupDocuments
+  updaterContinuationEpoch updaterQuitBoundary wc win`;
+const updaterBindings = `
+  QUIT_APPROVAL_COMMIT activeUpdaterInstallAttempt cancelDocumentReplacementConsents downloadedUpdatePath
+  getAutoUpdater ipcMain isExistingRegularFile isPortable isUpdaterSender lastUpdaterInstallAttemptState
+  pendingUpdaterInstallCommit process quitApprovedUpdateApp require shutdownAuthorizationCapacityLatched
+  shutdownAuthorizationGeneration shutdownAuthorizationOwnerId shutdownAuthorized updateInstallApprovalPending
+  updateInstallStarted updateSchedule updateState updaterDownloadInFlight updaterInstallAttemptSeq updaterInstallAttempts`;
+
+function assertClosingBindings(sandbox, extra = "") {
+  const missing = (closingBindings + extra).trim().split(/\s+/)
+    .filter(name => !Object.hasOwn(sandbox, name));
+  assert.equal(missing.length, 0, `Undeclared closing VM collaborator: ${missing.join(", ")}`);
+  assert.equal(typeof sandbox.saveReceipts.hasPending, "function",
+    "Undeclared closing VM collaborator: saveReceipts.hasPending");
+  assert.equal(typeof sandbox.wc.isCrashed, "function",
+    "Undeclared closing VM collaborator: wc.isCrashed");
+  for (const name of ["armQueuedUpdaterDeferralDeadline", "armShutdownResponseDeadline",
+    "armShutdownCommitDeadline", "shutdownNeedsLiveDocumentVote"]) {
+    assert.equal(typeof sandbox[name], "function", `Undeclared closing VM collaborator: ${name}`);
+  }
+  for (const name of ["SHUTDOWN_RESPONSE_TIMEOUT_MS", "SHUTDOWN_COMMIT_TIMEOUT_MS"]) {
+    assert.equal(vm.runInContext(`typeof ${name}`, sandbox), "number",
+      `Undeclared closing VM collaborator: ${name}`);
+  }
 }
 
 function fixture(t, options = {}) {
@@ -856,6 +942,11 @@ function closingAuthorityFixture(t, phase, options = {}) {
   });
   const context = getMainStartup(app);
   const immediates = [];
+  const deadlines = new Map();
+  const clearedDeadlines = [];
+  const receiptQueries = [];
+  const receiptRetirements = [];
+  let pendingSaveReceipt = false;
   const observed = {
     continued: 0, reasked: 0, opened: 0, declined: 0, updaterRuns: 0,
     updaterDeclines: 0, notices: [], focused: 0, quitCalls: 0,
@@ -869,7 +960,7 @@ function closingAuthorityFixture(t, phase, options = {}) {
   const warningErrors = [];
   const target = Object.assign(new EventEmitter(), {
     id: 1,
-    isDestroyed: () => false, isLoading: () => loading,
+    isDestroyed: () => false, isCrashed: () => false, isLoading: () => loading,
     send(channel, message) { observed.notices.push({ channel, message }); },
   });
   const win = Object.assign(new EventEmitter(), {
@@ -900,11 +991,23 @@ function closingAuthorityFixture(t, phase, options = {}) {
       return true;
     },
     pendingShutdown: null, pendingShutdownCommit: null, queuedShutdown: null,
+    saveQueuePendingCount: 0,
+    saveReceipts: { hasPending(...args) {
+      receiptQueries.push({ owner: this, args });
+      return pendingSaveReceipt;
+    } },
+    retireSaveReceiptsForPage(...args) {
+      receiptRetirements.push({ args, generation: sandbox.approvalRendererGeneration,
+        pageSession: sandbox.approvalRendererPageSession });
+      pendingSaveReceipt = false;
+    },
     absorbedUserShutdown: null, absorbedUserShutdownSeq: 0,
     shutdownRequestSeq: 1, shutdownContinuationEpoch: 0, updaterContinuationEpoch: 0,
-    shutdownCommitIngressBlocked: false, shutdownPendingContinuationCount: 0,
+    shutdownCommitIngressBlocked: false, shutdownCommitIngressOwnerId: 0,
+    shutdownPendingContinuationCount: 0,
     deletionEvidenceCapacityLatched: false, deletionEvidenceRevision: 1,
     shutdownCommitRefusedCount: 0, lastShutdownCommitRefusedWhy: null,
+    shutdownCommitSeq: 0, staleShutdownCommitTimeoutCount: 0, shutdownCommitTimeoutCount: 0,
     SHUTDOWN_CONTINUATION_PENDING: Symbol("pending"),
     markShutdownTiming() {}, completeShutdownTiming() {}, beginShutdownTiming() {},
     shutdownOwnerWindow: () => win, ownerRendererAvailable: () => true,
@@ -921,8 +1024,20 @@ function closingAuthorityFixture(t, phase, options = {}) {
     quitApprovedApp() { observed.quitCalls++; return true; },
     shutdownRank: reason => ({ "window-close": 0, "app-quit": 1, "update-install": 2 })[reason],
     setImmediate(callback) { immediates.push(callback); },
-    clearTimeout() {},
-    wc: target, approvalRendererGeneration: 1, approvalRendererPageSession: "owned",
+    setTimeout(callback, delay) {
+      const deadline = { callback, delay, unrefs: 0 };
+      const handle = { unref() { deadline.unrefs++; } };
+      deadlines.set(handle, deadline);
+      return handle;
+    },
+    clearTimeout(handle) {
+      if (handle == null) return;
+      assert(deadlines.delete(handle), "Only an outstanding fixture deadline may be cleared");
+      clearedDeadlines.push(handle);
+    },
+    // Ordinary lifecycle questions have no revision-bearing editor vote. The
+    // updater fixture below establishes its live page before asking for one.
+    wc: target, approvalRendererGeneration: 1, approvalRendererPageSession: null,
     approvalRendererState: "ready", navigationInvalidatedShutdownCount: 0,
     knownDocumentOwners: new Map(), latestAcceptedSaveSequenceByDocument: new Map(),
     latestWatcherSelectionGeneration: 0, overlayProbeOwner: null,
@@ -933,12 +1048,20 @@ function closingAuthorityFixture(t, phase, options = {}) {
   app.whenReady = async () => {};
   vm.createContext(sandbox);
   vm.runInContext([
-    consumerSource, thawSource,
-    ...["declineIntent", "requestShutdown", "queueShutdown", "settleShutdown", "commitThenRun",
+    checkedClosingSlice("consumer", consumerSource), checkedClosingSlice("thaw", thawSource),
+    shutdownResponseTimeoutSource, shutdownCommitTimeoutSource,
+    ...["declineIntent", "requestShutdown", "queueShutdown",
+      "armQueuedUpdaterDeferralDeadline",
+      "armShutdownResponseDeadline",
+      "settleShutdown", "commitThenRun",
+      "armShutdownCommitDeadline",
+      "shutdownNeedsLiveDocumentVote",
       "finishShutdownCommit", "runApprovedContinuations", "holdAbsorbedUserShutdown",
       "replayAbsorbedUserShutdownAfterUpdaterCancel",
-      "restartPendingShutdownAfterNavigation"].map(mainFunction),
-    navigationSource, responsiveSource, beforeQuitSource,
+      "restartPendingShutdownAfterNavigation"].map(name => checkedClosingSlice(name, mainFunction(name))),
+    checkedClosingSlice("navigation", navigationSource),
+    checkedClosingSlice("responsive", responsiveSource),
+    checkedClosingSlice("beforeQuit", beforeQuitSource),
   ].join("\n"), sandbox);
   context.drain();
   const record = {
@@ -956,6 +1079,11 @@ function closingAuthorityFixture(t, phase, options = {}) {
   else if (phase !== "idle") sandbox.runApprovedContinuations([record], 1, {}, 1, 0, 0, false);
   return {
     sandbox, context,
+    deadlines, clearedDeadlines, receiptQueries, receiptRetirements,
+    setPendingSaves(queued, receipt) {
+      sandbox.saveQueuePendingCount = queued;
+      pendingSaveReceipt = receipt;
+    },
     flushContinuations() {
       for (const callback of immediates.splice(0)) callback();
     },
@@ -1102,10 +1230,9 @@ function updaterAdmissionFixture(t, options = {}) {
     updaterInstallAttemptSeq: 0, lastUpdaterInstallAttemptState: null,
     shutdownAuthorized: false, shutdownAuthorizationOwnerId: 0,
     shutdownAuthorizationGeneration: 0, shutdownAuthorizationCapacityLatched: false,
-    shutdownCommitSeq: 0, SHUTDOWN_COMMIT_TIMEOUT_MS: 5000,
+    approvalRendererPageSession: "owned",
     QUIT_APPROVAL_COMMIT: "quit-approval-commit",
     cancelDocumentReplacementConsents() {},
-    setTimeout() { return { unref() {} }; },
     ipcMain: { on(channel, handler) { handlers.set(channel, handler); } },
     isUpdaterSender: () => true,
     updateSchedule: { beginManualAction() {} },
@@ -1130,8 +1257,7 @@ function updaterAdmissionFixture(t, options = {}) {
       } };
     },
   });
-  sandbox.mainWindow.webContents.isCrashed = () => false;
-  vm.runInContext([
+  const updaterSource = [
     ...["recordUpdaterInstallAttemptState", "watchUpdaterInstallCommit",
       "finishFailedUpdaterInstallAttempt", "markalooUpdaterAttemptRetainsFreeze",
       "invalidateDeferredUpdaterContinuations", "cancelUpdateOriginShutdownState",
@@ -1143,7 +1269,8 @@ function updaterAdmissionFixture(t, options = {}) {
       "performWindowsInstalledUpdate", "performUpdateInstall"].map(mainFunction),
     MAIN.slice(MAIN.indexOf('ipcMain.on("install-update", (event) => {'),
       MAIN.indexOf("function isExistingRegularFile(")),
-  ].join("\n"), sandbox);
+  ].join("\n");
+  vm.runInContext(checkedClosingSlice("updater", updaterSource), sandbox);
   return {
     ...owned, updater, requests, children, failures,
     install() { handlers.get("install-update")({}); },
@@ -1179,6 +1306,180 @@ function updaterAdmissionFixture(t, options = {}) {
     },
   };
 }
+
+test("profile fixture guard rejects an undeclared sliced identifier before execution", () => {
+  const source = mainFunction("queueShutdown");
+  assert.equal(checkedClosingSlice("queueShutdown", source), source);
+  const changed = source.replace("  queuedShutdown = intent;",
+    "  if (false) unknownClosingFixtureCollaborator();\n  queuedShutdown = intent;");
+  assert.notEqual(changed, source, "The unknown identifier was inserted into the real slice");
+  assert.doesNotThrow(() => new vm.Script(changed), "The guard is not a syntax check");
+  assert.throws(() => checkedClosingSlice("queueShutdown", changed),
+    /Unreviewed closing VM slice queueShutdown: check for undeclared sliced identifiers/);
+});
+
+test("profile fixture binding guard rejects an omitted collaborator on an idle path", t => {
+  const owned = closingAuthorityFixture(t, "idle");
+  assertClosingBindings(owned.sandbox);
+  assertClosingBindings(updaterAdmissionFixture(t).sandbox, updaterBindings);
+  // Neither idle fixture writes this global; a later commit would otherwise
+  // create it implicitly in the non-strict Main slice.
+  delete owned.sandbox.shutdownCommitIngressOwnerId;
+  assert.throws(() => assertClosingBindings(owned.sandbox),
+    /Undeclared closing VM collaborator: shutdownCommitIngressOwnerId/);
+});
+
+test("profile fixture save queue short-circuits the receipt query", t => {
+  const owned = closingAuthorityFixture(t, "question");
+  const original = owned.sandbox.pendingShutdown;
+  const continuation = original.continuation;
+  assert.equal(owned.sandbox.saveQueuePendingCount, 0);
+  owned.setPendingSaves(1, true);
+  owned.settleCurrent(true);
+  assert.equal(owned.receiptQueries.length, 0);
+  assert.equal(owned.observed.continued, 0);
+  assert.equal(owned.observed.reasked, 1);
+  assert.notEqual(owned.sandbox.pendingShutdown, original);
+  assert.equal(owned.sandbox.pendingShutdown.reason, original.reason);
+  assert.equal(owned.sandbox.pendingShutdown.continuation, continuation);
+});
+
+test("profile fixture asks its own save receipt once at continuation time", t => {
+  const owned = closingAuthorityFixture(t, "continuation");
+  assert.equal(owned.receiptQueries.length, 0, "Continuation has not run yet");
+  owned.setPendingSaves(0, true);
+  owned.flushContinuations();
+  assert.deepEqual(owned.receiptQueries, [{ owner: owned.sandbox.saveReceipts, args: [] }]);
+  assert.equal(owned.observed.continued, 0);
+  assert.equal(owned.observed.reasked, 1);
+  owned.setPendingSaves(0, false);
+  owned.settleCurrent(true);
+  assert.equal(owned.observed.continued, 1);
+  assert.equal(owned.receiptQueries.length, 3, "Commit and continuation each recheck the receipt");
+  for (const query of owned.receiptQueries) {
+    assert.equal(query.owner, owned.sandbox.saveReceipts);
+    assert.deepEqual(query.args, []);
+  }
+});
+
+test("profile fixture queued updater deadline expires only its captured intent", t => {
+  const owned = closingAuthorityFixture(t, "question");
+  const { sandbox } = owned;
+  const close = sandbox.pendingShutdown;
+  const runs = [];
+  const declines = [];
+  const queueUpdater = () => sandbox.queueShutdown("update-install", () => runs.push("updater"),
+    false, (...args) => declines.push(args));
+  sandbox.approvalRendererPageSession = "deadline-owner";
+  queueUpdater();
+  assert.equal(owned.deadlines.size, 0, "A Close not waiting for Saves cannot arm a deadline");
+  sandbox.queuedShutdown = null;
+  Object.assign(close, { waitingForPendingSaves: true, dispatchedTo: 0, dispatchToken: 1 });
+  queueUpdater();
+  const updater = sandbox.queuedShutdown;
+  assert.equal(owned.deadlines.size, 1);
+  const [[handle, deadline]] = owned.deadlines;
+  assert.equal(deadline.delay, Number(shutdownResponseTimeoutSource.match(/\d+/)[0]));
+  assert.equal(deadline.unrefs, 1);
+  assert.equal(updater.cancelQueuedDeferralDeadline, close.cancelResponseDeadline);
+  sandbox.armQueuedUpdaterDeferralDeadline(close);
+  assert.equal(owned.deadlines.size, 1);
+  deadline.callback();
+  deadline.callback();
+  assert.deepEqual(owned.clearedDeadlines, [handle]);
+  assert.equal(owned.deadlines.size, 0);
+  assert.deepEqual(declines, [["queued-live-document-vote-unavailable"]]);
+  assert.deepEqual(runs, []);
+  assert.equal(sandbox.queuedShutdown, null);
+  assert.equal(sandbox.pendingShutdown, close);
+  assert.equal(owned.observed.declined, 0);
+
+  queueUpdater();
+  const replacement = sandbox.queuedShutdown;
+  const [[replacementHandle, replacementDeadline]] = owned.deadlines;
+  assert.notEqual(replacementHandle, handle);
+  sandbox.approvalRendererPageSession = "replacement-page";
+  replacementDeadline.callback();
+  assert.deepEqual(owned.clearedDeadlines, [handle, replacementHandle]);
+  assert.equal(sandbox.queuedShutdown, replacement, "A stale page cannot decline the replacement");
+  assert.equal(declines.length, 1);
+});
+
+function armFixtureCommitDeadline(owned) {
+  const { sandbox } = owned;
+  owned.install();
+  const question = sandbox.pendingShutdown;
+  assert.equal(question.reason, "update-install");
+  question.revision = 1;
+  question.responseGeneration = sandbox.approvalRendererGeneration;
+  question.deletionEvidenceRevision = sandbox.deletionEvidenceRevision;
+  sandbox.settleShutdown(question, true, "fixture-commit-timer-answer");
+  const attempt = sandbox.pendingShutdownCommit;
+  assert.equal(attempt.sequence, 1);
+  assert.equal(attempt.document.contents, sandbox.wc);
+  assert.equal(attempt.document.pageSession, "owned", "The commit must seal the live updater page");
+  assert.equal(sandbox.shutdownCommitIngressOwnerId, attempt.id);
+  assert.equal(owned.deadlines.size, 1);
+  const [[handle, deadline]] = owned.deadlines;
+  assert.equal(attempt.deadlineTimer, handle);
+  assert.equal(deadline.delay, Number(shutdownCommitTimeoutSource.match(/\d+/)[0]));
+  assert.equal(deadline.unrefs, 1);
+  return { attempt, handle, deadline };
+}
+
+test("profile fixture commit deadline belongs to the revision-bearing attempt", t => {
+  const owned = updaterAdmissionFixture(t);
+  const { sandbox } = owned;
+  const { attempt, handle, deadline } = armFixtureCommitDeadline(owned);
+  sandbox.finishShutdownCommit(attempt, true, "fixture-commit-timer-confirmation");
+  deadline.callback();
+  assert.deepEqual(owned.clearedDeadlines, [handle]);
+  assert.equal(owned.deadlines.size, 0);
+  assert.equal(sandbox.staleShutdownCommitTimeoutCount, 1);
+  assert.equal(sandbox.pendingShutdownCommit, null);
+});
+
+test("profile fixture current commit timeout refuses the exact captured attempt", t => {
+  const owned = updaterAdmissionFixture(t);
+  const { sandbox } = owned;
+  const { attempt, deadline } = armFixtureCommitDeadline(owned);
+  const deadlineDocument = attempt.document;
+  attempt.document = { ...deadlineDocument };
+  const refusals = [];
+  sandbox.finishShutdownCommit = (...args) => refusals.push(args);
+  deadline.callback();
+  assert.equal(sandbox.shutdownCommitTimeoutCount, 1);
+  assert.equal(sandbox.staleShutdownCommitTimeoutCount, 0);
+  assert.equal(refusals.length, 1);
+  const args = refusals[0];
+  assert.equal(args.length, 4);
+  const [owner, committed, reason, options] = args;
+  assert.equal(owner, attempt);
+  assert.equal(committed, false);
+  assert.equal(reason, "commit-timeout");
+  assert.equal(options.deadlineDocument, deadlineDocument);
+  assert.deepEqual({ ...options }, { fallbackCause: "unresponsive", deadlineDocument });
+});
+
+test("profile fixture navigation retires the old page receipts, not disk saves", t => {
+  const owned = closingAuthorityFixture(t, "question");
+  owned.sandbox.approvalRendererPageSession = "retiring-page";
+  owned.setPendingSaves(1, true);
+  owned.navigate();
+  assert.deepEqual(owned.receiptRetirements, [{ args: [], generation: 2, pageSession: null }]);
+  assert.equal(owned.sandbox.saveQueuePendingCount, 1);
+  assert.equal(owned.sandbox.saveReceipts.hasPending(), false);
+});
+
+test("profile fixture revisionless approvals require the absence of a live page", t => {
+  const owned = closingAuthorityFixture(t, "question");
+  assert.equal(owned.sandbox.shutdownNeedsLiveDocumentVote(), false);
+  owned.sandbox.approvalRendererPageSession = "live-page";
+  assert.equal(owned.sandbox.shutdownNeedsLiveDocumentVote(), true);
+  owned.sandbox.approvalRendererPageSession = null;
+  owned.settleCurrent(true);
+  assert.equal(owned.observed.continued, 1);
+});
 
 for (const state of ["owner", "context", "logical", "native-ticket", "offered", "opening", "awaiting-receipt", "held"]) {
   test("updater admission refuses accepted work before shutdown: " + state, t => {

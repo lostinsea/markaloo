@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Markaloo Visual Editor POC</title>
+  <link rel="stylesheet" href="/editor.css">
+  <!-- IMPORT_MAP -->
+  <script type="module" src="/editor.mjs"></script>
+</head>
+<body>
+  <header>
+    <h1>Markaloo Visual Editor <small>POC 1</small></h1>
+    <div class="controls">
+      <label>Open Markdown <input id="open" type="file" accept=".md,.markdown,text/markdown"></label>
+      <button type="button" id="save">Download Markdown</button>
+      <button type="button" id="advanced">Advanced</button>
+      <span id="dirty"></span>
+    </div>
+    <div id="toolbar" class="controls" role="toolbar" aria-label="Visual formatting">
+      <button type="button" data-command="strong" aria-label="Bold"><strong>B</strong></button>
+      <button type="button" data-command="em" aria-label="Italic"><em>I</em></button>
+      <button type="button" disabled title="Markdown has no standard underline syntax" aria-label="Underline unavailable"><u>U</u></button>
+      <button type="button" data-command="paragraph">Text</button>
+      <button type="button" data-command="h1">H1</button>
+      <button type="button" data-command="h2">H2</button>
+      <button type="button" data-command="h3">H3</button>
+      <button type="button" data-command="h4">H4</button>
+      <button type="button" data-command="h5">H5</button>
+      <button type="button" data-command="h6">H6</button>
+      <button type="button" data-command="bullet">Bullet list</button>
+      <button type="button" data-command="ordered">Numbered list</button>
+      <button type="button" data-command="code">Code block</button>
+      <button type="button" disabled title="Existing Markaloo editor; locked in POC 1">Table</button>
+      <button type="button" disabled title="Existing Markaloo editor; locked in POC 1">Mermaid</button>
+      <button type="button" data-history="undo" disabled>Undo</button>
+      <button type="button" data-history="redo" disabled>Redo</button>
+    </div>
+    <p id="status" role="status">Edit rendered text, or open a UTF-8 Markdown file.</p>
+  </header>
+  <main id="mount"></main>
+</body>
+</html>

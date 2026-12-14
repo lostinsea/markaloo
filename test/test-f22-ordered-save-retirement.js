@@ -38,7 +38,7 @@ if (args.length) {
 }
 const clone = value => JSON.parse(JSON.stringify(value));
 const text = "F22_SAVE_E_NEWER_FAILURE";
-const baseline = "F22_SAVE_B_NEWER";
+const baseline = "F22_SAVE_D_OLDER_SUCCESS";
 const filePath = "C:\\fixture\\f22-stale-save-order.md";
 const fixtureSource = fs.readFileSync(
   path.join(__dirname, "test-fixture-close-contracts.js"), "utf8",
@@ -191,8 +191,8 @@ test("retirement follows every original measured assertion and producer restorat
     "for (const [channel, observe] of orderedObserve) ipcMain.off(channel, observe);",
     "if (orderedEaccesMute) await sentinel.unmute();",
     "orderedSaveEvidence.afterOldSuccess.content === \"F22_SAVE_E_NEWER_FAILURE\"",
-    "orderedSaveEvidence.afterOldSuccess.original === \"F22_SAVE_B_NEWER\"",
-    '"F22 shutdown dirty-list oracle refuses for exactly the two held D and E saves']) {
+    "orderedSaveEvidence.afterOldSuccess.original === \"F22_SAVE_D_OLDER_SUCCESS\"",
+    '"F22 shutdown dirty-list refuses both D and acknowledged E until ordered release']) {
     const position = actor.indexOf(marker);
     assert.ok(position >= 0 && position < call, "Witness precedes retirement: " + marker);
   }

@@ -67,6 +67,7 @@ function collect() {
     };
     const wrapper = { classList: {
       contains(name) {
+        if (name === 'visual-edit') return false;
         if (name !== 'split-view') throw new Error('Unexpected mode query: ' + name);
         return fixture.editMode;
       },
@@ -138,7 +139,8 @@ function collect() {
     });
     const replies = () => fixture.sends.filter(item => item.channel === 'quit-approval-response');
     const cache = () => window.CustomTabs.__shutdownReplayCache();
-    const request = id => ({ id, gen: fixture.generation, reason: 'window-close' });
+    const request = (id, dispatchToken = id * 10) =>
+      ({ id, gen: fixture.generation, dispatchToken, reason: 'window-close' });
     const listeners = subscriptions.get('quit-approval-request') || [];
     verify('loads whole scripts with one listener and the actual generation handshake',
       Object.isFrozen(window.markaloo) && listeners.length === 1 &&
@@ -166,7 +168,7 @@ function collect() {
       fixture.pendingScans === scans + 1 &&
       JSON.stringify(first) === JSON.stringify({
         id: 1, gen: fixture.generation, dirtyFiles: [],
-        revision: window.CustomTabs.__shutdownFreeze().revision,
+        revision: window.CustomTabs.__shutdownFreeze().revision, dispatchToken: 10,
       }), JSON.stringify(first));
 
     fixture.editMode = true;
@@ -182,15 +184,15 @@ function collect() {
       fixture.errors[0][1] instanceof Error &&
       fixture.errors[0][1].message === 'edit mode is active but the editor is unavailable' &&
       JSON.stringify(unreadable) === JSON.stringify({
-        id: 2, gen: fixture.generation, dirtyFiles: null, revision: first.revision,
+        id: 2, gen: fixture.generation, dirtyFiles: null, revision: first.revision, dispatchToken: 20,
       }), JSON.stringify(unreadable));
     fixture.editMode = false;
     fixture.forbidScan = true;
     before = replies().length;
-    deliver(request(2));
+    deliver(request(2, 21));
     verify('replays the exact unreadable answer after recovery without rescanning',
       replies().length === before + 1 && fixture.pendingScans === scans &&
-      JSON.stringify(replies().at(-1).payload) === JSON.stringify(unreadable));
+      JSON.stringify(replies().at(-1).payload) === JSON.stringify({ ...unreadable, dispatchToken: 21 }));
     fixture.forbidScan = false;
     before = replies().length;
     deliver(request(3));
@@ -202,9 +204,12 @@ function collect() {
     const invalid = [
       null, {}, { id: '4', gen: fixture.generation },
       { id: Number.MAX_SAFE_INTEGER + 1, gen: fixture.generation },
-      { id: 4, gen: fixture.generation + 1 },
-      { id: 4, gen: String(fixture.generation) },
-      { id: 4, gen: NaN }, { id: 2, gen: fixture.generation },
+      { ...request(4), gen: fixture.generation + 1 },
+      { ...request(4), gen: String(fixture.generation) },
+      { ...request(4), gen: NaN }, request(2, 31),
+      { id: 4, gen: fixture.generation },
+      request(4, 0), request(4, '40'), request(4, Number.MAX_SAFE_INTEGER + 1),
+      request(3, 29), request(4, 30),
     ];
     const cacheBefore = JSON.stringify(cache());
     before = replies().length;
@@ -212,7 +217,7 @@ function collect() {
     fixture.forbidScan = true;
     for (const payload of invalid) deliver(payload);
     verify('malformed foreign-generation and stale requests change no response scan or cache',
-      invalid.length === 8 && replies().length === before &&
+      invalid.length === 14 && replies().length === before &&
       fixture.pendingScans === scans && fixture.errors.length === 1 &&
       JSON.stringify(cache()) === cacheBefore);
     fixture.forbidScan = false;
@@ -244,7 +249,7 @@ function collect() {
       replies().length === before + 1 && fixture.pendingScans === scans &&
       JSON.stringify(replies().at(-1).payload) === JSON.stringify(newest));
     before = replies().length;
-    deliver(request(52));
+    deliver(request(52, 531));
     verify('the older duplicate stays silent without a scan or cache change',
       replies().length === before && fixture.pendingScans === scans &&
       fixture.errors.length === 1 &&

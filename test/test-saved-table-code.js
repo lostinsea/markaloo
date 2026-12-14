@@ -64,7 +64,7 @@ const paddedMalformedPastes = [
 const reverts = {
   "copy-feedback-authority": {
     file:"src\\renderer.js",
-    from:"if (table) editorScroll.sealTableDecoration(codeBlockCopySources.get(pre), table, previous);",
+    from:"if (table) editorScroll.sealTableDecoration(codeBlockCopySources.get(pre)?.deref(), table, previous);",
     to:"void previous;",
     expect:[
       ...require("./fixtures/table-code-literals").cases.flatMap(sample => ["\n","\r\n"].map(eol =>
@@ -78,8 +78,8 @@ const reverts = {
   },
   "copy-current-source": {
     file:"src\\renderer.js",
-    from:"codeBlockCopySources.set(pre, scrollSource);",
-    to:"if (!codeBlockCopySources.has(pre)) codeBlockCopySources.set(pre, scrollSource);",
+    from:"codeBlockCopySources.set(pre, sourceReference);",
+    to:"if (!codeBlockCopySources.has(pre)) codeBlockCopySources.set(pre, sourceReference);",
     expect:["raw feedback reuse preserves authority",
       ...["reuse","search"].map(mode => "raw feedback "+mode+" reset uses current source and canonical markup")],
     mustPass:["raw feedback search preserves authority",
