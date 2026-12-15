@@ -10758,8 +10758,8 @@ const REVERTS = [
     // scope pins intact and allow only this exact Main variant for the proof.
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",',
-      to: '  "main": "69537315daf05899e33466f516d497d45f984457db9d450f8b83ed381c79ea80",',
+      from: '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",',
+      to: '  "main": "098bd7105c1d26fcaaaedba440deec4f001cc21902b9948ed0b2b05da908e9be",',
     }],
     expect: [/^focused queue serialises two same-path Save operations$/],
     mustPass: [
@@ -12593,14 +12593,14 @@ const REVERTS = [
     // all nine windowed suites - and the branch this neutralises is the one
     // that OVERWRITES.
     //
-    // Deliberately `if (false)` rather than deleting the block: the realistic
-    // accident is the condition being weakened, not the return disappearing,
+    // Deliberately replace only the relocation check with `false`: the
+    // realistic accident is the condition being weakened, not the return disappearing,
     // and short-circuiting keeps the function syntactically intact so the
     // failure is a wrong ANSWER rather than a parse error.
     what: "drop the already-relocated guard from the dev-profile decision",
     file: PROFILE_STARTUP,
-    from: '  if (path.resolve(app.getPath("userData")) !== path.resolve(standard)) {',
-    to: "  if (false) {",
+    from: '  if (getPackagedVisualPreviewId(app) || path.resolve(app.getPath("userData")) !== path.resolve(standard)) {',
+    to: "  if (getPackagedVisualPreviewId(app) || false) {",
     suite: "test:profile",
     expect: [
       /^a renamed packaged build preserves an explicitly relocated profile$/,
@@ -12632,8 +12632,8 @@ const REVERTS = [
     // checks whose profile it received.
     what: "drop the already-relocated guard and let main.js relocate an isolated test profile",
     file: PROFILE_STARTUP,
-    from: '  if (path.resolve(app.getPath("userData")) !== path.resolve(standard)) {',
-    to: "  if (false) {",
+    from: '  if (getPackagedVisualPreviewId(app) || path.resolve(app.getPath("userData")) !== path.resolve(standard)) {',
+    to: "  if (getPackagedVisualPreviewId(app) || false) {",
     suite: "test:startup",
     expect: [
       /^main\.js's dev-profile redirect declined an already-relocated userData directory$/,
@@ -12722,9 +12722,9 @@ const REVERTS = [
     // the comparison is exact on purpose.
     what: "lowercase the profile comparison, so a case-differing relocation reads as the default",
     file: PROFILE_STARTUP,
-    from: '  if (path.resolve(app.getPath("userData")) !== path.resolve(standard)) {',
+    from: '  if (getPackagedVisualPreviewId(app) || path.resolve(app.getPath("userData")) !== path.resolve(standard)) {',
     to:
-      '  if (path.resolve(app.getPath("userData")).toLowerCase() !== ' +
+      '  if (getPackagedVisualPreviewId(app) || path.resolve(app.getPath("userData")).toLowerCase() !== ' +
       "path.resolve(standard).toLowerCase()) {",
     suite: "test:profile",
     expect: [
@@ -25383,8 +25383,8 @@ const REVERTS = [
       "  const onDeclined = null; /* reverted for proof: a declined intent is never told */",
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",',
-      to: '  "main": "10fbdb8bad1a0b59e98323f4d29b9aa9fc755e5d90480f60972662fcf896b292",',
+      from: '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",',
+      to: '  "main": "2805ae50be3f79e0044527f60fdb0fb63de763ced47b30dfe992174a044a1d61",',
     }],
     expect: [
       /^a portable commit re-asks about an edit made after the install approval and Cancel keeps it$/,
@@ -26896,8 +26896,8 @@ const REVERTS = [
     to: "  if (!record || record.consumed || record.inFlight) return false;",
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",',
-      to: '  "main": "9d24aabfc4820198fa21f0985f737d99acf1ed99e5da5fd16ed3d05f7d89da24",',
+      from: '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",',
+      to: '  "main": "c88cc65b8123af53944ecdef730b892439473490bdceff93709bcc1a750ab0d3",',
     }],
     expect: [
       /^F22 missing-file poll cannot send while the production retry callback owns attempt two$/,
@@ -26946,7 +26946,7 @@ const REVERTS = [
       from:
         '{\n' +
         '  "suite": "04fd7c2eb39ab47b231338ccc9b60eb717d49ed7dda5eddfab11800f584948f9",\n' +
-        '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",\n' +
+        '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
         '  "closedRegistration": "0b1bc610dc956875a2bd47067a3ade856f8d43c8c23a029064d425350b04d606",\n' +
@@ -26957,7 +26957,7 @@ const REVERTS = [
       to:
         '{\n' +
         '  "suite": "eb53c3026919293dcb65fbd2877b8829dd5822ac9b9e7016fcb71582a986b08c",\n' +
-        '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",\n' +
+        '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
         '  "closedRegistration": "0b1bc610dc956875a2bd47067a3ade856f8d43c8c23a029064d425350b04d606",\n' +
@@ -27002,8 +27002,8 @@ const REVERTS = [
       "    left.dev !== right.dev ||\n",
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",',
-      to: '  "main": "e17fac7e8d218cb3a9ca9e6a814cd2a5f7a3081e42e0b2a1eee56c4ff314e1b1",',
+      from: '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",',
+      to: '  "main": "51ed532b0add07b87f3ae9ff9cf66f018e4e16b71384e76ad09a459bdf36e3f9",',
     }],
     expect: [
       /^F22 ctime-only metadata drift preserves a real tab reselection with accepted main and renderer owners$/,
@@ -29419,8 +29419,8 @@ const REVERTS = [
           to: '  openFile(path.join(__dirname, "..", "docs", "USER-GUIDE.md"), {',
           also: [{
             file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-            from: '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",',
-            to: '  "main": "b370acdbf43777af327ccca27298e75f471582d0431bbb90c6b4762fc5425f07",',
+            from: '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",',
+            to: '  "main": "4d717eee885d0e2c17a938954c3c3e0f226adcca17ef327d1e143800ca6ed41f",',
           }],
           suite: "test:sec08-dialog-extra-evidence",
           expect: [/^SEC-08 packaged User Guide opens the actual extra-resource with a main-issued document reference$/],
@@ -31792,8 +31792,8 @@ const REVERTS = [
           to: "        ...record.descriptor, diskVersion: record.descriptor.diskVersion,\n",
           also: [{
             file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-            from: '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",',
-            to: '  "main": "05d7ede0afae14272ab290d580a79609b2ad4586413528bbd715653dd55d4fa7",',
+            from: '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",',
+            to: '  "main": "996fca84a29208106cf63478e5328ff54aa633e3974f82b2f2b9a5be8b4e856a",',
           }],
           suite: "test:sec08-tab-authority-create-evidence",
           expect: [
