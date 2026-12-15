@@ -2949,12 +2949,20 @@ async function runLayoutFailureActor(scenario) {
       const resumedVote = timer(30000);
       assert.equal(mainContext.pendingShutdown, close);
       assert.notEqual(close.dispatchToken, closeToken);
+      assert.equal(close.dispatchedTo, mainContext.approvalRendererGeneration);
+      assert.equal(close.waitingForPendingSaves, false);
       assert.equal(heldVotes.length, 2);
-      page.markaloo.respondToQuitApproval({ id: close.id, gen: close.dispatchedTo,
-        dispatchToken: closeToken, dirtyFiles: [], revision: 13 });
-      queuedDeadline();
-      assert.equal(timer(30000), resumedVote, "neither the old vote nor its deadline may retire a valid retry");
+      assert.notEqual(queuedDeadline, resumedVote);
+      assert.equal(timers.has(queuedDeadline), false, "the retry has retired the queued deadline");
+      const queuedInstall = mainContext.queuedShutdown;
+      assert.equal(queuedInstall?.reason, "update-install");
       assert.equal(mainContext.updateInstallApprovalPending, true);
+      queuedDeadline();
+      assert.equal(timer(30000), resumedVote, "the retired queued deadline cannot retire a valid retry");
+      assert.equal(mainContext.pendingShutdown, close);
+      assert.equal(mainContext.queuedShutdown, queuedInstall);
+      assert.equal(mainContext.updateInstallApprovalPending, true);
+      assert.equal(resumes, 0, "the retired callback cannot release the queued Install");
       heldVotes[1]();
       assert.equal(mainContext.pendingShutdown?.reason, "update-install");
       assert.notEqual(mainContext.pendingShutdown.id, close.id, "Install must take its own fresh vote");
@@ -3190,14 +3198,40 @@ async function runLayoutFailureActor(scenario) {
         return;
       } else {
         const deferred = mainContext.pendingShutdown;
+        const oldRequest = events.findLast(({ channel }) => channel === "quit-approval-request").payload;
+        rendererSavePending = true;
+        heldVotes[0]();
+        assert.equal(deferred.waitingForPendingSaves, true);
+        assert.equal(timers.size, 0, "the first vote deferred on the actual renderer Save");
+        rendererSavePending = false;
+        page.dispatchEvent({ type: "save-status" });
+        const replacementDeadline = timer(30000);
+        assert.notEqual(replacementDeadline, voteDeadline);
+        assert.equal(heldVotes.length, 2);
+        assert.equal(mainContext.pendingShutdown, deferred);
+        const currentRequest = events.findLast(({ channel }) => channel === "quit-approval-request").payload;
+        assert.equal(oldRequest.id, currentRequest.id);
+        assert.equal(oldRequest.gen, currentRequest.gen);
+        assert.equal(currentRequest.gen, deferred.dispatchedTo);
+        assert.equal(currentRequest.dispatchToken, deferred.dispatchToken);
+        assert.notEqual(oldRequest.dispatchToken, currentRequest.dispatchToken);
+        assert.equal(deferred.waitingForPendingSaves, false);
+
         const stale = mainContext.staleShutdownResponseCount;
+        page.markaloo.respondToQuitApproval({ id: oldRequest.id, gen: oldRequest.gen,
+          dispatchToken: oldRequest.dispatchToken, dirtyFiles: [], revision: tabContext.documentRevision });
+        assert.equal(mainContext.staleShutdownResponseCount, stale + 1, "the old clean reply must be rejected");
+        assert.equal(timer(30000), replacementDeadline, "the old clean reply must leave the replacement vote armed");
+        assert.equal(mainContext.pendingShutdown, deferred);
+        assert.equal(mainContext.pendingShutdownCommit, null);
+        assert.equal(mainContext.shutdownAuthorized, false);
         for (const token of [undefined, 0, String(deferred.dispatchToken), deferred.dispatchToken + 1]) {
           page.markaloo.respondToQuitApproval({ id: deferred.id, gen: deferred.dispatchedTo,
             dispatchToken: token, dirtyFiles: [], revision: 13 });
         }
-        assert.equal(mainContext.staleShutdownResponseCount, stale + 4);
-        assert.equal(timer(30000), voteDeadline, "unmatched responses must leave the vote deadline armed");
-        voteDeadline();
+        assert.equal(mainContext.staleShutdownResponseCount, stale + 5);
+        assert.equal(timer(30000), replacementDeadline, "unmatched responses must leave the vote deadline armed");
+        replacementDeadline();
       }
       stayedOpen();
       const stale = mainContext.staleShutdownResponseCount;
