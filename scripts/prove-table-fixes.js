@@ -25309,6 +25309,11 @@ const REVERTS = [
       "function declineIntent(intent, why) {\n" +
       "  intent?.cancelQueuedDeferralDeadline?.();\n" +
       "  const onDeclined = null; /* reverted for proof: a declined intent is never told */",
+    also: [{
+      file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
+      from: '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",',
+      to: '  "main": "10fbdb8bad1a0b59e98323f4d29b9aa9fc755e5d90480f60972662fcf896b292",',
+    }],
     expect: [
       /^a portable commit re-asks about an edit made after the install approval and Cancel keeps it$/,
     ],
