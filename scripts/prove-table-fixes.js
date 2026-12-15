@@ -7,6 +7,7 @@
 // Anything that stays green under its own revert is vacuous.
 //
 // Usage: node scripts/prove-table-fixes.js [id ...]
+// MARKALOO_PROOF_PRISM_ROOT can name a verified Prism package outside this checkout.
 const { spawnSync } = require("child_process");
 const { createHash } = require("crypto");
 const fs = require("fs");
@@ -96,12 +97,74 @@ const VENDOR_MARKED = path.join(ROOT, "libs", "vendor", "marked.min.js");
 const VENDOR_MERMAID = path.join(ROOT, "libs", "vendor", "mermaid.min.js");
 const PRISM_BUNDLE = path.join(ROOT, "libs", "prismjs", "prism-bundle.js");
 const PRISM_VENDOR = path.join(ROOT, "scripts", "vendor-prism.js");
+const PROOF_PRISM_VERSION = "1.30.0";
+// Raw npm component SHA-256 pins keep the anchors independent of the bundle
+// they test. The renderer and vendoring paths do not use this proof input.
 const SYNTAX_COMPONENT_REVERTS = [
-  ["R1066", "rust"], ["R1067", "go"], ["R1068", "markup-templating"], ["R1069", "php"],
-  ["R1070", "ruby"], ["R1071", "swift"], ["R1072", "kotlin"], ["R1073", "dart"],
-  ["R1074", "r"], ["R1075", "powershell"], ["R1076", "yaml"], ["R1077", "toml"],
-  ["R1078", "markdown"],
+  ["R1066", "rust", "8ca261bb964333c717703059de8ff81e80a75d52c637913ef6f982da1ee82acb"],
+  ["R1067", "go", "1225b4afb593126d4082da5fd2b131aede39831c2b2a62d6b07ea025acd2bf3f"],
+  ["R1068", "markup-templating", "f30f032fbe9ae45fcc0fe93e7e930906ee70c3eebeb7e35a5e96ed09caf1b730"],
+  ["R1069", "php", "9ec5c5a78996db36f16d000b81e3f1cd27ac4edb3e1fc0ff6fe5aba9f9c7b377"],
+  ["R1070", "ruby", "2511dcef4c4c79f8be63fcdcd56af9be91406a5ed192065da3713ab45bdb97b2"],
+  ["R1071", "swift", "69c8a062618949fbc7b69989ab7fb2b7bc111b28ea329e53713c7a2885614b20"],
+  ["R1072", "kotlin", "68c1ddff0d10147c006688289c310ccbfb5283c8687b4bcb9bf7bc9bbdf9f41c"],
+  ["R1073", "dart", "906161333796982dcfee193b58d1cc7e1bf953c158bb25cfd07bf37c85df5e11"],
+  ["R1074", "r", "4befa5be96b6404c53ebc7c00e66df4a823169ab67f196ce2455451072fd1328"],
+  ["R1075", "powershell", "1ed401e08fc42847849774f9c9e171545ead0e0495958ea050aa9188db6c9849"],
+  ["R1076", "yaml", "719c8e8b8c344dc9de510c729f65ba840b1502a0a8e7e25e2ad19ee715f65c02"],
+  ["R1077", "toml", "bc71428fec2670d59cda5ad3359615c91892f914f526cf6bfe316fc2ad55aff2"],
+  ["R1078", "markdown", "9f1166a087d9a9ffb3a833f2bccbe00920b55b41ade02a0b3054b7ab5fbc70ea"],
 ];
+
+function readProofPrismComponents() {
+  const configured = process.env.MARKALOO_PROOF_PRISM_ROOT;
+  // The full harness starts its anchor audit from the checkout, which may
+  // have a different working directory (or drive) than the caller.
+  if (configured !== undefined &&
+      (!path.isAbsolute(configured) || (process.platform === "win32" && path.parse(configured).root.length === 1))) {
+    throw new Error("MARKALOO_PROOF_PRISM_ROOT must name a fully qualified Prism package directory");
+  }
+  // Lexically removing ".." can select a different package across a symlink.
+  if (configured?.split(process.platform === "win32" ? /[\\/]/ : "/").includes("..")) {
+    throw new Error("MARKALOO_PROOF_PRISM_ROOT must not contain parent (..) segments");
+  }
+  const root = configured === undefined
+    ? path.join(ROOT, "node_modules", "prismjs")
+    : path.resolve(configured);
+  const source = configured === undefined
+    ? "repository default (set MARKALOO_PROOF_PRISM_ROOT to override)"
+    : "MARKALOO_PROOF_PRISM_ROOT";
+  function read(relative) {
+    const file = path.join(root, relative);
+    try {
+      if (!fs.statSync(file).isFile()) throw new Error("not a regular file");
+      return fs.readFileSync(file);
+    } catch (error) {
+      throw new Error(`Proof Prism input (${source}): cannot read ${file}: ${error.message}`, { cause: error });
+    }
+  }
+  const manifest = read("package.json").toString("utf8");
+  let metadata;
+  try {
+    metadata = JSON.parse(manifest);
+  } catch (error) {
+    throw new Error(`Proof Prism input (${source}): invalid JSON at ${path.join(root, "package.json")}`, { cause: error });
+  }
+  const { name, version } = metadata || {};
+  if (name !== "prismjs" || version !== PROOF_PRISM_VERSION) {
+    throw new Error(`Proof Prism input (${source}): expected prismjs ${PROOF_PRISM_VERSION} at ${root}`);
+  }
+  return new Map(SYNTAX_COMPONENT_REVERTS.map(([, language, expectedHash]) => {
+    const relative = path.join("components", `prism-${language}.min.js`);
+    const bytes = read(relative);
+    if (createHash("sha256").update(bytes).digest("hex") !== expectedHash) {
+      throw new Error(`Proof Prism input (${source}): SHA-256 mismatch at ${path.join(root, relative)}`);
+    }
+    return [language, bytes.toString("utf8").replace(/\r\n/g, "\n").trimEnd()];
+  }));
+}
+
+const proofPrismComponents = readProofPrismComponents();
 const SYNTAX_REVERT_IDS = SYNTAX_COMPONENT_REVERTS.map(([id]) => id)
   .concat(["R1079", "R1080", "R1081", "R1082", "R1083"]);
 const PREVIEW_RESTORE_CONTROLS = [
@@ -9556,9 +9619,7 @@ const REVERTS = [
   ...SYNTAX_COMPONENT_REVERTS.map(([id, language]) => ({
     id, what: "omit the official Prism " + language + " component from the shipped bundle",
     file: PRISM_BUNDLE,
-    from: "/* prism-" + language + ".min.js */\n" + fs.readFileSync(
-      path.join(ROOT, "node_modules", "prismjs", "components", "prism-" + language + ".min.js"),
-      "utf8").replace(/\r\n/g, "\n").trimEnd(),
+    from: "/* prism-" + language + ".min.js */\n" + proofPrismComponents.get(language),
     to: "/* Official " + language + " component omitted for proof. */",
     suite: "test:syntax-" + language,
     expect: [new RegExp("^syntax " + (language === "markup-templating" ? "php" : language) +
