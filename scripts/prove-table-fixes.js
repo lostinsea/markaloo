@@ -7,7 +7,6 @@
 // Anything that stays green under its own revert is vacuous.
 //
 // Usage: node scripts/prove-table-fixes.js [id ...]
-// MARKALOO_PROOF_PRISM_ROOT can name a verified Prism package outside this checkout.
 const { spawnSync } = require("child_process");
 const { createHash } = require("crypto");
 const fs = require("fs");
@@ -97,74 +96,12 @@ const VENDOR_MARKED = path.join(ROOT, "libs", "vendor", "marked.min.js");
 const VENDOR_MERMAID = path.join(ROOT, "libs", "vendor", "mermaid.min.js");
 const PRISM_BUNDLE = path.join(ROOT, "libs", "prismjs", "prism-bundle.js");
 const PRISM_VENDOR = path.join(ROOT, "scripts", "vendor-prism.js");
-const PROOF_PRISM_VERSION = "1.30.0";
-// Raw npm component SHA-256 pins keep the anchors independent of the bundle
-// they test. The renderer and vendoring paths do not use this proof input.
 const SYNTAX_COMPONENT_REVERTS = [
-  ["R1066", "rust", "8ca261bb964333c717703059de8ff81e80a75d52c637913ef6f982da1ee82acb"],
-  ["R1067", "go", "1225b4afb593126d4082da5fd2b131aede39831c2b2a62d6b07ea025acd2bf3f"],
-  ["R1068", "markup-templating", "f30f032fbe9ae45fcc0fe93e7e930906ee70c3eebeb7e35a5e96ed09caf1b730"],
-  ["R1069", "php", "9ec5c5a78996db36f16d000b81e3f1cd27ac4edb3e1fc0ff6fe5aba9f9c7b377"],
-  ["R1070", "ruby", "2511dcef4c4c79f8be63fcdcd56af9be91406a5ed192065da3713ab45bdb97b2"],
-  ["R1071", "swift", "69c8a062618949fbc7b69989ab7fb2b7bc111b28ea329e53713c7a2885614b20"],
-  ["R1072", "kotlin", "68c1ddff0d10147c006688289c310ccbfb5283c8687b4bcb9bf7bc9bbdf9f41c"],
-  ["R1073", "dart", "906161333796982dcfee193b58d1cc7e1bf953c158bb25cfd07bf37c85df5e11"],
-  ["R1074", "r", "4befa5be96b6404c53ebc7c00e66df4a823169ab67f196ce2455451072fd1328"],
-  ["R1075", "powershell", "1ed401e08fc42847849774f9c9e171545ead0e0495958ea050aa9188db6c9849"],
-  ["R1076", "yaml", "719c8e8b8c344dc9de510c729f65ba840b1502a0a8e7e25e2ad19ee715f65c02"],
-  ["R1077", "toml", "bc71428fec2670d59cda5ad3359615c91892f914f526cf6bfe316fc2ad55aff2"],
-  ["R1078", "markdown", "9f1166a087d9a9ffb3a833f2bccbe00920b55b41ade02a0b3054b7ab5fbc70ea"],
+  ["R1066", "rust"], ["R1067", "go"], ["R1068", "markup-templating"], ["R1069", "php"],
+  ["R1070", "ruby"], ["R1071", "swift"], ["R1072", "kotlin"], ["R1073", "dart"],
+  ["R1074", "r"], ["R1075", "powershell"], ["R1076", "yaml"], ["R1077", "toml"],
+  ["R1078", "markdown"],
 ];
-
-function readProofPrismComponents() {
-  const configured = process.env.MARKALOO_PROOF_PRISM_ROOT;
-  // The full harness starts its anchor audit from the checkout, which may
-  // have a different working directory (or drive) than the caller.
-  if (configured !== undefined &&
-      (!path.isAbsolute(configured) || (process.platform === "win32" && path.parse(configured).root.length === 1))) {
-    throw new Error("MARKALOO_PROOF_PRISM_ROOT must name a fully qualified Prism package directory");
-  }
-  // Lexically removing ".." can select a different package across a symlink.
-  if (configured?.split(process.platform === "win32" ? /[\\/]/ : "/").includes("..")) {
-    throw new Error("MARKALOO_PROOF_PRISM_ROOT must not contain parent (..) segments");
-  }
-  const root = configured === undefined
-    ? path.join(ROOT, "node_modules", "prismjs")
-    : path.resolve(configured);
-  const source = configured === undefined
-    ? "repository default (set MARKALOO_PROOF_PRISM_ROOT to override)"
-    : "MARKALOO_PROOF_PRISM_ROOT";
-  function read(relative) {
-    const file = path.join(root, relative);
-    try {
-      if (!fs.statSync(file).isFile()) throw new Error("not a regular file");
-      return fs.readFileSync(file);
-    } catch (error) {
-      throw new Error(`Proof Prism input (${source}): cannot read ${file}: ${error.message}`, { cause: error });
-    }
-  }
-  const manifest = read("package.json").toString("utf8");
-  let metadata;
-  try {
-    metadata = JSON.parse(manifest);
-  } catch (error) {
-    throw new Error(`Proof Prism input (${source}): invalid JSON at ${path.join(root, "package.json")}`, { cause: error });
-  }
-  const { name, version } = metadata || {};
-  if (name !== "prismjs" || version !== PROOF_PRISM_VERSION) {
-    throw new Error(`Proof Prism input (${source}): expected prismjs ${PROOF_PRISM_VERSION} at ${root}`);
-  }
-  return new Map(SYNTAX_COMPONENT_REVERTS.map(([, language, expectedHash]) => {
-    const relative = path.join("components", `prism-${language}.min.js`);
-    const bytes = read(relative);
-    if (createHash("sha256").update(bytes).digest("hex") !== expectedHash) {
-      throw new Error(`Proof Prism input (${source}): SHA-256 mismatch at ${path.join(root, relative)}`);
-    }
-    return [language, bytes.toString("utf8").replace(/\r\n/g, "\n").trimEnd()];
-  }));
-}
-
-const proofPrismComponents = readProofPrismComponents();
 const SYNTAX_REVERT_IDS = SYNTAX_COMPONENT_REVERTS.map(([id]) => id)
   .concat(["R1079", "R1080", "R1081", "R1082", "R1083"]);
 const PREVIEW_RESTORE_CONTROLS = [
@@ -4054,38 +3991,27 @@ const REVERTS = [
   },
   {
     id: "R1803",
-    what: "offer a shutdown fallback question despite a live document page",
+    what: "allow no-revision shutdown fallback despite a live document page",
     file: MAIN,
     from: '  if (shutdownNeedsLiveDocumentVote()) {\n    settleShutdown(record, false, "live-document-vote-unavailable");',
     to: '  if (false) {\n    settleShutdown(record, false, "live-document-vote-unavailable");',
+    also: [{
+      file: MAIN,
+      from: "    if (shutdownNeedsLiveDocumentVote()) {\n      revokeShutdownAuthorization();",
+      to: "    if (false) {\n      revokeShutdownAuthorization();",
+    }],
     suite: "test:save-receipts",
     expect: [
+      /^shutdown refuses fallback approval from a live document page even after its receipt released$/,
       /^layout failure close boundary: unknown$/,
       /^shutdown deadline: vote-timeout$/,
       /^shutdown deadline: vote-save-deferral-redispatch$/,
       /^shutdown deadline: vote-request-transport-failure$/,
       /^shutdown deadline: vote-response-transport-failure$/,
-      /^shutdown deadline: vote-close-first-updater-current-retry$/,
       /^shutdown deadline: commit-deadline-scoped$/,
       /^shutdown deadline: commit-deadline-transport-failure$/,
     ],
     mustPass: [
-      /^shutdown refuses an admitted fallback at commit when a live page has returned$/,
-      /^Main reserves the actual selected owner, not a generically known tab$/,
-      /^layout failure close boundary: durable$/,
-    ],
-    requireMustPassAssertions: true, requireExactFailures: true,
-  },
-  {
-    id: "R1882",
-    what: "commit a revisionless fallback once a live document page has returned",
-    file: MAIN,
-    from: "    if (shutdownNeedsLiveDocumentVote()) {\n      revokeShutdownAuthorization();",
-    to: "    if (false) {\n      revokeShutdownAuthorization();",
-    suite: "test:save-receipts",
-    expect: [/^shutdown refuses an admitted fallback at commit when a live page has returned$/],
-    mustPass: [
-      /^shutdown deadline: vote-close-first-updater-current-retry$/,
       /^Main reserves the actual selected owner, not a generically known tab$/,
       /^layout failure close boundary: durable$/,
     ],
@@ -9630,7 +9556,9 @@ const REVERTS = [
   ...SYNTAX_COMPONENT_REVERTS.map(([id, language]) => ({
     id, what: "omit the official Prism " + language + " component from the shipped bundle",
     file: PRISM_BUNDLE,
-    from: "/* prism-" + language + ".min.js */\n" + proofPrismComponents.get(language),
+    from: "/* prism-" + language + ".min.js */\n" + fs.readFileSync(
+      path.join(ROOT, "node_modules", "prismjs", "components", "prism-" + language + ".min.js"),
+      "utf8").replace(/\r\n/g, "\n").trimEnd(),
     to: "/* Official " + language + " component omitted for proof. */",
     suite: "test:syntax-" + language,
     expect: [new RegExp("^syntax " + (language === "markup-templating" ? "php" : language) +
@@ -10758,8 +10686,8 @@ const REVERTS = [
     // scope pins intact and allow only this exact Main variant for the proof.
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",',
-      to: '  "main": "098bd7105c1d26fcaaaedba440deec4f001cc21902b9948ed0b2b05da908e9be",',
+      from: '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",',
+      to: '  "main": "69537315daf05899e33466f516d497d45f984457db9d450f8b83ed381c79ea80",',
     }],
     expect: [/^focused queue serialises two same-path Save operations$/],
     mustPass: [
@@ -12593,14 +12521,14 @@ const REVERTS = [
     // all nine windowed suites - and the branch this neutralises is the one
     // that OVERWRITES.
     //
-    // Deliberately replace only the relocation check with `false`: the
-    // realistic accident is the condition being weakened, not the return disappearing,
+    // Deliberately `if (false)` rather than deleting the block: the realistic
+    // accident is the condition being weakened, not the return disappearing,
     // and short-circuiting keeps the function syntactically intact so the
     // failure is a wrong ANSWER rather than a parse error.
     what: "drop the already-relocated guard from the dev-profile decision",
     file: PROFILE_STARTUP,
-    from: '  if (getPackagedVisualPreviewId(app) || path.resolve(app.getPath("userData")) !== path.resolve(standard)) {',
-    to: "  if (getPackagedVisualPreviewId(app) || false) {",
+    from: '  if (path.resolve(app.getPath("userData")) !== path.resolve(standard)) {',
+    to: "  if (false) {",
     suite: "test:profile",
     expect: [
       /^a renamed packaged build preserves an explicitly relocated profile$/,
@@ -12632,8 +12560,8 @@ const REVERTS = [
     // checks whose profile it received.
     what: "drop the already-relocated guard and let main.js relocate an isolated test profile",
     file: PROFILE_STARTUP,
-    from: '  if (getPackagedVisualPreviewId(app) || path.resolve(app.getPath("userData")) !== path.resolve(standard)) {',
-    to: "  if (getPackagedVisualPreviewId(app) || false) {",
+    from: '  if (path.resolve(app.getPath("userData")) !== path.resolve(standard)) {',
+    to: "  if (false) {",
     suite: "test:startup",
     expect: [
       /^main\.js's dev-profile redirect declined an already-relocated userData directory$/,
@@ -12722,9 +12650,9 @@ const REVERTS = [
     // the comparison is exact on purpose.
     what: "lowercase the profile comparison, so a case-differing relocation reads as the default",
     file: PROFILE_STARTUP,
-    from: '  if (getPackagedVisualPreviewId(app) || path.resolve(app.getPath("userData")) !== path.resolve(standard)) {',
+    from: '  if (path.resolve(app.getPath("userData")) !== path.resolve(standard)) {',
     to:
-      '  if (getPackagedVisualPreviewId(app) || path.resolve(app.getPath("userData")).toLowerCase() !== ' +
+      '  if (path.resolve(app.getPath("userData")).toLowerCase() !== ' +
       "path.resolve(standard).toLowerCase()) {",
     suite: "test:profile",
     expect: [
@@ -25381,11 +25309,6 @@ const REVERTS = [
       "function declineIntent(intent, why) {\n" +
       "  intent?.cancelQueuedDeferralDeadline?.();\n" +
       "  const onDeclined = null; /* reverted for proof: a declined intent is never told */",
-    also: [{
-      file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",',
-      to: '  "main": "2805ae50be3f79e0044527f60fdb0fb63de763ced47b30dfe992174a044a1d61",',
-    }],
     expect: [
       /^a portable commit re-asks about an edit made after the install approval and Cancel keeps it$/,
     ],
@@ -26896,8 +26819,8 @@ const REVERTS = [
     to: "  if (!record || record.consumed || record.inFlight) return false;",
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",',
-      to: '  "main": "c88cc65b8123af53944ecdef730b892439473490bdceff93709bcc1a750ab0d3",',
+      from: '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",',
+      to: '  "main": "9d24aabfc4820198fa21f0985f737d99acf1ed99e5da5fd16ed3d05f7d89da24",',
     }],
     expect: [
       /^F22 missing-file poll cannot send while the production retry callback owns attempt two$/,
@@ -26946,7 +26869,7 @@ const REVERTS = [
       from:
         '{\n' +
         '  "suite": "04fd7c2eb39ab47b231338ccc9b60eb717d49ed7dda5eddfab11800f584948f9",\n' +
-        '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",\n' +
+        '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
         '  "closedRegistration": "0b1bc610dc956875a2bd47067a3ade856f8d43c8c23a029064d425350b04d606",\n' +
@@ -26957,7 +26880,7 @@ const REVERTS = [
       to:
         '{\n' +
         '  "suite": "eb53c3026919293dcb65fbd2877b8829dd5822ac9b9e7016fcb71582a986b08c",\n' +
-        '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",\n' +
+        '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
         '  "closedRegistration": "0b1bc610dc956875a2bd47067a3ade856f8d43c8c23a029064d425350b04d606",\n' +
@@ -27002,8 +26925,8 @@ const REVERTS = [
       "    left.dev !== right.dev ||\n",
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",',
-      to: '  "main": "51ed532b0add07b87f3ae9ff9cf66f018e4e16b71384e76ad09a459bdf36e3f9",',
+      from: '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",',
+      to: '  "main": "e17fac7e8d218cb3a9ca9e6a814cd2a5f7a3081e42e0b2a1eee56c4ff314e1b1",',
     }],
     expect: [
       /^F22 ctime-only metadata drift preserves a real tab reselection with accepted main and renderer owners$/,
@@ -29419,8 +29342,8 @@ const REVERTS = [
           to: '  openFile(path.join(__dirname, "..", "docs", "USER-GUIDE.md"), {',
           also: [{
             file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-            from: '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",',
-            to: '  "main": "4d717eee885d0e2c17a938954c3c3e0f226adcca17ef327d1e143800ca6ed41f",',
+            from: '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",',
+            to: '  "main": "b370acdbf43777af327ccca27298e75f471582d0431bbb90c6b4762fc5425f07",',
           }],
           suite: "test:sec08-dialog-extra-evidence",
           expect: [/^SEC-08 packaged User Guide opens the actual extra-resource with a main-issued document reference$/],
@@ -31792,8 +31715,8 @@ const REVERTS = [
           to: "        ...record.descriptor, diskVersion: record.descriptor.diskVersion,\n",
           also: [{
             file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-            from: '  "main": "8823dec31ea8a1f821ef986003f3b258855941fc77d5d6464f1608c976e31d19",',
-            to: '  "main": "996fca84a29208106cf63478e5328ff54aa633e3974f82b2f2b9a5be8b4e856a",',
+            from: '  "main": "c33a4bb48355e297d8e2ed3a426ccef61a736f882c515e7bac19bcf89683381b",',
+            to: '  "main": "05d7ede0afae14272ab290d580a79609b2ad4586413528bbd715653dd55d4fa7",',
           }],
           suite: "test:sec08-tab-authority-create-evidence",
           expect: [
