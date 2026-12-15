@@ -1035,11 +1035,18 @@ async function proofRun(group) {
     const end = source.indexOf("\n// Installing an update", start);
     if (start < 0 || end < 0) throw new Error("Missing actual release fallback boundary");
     const ports = new EventEmitter(), urls = [];
-    vm.runInNewContext(source.slice(start, end), {
+    const context = {
       ipcMain: ports, isUpdaterSender: event => event.accepted === true,
+      visualPreviewPackaged: true,
       updateSchedule: f.owner, updateState: f.state,
       shell: { openExternal(url) { urls.push(url); return Promise.reject(new Error("Fixture browser refused")); } },
-    });
+    };
+    vm.runInNewContext(source.slice(start, end), context);
+    ports.emit("open-update-release", { accepted: true });
+    check("private Visual Preview does not open the production release page",
+      urls.length === 0 && f.owner.snapshot().presentationId === prior &&
+      f.owner.snapshot().presentationDismissed);
+    context.visualPreviewPackaged = false;
     ports.emit("open-update-release", { accepted: false });
     check("release fallback rejects unauthorized requests without opening or spending presentation",
       f.state.snapshot().manualOnly && urls.length === 0 && f.owner.snapshot().presentationId === prior &&

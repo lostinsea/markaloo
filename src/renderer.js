@@ -6213,11 +6213,12 @@ const visualRoot = '../poc/wysiwyg/';
 async function loadVisualSurface() {
   const packages = ['orderedmap', 'prosemirror-commands', 'prosemirror-model',
     'prosemirror-schema-list', 'prosemirror-state', 'prosemirror-transform', 'prosemirror-view'];
+  const modules = window.markaloo.visualPreviewPackaged ? 'vendor' : 'node_modules';
   const map = document.createElement('script');
   map.type = 'importmap';
   map.textContent = JSON.stringify({ imports: Object.fromEntries([
-    ['marked', `${visualRoot}node_modules/marked/lib/marked.esm.js`],
-    ...packages.map(name => [name, `${visualRoot}node_modules/${name}/dist/index.js`]),
+    ['marked', `${visualRoot}${modules}/marked/lib/marked.esm.js`],
+    ...packages.map(name => [name, `${visualRoot}${modules}/${name}/dist/index.js`]),
   ]) });
   document.head.append(map);
   const module = await import('../poc/wysiwyg/markaloo.mjs');

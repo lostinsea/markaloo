@@ -1443,12 +1443,25 @@ async function runComposition() {
     assert.equal(await page('visualSurface.composing'), true, 'the previous blur cannot release a newer IME episode');
     assert.deepEqual(await snapshot(), retired);
 
+    const refused = await page(`CustomTabs.switchToTab(${q(secondTab)})`);
+    const afterRefusal = await page(`({
+      active: CustomTabs.getActiveTab().id,
+      composing: visualSurface.composing,
+    })`);
+    assert.equal(refused, false, 'the programmatic switch must refuse active composition');
+    assert.deepEqual(afterRefusal, { active: firstTab, composing: true });
+    assert.deepEqual(await snapshot(), retired);
+    console.log(`PASS composing switch refused: requested=${secondTab} active=${afterRefusal.active}`);
+
+    await page(`document.getElementById('menuBtn').focus()`);
+    await waitPage('the active owner settles composition before switching', '!visualSurface.composing');
+    assert.deepEqual(await snapshot(), retired, 'composition settlement keeps the outgoing exact draft');
     await click(`.tab[data-tab-id="${secondTab}"]`);
     await waitPage('the second tab owns Visual after switching',
       `currentFilePath === ${q(second)} && visualSurface.owner === fileOpenSequence`);
     const next = await snapshot();
     assert.notEqual(next.visualOwner, retired.visualOwner);
-    await assertExact('retiring a composing view does not leak preedit into the new owner', otherSource);
+    await assertExact('switching after composition does not leak preedit into the new owner', otherSource);
     assert.equal(await page('visualSurface.composing'), false);
     await selectText(paragraph, 2);
     await win.webContents.insertText('z');

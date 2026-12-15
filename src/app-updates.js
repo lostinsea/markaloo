@@ -158,20 +158,21 @@
 
   function render() {
     if (!state) return;
-    const text = description(state);
+    const preview = window.markaloo.visualPreviewPackaged === true;
+    const text = preview ? "Updates are not available in the private Visual Preview." : description(state);
     const inProgress = ["downloading", "finalizing"].includes(state.status);
     if (about) {
       about.version.textContent = `Version ${state.installedVersion}`;
-      about.check.disabled = !state.canCheck;
+      about.check.disabled = preview || !state.canCheck;
       about.check.textContent = state.status === "checking" ? "Checking\u2026" : "Check for updates";
       about.status.textContent = text;
       about.progress.hidden = !inProgress;
       about.progress.value = state.percent;
-      about.download.hidden = !state.availableVersion ||
+      about.download.hidden = preview || !state.availableVersion ||
         (!state.canDownload && !state.manualOnly);
       about.download.disabled = !state.canCheck;
       about.download.textContent = state.manualOnly ? "Open release downloads" : "Download";
-      about.install.hidden = !state.canInstall;
+      about.install.hidden = preview || !state.canInstall;
     }
     title.textContent = state.status === "error" ? "Update request failed"
       : state.readyVersion ? "Update ready" : state.availableVersion ? "Update available" : "Update status";

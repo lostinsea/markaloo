@@ -12,7 +12,12 @@ Add Note and Find Note are Reading actions, not Visual or Advanced commands.
 **Advanced** opens the existing
 source and preview panes; **Visual** returns without discarding. Use Save in
 either presentation, and **Exit Edit** to return to Reading.
-The installed app does not load this experiment or its dependencies.
+The standard installer does not include this experiment or its dependencies.
+For a separate, private Windows Sandbox installer, use the same two `npm ci`
+steps and run `npm run build-installer -- --config poc/wysiwyg/preview-builder.cjs`.
+The installer is written to `dist-visual-preview`. It uses a separate app and
+profile identity and does not check for Markaloo updates. Do not publish it as
+a Markaloo release.
 Use **Dismiss Visual edit warning** to clear a refusal without changing the
 document. A successful edit or history operation, or leaving the document,
 also clears the old warning.

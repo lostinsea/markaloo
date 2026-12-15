@@ -454,7 +454,7 @@ async function windowsAdmissionRejectionContracts() {
       WINDOW_STATE_FILE: "settings", updateReaderWindow: () => win,
       shutdownOwnerWindow: () => options.owner?.(win) || win,
       getAutoUpdater: () => updater, isExistingRegularFile: file => file === installer,
-      isPortable: false, updateInstallStarted: false, activeUpdaterInstallAttempt: null,
+      isPortable: false, visualPreviewPackaged: false, updateInstallStarted: false, activeUpdaterInstallAttempt: null,
       updateSurface: { frame, mainDialog: false, modal: false },
       ownedDialogs: { owners: new Set() }, updateMainDialogDepth: 0,
       pendingShutdown: null, pendingShutdownCommit: null,

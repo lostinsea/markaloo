@@ -832,8 +832,10 @@ function copyDocumentQueryReply(result, fields) {
     : { known: false };
 }
 
-const wysiwygPocEnabled = process.argv.includes("--markaloo-newline-alignment-diagnostics") &&
-  process.env?.MARKALOO_WYSIWYG_POC === "1";
+const visualPreviewPackaged = process.argv.includes("--markaloo-visual-preview");
+const wysiwygPocEnabled = visualPreviewPackaged ||
+  (process.argv.includes("--markaloo-newline-alignment-diagnostics") &&
+    process.env?.MARKALOO_WYSIWYG_POC === "1");
 const api = Object.freeze({
   platform: process.platform,
   onReadingHistoryCommand(callback) {
@@ -943,6 +945,7 @@ const api = Object.freeze({
     return subscribeDocumentEvent("update-status", callback);
   },
   wysiwygPocEnabled,
+  ...(visualPreviewPackaged ? { visualPreviewPackaged } : {}),
   ...(wysiwygPocEnabled ? {
     async pickVisualImagePath() {
       const selected = await ipcRenderer.invoke("visual-pick-image-path");
