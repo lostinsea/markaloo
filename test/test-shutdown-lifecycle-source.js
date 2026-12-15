@@ -706,13 +706,14 @@ async function mermaidAdmissionContract() {
 }
 
 function checkR594Anchor() {
-  const mainPath = path.join(__dirname, "..", "src", "main.js");
+  const root = path.join(__dirname, "..");
+  const mainPath = path.join(root, "src", "main.js");
   const main = fs.readFileSync(mainPath, "utf8").replace(/\r\n/g, "\n");
-  const harness = fs.readFileSync(path.join(__dirname, "..", "scripts", "prove-table-fixes.js"), "utf8");
+  const harness = fs.readFileSync(path.join(root, "scripts", "prove-table-fixes.js"), "utf8");
   // Read the real record without loading the mutation runner or its suites.
   const records = [...harness.matchAll(/^  \{\r?\n    id: "R594",\r?\n[\s\S]*?^  \},/gm)];
   assert.equal(records.length, 1, "The original R594 record must be present exactly once");
-  const record = vm.runInNewContext(`(${records[0][0].slice(0, -1)})`, { MAIN: mainPath });
+  const record = vm.runInNewContext(`(${records[0][0].slice(0, -1)})`, { MAIN: mainPath, path, ROOT: root });
   const callback = "  const onDeclined = intent && intent.onDeclined;";
   const cancellation = "  intent?.cancelQueuedDeferralDeadline?.();";
   const target = ["function declineIntent(intent, why) {", cancellation, callback].join("\n");
