@@ -6845,7 +6845,7 @@ function provesVisualGapParagraph(before, after, from, insert, paragraphAt, raw)
     });
 }
 
-function patchVisualGapParagraph(sequence, projection, splice, next, source, previous, following, gap, live) {
+function patchVisualGapParagraph(sequence, projection, splice, next, source, previous, following, gap, live, isolated = false) {
   const current = () => canPatchVisualProjection(sequence, projection, source) &&
     visualSurface?.owner === sequence && !visualSurface.composing &&
     projection.tab === currentDocumentActionOwner() && !!projection.documentKey &&
@@ -6880,7 +6880,14 @@ function patchVisualGapParagraph(sequence, projection, splice, next, source, pre
   if (!slot) return null;
   const stage = document.createElement('template');
   try {
-    if (!provesVisualGapParagraph(before, source, from, insert, next.from, raw)) return null;
+    if (isolated) {
+      // The source session proved isolation at a literal root boundary. The
+      // retained renderer must independently own that same boundary.
+      const separator = normaliseReloadSnapshot(before.slice(left?.to, from));
+      if (!left || !right || !['heading', 'paragraph'].includes(left.type) || right.type !== 'paragraph' ||
+          right.from !== from || next.from !== from || !/^[A-Za-z0-9]$/.test(raw) ||
+          !/^\n{2,}$/.test(separator) || normaliseReloadSnapshot(trailing) !== '\n\n') return null;
+    } else if (!provesVisualGapParagraph(before, source, from, insert, next.from, raw)) return null;
     stage.innerHTML = sanitizeHtml(marked.parse(raw));
   } catch (error) {
     console.error('Could not stage the accepted Visual paragraph insertion; redrawing:', error);
@@ -6943,22 +6950,38 @@ function stageVisualMermaidParagraphRemoval(sequence, projection, splice, block,
   };
 }
 
-function stageVisualProseRange(sequence, projection, from, to, next, source, inlineCode) {
-  if (!canPatchVisualProjection(sequence, projection, source)) return null;
+function stageVisualProseRange(sequence, projection, from, to, next, source, inlineCode, flatList) {
+  const current = () => canPatchVisualProjection(sequence, projection, source) && (!flatList ||
+    (visualSurface?.owner === sequence && !visualSurface.composing &&
+      projection.tab === currentDocumentActionOwner() && !!projection.documentKey &&
+      projection.documentKey === saveDocumentIdentityKey(currentSaveDocumentIdentity())));
+  if (!current()) return null;
   const first = projection.blocks.findIndex(block => block.from === from);
   const last = projection.blocks.findIndex(block => block.to === to);
   if (first < 0 || last < first) return null;
-  const old = projection.blocks.slice(first, last + 1).map(block => block.body);
+  const entries = projection.blocks.slice(first, last + 1);
+  const old = entries.map(block => block.body);
+  const sameList = entries.length === 1 && entries[0].type === 'list' &&
+    next.length === 1 && next[0].type === 'list' && ['UL', 'OL'].includes(old[0].tagName);
+  if (flatList && !sameList) return null;
   const parent = old[0].parentElement;
   if (parent !== viewer && readingCollapsibleSections.get(parent?.previousElementSibling)?.section !== parent) return null;
-  const mounted = () => viewer.contains(parent) && old.every((body, i) => body.tagName === 'P' &&
-    body.parentElement === parent && (!i || old[i - 1].nextSibling === body));
-  if (!mounted()) return null;
-  for (const body of old) {
+  const focus = flatList ? document.activeElement : null;
+  const mounted = () => (!flatList || old[0].contains(focus) && document.activeElement === focus) &&
+    viewer.contains(parent) && old.every((body, i) => (flatList || body.tagName === 'P') &&
+      body.parentElement === parent && (!i || old[i - 1].nextSibling === body));
+  const canonicalBody = body => {
     const undecorated = body.cloneNode(true);
     undecorated.removeAttribute('contenteditable');
-    if (visualCanonical.get(body) !== undecorated.outerHTML) return null;
-  }
+    if (flatList) {
+      for (const item of undecorated.children) {
+        if (item.tagName !== 'LI') return false;
+        if (item.getAttribute('contenteditable') === 'true') item.removeAttribute('contenteditable');
+      }
+    }
+    return visualCanonical.get(body) === undecorated.outerHTML;
+  };
+  if (!mounted() || !old.every(canonicalBody)) return null;
 
   const previous = projection.source.slice(from, to), raw = source.slice(from, next.at(-1).to);
   // Keep the detached parser out of the full renderer's fence, HTML and
@@ -6987,7 +7010,8 @@ function stageVisualProseRange(sequence, projection, from, to, next, source, inl
   const atEnd = projection.source.length - to <= 2 && (suffix === '' || suffix === '\n');
   // A multiline reference title can cross blank lines after renderer preprocessing.
   // Don't project a span that could change where such a title or definition ends.
-  const referenceSyntax = /[\[\]"'()\\]/;
+  // A proved flat list starts each line with a marker, not a title delimiter.
+  const referenceSyntax = flatList ? /[\[\]"()\\]/ : /[\[\]"'()\\]/;
   const referenceSafe = !referenceSyntax.test(previous) && !referenceSyntax.test(raw) &&
     (from === bom || prefix.endsWith('\n\n')) &&
     (atEnd || suffix.startsWith('\n\n'));
@@ -6996,9 +7020,9 @@ function stageVisualProseRange(sequence, projection, from, to, next, source, inl
   return {
     bodies,
     apply() {
-      if (!canPatchVisualProjection(sequence, projection, source)) return null;
+      if (!current()) return null;
       beginProjectedViewerMutation();
-      if (!canPatchVisualProjection(sequence, projection, source) || !mounted()) return null;
+      if (!current() || !mounted() || flatList && !canonicalBody(old[0])) return null;
       old[0].replaceWith(...bodies);
       for (const body of old.slice(1)) body.remove();
       bodies.forEach((body, i) => visualCanonical.set(body, canonical[i]));

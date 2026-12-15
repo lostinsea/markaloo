@@ -6,6 +6,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import * as marked from 'marked';
 import { TextSelection } from 'prosemirror-state';
+import { commands, insertVisualText } from './commands.mjs';
 import { createSession } from './source.mjs';
 
 const require = createRequire(import.meta.url);
@@ -34,8 +35,18 @@ const shipping = [
   ['function projectedImageInsertionSlot(', 'function patchVisualImageInsert('],
   ['function provesVisualGapParagraph(', 'function patchVisualGapParagraph('],
   ['function patchVisualGapParagraph(', 'function stageVisualProseRange('],
+  ['function stageVisualProseRange(', 'function patchVisualCode('],
 ].map(([start, end]) => between(renderer, start, end)).join('\n');
 const gapSurface = between(surface, '  function patchGapParagraph(', '  function exitList(');
+const inputSurface = [
+  ['function pointAt(', 'export function createSurface('],
+  ['  function submit(tr,', '  function restoreStyleCaret('],
+  ['  function bindingUpdates(', '  function patchPlainText('],
+  ['  function patchProseRange(', '  function patchImage('],
+  ['  function presentResult(', '  function nextBoundary('],
+  ['  function exitList(', '  function openReadOnlyCodeLanguage('],
+  ["  viewer.addEventListener('beforeinput'", "  viewer.addEventListener('input'"],
+].map(([start, end]) => between(surface, start, end)).join('\n');
 
 class Element {
   constructor(tag, text = '') {
@@ -87,7 +98,8 @@ class Element {
   }
   get outerHTML() {
     const hash = this.dataset.blockHash ? ` data-block-hash="${this.dataset.blockHash}"` : '';
-    return `<${this.tagName.toLowerCase()}${hash}>${this.childNodes.map(node => node.data ?? node.outerHTML).join('')}</${this.tagName.toLowerCase()}>`;
+    const editable = this.contentEditable ? ` contenteditable="${this.contentEditable}"` : '';
+    return `<${this.tagName.toLowerCase()}${hash}${editable}>${this.childNodes.map(node => node.data ?? node.outerHTML).join('')}</${this.tagName.toLowerCase()}>`;
   }
   hasChildNodes() { return this.childNodes.length > 0; }
   matches(selector) { return selector.split(',').includes(this.tagName.toLowerCase()); }
@@ -148,7 +160,7 @@ function harness(before = 'Alpha\n\n\n\nOmega', from = 7, insert = 'New') {
     readingCollapsibleSections: new WeakMap(), readingDiagramWrappers: new WeakMap(),
     readingGeneratedContainers: new WeakMap(), diagramFenceBodies: new WeakMap(),
     document: { createElement: tag => { assert.equal(tag, 'template'); return state.stage = template(); } },
-    Node: { TEXT_NODE: 3 }, sanitizeHtml: html => { state.stages++; return state.sanitize(html); },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 }, sanitizeHtml: html => { state.stages++; return state.sanitize(html); },
     _blockHash: html => `hash:${html}`, visualCanonical: new WeakMap(),
   });
   vm.runInContext(`${upperBound}\n${sourceClass}\nglobalThis.makeSource = text => new Source(text);\n${shipping}`, context);
@@ -176,6 +188,135 @@ test('shipping gate inserts exactly one paragraph and admits zero replacements',
   assert.equal(result.projection.tableLinks, f.projection.tableLinks);
   assert.equal(f.context.visualRendered, result.projection);
   assert.equal(f.context.visualCanonical.get(result.body), result.body.outerHTML);
+});
+
+test('ordinary gap insertion uses the isolated renderer route only at the retained blank boundary', () => {
+  const f = harness('Alpha\n\nOmega', 7, 'N\n\n');
+  f.next.to = 8;
+  f.next.node.textContent = 'N';
+  f.context.provesVisualGapParagraph = () => { throw new Error('unexpected whole renderer proof'); };
+  const result = f.context.patchVisualGapParagraph(12, f.projection, f.splice, f.next, f.source,
+    f.previous, f.following, f.gap, () => f.state.live, true);
+  assert.ok(result);
+  assert.deepEqual(f.viewer.childNodes, [f.left, result.body, f.gap, f.right]);
+  assert.equal(result.body.textContent, 'N');
+
+  const unsafe = harness('Alpha\nOmega', 6, 'N\n\n');
+  unsafe.next.to = 7;
+  unsafe.next.node.textContent = 'N';
+  assert.equal(unsafe.context.patchVisualGapParagraph(12, unsafe.projection, unsafe.splice, unsafe.next,
+    unsafe.source, unsafe.previous, unsafe.following, unsafe.gap, () => unsafe.state.live, true), null);
+  assert.equal(unsafe.viewer.insertions, undefined);
+});
+
+test('trusted list Enter and printable input project only the list and place the caret', () => {
+  for (const stale of [false, true]) {
+    const suffixText = 'Omega\n\n[ref]: /path';
+    const f = harness(`- Ne\n\n${suffixText}`, 4, '');
+    const previous = f.projection.blocks[0], suffix = f.projection.blocks[1];
+    const old = previous.body;
+    previous.to = 4;
+    previous.type = 'list';
+    const list = text => {
+      const body = new Element('ul');
+      for (const value of text) {
+        const item = new Element('li', value);
+        item.getAttribute = name => name === 'contenteditable' ? item.contentEditable ?? null : null;
+        item.removeAttribute = name => {
+          assert.equal(name, 'contenteditable');
+          delete item.contentEditable;
+        };
+        if (item.firstChild) item.firstChild.length = value.length;
+        body.append(item);
+      }
+      body.cloneNode = () => {
+        const clone = list(body.children.map(item => item.textContent));
+        for (const [index, item] of body.children.entries()) clone.children[index].contentEditable = item.contentEditable;
+        clone.dataset = { ...body.dataset };
+        return clone;
+      };
+      body.removeAttribute = name => assert.equal(name, 'contenteditable');
+      body.replaceWith = next => { body.before(next); body.remove(); };
+      Object.defineProperty(body, 'children', { get: () => body.childNodes.filter(node => node.nodeType === 1) });
+      return body;
+    };
+    const mounted = list(['Ne']);
+    old.before(mounted);
+    old.remove();
+    previous.body = mounted;
+    f.context.visualCanonical.set(mounted, mounted.outerHTML);
+    mounted.children[0].contentEditable = 'true';
+    assert.notEqual(f.context.visualCanonical.get(mounted), mounted.outerHTML);
+    let expected = '';
+    f.context.document.createElement = tag => {
+      assert.equal(tag, 'div');
+      return {
+        children: [], childNodes: [],
+        set innerHTML(html) {
+          assert.equal(html, `<ul>\n<li>Ne</li>\n<li>${expected.replaceAll("'", '&#39;')}</li>\n</ul>\n`);
+          this.children = this.childNodes = [list(['Ne', expected])];
+          for (const item of this.children[0].children) item.focus = () => { focused = item; };
+        },
+      };
+    };
+    let beforeinput, focused = mounted.children[0], redraws = 0, prevented = 0, focusOffset = 2;
+    Object.defineProperty(f.context.document, 'activeElement', { get: () => focused });
+    let focusNode = focused.firstChild;
+    const selection = { setBaseAndExtent(a, offset, b, head) {
+      assert.deepEqual([a, offset], [b, head]);
+      focusNode = b; focusOffset = head;
+    } };
+    const session = createSession(f.projection.source, {
+      acceptChange(before, after) { assert.equal(before, f.state.source); f.state.source = after; return true; },
+    });
+    const block = session.renderedBlocks()[0], position = block.position + 3, node = block.node.firstChild.firstChild;
+    session.submit(session.state.tr.setSelection(TextSelection.create(session.state.doc, position + 2)));
+    const hosts = new Map([[focused, { element: focused, block, node, position, item: 0 }]]);
+    const scope = vm.createContext({
+      session, commands, insertVisualText, hosts, imageHosts: new Map(), mapping: f.projection, owner: 12,
+      gap: null, active: hosts.get(focused), blockedImage: false, composing: false, tableInput: null,
+      contextTarget: null, dragStart: null, shell: { hidden: false }, status: { dataset: {} },
+      scroller: { scrollTop: 0, scrollLeft: 0 }, Node: f.context.Node, NodeFilter: { SHOW_TEXT: 4 },
+      viewer: Object.assign(f.viewer, { addEventListener(type, handler) { assert.equal(type, 'beforeinput'); beforeinput = handler; } }),
+      document: { getSelection: () => selection, createTreeWalker(element) {
+        const nodes = element.childNodes.filter(child => child.nodeType === 3);
+        return { nextNode: () => nodes.shift() };
+      } },
+      current: () => true, notify: reason => assert.equal(reason, ''), selectedTableCell: () => null,
+      cellCommands: new Map(), selectionPoints: () => null, hostFor: element => hosts.get(element),
+      readSelection: host => host, cancelMouseDrag() {}, selectImage() {}, revealCaret() {},
+      place() { return true; }, redraw() { redraws++; },
+      callbacks: { stageProseRange: f.context.stageVisualProseRange, noteAttribute() {} },
+    });
+    vm.runInContext(inputSurface, scope);
+    f.state.flush = () => { if (stale) f.context.renderGeneration++; };
+    const input = (inputType, data) => beforeinput({
+      target: focused, isTrusted: true, inputType, data, preventDefault() { prevented++; },
+    });
+    input('insertParagraph');
+    assert.equal(session.source, `- Ne\n-\n\n${suffixText}`);
+    if (stale) {
+      assert.equal(redraws, 1);
+      assert.ok(f.viewer.contains(mounted));
+    } else {
+      assert.equal(focusNode, focused, 'empty item gets its own caret');
+      assert.equal(focusOffset, 0);
+      assert.equal(hosts.get(focused)?.item, 1);
+      for (const letter of "don't") {
+        expected += letter;
+        input('insertText', letter);
+        assert.equal(session.source, `- Ne\n- ${expected}\n\n${suffixText}`);
+        assert.equal(focusNode, focused.firstChild);
+        assert.equal(focusOffset, expected.length);
+        assert.equal(scope.mapping.blocks[1].body, suffix.body);
+        assert.equal(scope.mapping.blocks[1].from, session.source.indexOf('Omega'));
+      }
+      assert.equal(redraws, 0);
+      assert.equal(prevented, 6);
+      assert.equal(f.state.stages, 6);
+      assert.ok(!f.viewer.contains(mounted));
+    }
+  }
 });
 
 const refusals = {
@@ -389,17 +530,31 @@ test('Mermaid placeholder rejects a paragraph the raw lexer sees after the fence
     'one LF joins New to the Mermaid placeholder');
 });
 
-for (const scenario of ['accept', 'owner refusal', 'focus lost during flush']) {
+for (const scenario of ['accept', 'owner refusal', 'focus lost during flush', 'ordinary heading gap']) {
   test(`shipping useGap: ${scenario}, one source commit`, () => {
-    const f = harness();
+    const ordinary = scenario === 'ordinary heading gap';
+    const f = ordinary ? harness('# Alpha\n\nOmega **now**', 9, '') : harness();
     let commits = 0, redraws = 0, patches = 0, clears = 0, placements = 0, focused = true, flushes = 0;
-    const refuse = scenario !== 'accept';
+    const refuse = scenario !== 'accept' && !ordinary;
+    if (ordinary) {
+      f.left.tagName = 'H1';
+      f.oldLeft.to = 7;
+      f.oldLeft.type = 'heading';
+      f.oldRight.to = f.projection.source.length;
+      const section = new Element('section');
+      f.gap.remove(); f.right.remove();
+      f.viewer.append(section); section.append(f.gap); section.append(f.right);
+      f.context.readingCollapsibleSections.set(f.left, {
+        section, attributes: f.context.readingAttributeSignature(section),
+      });
+      f.context.provesVisualGapParagraph = () => { throw new Error('unexpected whole renderer proof'); };
+    }
     const session = createSession(f.projection.source, {
       acceptChange: (before, after) => { commits++; f.state.source = after; return true; },
     });
     f.gap.isContentEditable = true;
     f.gap.append(new Element('br'));
-    const target = { at: 7, element: f.gap, interior: null, reuseGap: true };
+    const target = { at: ordinary ? 9 : 7, element: f.gap, interior: null, reuseGap: !ordinary };
     if (scenario === 'owner refusal') f.state.identity = { key: 'another-document' };
     f.state.flush = () => { flushes++; if (scenario === 'focus lost during flush') focused = false; };
     let scope;
@@ -415,14 +570,26 @@ for (const scenario of ['accept', 'owner refusal', 'focus lost during flush']) {
       callbacks: { patchGapParagraph: (...args) => { patches++; return f.context.patchVisualGapParagraph(...args); } },
     });
     vm.runInContext(gapSurface, scope);
-    scope.useGap('New');
+    if (ordinary) {
+      let handler, prevented = false;
+      f.viewer.addEventListener = (_, callback) => { handler = callback; };
+      scope.current = () => true;
+      scope.tableInput = null;
+      scope.cancelMouseDrag = () => {};
+      vm.runInContext(inputSurface, scope);
+      handler({ isTrusted: true, target: f.gap, inputType: 'insertText', data: 'N',
+        preventDefault() { prevented = true; } });
+      assert.ok(prevented);
+      assert.equal(session.validation, 'local');
+      assert.equal(f.gap.parentElement.firstElementChild.textContent, 'N');
+    } else scope.useGap('New');
     assert.equal(commits, 1);
-    assert.equal(session.source, 'Alpha\n\nNew\n\nOmega');
+    assert.equal(session.source, ordinary ? '# Alpha\n\nN\n\nOmega **now**' : 'Alpha\n\nNew\n\nOmega');
     assert.equal(patches, 1, 'surface reached the actual shipping gate');
     assert.equal(clears, 1);
     assert.equal(redraws, Number(refuse));
     assert.equal(placements, Number(!refuse));
-    assert.equal(f.viewer.insertions || 0, Number(!refuse));
+    assert.equal((ordinary ? f.gap.parentElement : f.viewer).insertions || 0, Number(!refuse));
     assert.equal(f.context.visualRendered === f.projection, refuse);
     assert.equal(scope.mapping === f.projection, refuse);
     assert.equal(flushes, Number(scenario !== 'owner refusal'));

@@ -360,7 +360,7 @@ function minimalSplice(from, original, replacement) {
     insert: replacement.slice(start, replacement.length - end) };
 }
 
-const plainLine = /^(?:&#32;)*[A-Za-z][A-Za-z0-9 ,'.:;?()/-]*(?:&#32;)*$/;
+const plainLine = /^(?:&#32;)*[A-Za-z0-9][A-Za-z0-9 ,'.:;?()/-]*(?:&#32;)*$/;
 const blankBefore = /(?:\r\n|\r(?!\n)|\n){2}$/;
 const blankAfter = /^(?:\r\n|\r(?!\n)|\n){2}/;
 
@@ -397,6 +397,27 @@ function validateLocal(current, owner, changed, original, replacement) {
       local[0].from !== 0 || local[0].to !== replacement.length ||
       !block(local[0].token)?.eq(changed.firstChild)) return null;
   return rebaseSingleRecord(records, first, replacement.length - original.length, nextType);
+}
+
+function validateLocalList(current, { from, to, first, count }, changed, original, replacement) {
+  const { source, records } = current;
+  const following = records[first + 1];
+  if (count !== 1 || records[first].type !== 'list' || changed.childCount !== 1 ||
+      ![nodes.bullet_list, nodes.ordered_list].includes(changed.firstChild.type) ||
+      records[first - 1]?.type === 'list' || following?.type === 'list' ||
+      !blankBounded(source, from, to, true)) return null;
+  // Filling an empty marker can pull in an indented block across a blank line.
+  if (following && (following.from - to > 4096 ||
+      !/^(?:\r\n|\r(?!\n)|\n){2,}[^ \t\r\n]$/.test(source.slice(to, following.from + 1)))) return null;
+  // Flat literal item lines cannot extend a neighboring block or introduce
+  // a reference, fence, or task. Keep rich and noncanonical lists on the full proof.
+  const flat = raw => raw.length <= 4096 && raw.split(/\r\n?|\n/).every(line =>
+    !line.endsWith(' ') && /^(?:[-+*]|\d{1,9}[.)])(?: [A-Za-z0-9][A-Za-z0-9 ,.!?:;'-]*(?:&#32;)*)?$/.test(line));
+  if (!flat(original) || !flat(replacement)) return null;
+  const local = scan(replacement);
+  if (local?.length !== 1 || local[0].from !== 0 || local[0].to !== replacement.length ||
+      !block(local[0].token)?.eq(changed.firstChild)) return null;
+  return rebaseSingleRecord(records, first, replacement.length - original.length);
 }
 
 function plainTokenOffset(token, offset) {
@@ -684,7 +705,8 @@ function rewrite(current, owner, before, changed, fullValidation, expandShortcod
   let splice = minimalSplice(from, original, replacement);
   let candidate = source.slice(0, splice.from) + splice.insert + source.slice(splice.to);
   let delta = replacement.length - original.length;
-  const local = !fullValidation && validateLocal(current, owner, changed, original, replacement);
+  const local = !fullValidation && (validateLocal(current, owner, changed, original, replacement) ||
+    validateLocalList(current, owner, changed, original, replacement));
   let validated = local ? { records: local, count } :
     validateWhole(current, owner, changed, candidate, replacement, delta, leading, trailing);
   if (!validated) {
@@ -821,7 +843,7 @@ export function createSession(source, {
 
     // Isolated root separators keep the single letter from changing the
     // parser state at the unchanged suffix. Both whole-change witnesses still run.
-    const insert = raw + after, shift = insert.length;
+    const insert = raw + after;
     const candidate = source.slice(0, at) + insert + source.slice(at);
     const emptyInventory = value => Array.isArray(value) && value.length === 0;
     for (const exact of [source, candidate]) {
@@ -831,6 +853,30 @@ export function createSession(source, {
       if (!emptyInventory(inventory)) return null;
     }
 
+    return buildLiteralGap(base, first, at, insert, paragraph, 'whole', keepsSpecialBlocks);
+  }
+  function insertAtIsolatedLiteralGap(first, at, before, raw, after, paragraph) {
+    const base = current;
+    const { source, records } = base;
+    const left = records[first - 1], right = records[first];
+    if (!left || !right || right.type !== 'paragraph' || right.from !== at || at - left.from > 1024 ||
+        before || !/^(?:\r\n|\r(?!\n)|\n){2}$/.test(after) || !/^[A-Za-z0-9]$/.test(raw) ||
+        !blankBounded(source, left.from, left.to) ||
+        !/^(?:\r\n|\r(?!\n)|\n){2,}$/.test(source.slice(left.to, at)) ||
+        !/^[A-Za-z]/.test(source[at])) return null;
+    // A known root paragraph after a literal, blank-bounded predecessor can
+    // neither consume this new line nor be consumed by it.
+    const previous = source.slice(left.from, left.to);
+    const literal = left.type === 'heading' ? /^#{1,6} ([A-Za-z][A-Za-z0-9 ]*)$/.exec(previous)?.[1] :
+      left.type === 'paragraph' && plainLine.test(previous) ? previous : null;
+    if (!literal || literal.endsWith(' ')) return null;
+    return buildLiteralGap(base, first, at, raw + after, paragraph, 'local');
+  }
+  function buildLiteralGap(base, first, at, insert, paragraph, validation, guard) {
+    const { source, records, owners, state: { doc } } = base;
+    if (doc.childCount !== records.length) return null;
+    const shift = insert.length;
+    const candidate = source.slice(0, at) + insert + source.slice(at);
     const nextRecords = records.slice(0, first), nextOwners = [], children = [];
     for (let i = 0; i < records.length; i++) {
       const { from, to, type } = records[i];
@@ -849,8 +895,8 @@ export function createSession(source, {
       children.push(owner && ordinal !== i ? nodes.section.create({ id: ordinal }, section.content) : section);
     }
     const state = EditorState.create({ doc: nodes.doc.create(null, children) });
-    const result = admit({ source: candidate, records: nextRecords, owners: nextOwners, validation: 'whole' },
-      { from: at, to: at, insert }, state, keepsSpecialBlocks, undefined, base);
+    const result = admit({ source: candidate, records: nextRecords, owners: nextOwners, validation },
+      { from: at, to: at, insert }, state, guard, undefined, base);
     return { ...result, paragraphStart: at };
   }
   function insertionBoundary(at, reuseGap) {
@@ -862,7 +908,7 @@ export function createSession(source, {
     const first = at === source.length || reuseGap && next < 0 ? records.length : next;
     const previous = records[first - 1], following = records[first];
     if (first < 0 || previous?.to > at) return null;
-    let ending = source.slice(at).match(eols)?.[0] ?? source.match(eols)?.at(-1) ?? '\n';
+    let ending = /\r\n?|\n/.exec(source.slice(at))?.[0] ?? source.match(eols)?.at(-1) ?? '\n';
     if (ending === '\n' && source[at - 1] === '\r') ending = '\r\n';
     // At EOF an indented blank needs its own terminator before the new block.
     const needsLineEnd = at === source.length && /[ \t]/.test(source[at - 1] ?? '');
@@ -992,7 +1038,8 @@ export function createSession(source, {
       if (reuseGap && separated !== raw) {
         return replaceAtBoundary(first, 0, at, at, raw, paragraph, undefined, separated, undefined, base);
       }
-      const local = !fullValidation && insertAtLiteralOrdinaryGap(first, at, before, raw, after, paragraph);
+      const local = !fullValidation && ((!reuseGap && insertAtIsolatedLiteralGap(first, at, before, raw, after, paragraph)) ||
+        insertAtLiteralOrdinaryGap(first, at, before, raw, after, paragraph));
       if (local) return local;
       return replaceAtBoundary(first, 0, at, at, separated, paragraph, undefined, null, undefined, base);
     },

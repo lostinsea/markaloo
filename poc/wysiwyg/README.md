@@ -447,6 +447,17 @@ npm run browser -- 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
 npm run bench -- 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
 ```
 
+For the source-only Visual typing regression, set `MARKALOO_VISUAL_STRESS_FIXTURE`
+to the canonical 526,366-byte `wysiwyg-stress.md` and run
+`npm test --prefix poc/wysiwyg`. The test checks the fixture hash, then compares
+first-character and flat-list edits against a small control. It measures
+source admission, not native input latency or paint. The mounted projection
+checks use a simulated DOM. On Node 24.14.1, replaying the test against the
+original `a9fab87` source took a median 38.55 ms for the first paragraph
+character and 17.31-19.90 ms per list action. The repaired path stays below
+1 ms median and performs no whole-document lexes on that fixture. Unproved
+boundaries and rich lists still take the existing full validation/redraw path.
+
 The browser check tests a real file input and downloads, Chromium typing,
 toolbar clicks for both marks and all block types, keyboard undo/redo,
 and an IME commit attempt delivered through

@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
+import test from 'node:test';
+import { Lexer, marked } from 'marked';
+import { TextSelection } from 'prosemirror-state';
+import { commands, insertVisualText } from './commands.mjs';
+import { createOpaqueGuard } from './opaque-guard.mjs';
+import { createSession, decodeMarkdown } from './source.mjs';
+import tableMarked from '../../src/table-marked.js';
+import emoji from '../../src/emoji-parser.js';
+
+const fixture = process.env.MARKALOO_VISUAL_STRESS_FIXTURE;
+const RAW_HTML_FENCE = /@@@html(?:\([^)\r\n]*\))?[ \t]*[\r\n]+([\s\S]*?)[\r\n][ \t]*@@@[ \t]*/g;
+
+function exercise(source, fullValidation = false) {
+  const spans = createOpaqueGuard(exact => [
+    ...Array.from(exact.matchAll(new RegExp(RAW_HTML_FENCE)), match =>
+      ({ from: match.index, to: match.index + match[0].length })),
+    ...tableMarked.protectedRanges(exact, marked, RAW_HTML_FENCE)
+      .map(({ start, end }) => ({ from: start, to: end })),
+  ].sort((a, b) => a.from - b.from));
+  const edit = createSession(source, {
+    opaqueRanges: spans.ranges,
+    expandShortcodes: emoji.parseEmojis,
+    keepsSpecialBlocks() { throw new Error('Plain input unexpectedly reached the special-fence witness'); },
+    acceptChange(before, after, validation, splice) {
+      assert.equal(after, before.slice(0, splice.from) + splice.insert + before.slice(splice.to));
+      const admit = spans.prepare(before, after, validation === 'local' ? splice : null);
+      assert.ok(admit);
+      admit();
+      return true;
+    },
+    fullValidation,
+  });
+  const heading = edit.renderedBlocks()[0];
+  assert.equal(heading.node.textContent, 'Markaloo Visual Stress Document');
+  const at = edit.renderedBlocks()[1].from;
+  const work = {};
+  const lex = Lexer.lex;
+  let whole = 0;
+  Lexer.lex = function (text, ...args) {
+    if (text.length > 4096) whole++;
+    return lex.call(this, text, ...args);
+  };
+  function step(name, operation) {
+    const start = performance.now(), previous = whole;
+    const result = operation();
+    work[name] = { ms: performance.now() - start, wholeLexes: whole - previous, validation: edit.validation };
+    assert.equal(result.status, 'changed', result.reason);
+    return result;
+  }
+  const submitText = text => edit.submit(insertVisualText(edit.state.tr, text));
+  try {
+    // Enter at the end of this heading only opens the DOM gap. The first
+    // printable event is the one that calls insertParagraph and adopts bytes.
+    assert.equal(edit.source, source);
+    const inserted = step('paragraph.first', () => edit.insertParagraph(at, 'N'));
+    assert.equal(inserted.paragraphStart, at);
+    assert.equal(edit.source, source.slice(0, at) + 'N\n\n' + source.slice(at));
+    const p = edit.renderedBlocks().find(block => block.from === at);
+    edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, p.position + 2)));
+    step('paragraph.next', () => submitText('e'));
+
+    // The stress fixture's existing lists contain unsupported links/nesting.
+    // Create a writable flat list through the same Visual command as the UI.
+    assert.ok(commands.get('bullet')(edit.state, tr => assert.equal(edit.submit(tr).status, 'changed')));
+    const beforeListEnter = edit.source;
+    assert.equal(beforeListEnter, source.slice(0, at) + '- Ne\n\n' + source.slice(at));
+    step('list.enter', () => {
+      let result;
+      assert.ok(commands.get('enter')(edit.state, tr => { result = edit.submit(tr); }));
+      return result;
+    });
+    for (const [index, char] of [...'word'].entries()) {
+      step(index ? `list.next.${index}` : 'list.first', () => submitText(char));
+      assert.equal(edit.state.selection.$from.parent.textContent, 'word'.slice(0, index + 1));
+    }
+    const expected = source.slice(0, at) + '- Ne\n- word\n\n' + source.slice(at);
+    assert.equal(edit.source, expected);
+    assert.deepEqual(edit.save(), new TextEncoder().encode(expected));
+    assert.equal(createSession(edit.source).renderedBlocks().find(block => block.from === at).node.childCount, 2);
+    assert.equal(edit.submit(insertVisualText(edit.state.tr, 'x'), true).status, 'rejected');
+    assert.equal(edit.source, expected);
+  } finally {
+    Lexer.lex = lex;
+  }
+  return work;
+}
+
+test('ordinary paragraph and list input keep exact source under local and whole validation', () => {
+  const source = '# Markaloo Visual Stress Document\n\nStart with **formatted** prose.\n';
+  const local = exercise(source), whole = exercise(source, true);
+  for (const [name, sample] of Object.entries(local)) {
+    assert.equal(sample.validation, 'local', name);
+    assert.equal(whole[name].validation, 'whole', name);
+  }
+});
+
+test('flat-list typing preserves CRLF, encoded spaces and exact history; adjacent lists use the whole proof', () => {
+  const selectLast = edit => {
+    const block = edit.renderedBlocks().find(block => block.type === 'list' && block.node);
+    assert.ok(block, 'the fixture has a writable list');
+    const item = block.node.firstChild.firstChild;
+    edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, block.position + 3 + item.content.size)));
+  };
+  const before = '- One\r\n\r\nNext\r\n';
+  const edit = createSession(before);
+  selectLast(edit);
+  for (const [char, exact] of [[' ', '- One&#32;'], ['t', '- One t']]) {
+    assert.equal(edit.submit(insertVisualText(edit.state.tr, char)).status, 'changed');
+    assert.equal(edit.validation, 'local');
+    assert.equal(edit.source, `${exact}\r\n\r\nNext\r\n`);
+  }
+  assert.ok(edit.history('undo'));
+  assert.equal(edit.source, '- One&#32;\r\n\r\nNext\r\n');
+  assert.ok(edit.history('undo'));
+  assert.equal(edit.source, before);
+  assert.ok(edit.history('redo'));
+  assert.deepEqual(edit.save(), new TextEncoder().encode('- One&#32;\r\n\r\nNext\r\n'));
+
+  const separate = createSession('- One\n\n+ Two');
+  selectLast(separate);
+  assert.equal(separate.submit(insertVisualText(separate.state.tr, 'x')).status, 'changed');
+  assert.equal(separate.validation, 'whole');
+  assert.equal(separate.source, '- Onex\n\n+ Two');
+});
+
+test('typing into an empty list item cannot absorb an indented sibling', () => {
+  for (const [before, item] of [['- a\n-\n\n    code\n', 1], ['1.\n\n\tx', 0]]) {
+    const edit = createSession(before);
+    const [list, sibling] = edit.renderedBlocks();
+    assert.ok(list.node && sibling, 'the original sibling is a separate rendered block');
+    const offset = item ? list.node.firstChild.nodeSize : 0;
+    edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, list.position + offset + 3)));
+    assert.equal(edit.submit(insertVisualText(edit.state.tr, 'b')).status, 'rejected');
+    assert.equal(edit.source, before);
+  }
+});
+
+test('a digit at a new paragraph boundary and its next keystroke stay local', () => {
+  const edit = createSession('# Heading\r\n\r\nFormatted **paragraph**\r\n');
+  const at = edit.renderedBlocks()[1].from;
+  assert.equal(edit.insertParagraph(at, '7').status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.equal(edit.source, '# Heading\r\n\r\n7\r\n\r\nFormatted **paragraph**\r\n');
+  const paragraph = edit.renderedBlocks()[1];
+  edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, paragraph.position + 2)));
+  assert.equal(edit.submit(insertVisualText(edit.state.tr, '.')).status, 'changed');
+  assert.equal(edit.validation, 'whole', 'an empty ordered-list marker must not pass as a plain paragraph');
+  assert.equal(edit.renderedBlocks()[1].type, 'paragraph');
+  edit.history('undo');
+  assert.equal(edit.submit(insertVisualText(edit.state.tr, '2')).status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.equal(edit.source, '# Heading\r\n\r\n72\r\n\r\nFormatted **paragraph**\r\n');
+});
+
+test('Visual Enter and immediate paragraph/list typing avoid whole-document validation', { skip: !fixture }, t => {
+  const bytes = readFileSync(fixture);
+  assert.equal(bytes.length, 526366);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),
+    'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
+  const source = decodeMarkdown(bytes);
+  const small = source.slice(0, source.indexOf('## Contents'));
+  const samples = Array.from({ length: 5 }, () => ({ control: exercise(small), large: exercise(source) }));
+  const median = times => times.sort((a, b) => a - b)[Math.floor(times.length / 2)];
+  const results = {};
+  for (const name of Object.keys(samples[0].large)) {
+    const control = median(samples.map(sample => sample.control[name].ms));
+    const large = median(samples.map(sample => sample.large[name].ms));
+    results[name] = { control, large, wholeLexes: samples.map(sample => sample.large[name].wholeLexes) };
+  }
+  t.diagnostic(JSON.stringify(results));
+  for (const [name, { control, large, wholeLexes }] of Object.entries(results)) {
+    assert.ok(wholeLexes.every(count => count === 0), `${name} lexed the entire document`);
+    assert.ok(samples.every(sample => sample.large[name].validation === 'local'), `${name} did not publish a local splice`);
+    // The 8 ms floor leaves headroom for host jitter; the baseline spent
+    // 19–57 ms before any DOM work. The ratio scales slower source-only runs.
+    assert.ok(large <= Math.max(8, 4 * control), `${name}: ${large.toFixed(2)} ms vs ${control.toFixed(2)} ms control`);
+  }
+});
