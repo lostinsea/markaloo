@@ -261,13 +261,14 @@ test("Windows adapter holds the source LOCK during copy and limits uninstall to 
 function startupFixture(t, options = {}) {
   const f = fixture(t);
   const events = [];
-  const selected = options.relocated ? path.join(f.root, "selected") : f.target;
-  if (options.relocated) fs.mkdirSync(selected);
+  const name = options.preview ? "Markaloo Visual Preview" : "Markaloo";
+  const selected = options.relocated ? path.join(f.root, "selected") : path.join(f.root, name);
+  if (options.relocated || options.preview) fs.mkdirSync(selected);
   let userData = selected;
   const app = Object.assign(new EventEmitter(), {
     isPackaged: options.packaged !== false,
     isReady: () => false,
-    getName: () => "Markaloo",
+    getName: () => name,
     getPath: key => key === "appData" ? f.root : userData,
     setPath(key, value) { assert.equal(key, "userData"); userData = value; events.push("setPath"); },
     requestSingleInstanceLock() { events.push("singleton"); return true; },
@@ -303,6 +304,8 @@ function startupFixture(t, options = {}) {
     console: { error() {} },
     require(name) {
       if (["node:fs", "node:path", "node:crypto", "node:events"].includes(name)) return require(name);
+      if (name === "../package.json") return options.preview
+        ? { markalooVisualPreviewAppId: "io.github.lostinsea.markaloo.visual-preview" } : {};
       if (name === "./profile-startup-admission") return admission;
       if (name === "./profile-migration-validation") return {
         CHILD_ARGUMENT: "--markaloo-profile-validation-child",
@@ -317,7 +320,7 @@ function startupFixture(t, options = {}) {
       };
       if (name === "./main") {
         events.push("main");
-        if (options.packaged !== false && !options.relocated &&
+        if (options.packaged !== false && !options.relocated && !options.preview &&
             (!options.platform || options.platform === "win32")) {
           assert(fs.existsSync(path.join(f.target, "window-state.json")));
         }
@@ -342,6 +345,14 @@ test("actual packaged startup imports before singleton/Main and never schedules 
   f.electron.app.emit("quit");
   await Promise.resolve();
   assert.deepEqual(f.events, ["admission", "copy", "singleton", "main", "admission-closed"]);
+});
+
+test("private packaged Visual startup keeps its own profile and does not import Folia", async t => {
+  const f = startupFixture(t, { preview: true });
+  await f.startup.prepareApplicationStartup(f.electron).completion;
+  assert.deepEqual(f.events, ["admission", "singleton", "main"]);
+  assert.equal(f.userData(), path.join(f.root, "Markaloo Visual Preview"));
+  assert.equal(fs.existsSync(f.target), false);
 });
 
 test("actual startup failure warns and never creates empty Markaloo state or schedules cleanup", async t => {

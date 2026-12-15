@@ -72,8 +72,14 @@ if (devStart === -1 || devEnd === -1) {
 // eslint-disable-next-line no-new-func
 const decide = new Function(
   "path",
+  "require",
   profileSrc.slice(devStart, devEnd) + "\nreturn devProfileDecision;"
-)(path);
+)(path, requireProfileMetadata);
+
+function requireProfileMetadata(name) {
+  if (name !== "../package.json") throw new Error("Unexpected profile import: " + name);
+  return {};
+}
 
 function fakeApp(o) {
   return {
@@ -217,8 +223,9 @@ function applyPackagedProfile(setPath) {
     "path",
     "fs",
     "console",
+    "require",
     `${applySource}\nreturn () => applyDevProfile(app);`,
-  )(packaged, path, fs, console);
+  )(packaged, path, fs, console, requireProfileMetadata);
   return { apply, packaged };
 }
 const firstProfile = path.join(APPDATA, "Markaloo");

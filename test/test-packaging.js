@@ -1300,20 +1300,25 @@ async function main() {
       /sandbox:\s*true/.test(mainWindowPreferences));
   const nativeArguments = mainJs.split("mainWindow = new BrowserWindow({")[1]
     ?.match(/additionalArguments:\s*(\[[\s\S]*?\]),\s*backgroundThrottling/);
-  const diagnosticArguments = [false, true].map(isPackaged => nativeArguments
+  const diagnosticArguments = [[false, false], [true, false], [true, true]].map(
+    ([isPackaged, visualPreviewPackaged]) => nativeArguments
     ? require("vm").runInNewContext(`(${nativeArguments[1]})`, {
       app: { isPackaged }, privateBootstrapNonce: "a".repeat(64), testPreloadPreferences: {},
+      visualPreviewPackaged,
     }) : null);
   check("SEC-08 native window advertises newline diagnostics only in development",
     diagnosticArguments[0]?.includes("--markaloo-newline-alignment-diagnostics") === true &&
-      diagnosticArguments[1]?.includes("--markaloo-newline-alignment-diagnostics") === false);
+      diagnosticArguments.slice(1).every(args => args?.includes("--markaloo-newline-alignment-diagnostics") === false));
+  check("only the private preview marks its renderer as Visual-enabled",
+    diagnosticArguments.every((args, index) => args?.includes("--markaloo-visual-preview") === (index === 2)));
   const diagnosticBridges = [];
   for (const [argv, reply, visual] of [[[], true],
     [["--markaloo-newline-alignment-diagnostics"], true],
     [["--markaloo-newline-alignment-diagnostics"], false],
     [["--markaloo-newline-alignment-diagnostics"], "invalid"],
     [[], true, true],
-    [["--markaloo-newline-alignment-diagnostics"], true, true]]) {
+    [["--markaloo-newline-alignment-diagnostics"], true, true],
+    [["--markaloo-visual-preview"], true]]) {
     const calls = [];
     const preloadEvents = new EventEmitter();
     preloadEvents.invoke = async channel => {
@@ -1333,10 +1338,13 @@ async function main() {
     try { enabled = await api.getNewlineAlignmentDiagnosticsEnabled(); }
     catch (failure) { error = failure.message; }
     const imagePath = await api.pickVisualImagePath?.();
-    diagnosticBridges.push({ enabled, error, calls, visualEnabled: api.wysiwygPocEnabled, imagePath });
+    diagnosticBridges.push({ enabled, error, calls, visualEnabled: api.wysiwygPocEnabled,
+      previewFlag: Object.hasOwn(api, "visualPreviewPackaged"), imagePath });
   }
   check("SEC-08 packaged diagnostics capability returns false without invoking absent development IPC",
-    diagnosticBridges[0].enabled === false && diagnosticBridges[0].calls.length === 0);
+    diagnosticBridges[0].enabled === false && diagnosticBridges[0].calls.length === 0 &&
+      diagnosticBridges[6].enabled === false && !diagnosticBridges[6].error &&
+      !diagnosticBridges[6].calls.includes("newline-alignment-diagnostics-enabled"));
   check("SEC-08 development diagnostics capability preserves approved and refused boolean replies",
     diagnosticBridges[1].enabled === true && diagnosticBridges[2].enabled === false &&
       diagnosticBridges.slice(1, 3).every(value =>
@@ -1344,17 +1352,19 @@ async function main() {
   check("SEC-08 development diagnostics capability rejects malformed replies",
     /Invalid diagnostics response/.test(diagnosticBridges[3].error) &&
       diagnosticBridges[3].calls.join(",") === "newline-alignment-diagnostics-enabled");
-  check("Visual image Open is absent unless both dev diagnostics and the Visual opt-in are present",
+  check("Visual image Open requires the private preview or the unpackaged opt-in",
     diagnosticBridges.slice(0, 5).every(value => !value.visualEnabled && value.imagePath === undefined &&
       !value.calls.includes("visual-pick-image-path")) &&
-      diagnosticBridges[5].visualEnabled && diagnosticBridges[5].imagePath === "C:/images/Selected.png" &&
-      diagnosticBridges[5].calls.at(-1) === "visual-pick-image-path");
+      diagnosticBridges.slice(5).every(value => value.visualEnabled && value.imagePath === "C:/images/Selected.png" &&
+        value.calls.filter(channel => channel === "visual-pick-image-path").length === 1));
+  check("Visual Preview capability is absent from the ordinary preload contract",
+    diagnosticBridges.slice(0, 6).every(value => !value.previewFlag) && diagnosticBridges[6].previewFlag);
   const imagePickerSource = mainJs.slice(mainJs.indexOf("const imageOpenOptions = {"),
       mainJs.indexOf("\n// Handle image insert dialog"));
-  const imagePickerMain = (isPackaged, optIn, platform = "win32") => {
+  const imagePickerMain = (isPackaged, optIn, platform = "win32", visualPreviewPackaged = false) => {
       const handlers = new Map();
       const context = {
-        app: { isPackaged }, process: { env: { MARKALOO_WYSIWYG_POC: optIn }, platform },
+        app: { isPackaged }, process: { env: { MARKALOO_WYSIWYG_POC: optIn }, platform }, visualPreviewPackaged,
         ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
         approvalRendererState: "ready", shutdownCommitIngressBlocked: false,
         approvalRendererGeneration: 1, approvalRendererPageSession: "first",
@@ -1367,9 +1377,10 @@ async function main() {
       return { select: handlers.get("visual-pick-image-path"), context };
   };
   const { select, context: imageContext } = imagePickerMain(false, "1");
-  check("Visual image Open is not registered in packaged Main even with the opt-in set",
+  check("Visual image Open is not registered in the standard package even with the opt-in set",
       typeof select === "function" && imagePickerMain(true, "1").select === undefined &&
       imagePickerMain(false, undefined).select === undefined &&
+      typeof imagePickerMain(true, undefined, "win32", true).select === "function" &&
       (mainJs.match(/ipcMain\.handle\("visual-pick-image-path"/g) || []).length === 1);
   if (select) {
       const event = { senderFrame: { url: imageContext.pathToFileURL(path.join(SRC, "index.html")).href } };
@@ -6097,9 +6108,10 @@ async function main() {
     // one app into two Windows identities - the failure mode is invisible in
     // the UI, so only a structural assertion catches it.
     const mainSrc = fs.readFileSync(path.join(SRC, "main.js"), "utf8");
+    const defaultIdentity = mainSrc.replace("app.setAppUserModelId(visualPreviewAppId);", "");
     check(
       "main.js sets an explicit AppUserModelId, so Windows groups and notifies as Markaloo",
-      /app\.setAppUserModelId\(/.test(mainSrc),
+      /app\.setAppUserModelId\(/.test(defaultIdentity),
       "no setAppUserModelId call found in main.js",
     );
     check(

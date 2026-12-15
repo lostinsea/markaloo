@@ -952,7 +952,7 @@ export function createSurface(viewer, callbacks) {
     return true;
   }
 
-  function patchProseRange(splice, { from, to, inlineCode = false }) {
+  function patchProseRange(splice, { from, to, inlineCode = false, flatList = false }) {
     if (!splice || splice.from < from || splice.to > to || !mapping || mapping.source === session.source) return false;
     const delta = session.source.length - mapping.source.length;
     const blocks = session.renderedBlocks();
@@ -961,7 +961,7 @@ export function createSurface(viewer, callbacks) {
         next.some(block => !block.node || !['paragraph', 'list'].includes(block.type))) return false;
     const updates = bindingUpdates(new Map(blocks.map(block => [block.from, block])), from, to, delta, true);
     if (!updates) return false;
-    const stage = callbacks.stageProseRange(owner, mapping, from, to, next, session.source, inlineCode);
+    const stage = callbacks.stageProseRange(owner, mapping, from, to, next, session.source, inlineCode, flatList);
     if (!stage) return false;
 
     const pending = [];
@@ -1009,6 +1009,7 @@ export function createSurface(viewer, callbacks) {
     document.getSelection().setBaseAndExtent(...a, ...b);
     scroller.scrollTop = scrollTop;
     scroller.scrollLeft = scrollLeft;
+    if (flatList) revealCaret(end.element, end.element);
     return true;
   }
 
@@ -1077,7 +1078,8 @@ export function createSurface(viewer, callbacks) {
         const { previous, viewport } = codeApply;
         if (!patchCode(result.splice, previous, caret, viewport)) redraw({ ...caret, reveal: true }, viewport);
       } else if (proseRange) {
-        if (!patchProseRange(result.splice, proseRange)) redraw(caret);
+        if ((proseRange.flatList && session.validation !== 'local') ||
+            !patchProseRange(result.splice, proseRange)) redraw(caret);
       } else if (caret || session.validation !== 'local' || !result.splice || !patchPlainText(result.splice)) redraw(caret);
     }
     return result;
@@ -1126,7 +1128,8 @@ export function createSurface(viewer, callbacks) {
   }
 
   function patchGapParagraph(target, projection, edit, sequence, splice, block, blocks, text) {
-    if (!target.reuseGap || target.interior || !projection || splice?.from !== target.at ||
+    const isolated = !target.reuseGap && edit.validation === 'local';
+    if ((!target.reuseGap && !isolated) || target.interior || !projection || splice?.from !== target.at ||
         splice.from !== splice.to || block.kind !== 'writable' || block.type !== 'paragraph' ||
         block.node.childCount !== 1 || !block.node.firstChild.isText || block.node.firstChild.marks.length ||
         block.node.textContent !== text) return false;
@@ -1150,7 +1153,7 @@ export function createSurface(viewer, callbacks) {
     };
     if (!live()) return false;
     const projected = callbacks.patchGapParagraph(sequence, projection, splice, block, source,
-      blocks[index - 1], blocks[index + 1], element, live);
+      blocks[index - 1], blocks[index + 1], element, live, isolated);
     if (!projected) return false;
     mapping = projected.projection;
     clearGap();
@@ -1355,7 +1358,8 @@ export function createSurface(viewer, callbacks) {
     }
     const style = action === 'paragraph' ? 'paragraph' : /^h[1-6]$/.test(action) ? 'heading' : null;
     const retainStyleAnchor = style && ['paragraph', 'heading'].includes(host.block.type);
-    const proseRange = !gap && host.block.type === 'paragraph' && projectsProse(action) ? host.block : null;
+    const proseRange = !gap && host.block.type === 'paragraph' && projectsProse(action) ? host.block :
+      !gap && action === 'enter' && host.block.type === 'list' ? { ...host.block, flatList: true } : null;
     if (!commands.get(action)?.(state, tr => retainStyleAnchor ? submitStyle(tr, host, style, stylePicker) :
       submit(tr, undefined, proseRange))) {
       notify(multilineConversionRefused(action, state)
@@ -1817,8 +1821,10 @@ export function createSurface(viewer, callbacks) {
     const host = readSelection(hostFor(event.target), points);
     if (!host) return;
     const { state } = session;
-    if (type === 'insertText' && event.data) submit(insertVisualText(state.tr, event.data));
-    else if (type === 'insertParagraph' || type === 'insertLineBreak') run('enter', host);
+    if (type === 'insertText' && event.data) {
+      const range = host.block.type === 'list' ? { ...host.block, flatList: true } : null;
+      submit(insertVisualText(state.tr, event.data), undefined, range);
+    } else if (type === 'insertParagraph' || type === 'insertLineBreak') run('enter', host);
     else if (type === 'deleteContentBackward' || type === 'deleteContentForward') {
       const { selection } = state;
       let from = selection.from, to = selection.to;

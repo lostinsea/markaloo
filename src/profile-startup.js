@@ -10,11 +10,16 @@ const validation = require("./profile-migration-validation");
 const DEV_PROFILE_SUFFIX = "-dev";
 const ACTIVE_PROFILE_NAME = "Markaloo";
 
+function getPackagedVisualPreviewId(app) {
+  return app.isPackaged ? require("../package.json").markalooVisualPreviewAppId : undefined;
+}
+
 function devProfileDecision(app) {
   const appData = app.getPath("appData");
   const name = app.getName();
   const standard = path.join(appData, name);
-  if (path.resolve(app.getPath("userData")) !== path.resolve(standard)) {
+  // The isolated preview must not select the production profile or import Folia settings.
+  if (getPackagedVisualPreviewId(app) || path.resolve(app.getPath("userData")) !== path.resolve(standard)) {
     return { target: null, reason: "already-relocated" };
   }
   const target = path.join(
@@ -442,6 +447,6 @@ function prepareApplicationStartup(electron) {
 }
 
 module.exports = {
-  devProfileDecision, applyDevProfile, getMainStartup,
+  devProfileDecision, applyDevProfile, getMainStartup, getPackagedVisualPreviewId,
   prepareApplicationStartup, reportStartupFailure,
 };

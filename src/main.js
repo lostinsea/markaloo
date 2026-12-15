@@ -119,6 +119,8 @@ async function showOwnedMessage(owner, options, emergency = null) {
 // DEVELOPMENT PROFILE ISOLATION
 // ============================================
 const profileStartup = require("./profile-startup");
+const visualPreviewAppId = profileStartup.getPackagedVisualPreviewId(app);
+const visualPreviewPackaged = !!visualPreviewAppId;
 let startupContext = null;
 function applyDevProfile() {
   // Entry admission precedes Main's captured paths. Existing isolated source
@@ -481,6 +483,7 @@ let autoUpdater = null;
 let autoUpdaterInitialized = false;
 
 function getAutoUpdater() {
+  if (visualPreviewPackaged) return null;
   if (autoUpdaterInitialized) return autoUpdater;
   autoUpdaterInitialized = true;
   try {
@@ -3669,6 +3672,7 @@ function createWindow() {
         `--markaloo-session-bootstrap=${privateBootstrapNonce}`,
         ...(testPreloadPreferences.preload ? ["--markaloo-test-pdf-restore"] : []),
         ...(!app.isPackaged ? ["--markaloo-newline-alignment-diagnostics"] : []),
+        ...(visualPreviewPackaged ? ["--markaloo-visual-preview"] : []),
       ],
       backgroundThrottling: true, // Throttle background renderers to save CPU
     },
@@ -5234,7 +5238,7 @@ const imageOpenOptions = {
   properties: ["openFile"],
 };
 
-if (!app.isPackaged && process.env.MARKALOO_WYSIWYG_POC === "1") {
+if (visualPreviewPackaged || (!app.isPackaged && process.env.MARKALOO_WYSIWYG_POC === "1")) {
   let picking = false;
   ipcMain.handle("visual-pick-image-path", async (event) => {
     const owner = mainWindow;
@@ -11251,7 +11255,9 @@ ipcMain.handle("retry-retained-startup-opens", (event, data) => {
 //
 // Windows-only by design - the call is a documented no-op elsewhere, but
 // guarding it keeps the intent legible.
-if (process.platform === "win32") {
+if (process.platform === "win32" && visualPreviewAppId) {
+  app.setAppUserModelId(visualPreviewAppId);
+} else if (process.platform === "win32") {
   try {
     const { appId } = require("../package.json").build;
     if (appId) app.setAppUserModelId(appId);
@@ -14367,7 +14373,7 @@ let updateSurface = null;
 const updateState = createUpdateState({
   installedVersion: app.getVersion(),
   platform: process.platform,
-  enabled: () => app.isPackaged,
+  enabled: () => app.isPackaged && !visualPreviewPackaged,
   getUpdater: getAutoUpdater,
   readAvailability: () => loadWindowState()?.updateAvailability,
   writeAvailability: value => writeWindowStatePatch({ updateAvailability: value }),
@@ -14621,7 +14627,7 @@ function getHelpPath() {
 
 // IPC handlers for update actions
 ipcMain.on("check-for-updates", event => {
-  if (!isUpdaterSender(event)) return;
+  if (visualPreviewPackaged || !isUpdaterSender(event)) return;
   void updateSchedule.checkManual().catch(error => updateState.fail(error));
 });
 
@@ -14633,7 +14639,7 @@ ipcMain.on("download-update", event => {
 });
 
 ipcMain.on("open-update-release", event => {
-  if (!isUpdaterSender(event)) return;
+  if (visualPreviewPackaged || !isUpdaterSender(event)) return;
   updateSchedule.beginManualAction();
   // No renderer URL: this is the canonical manual fallback for unsigned macOS.
   shell.openExternal("https://github.com/lostinsea/markaloo/releases/latest")
@@ -15620,7 +15626,7 @@ function performUpdateInstall(updater, admissionPause = null) {
 
 // Check for updates after app is ready (only in production)
 function checkForUpdatesOnStartup() {
-  if (!app.isPackaged) return;
+  if (!app.isPackaged || visualPreviewPackaged) return;
   updateStartupTimer = setTimeout(() => {
     updateStartupTimer = null;
     void updateSchedule.checkStartup().catch(error => updateState.fail(error));
@@ -15631,7 +15637,7 @@ function checkForUpdatesOnStartup() {
 let updateStartupTimer = null;
 const resumeUpdateSchedule = () => updateSchedule.reconcile("resume");
 app.on("ready", () => {
-  if (app.isPackaged) {
+  if (app.isPackaged && !visualPreviewPackaged) {
     updateSchedule.start();
     powerMonitor.on("resume", resumeUpdateSchedule);
   }
