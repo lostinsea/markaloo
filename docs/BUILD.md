@@ -144,6 +144,18 @@ invocation, which applies each revert in place — **must not** run in CI or
 alongside any edit; see *Parallel delivery without reducing quality* in
 `docs/PLANNED-WORK.md`.
 
+For a source-only checkout without local dependencies, set
+`MARKALOO_PROOF_PRISM_ROOT` to the absolute path of a Prism **package** directory
+containing `package.json` and `components/`. Use a path without `..` segments
+so path normalization cannot select a different package. The runner checks the
+package identity and SHA-256 of every required component before any scoped or
+full proof or audit.
+An explicit path replaces `node_modules/prismjs` even when it fails validation;
+the runner does not search `NODE_PATH` or fall back. This setting only supplies
+proof anchors; it does not install or redirect dependencies for the suites
+themselves. Run the resolver's source-only regression with
+`node --test test/test-proof-prism-input.js`.
+
 The Visual Markdown POC remains unpackaged-only. `npm run test:packaging`
 uses electron-builder's matcher to check that `build.files` selects neither
 the Visual entry module nor its stylesheet, including through a directory

@@ -2463,38 +2463,48 @@ test("Table remains a Save and shutdown blocker without a Visual field", () => {
   assert.throws(() => context.dirtyTabNames(), { code: "MARKALOO_PENDING_SAVE" });
 });
 
-test("shutdown refuses fallback approval from a live document page even after its receipt released", () => {
+test("shutdown refuses an admitted fallback at commit when a live page has returned", () => {
   const main = source("main.js");
-  const record = { id: 1, revision: null };
-  const intents = [{ reason: "window-close", continuation() {} }];
-  const events = [];
-  let crashed = false;
+  const record = { id: 1, reason: "window-close", revision: null, continuation() {} };
+  const events = [], questions = [];
+  let crashed = true;
+  const owner = { webContents: { isDestroyed: () => false, isCrashed: () => crashed } };
   const context = vm.createContext({
-    shutdownOwnerWindow: () => ({ webContents: {
-      isDestroyed: () => false, isCrashed: () => crashed,
-    } }),
-    approvalRendererPageSession: "admitted-page",
-    pendingShutdown: record, currentShutdownIntents: () => intents,
+    shutdownOwnerWindow: () => owner,
+    shutdownDocumentSession: () => ({ ownerId: 17, rendererGeneration: 2 }),
+    approvalRendererPageSession: "retired-page",
+    pendingShutdown: record, queuedShutdown: null,
+    isCurrentOrdinaryShutdownIntent: intent => intent === record,
+    currentShutdownIntents: intents => intents,
+    markShutdownTiming() {}, log() {},
     saveQueuePendingCount: 0, saveReceipts: { hasPending: () => false },
-    shutdownRequestSeq: record.id, revokeShutdownAuthorization() {},
-    releaseShutdownFreeze() {}, completeShutdownTiming() {},
+    shutdownRequestSeq: record.id,
+    revokeShutdownAuthorization: () => events.push("revoke"),
+    releaseShutdownFreeze: () => events.push("release"),
+    completeShutdownTiming() {},
     declineIntent: (_intent, why) => events.push(why),
-    settleShutdown: (_record, approved, why) => events.push([approved, why]),
     showOwnedMessage: async () => { events.push("warning"); },
     runApprovedContinuations: () => events.push("approved"),
     markShutdownFallbackTiming() {}, deletionEvidenceCapacityLatched: false,
-    askShutdownQuestion: () => events.push("fallback-question"),
+    askShutdownQuestion: (record, options) => questions.push({ record, options }),
   });
-  vm.runInContext(between(main, "function shutdownNeedsLiveDocumentVote(", "  // A revision is local to one renderer") +
+  vm.runInContext(between(main, "function settleShutdown(", "  // A revision is local to one renderer") +
     "\n}\n" + between(main, "function askFallbackApproval(", "// SAVING IS OFF"), context);
   context.askFallbackApproval(record, "unresponsive");
-  assert.deepEqual(events, [[false, "live-document-vote-unavailable"], "warning"]);
-  context.commitThenRun(record, intents, {});
-  assert.equal(events.at(-1), "live-document-vote-required");
+  assert.equal(questions.length, 1, "actual process loss keeps the protective fallback");
+  assert.equal(questions[0].record, record);
+  assert.equal(questions[0].options.why, "fallback-unresponsive");
+  assert.equal(context.pendingShutdown, record);
+  assert.deepEqual(events, []);
+
+  // The question predates the admitted replacement page. Its answer has no revision.
+  crashed = false;
+  context.approvalRendererPageSession = "replacement-page";
+  assert.equal(record.revision, null);
+  context.settleShutdown(questions[0].record, true, questions[0].options.why);
+  assert.equal(context.pendingShutdown, null);
+  assert.deepEqual(events, ["revoke", "release", "live-document-vote-required", "warning"]);
   assert.equal(events.includes("approved"), false);
-  crashed = true;
-  context.askFallbackApproval(record, "unresponsive");
-  assert.equal(events.at(-1), "fallback-question", "actual process loss keeps the protective fallback");
 });
 
 async function runLayoutFailureActor(scenario) {
@@ -2949,12 +2959,20 @@ async function runLayoutFailureActor(scenario) {
       const resumedVote = timer(30000);
       assert.equal(mainContext.pendingShutdown, close);
       assert.notEqual(close.dispatchToken, closeToken);
+      assert.equal(close.dispatchedTo, mainContext.approvalRendererGeneration);
+      assert.equal(close.waitingForPendingSaves, false);
       assert.equal(heldVotes.length, 2);
-      page.markaloo.respondToQuitApproval({ id: close.id, gen: close.dispatchedTo,
-        dispatchToken: closeToken, dirtyFiles: [], revision: 13 });
-      queuedDeadline();
-      assert.equal(timer(30000), resumedVote, "neither the old vote nor its deadline may retire a valid retry");
+      assert.notEqual(queuedDeadline, resumedVote);
+      assert.equal(timers.has(queuedDeadline), false, "the retry has retired the queued deadline");
+      const queuedInstall = mainContext.queuedShutdown;
+      assert.equal(queuedInstall?.reason, "update-install");
       assert.equal(mainContext.updateInstallApprovalPending, true);
+      queuedDeadline();
+      assert.equal(timer(30000), resumedVote, "the retired queued deadline cannot retire a valid retry");
+      assert.equal(mainContext.pendingShutdown, close);
+      assert.equal(mainContext.queuedShutdown, queuedInstall);
+      assert.equal(mainContext.updateInstallApprovalPending, true);
+      assert.equal(resumes, 0, "the retired callback cannot release the queued Install");
       heldVotes[1]();
       assert.equal(mainContext.pendingShutdown?.reason, "update-install");
       assert.notEqual(mainContext.pendingShutdown.id, close.id, "Install must take its own fresh vote");
@@ -2964,7 +2982,20 @@ async function runLayoutFailureActor(scenario) {
       const installVote = timer(30000);
       resumedVote();
       assert.equal(timer(30000), installVote);
+      const receipt = receiptBook.reserve({ slot: 0, id: 1, previous: null });
+      assert.ok(receipt && receiptBook.finish(receipt, "outcome awaiting ACK"));
+      assert.equal(receiptBook.acknowledge(receipt, "outcome awaiting ACK"), true);
+      assert.ok(receiptBook.release(receipt));
+      assert.equal(receiptBook.hasPending(), false);
+      assert.equal(mainContext.shutdownNeedsLiveDocumentVote(), true);
       installVote();
+      assert.equal(mainContext.lastShutdownSettleWhy, "live-document-vote-unavailable",
+        "fresh Install expiry must veto fallback at the ask path after the receipt was released");
+      assert.deepEqual(genericFallback, []);
+      assert.equal(warnings.length, 1);
+      assert.equal(warnings[0].priority, "terminal");
+      assert.equal(mainContext.pendingShutdownCommit, null);
+      assert.equal(mainContext.shutdownAuthorized, false);
       assert.equal(mainContext.updateInstallApprovalPending, false);
       assert.equal(resumes, 1);
       assert.equal(closes, 0);
@@ -3190,14 +3221,40 @@ async function runLayoutFailureActor(scenario) {
         return;
       } else {
         const deferred = mainContext.pendingShutdown;
+        const oldRequest = events.findLast(({ channel }) => channel === "quit-approval-request").payload;
+        rendererSavePending = true;
+        heldVotes[0]();
+        assert.equal(deferred.waitingForPendingSaves, true);
+        assert.equal(timers.size, 0, "the first vote deferred on the actual renderer Save");
+        rendererSavePending = false;
+        page.dispatchEvent({ type: "save-status" });
+        const replacementDeadline = timer(30000);
+        assert.notEqual(replacementDeadline, voteDeadline);
+        assert.equal(heldVotes.length, 2);
+        assert.equal(mainContext.pendingShutdown, deferred);
+        const currentRequest = events.findLast(({ channel }) => channel === "quit-approval-request").payload;
+        assert.equal(oldRequest.id, currentRequest.id);
+        assert.equal(oldRequest.gen, currentRequest.gen);
+        assert.equal(currentRequest.gen, deferred.dispatchedTo);
+        assert.equal(currentRequest.dispatchToken, deferred.dispatchToken);
+        assert.notEqual(oldRequest.dispatchToken, currentRequest.dispatchToken);
+        assert.equal(deferred.waitingForPendingSaves, false);
+
         const stale = mainContext.staleShutdownResponseCount;
+        page.markaloo.respondToQuitApproval({ id: oldRequest.id, gen: oldRequest.gen,
+          dispatchToken: oldRequest.dispatchToken, dirtyFiles: [], revision: tabContext.documentRevision });
+        assert.equal(mainContext.staleShutdownResponseCount, stale + 1, "the old clean reply must be rejected");
+        assert.equal(timer(30000), replacementDeadline, "the old clean reply must leave the replacement vote armed");
+        assert.equal(mainContext.pendingShutdown, deferred);
+        assert.equal(mainContext.pendingShutdownCommit, null);
+        assert.equal(mainContext.shutdownAuthorized, false);
         for (const token of [undefined, 0, String(deferred.dispatchToken), deferred.dispatchToken + 1]) {
           page.markaloo.respondToQuitApproval({ id: deferred.id, gen: deferred.dispatchedTo,
             dispatchToken: token, dirtyFiles: [], revision: 13 });
         }
-        assert.equal(mainContext.staleShutdownResponseCount, stale + 4);
-        assert.equal(timer(30000), voteDeadline, "unmatched responses must leave the vote deadline armed");
-        voteDeadline();
+        assert.equal(mainContext.staleShutdownResponseCount, stale + 5);
+        assert.equal(timer(30000), replacementDeadline, "unmatched responses must leave the vote deadline armed");
+        replacementDeadline();
       }
       stayedOpen();
       const stale = mainContext.staleShutdownResponseCount;
