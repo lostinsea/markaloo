@@ -217,6 +217,26 @@ check("document buttons use the existing history and clear redo on a fresh push"
   run("historyPush('fresh')");
   assert(!c.undoButton.disabled && c.redoButton.disabled);
 });
+
+function checkFallbackAnchor(id, action) {
+  const harness = fs.readFileSync(path.join(root, "scripts", "prove-table-fixes.js"), "utf8").replace(/\r\n/g, "\n");
+  const records = between(harness, '\n  ...[\n    ["R1398",', '\n  {\n    id: "R1402"');
+  const [{ from, to }] = vm.runInNewContext(records.trim().slice(3, -1)).filter(record => record.id === id);
+  const source = renderer.replace(/\r\n/g, "\n");
+  const history = between(source, `\nfunction history${action}() {`, "\n}\n");
+  const editorBranch = between(history, "\n  if (isEditMode) {", "\n  } else {");
+  const guard = "      if (readingViewport.isPermitCurrent(viewport.permit)) contentWrapper.scrollTop = scrollPos;";
+  const unguarded = "      contentWrapper.scrollTop = scrollPos;";
+  assert.ok(from.startsWith("    clearTimeout(previewDebounceTimer);\n") && from.endsWith(guard));
+  assert.equal(to, from.slice(0, -guard.length) + unguarded, "Only the viewport guard may change");
+  // The original reverts run this suite with the guard already removed.
+  const target = editorBranch.includes(from) ? from : to;
+  assert.ok(editorBranch.includes(target), `${id} must find the real editor ${action} fallback`);
+  assert.equal(source.split(target).length - 1, 1, `${id} must not reach another continuation`);
+}
+
+check("R1398 anchors only the editor Undo full-render fallback", () => checkFallbackAnchor("R1398", "Undo"));
+check("R1400 anchors only the editor Redo full-render fallback", () => checkFallbackAnchor("R1400", "Redo"));
 for (const action of ["Undo", "Redo"]) {
   for (const editing of [true, false]) {
     check(action + " " + (editing ? "editor" : "Reader") + " continuation yields only viewport work to newer intent", async () => {
