@@ -5507,8 +5507,9 @@ async function applyMermaidTheme(isDark) {
   if (deferred.length > 0) markMermaidBusy();
 
   // The settle promise tracks deferred work only. Keep the visible batch
-  // separate so a cache miss can explain a refusal without changing that contract.
-  const redraw = { generation: renderGeneration, nodes: visible };
+  // separate, with its queued follow-up, to explain a refusal without changing
+  // that contract.
+  const redraw = { generation: renderGeneration, nodes: visible, deferred };
   visibleMermaidRedraw = redraw;
   try {
     await renderMermaidBatch(visible, seq);
@@ -7203,14 +7204,23 @@ function stageVisualTable(sequence, before, candidate, from, cellTarget = null, 
   const projection = visualRendered;
   if (!projection || !canPatchVisualProjection(sequence, projection, before)) return null;
   const missingSvg = pre => pre.dataset.mermaidSrc && !mermaidSvgCache.has(pre.dataset.mermaidSrc);
-  if ([...viewer.querySelectorAll('.mermaid')].some(missingSvg)) {
+  const diagrams = [...viewer.querySelectorAll('.mermaid')];
+  if (diagrams.some(missingSvg)) {
     // A redraw must not mask a separate table safety refusal. Parse the
     // preflight in an inert document so a refused edit cannot reload images.
-    if (onRefusal && cellTarget && !cellTarget.input && (mermaidSettleResolve ||
-        (visibleMermaidRedraw?.generation === renderGeneration &&
-          visibleMermaidRedraw.nodes.some(pre => viewer.contains(pre) && missingSvg(pre)))) &&
-        prepareVisualTableProjection(projection, before, candidate, from, cellTarget,
-          document.implementation.createHTMLDocument())) onRefusal('busy');
+    if (onRefusal && cellTarget && !cellTarget.input) {
+      const redraw = visibleMermaidRedraw;
+      let pending = mermaidSettleResolve;
+      if (redraw?.generation === renderGeneration &&
+          redraw.nodes.some(pre => viewer.contains(pre) && missingSvg(pre))) {
+        // Only keys in this redraw or its queued follow-up are known to refill.
+        const pendingKeys = new Set([...redraw.nodes, ...redraw.deferred]
+          .filter(pre => viewer.contains(pre)).map(pre => pre.dataset.mermaidSrc));
+        pending = diagrams.every(pre => !missingSvg(pre) || pendingKeys.has(pre.dataset.mermaidSrc));
+      }
+      if (pending && prepareVisualTableProjection(projection, before, candidate, from, cellTarget,
+        document.implementation.createHTMLDocument())) onRefusal('busy');
+    }
     return null;
   }
   const prepared = prepareVisualTableProjection(projection, before, candidate, from, cellTarget);
