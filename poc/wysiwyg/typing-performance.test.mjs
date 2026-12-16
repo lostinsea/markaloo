@@ -156,6 +156,58 @@ test('a digit at a new paragraph boundary and its next keystroke stay local', ()
   assert.equal(edit.source, '# Heading\r\n\r\n72\r\n\r\nFormatted **paragraph**\r\n');
 });
 
+test('host history stages one admitted block without a new whole-source parse or history entry', () => {
+  const tail = '\n\n<div>Keep raw HTML</div>\r\n\r\n' + 'Unchanged paragraph.\n\n'.repeat(250);
+  for (const [raw, type, beforeText, afterText] of [
+    ['Paragraph', 'paragraph', 'Paragraph', 'Parazgraph'],
+    ['- List item\r\n- Sibling', 'list', 'List item', 'Listz item'],
+    ['| A | B |\n| - | - |\n| Cell | Keep |', 'table', 'Cell', 'Cellz'],
+  ]) {
+    const source = '\uFEFF# Heading\r\n\r\n' + raw + tail;
+    const candidate = source.replace(beforeText, afterText);
+    const from = source.indexOf(beforeText) + 4;
+    const insert = { from, to: from, insert: 'z' };
+    const remove = { from, to: from + 1, insert: '' };
+    let admissions = 0;
+    const edit = createSession(source, { acceptChange: () => { admissions++; return true; } });
+    const block = edit.renderedBlocks().find(block => block.type === type);
+    const before = edit.historyBlock(insert);
+    assert.ok(before);
+    if (type === 'table') {
+      assert.equal(edit.replaceContextualBlock({ ...block, localTableCell: true }, candidate).status, 'changed');
+    } else {
+      const position = block.position + (type === 'list' ? 3 : 1) + 4;
+      assert.equal(edit.submitRange(position, position, (state, dispatch) =>
+        dispatch(insertVisualText(state.tr, 'z'))).status, 'changed');
+    }
+    assert.equal(edit.validation, 'local');
+    assert.equal(edit.source, candidate);
+    const after = edit.historyBlock(remove);
+    const lex = Lexer.lex;
+    Lexer.lex = (text, ...args) => {
+      assert.ok(text.length < 4096, 'history must not re-lex the document');
+      return lex.call(Lexer, text, ...args);
+    };
+    try {
+      assert.equal(edit.stageHistoryBlock(after, before, source.replace('Keep raw', 'Changed raw')), null);
+      const undo = edit.stageHistoryBlock(after, before, source);
+      assert.equal(edit.source, candidate, 'staging may not move the model before host adoption');
+      assert.equal(undo(), true);
+      assert.equal(undo(), false, 'a stale prepared traversal may not apply twice');
+      assert.equal(edit.source, source);
+      assert.equal(edit.renderedBlocks().find(block => block.type === type).to, block.to);
+      assert.equal(edit.stageHistoryBlock(edit.historyBlock(insert), after, candidate)(), true);
+      assert.equal(edit.source, candidate);
+      assert.equal(edit.renderedBlocks().at(-1).to, candidate.trimEnd().length);
+      assert.ok(edit.state.doc.child(after.index).eq(after.node), 'redo restores the admitted model');
+      assert.equal(admissions, 1, 'host replay does not recursively commit a new edit');
+      assert.equal(edit.canUndo || edit.canRedo, false, 'only the host owns history');
+    } finally {
+      Lexer.lex = lex;
+    }
+  }
+});
+
 test('Visual Enter and immediate paragraph/list typing avoid whole-document validation', { skip: !fixture }, t => {
   const bytes = readFileSync(fixture);
   assert.equal(bytes.length, 526366);

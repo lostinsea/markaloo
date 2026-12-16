@@ -58,6 +58,12 @@ Undo to remove an inserted break, or use Edit Table for paste, selections
 spanning escaped and ordinary text, and clearing some formatted runs. When
 a direct edit is refused, it leaves the exact source unchanged.
 
+Undo and Redo for an eligible typed paragraph, flat-list or standard table
+cell edit update the affected block without rebuilding the viewer. They
+still use the document editor's exact history and Save boundary. Entries
+without an eligible local change and matching live projection use the
+ordinary history render.
+
 Click between rendered blocks to place a new-paragraph caret. At the start
 or end of editable prose, Enter opens that boundary. Choose **Text** in the
 style picker to add prose after an active code block. In a flat list, Enter
@@ -133,6 +139,14 @@ unchanged media and TOC nodes without a full render.
 `--prose-reference-seams` checks that a potentially changed multiline reference
 uses the full renderer, and that a final paragraph with a terminal CRLF
 can be marked locally without losing the reference map for an unrelated table.
+Run `--history-stress=C:\path\to\wysiwyg-stress.md` for native Ctrl+Z/Ctrl+Y
+through consecutive paragraph, flat-list and table-cell edits. This pins the
+Markdown bytes, checks exact drafts and caret readiness, and exercises
+structural fallback and dirty state across Save. Run the same probe with
+`--history-baseline` on the unmodified starting revision, then put the JSON
+after `HISTORY_STRESS` in a file and pass `--history-compare=C:\path\to\before.json`
+on the candidate. The relative gate is at least twice as fast for each
+median; this measures DOM and caret readiness, not frame presentation.
 Run `--seeded-large=429208101` on the same entry point for a mixed-document
 replay with at least 526 KiB of generated Markdown. Use `--seeded-small` for
 the matching small control. Seeds `3075113423`, `18631129`, and `420000007` vary content

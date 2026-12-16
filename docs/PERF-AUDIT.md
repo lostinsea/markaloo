@@ -5034,6 +5034,47 @@ Evidence: Sandbox run `20261212-173345` (`r149-build-and-installer-receipts`,
 run `20261212-175758` (`r151-hash-bundle-run.txt`, `r151-hash-control`,
 `r151-hash-candidate` and decoded traces).
 
+### Visual Undo/Redo for typed edits
+
+The exact-source history already stored references, not cloned documents.
+The expensive step was repainting the full viewer and then reopening the
+Visual source model on every stop. On the baseline, the large viewer lexer
+took about 56–60 ms, the Visual model lexer about 15–16 ms, and creating the
+reverse history entry and setting the selection each took under 1 ms. The
+lexers account for only part of the full-render cost.
+
+The native probe ran in one offline Windows Sandbox with Electron 43.4.1.
+Both arms opened disposable copies of the 526,366-byte Markdown fixture
+with SHA-256 `BA45A0489FAA969F040E7B33D0699ADD357F4680438586E255F0A81BE2966300`.
+The fixture's relative image assets were not staged for this measurement.
+The fixture's existing nested lists are not Visual-editable; the probe
+creates a flat list with the Visual toolbar and confirms that undoing the
+structural list conversion still renders normally. Results are medians in
+milliseconds from trusted renderer keydown to settled DOM and caret (six
+first-stop and twelve repeated-stop observations per direction and target,
+after one warm-up trial).
+
+| Target | Undo | Repeated Undo | Redo | Repeated Redo |
+|---|---:|---:|---:|---:|
+| Plain paragraph | 920 → 20 | 937 → 19 | 936 → 19 | 931 → 19 |
+| Flat list | 909 → 20 | 921 → 21 | 919 → 26 | 906 → 22 |
+| Standard table cell | 926 → 27 | 937 → 29 | 958 → 27 | 912 → 28 |
+
+The baseline (`1308af8c`) ran a full render per stop and did not restore
+the table-cell caret, so its table timings end at ready DOM alone. The
+candidate triggered neither whole-document lexer, ran no full render, and restored the
+caret in all measured cases. The native Save control also restored a
+backward cell selection on Undo and the clean saved stop on Redo without
+rewriting disk. The selection and Redo images were inspected. These are
+event-to-DOM/caret measurements, not compositor presentation or release
+qualification. The targeted revert forced the existing render fallback in
+`prepareVisualHistory` after staging replay. The first native Undo still
+reached the exact draft and caret but failed the zero-full-render assertion
+with one render; the candidate renderer was restored byte-for-byte.
+Evidence: Sandbox run `20261216-063401`, `item6-baseline.json`,
+`item6-candidate.log`, `item6-undo-selection.png`, `item6-redo-caret.png`,
+and `item6-mutation.err`.
+
 ### Windows Korean input profile follow-up
 
 The offline guest registered the in-box Microsoft Korean input profile
