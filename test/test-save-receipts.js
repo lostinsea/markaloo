@@ -212,10 +212,18 @@ for (const [trip, disposition, name, probe] of [
   [null, "verified", "successful exclusive create verifies the exact saved bytes"],
   [null, "not-written", "the fixed Save port refuses malformed text before submitting a body", "malformed"],
   [null, "verified", "the fixed ACK port refuses changed content without consuming its receipt", "changed-ack"],
+  [null, "not-written", "an unapproved external version returns a reviewable Save conflict without writing", "disk-conflict"],
+  [null, "verified", "an exact approved external version overwrites through the ordinary Save receipt", "overwrite"],
+  [null, "not-written", "overwrite re-reads the approved bytes even when disk metadata matches", "overwrite-moved"],
 ]) test(name, async () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "markaloo-save-create-"));
   const filePath = path.join(folder, "new.md");
   try {
+    const overwrite = probe === "overwrite" || probe === "overwrite-moved";
+    const existing = overwrite || probe === "disk-conflict";
+    const observed = "\uFEFFA\r\nDisk version\n";
+    const actual = probe === "overwrite-moved" ? observed.replace("Disk", "Next") : observed;
+    if (existing) fs.writeFileSync(filePath, actual);
     const main = source("main.js");
     const methods = new Map(), outcomes = [], closed = [], errors = [], queued = [], calls = [];
     const receipts = createSaveReceipts(1);
@@ -227,7 +235,7 @@ for (const [trip, disposition, name, probe] of [
     const owner = { ...selected, spelling: filePath };
     let lstatCalls = 0, openedFd = null;
     const context = vm.createContext({
-      crypto, exactSaveBody, saveReceipts: receipts, liveSaveGate: null,
+      crypto, Buffer, exactSaveBody, saveReceipts: receipts, liveSaveGate: null,
       approvalRendererState: "ready", approvalRendererPageSession: "page", approvalRendererGeneration: 1,
       selectedSaveOwner: owner, watchedOwner: owner, watchedFilePath: filePath,
       knownDocumentOwners: new Map([[1, { ...owner, readTarget: filePath }]]),
@@ -238,8 +246,8 @@ for (const [trip, disposition, name, probe] of [
       isApprovalSender: senderEvent => senderEvent === event,
       saveScopeUnreachableWhy: () => null, saveScopeState: () => null, saveScopeLifecycleExpired: () => false,
       canonicalFileKey: name => name, resolveCanonicalFileKey: name => name, resolveCanonicalFilePath: name => name,
-      documentHasSaveBaseline: () => false, documentDeletionUnresolved: () => false,
-      conflictsWithDocumentBaseline: () => false, markDocumentChangedExternally() {},
+      documentHasSaveBaseline: () => existing, documentDeletionUnresolved: () => false,
+      conflictsWithDocumentBaseline: () => existing, markDocumentChangedExternally() {},
       rememberVerifiedSaveVersion: () => filePath,
       deliverSaveOutcome: record => outcomes.push({ ...record.payload, saveResultAttempt: 1 }),
       queueSave: (name, run, key) => queued.push({ name, run, key }),
@@ -269,7 +277,7 @@ for (const [trip, disposition, name, probe] of [
     });
     vm.runInContext(
       between(main, "function sameDocumentOwner(", "// An owner with a save in flight") +
-      between(main, "function diskVersionFromStats(", "function normaliseDiskVersion(") +
+      between(main, "function diskVersionFromStats(", "function rememberDocumentVersion(") +
       between(main, "function diskVersionChanged(", "function readDocumentStats(") +
       between(main, "function sameDiskVersion(", "function documentContentFromDisk(") +
       between(main, "async function openedHandleMatchesPath(", "function queueSave(") +
@@ -285,7 +293,7 @@ for (const [trip, disposition, name, probe] of [
     };
     const page = {};
     vm.runInNewContext(source("main-preload.js"), {
-      window: page, process: { argv: [], isMainFrame: true }, crypto: crypto.webcrypto,
+      window: page, process: { argv: [], isMainFrame: true }, crypto: crypto.webcrypto, TextEncoder,
       require(module) {
         assert.equal(module, "electron");
         return {
@@ -315,6 +323,10 @@ for (const [trip, disposition, name, probe] of [
     assert.equal(queued[0].key, filePath);
     const row = receipts.lookup(0, 1, reservation.token);
     const payload = { ...envelope, saveToken: reservation.token, content };
+    if (overwrite) payload.overwriteDisk = {
+      content: observed,
+      diskVersion: context.diskVersionFromStats(fs.statSync(filePath)),
+    };
     let rejectedBody = null;
     if (probe === "malformed") {
       try { await api.saveMarkdown(payload); }
@@ -324,6 +336,8 @@ for (const [trip, disposition, name, probe] of [
       await api.saveMarkdown(payload);
       assert.equal(calls[1].channel, "save-markdown-file");
       assert.equal(calls[1].data.saveBodyHash, exactSaveBody(content).hash);
+      if (overwrite) assert.equal(calls[1].data.overwriteDisk.hash,
+        crypto.createHash("sha256").update(observed).digest("hex"));
       assert.equal(row.phase, "submitted");
     }
     assert.equal(context.unsubmittedSaves.size, 0, "the real submission or cancellation consumed the reservation");
@@ -332,6 +346,7 @@ for (const [trip, disposition, name, probe] of [
     const result = outcomes[0];
     assert.equal(result.success, disposition === "verified", errors[0]?.[1]?.stack ?? result.error);
     assert.equal(result.diskDisposition, disposition);
+    if (probe === "disk-conflict") assert.equal(result.diskConflict, true);
     assert.equal(result.failurePhase,
       trip === "after" ? "after-write" : disposition === "not-written" ? "pre-write" : undefined);
     assert.equal(row.phase, "finished");
@@ -364,8 +379,10 @@ for (const [trip, disposition, name, probe] of [
     assert.equal(context.pendingSaveOutcomeDeliveries.size, 0);
     assert.equal(context.activeSaveCorrelations.size, 0);
     assert.equal(errors.length, trip ? 1 : 0);
-    assert.equal(lstatCalls, probe === "malformed" ? 0 : trip === "before" ? 2 : 3);
-    if (disposition === "not-written") {
+    assert.equal(lstatCalls, existing ? 1 : probe === "malformed" ? 0 : trip === "before" ? 2 : 3);
+    if (existing) {
+      assert.deepEqual(fs.readFileSync(filePath), Buffer.from(result.success ? content : actual));
+    } else if (disposition === "not-written") {
       assert.equal(openedFd, null);
       assert.equal(fs.existsSync(filePath), false);
     } else {
@@ -562,20 +579,28 @@ for (const lateProducer of [true, false]) test(lateProducer
   assert.equal(tab.content, "committed");
 });
 
-test("a changed exact Merge read cannot advance the baseline or consume the draft", async () => {
+for (const [scenario, name] of [
+  ["merge", "a changed exact Merge read cannot advance the baseline or consume the draft"],
+  ["late", "a late affirmative Save conflict reply cannot submit an overwrite"],
+  ["mermaid", "Use disk verifies raw standalone diagram bytes and restores the fenced editor source"],
+]) test(name, async () => {
+  const lateReply = scenario === "late", diagram = scenario === "mermaid";
   const tabs = source("custom-tabs.js");
-  const filePath = "C:\\fixture\\A.md";
-  const base = "\uFEFF# A\r\n\r\nAlternate.\n";
-  const draft = base.replace("# A", "# B");
-  const disk = base.replace("Alternate.", "Disk edit.");
+  const filePath = diagram ? "C:\\fixture\\A.mmd" : "C:\\fixture\\A.md";
+  const base = diagram ? "```mermaid\nflowchart LR\nA --> B\n```" : "\uFEFF# A\r\n\r\nAlternate.\n";
+  const draft = diagram ? base.replace("B", "C") : base.replace("# A", "# B");
+  const disk = diagram ? "\uFEFFflowchart LR\r\nA --> D" : base.replace("Alternate.", "Disk edit.");
+  const displayDisk = "```mermaid\nflowchart LR\r\nA --> D\n```";
   const tab = { id: 1, filePath, filename: "A.md", content: draft };
   const state = { originalContent: base, reloadConflict: true, saveFailure: false };
   const version = Object.freeze({ dev: 1, ino: 1, size: disk.length, mtimeMs: 2, ctimeMs: 3 });
-  const checked = { content: disk.replace("\r\n", "\n"), diskVersion: version, modifiedTime: 2 };
+  const checked = { content: diagram ? disk : disk.replace("\r\n", "\n"), diskVersion: version, modifiedTime: 2 };
   const reads = [{ content: disk, diskVersion: version, modifiedTime: 2 }, checked];
   const notices = [], effects = [];
+  let current = true;
   const context = vm.createContext({
     getActiveTab: () => tab, documentState: new WeakMap([[tab, state]]),
+    fileHelpers: require("../src/file-helpers-core"),
     inEditMode: () => true, mayMutateDocument: () => true,
     documentIdentity: () => ({ rendererGeneration: 1 }), captureDialogContext: () => () => true,
     snapshotActiveTab() {}, safeDocumentLabel: name => name,
@@ -587,6 +612,11 @@ test("a changed exact Merge read cannot advance the baseline or consume the draf
       return { capability: "merge" };
     },
     completeDiskAdoption: () => { effects.push("complete"); return true; },
+    installReadingCache: (target, _state, content) => { target.content = content; },
+    installOriginalContent: (target, content) => { target.originalContent = content; },
+    normaliseNewlines: value => value.replace(/\r\n/g, "\n"),
+    isDirty: () => state.dirty, bumpDocumentRevision() {},
+    dismissUpdatePrompt() {}, renderTabs() {}, saveTabs() {},
     abandonDiskAdoption: value => effects.push(`abandon:${value}`),
     notify: text => notices.push(text),
     window: {
@@ -597,20 +627,36 @@ test("a changed exact Merge read cannot advance the baseline or consume the draf
         return reads.shift();
       } },
       MarkalooDialogs: { show: async spec => {
+        if (diagram) {
+          assert.ok(spec.buttons.some(button => button.id === "use-disk"));
+          return { cause: "choice", choice: "use-disk" };
+        }
+        if (lateReply) {
+          assert.ok(spec.buttons.some(button => button.id === "overwrite"));
+          assert.equal(spec.isCurrent(), true);
+          current = false;
+          return { cause: "choice", choice: "overwrite" };
+        }
         assert.ok(spec.buttons.some(button => button.id === "merge"));
         return { cause: "choice", choice: "merge" };
       } },
-      installMergedEditorSource: () => effects.push("install"),
+      installMergedEditorSource: (before, next, baseline) => effects.push({ before, next, baseline }),
     },
   });
-  vm.runInContext(between(tabs, "  function mergeExactSource(", "  function tabForDocumentIdentity("), context);
-  assert.equal(await context.reviewSaveConflict(filePath, "page"), true);
-  assert.equal(reads.length, 0, "the independently changed read reached the terminal check");
-  assert.deepEqual(effects, ["abandon:merge"]);
-  assert.equal(tab.content, draft);
-  assert.equal(state.originalContent, base);
-  assert.equal(state.reloadConflict, true);
-  assert.match(notices[0], /draft was kept/);
+  vm.runInContext(between(tabs, "  function normaliseFileContent(", "  // renderer.js owns the toast") +
+    between(tabs, "  function mergeExactSource(", "  function tabForDocumentIdentity("), context);
+  const resolution = lateReply || diagram ? {
+    isCurrent: () => current, overwrite: () => effects.push("overwrite"),
+  } : undefined;
+  assert.equal(await context.reviewSaveConflict(filePath, "page", resolution), true);
+  assert.equal(reads.length, lateReply ? 1 : 0);
+  assert.deepEqual(effects, diagram
+    ? ["complete", { before: draft, next: displayDisk, baseline: displayDisk }]
+    : lateReply ? [] : ["abandon:merge"]);
+  assert.equal(tab.content, diagram ? displayDisk : draft);
+  assert.equal(state.originalContent, diagram ? displayDisk : base);
+  assert.equal(state.reloadConflict, !diagram);
+  if (scenario === "merge") assert.match(notices[0], /draft was kept/);
 });
 
 async function settleInRenderer({ failFold = false, failWarning = false } = {}) {

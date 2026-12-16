@@ -2732,13 +2732,18 @@ body > .container > .main-content > .content-wrapper > #indexPanel {
   flex: 1;
 }
 
-.file-update-btn.reload:hover {
+.file-update-btn.reload:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.file-update-btn.reload:hover:not(:disabled) {
   background: var(--accent-hover);
   transform: translateY(-1px);
   box-shadow: 0 2px 8px rgba(var(--accent-glow-rgb), 0.3);
 }
 
-.file-update-btn.reload:active {
+.file-update-btn.reload:active:not(:disabled) {
   transform: translateY(0);
 }
 

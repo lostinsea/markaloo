@@ -6097,7 +6097,7 @@ function saveOutcomeProof(data) {
     typeof value === "number" && !Number.isFinite(value) ? String(value) : value];
   return crypto.createHash("sha256").update(JSON.stringify([
     [data.path, data.success, data.diskDisposition, data.saveBodyHash, data.modifiedTime,
-    data.error, data.failurePhase, data.conflict, data.deleted, data.settlementOnly,
+    data.error, data.failurePhase, data.conflict, data.diskConflict, data.deleted, data.settlementOnly,
     data.pathReplaced, data.originalPathKey, data.saveBlocked, data.saveBlockedStage,
     data.saveBlockedWhy].map(field),
     version && typeof version === "object" && !Array.isArray(version)
@@ -6642,6 +6642,20 @@ async function readStableRawSnapshot(filePath) {
   throw saveCompletionConflictError();
 }
 
+function overwriteBytesMatch(fd, filePath, version, expectedHash) {
+  const hash = crypto.createHash("sha256");
+  const buffer = Buffer.allocUnsafe(Math.min(version.size, 64 * 1024));
+  for (let offset = 0; offset < version.size;) {
+    const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, version.size - offset), offset);
+    if (count === 0) return false;
+    hash.update(buffer.subarray(0, count));
+    offset += count;
+  }
+  return hash.digest("hex") === expectedHash &&
+    sameDiskVersion(version, fs.fstatSync(fd)) &&
+    sameDiskVersion(version, fs.statSync(filePath));
+}
+
 // WHAT THE LATCH OWES THE READER. A Save refused because deletion evidence was
 // lost is correlated to the exact request that asked for it and is shaped as an
 // ordinary Save FAILURE - never a success, never a settlement-only drop the
@@ -6840,6 +6854,15 @@ ipcMain.on("save-markdown-file", (event, data) => {
   try {
     const { content, requestId } = data;
     const filePath = saveScope.path;
+    const overwrite = data.overwriteDisk;
+    const overwriteVersion = overwrite && normaliseDiskVersion(overwrite.diskVersion);
+    if (overwrite !== undefined &&
+        (!overwriteVersion || typeof overwrite.hash !== "string" ||
+          !/^[a-f0-9]{64}$/.test(overwrite.hash))) {
+      console.error("Refusing malformed Save overwrite approval");
+      row.acceptSubmission(null);
+      return;
+    }
     // Writes are asynchronous and several can be in flight at once, so every
     // reply - including the failures - has to carry enough identity for the
     // renderer to match it to the request that produced it. Without this the
@@ -6956,7 +6979,7 @@ ipcMain.on("save-markdown-file", (event, data) => {
         }
         try {
           opened = await openDocumentForSave(filePath, {
-            allowCreate: !hadBaseline,
+            allowCreate: !overwriteVersion && !hadBaseline,
             onCreated: () => { writeStarted = true; },
           });
         } catch (error) {
@@ -6967,7 +6990,7 @@ ipcMain.on("save-markdown-file", (event, data) => {
         }
         const beforeWrite = await opened.handle.stat();
         if (
-          conflictsWithDocumentBaseline(filePath, beforeWrite, {
+          !overwriteVersion && conflictsWithDocumentBaseline(filePath, beforeWrite, {
             missing: opened.created,
             owner: saveOwner,
           })
@@ -6980,6 +7003,7 @@ ipcMain.on("save-markdown-file", (event, data) => {
           sendSaveResult({
             success: false,
             conflict: true,
+            diskConflict: true,
             error:
               "The file changed on disk. Reload or reopen it before saving.",
             path: filePath,
@@ -6994,6 +7018,7 @@ ipcMain.on("save-markdown-file", (event, data) => {
           sendSaveResult({
             success: false,
             conflict: true,
+            diskConflict: true,
             error:
               "The file changed while the save was starting. Reload or reopen it before saving.",
             path: filePath,
@@ -7049,25 +7074,29 @@ ipcMain.on("save-markdown-file", (event, data) => {
           });
           return;
         }
+        const sameTarget = handleStats.isFile() && pathStats.isFile() &&
+          handleStats.dev === pathStats.dev && handleStats.ino === pathStats.ino &&
+          resolveCanonicalFileKey(filePath) === saveOwner.pathKey;
         if (
-          !handleStats.isFile() ||
-          !pathStats.isFile() ||
-          handleStats.dev !== pathStats.dev ||
-          handleStats.ino !== pathStats.ino ||
-          resolveCanonicalFileKey(filePath) !== saveOwner.pathKey ||
+          !sameTarget ||
           diskVersionChanged(beforeWrite, diskVersionFromStats(handleStats)) ||
           diskVersionChanged(beforeWrite, diskVersionFromStats(pathStats)) ||
-          conflictsWithDocumentBaseline(filePath, handleStats, {
-            missing: opened.created,
-            owner: saveOwner,
-          })
+          (overwriteVersion
+            ? !sameDiskVersion(overwriteVersion, handleStats)
+            : conflictsWithDocumentBaseline(filePath, handleStats, {
+              missing: opened.created,
+              owner: saveOwner,
+            }))
         ) {
           markDocumentChangedExternally(filePath);
           sendSaveResult({
             success: false,
             conflict: true,
+            ...(sameTarget && { diskConflict: true }),
             error:
-              "The file changed at the write boundary. Reload or reopen it before saving.",
+              overwriteVersion
+                ? "The disk version changed again. Your draft was kept. Save again to review the new version."
+                : "The file changed at the write boundary. Reload or reopen it before saving.",
             path: filePath,
             requestId,
           });
@@ -7096,6 +7125,22 @@ ipcMain.on("save-markdown-file", (event, data) => {
             filePath,
             requestId,
           );
+          return;
+        }
+        if (overwriteVersion && (shutdownCommitIngressBlocked || selectedSaveOwner !== saveOwner)) {
+          sendSaveScopeFailure("overwrite-owner-changed", "before write", filePath, requestId);
+          return;
+        }
+
+        // Check the actual UTF-8 bytes on the write descriptor at the
+        // no-yield boundary, including same-size changes with a restored mtime.
+        if (overwriteVersion && !overwriteBytesMatch(opened.handle.fd, filePath, overwriteVersion, overwrite.hash)) {
+          markDocumentChangedExternally(filePath);
+          sendSaveResult({
+            success: false, conflict: true,
+            error: "The disk version changed again. Your draft was kept. Save again to review the new version.",
+            path: filePath, requestId,
+          });
           return;
         }
 
