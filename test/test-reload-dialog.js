@@ -58,7 +58,7 @@ async function open(name, body) {
       document.querySelector('#appMessageDialog [data-dialog-choice="proceed"]').click();
     }true`);
   await wait("admitted " + name, `currentFilePath===${JSON.stringify(chosen)}&&
-    originalMarkdown===${JSON.stringify(body)}&&viewer.querySelector('h1')?.textContent===${JSON.stringify(body.split("\n")[0].slice(2))}&&
+    originalMarkdown===${JSON.stringify(body)}&&viewer.querySelector('h1')?.textContent===${JSON.stringify(body.replace(/^\uFEFF/, "").split(/\r?\n/)[0].slice(2))}&&
     !loadingScreen.classList.contains('active')`);
   await settle();
   return chosen;
@@ -113,6 +113,133 @@ async function edit(body) {
     markdownEditor.value=${JSON.stringify(body)};
     markdownEditor.dispatchEvent(new Event('input',{bubbles:true}));true`);
   await wait("genuine unsaved edit", `hasUnsavedChanges&&currentReloadSnapshot()===${JSON.stringify(body)}`);
+}
+async function checkEditSaveConflict() {
+  const text = value => `\uFEFF# Edit conflict\r\n\r\n${value}\n`;
+  await open("edit-save-peer.md", "# Peer document\n\nKeep this tab unchanged.\n");
+  const peerId = await exec("window.CustomTabs.getActiveTabId()");
+  const file = await open("edit-save-conflict.md", text("Loaded"));
+  const editId = await exec("window.CustomTabs.getActiveTabId()");
+  const exact = () => exec("window.CustomTabs.snapshotExactEditorContent()");
+  const diskIs = value => fs.readFileSync(file).equals(Buffer.from(text(value)));
+  const type = async value => {
+    await edit(text(value).replace(/\r\n/g, "\n"));
+    await wait("edited draft painted in Preview", `viewer.textContent.includes(${JSON.stringify(value)})`);
+  };
+  const ready = () => wait("Save receipt released", "!window.getPendingSaveStatus().pending");
+  const save = () => exec("document.getElementById('saveButton').click();true");
+  const conflict = "document.getElementById('appMessageDialog')?.open&&document.getElementById('appMessageTitle').textContent==='Review file conflict'";
+  const choose = id => exec(`document.querySelector('#appMessageButtons [data-dialog-choice="${id}"]')?.click();true`);
+
+  await type("Normal Save");
+  await exec("showFileUpdateNotification();true");
+  const sequence = await exec("window.getLatestReloadRequestSequence(currentFilePath)");
+  await exec("refreshBtn.click();document.getElementById('reloadFileBtn').click();true");
+  win.webContents.sendInputEvent({ type: "keyDown", keyCode: "R", modifiers: ["control"] });
+  win.webContents.sendInputEvent({ type: "keyUp", keyCode: "R", modifiers: ["control"] });
+  await settle();
+  check("edit mode disables both Reload controls and Ctrl+R without touching the draft",
+    await exec(`refreshBtn.disabled&&document.getElementById('reloadFileBtn').disabled&&
+      Number(getComputedStyle(document.getElementById('reloadFileBtn')).opacity)<1&&
+      window.getLatestReloadRequestSequence(currentFilePath)===${JSON.stringify(sequence)}&&
+      !document.getElementById('appMessageDialog')?.open`) && await exact() === text("Normal Save"));
+  await capture("edit-reload-disabled");
+  await save();
+  await ready();
+  check("Save without a disk change writes exact editor bytes and clears dirtiness",
+    diskIs("Normal Save") && await exec("!hasUnsavedChanges&&!document.getElementById('appMessageDialog')?.open"));
+
+  await type("My draft");
+  fs.writeFileSync(file, text("External change"));
+  await save();
+  await wait("owned external Save conflict", conflict);
+  check("external Save conflict offers both versions with Cancel focused and does not write",
+    diskIs("External change") && await exact() === text("My draft") &&
+    await exec(`document.activeElement?.dataset.dialogChoice==='cancel'&&
+      document.querySelector('[data-dialog-choice="use-disk"]').textContent==='Use disk version'&&
+      document.querySelector('[data-dialog-choice="overwrite"]').textContent==='Overwrite disk with editor version'`));
+  await capture("edit-save-conflict-dialog");
+  await choose("cancel");
+  await wait("Cancel closed the Save question", `!(${conflict})`);
+  check("Cancel preserves both versions and the dirty draft", diskIs("External change") &&
+    await exact() === text("My draft") && await exec("hasUnsavedChanges"));
+  await save();
+  await wait("Save conflict reopens", conflict);
+  win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+  win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
+  await wait("Escape closed the Save question", `!(${conflict})`);
+  check("Escape closes the Save conflict without writing or discarding", diskIs("External change") &&
+    await exact() === text("My draft") && await exec("hasUnsavedChanges"));
+
+  await save();
+  await wait("Save conflict before Use disk", conflict);
+  await choose("use-disk");
+  await wait("exact disk source adopted and painted", `!hasUnsavedChanges&&isEditMode&&
+    window.CustomTabs.getActiveTab().originalContent===${JSON.stringify(text("External change"))}&&
+    viewer.textContent.includes('External change')`);
+  check("Use disk installs exact disk bytes without writing or leaving edit mode",
+    diskIs("External change") && await exact() === text("External change"));
+
+  await type("Overwrite draft");
+  fs.writeFileSync(file, text("Changed twice"));
+  await save();
+  await wait("Save conflict before overwrite", conflict);
+  await choose("overwrite");
+  await wait("overwrite verified", "!hasUnsavedChanges&&!window.getPendingSaveStatus().pending");
+  check("Overwrite writes exactly the editor bytes through Save", diskIs("Overwrite draft"));
+  await exec("document.getElementById('undoButton').click();true");
+  check("Undo after overwrite still edits only the draft", diskIs("Overwrite draft") &&
+    await exact() === text("External change") && await exec("hasUnsavedChanges"));
+
+  await type("Keep this draft");
+  fs.writeFileSync(file, text("Seen at prompt"));
+  await save();
+  await wait("Save conflict before a second external change", conflict);
+  fs.writeFileSync(file, text("New at write boundary"));
+  await choose("overwrite");
+  await wait("changed overwrite target refused", `!window.getPendingSaveStatus().pending&&
+    document.getElementById('appMessageDialog').open&&document.getElementById('appMessageText').textContent.includes('changed again')`);
+  check("overwrite refuses a disk version that moved after the prompt",
+    diskIs("New at write boundary") && await exact() === text("Keep this draft") && await exec("hasUnsavedChanges"));
+  await exec("document.activeElement.click();true");
+  await save();
+  await wait("new disk version can be reviewed", conflict);
+  await choose("use-disk");
+  await wait("new disk version adopted", "!hasUnsavedChanges");
+
+  await type("Same text, different line endings");
+  const beforeUndo = await exact();
+  const foldedDisk = beforeUndo.replace(/\r\n/g, "\n");
+  if (beforeUndo === foldedDisk) throw new Error("Undo fixture must have exact CRLF bytes to restore");
+  fs.writeFileSync(file, foldedDisk);
+  await save();
+  await wait("line-ending-only draft versus disk", conflict);
+  await choose("use-disk");
+  await wait("disk line endings adopted", "!hasUnsavedChanges");
+  await exec("document.getElementById('undoButton').click();true");
+  const undone = { source: await exact(), disk: fs.readFileSync(file, "utf8"),
+    dirty: await exec("hasUnsavedChanges") };
+  check("Undo after Use disk marks byte-only differences dirty without writing",
+    undone.source === beforeUndo && undone.disk === foldedDisk && undone.dirty,
+    { beforeUndo, foldedDisk, undone });
+  await exec(`window.CustomTabs.switchToTab(${peerId});true`);
+  await wait("switched away from the restored draft", `window.CustomTabs.getActiveTabId()===${peerId}&&
+    viewer.textContent.includes('Keep this tab unchanged.')`);
+  await exec(`window.CustomTabs.switchToTab(${editId});true`);
+  await wait("restored edit mode after tab round-trip",
+    `window.CustomTabs.getActiveTabId()===${editId}&&isEditMode&&hasUnsavedChanges`);
+  await exec("document.getElementById('redoButton').click();true");
+  check("Redo back to the exact disk version clears dirtiness without writing",
+    await exact() === foldedDisk && fs.readFileSync(file, "utf8") === foldedDisk &&
+    await exec("!hasUnsavedChanges"));
+  await exec("document.getElementById('undoButton').click();true");
+  check("tab round-trip preserves exact newline Undo",
+    await exact() === beforeUndo && await exec("hasUnsavedChanges"));
+  await exec("document.getElementById('redoButton').click();true");
+  await exec("document.getElementById('exitEditBtn').click();true");
+  await wait("edit mode exited", "!isEditMode");
+  check("leaving edit mode restores both Reload controls", await exec(
+    "!refreshBtn.disabled&&!document.getElementById('reloadFileBtn').disabled"));
 }
 async function checkPreDialogSnapshot() {
   const body = "# Pre-dialog check\n\nEarlier content.\n";
@@ -318,7 +445,12 @@ async function run() {
       await exec(`zoomLevel===160&&localStorage.getItem('readingZoom')==='160'&&
         Number(getComputedStyle(viewer).zoom)===1.6&&isEditMode===${split}`));
     await recreate(zoomFile, later);
-    await prompt();
+    const zoomPrompt = split ? async () => {
+      // Exercise the underlying modal without invoking the disabled control.
+      await exec("window.CustomTabs.requestReloadWithConfirmation();true");
+      await wait("split reload confirmation", "document.getElementById('reloadDocumentDialog').open");
+    } : prompt;
+    await zoomPrompt();
     const point = await exec(`(()=>{
       const d=document.getElementById('reloadDocumentDialog');
       const r=d.getBoundingClientRect();
@@ -339,7 +471,7 @@ async function run() {
     check(`${mode} reload cancellation preserves content and reading zoom`,
       (await exec(stateExpression)).live === earlier &&
       await exec("zoomLevel===160&&localStorage.getItem('readingZoom')==='160'"));
-    await prompt();
+    await zoomPrompt();
     await accept(later);
     check(`${mode} approved reload keeps the persisted reading zoom`,
       await exec("zoomLevel===160&&localStorage.getItem('readingZoom')==='160'&&Number(getComputedStyle(viewer).zoom)===1.6"));
@@ -590,7 +722,8 @@ app.whenReady().then(async () => {
     await exec("window.confirm=()=>{throw new Error('Unexpected native renderer confirmation')};true");
     win.setSize(1100, 780);
     console.log("Reload dialog evidence: " + batch);
-    await run();
+    if (!process.argv.includes("--edit-save-conflict")) await run();
+    await checkEditSaveConflict();
   } catch (error) {
     failed = true;
     check("reload dialog harness reaches completion", false, error.stack || String(error));

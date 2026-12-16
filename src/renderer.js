@@ -3487,7 +3487,7 @@ function historyUndo() {
   if (isEditMode) {
     markdownEditor.value = prevContent;
     exactTypingSource = window.CustomTabs.snapshotExactEditorContent();
-    setDocumentDirtyFromContent(prevContent, { preserveScrollOwner: true });
+    setDocumentDirtyFromContent(prevContent, { preserveScrollOwner: true, exact: typeof entry !== 'string' });
     clearTimeout(previewDebounceTimer);
     const initial = renderMarkdown(prevContent, null, viewport);
     Promise.all([initial, viewport.completion]).then(() => {
@@ -3532,7 +3532,7 @@ function historyRedo() {
   if (isEditMode) {
     markdownEditor.value = nextContent;
     exactTypingSource = window.CustomTabs.snapshotExactEditorContent();
-    setDocumentDirtyFromContent(nextContent, { preserveScrollOwner: true });
+    setDocumentDirtyFromContent(nextContent, { preserveScrollOwner: true, exact: typeof entry !== 'string' });
     clearTimeout(previewDebounceTimer);
     const initial = renderMarkdown(nextContent, null, viewport);
     Promise.all([initial, viewport.completion]).then(() => {
@@ -3826,7 +3826,8 @@ function setDocumentDirtyFromContent(content, options) {
       return true;
     }
   }
-  return setDocumentDirtyState(!sameReloadDocument(content, baseline));
+  return setDocumentDirtyState(options?.exact === true
+    ? content !== baseline : !sameReloadDocument(content, baseline));
 }
 
 function currentReloadSnapshot() {
@@ -5790,7 +5791,7 @@ if (welcomeHelpBtn) {
 
 // Refresh button
 refreshBtn.addEventListener('click', async () => {
-  if (!mayMutateRendererDocument('refresh-button')) return;
+  if (isEditMode || !mayMutateRendererDocument('refresh-button')) return;
   if (!currentDocumentActionOwner()) {
     return;
   }
@@ -6104,7 +6105,9 @@ function setEditorPresentation(open, enabled = true) {
     contentWrapper.classList.toggle('split-view', open);
   }
   // Admission supplies this flag before the incoming tab becomes active.
-  refreshBtn.disabled = !enabled;
+  refreshBtn.disabled = !enabled || open;
+  const toastReload = document.getElementById?.('reloadFileBtn');
+  if (toastReload) toastReload.disabled = refreshBtn.disabled;
   for (const button of [toggleEditBtn, openEditorBtn]) {
     button.disabled = !enabled;
     button.setAttribute('aria-expanded', String(open));
@@ -8112,7 +8115,37 @@ function hasPendingSaveFor(path) {
   return pendingSaveEntriesFor(path).length > 0;
 }
 
+let saveConflictReview = null;
+
+function reviewCurrentSaveConflict() {
+  if (saveConflictReview) return;
+  const path = currentFilePath;
+  const mode = editorModeRevision;
+  const owner = currentDocumentActionOwner();
+  const isCurrent = () => savePageActive && isEditMode && editorModeRevision === mode &&
+    currentFilePath === path && owner && currentDocumentActionOwner() === owner &&
+    !editorExitOperation;
+  if (!isCurrent()) return;
+  saveConflictReview = window.CustomTabs.reviewSaveConflict(path, saveRequestSession, {
+    isCurrent,
+    overwrite: (draft, disk) => submitMarkdownSave({ draft, disk }),
+  }).then(handled => {
+    if (!handled && isCurrent()) {
+      showNotification('Finish the pending Save before reviewing the file conflict.', 5000);
+    }
+  }).catch(error => {
+    console.error('Could not review the Save conflict:', error);
+    if (isCurrent()) {
+      showMessageDialog('Could not review the file conflict', 'Your draft is still open. No file was saved.');
+    }
+  }).finally(() => { saveConflictReview = null; });
+}
+
 function saveMarkdownFile() {
+  return submitMarkdownSave();
+}
+
+function submitMarkdownSave(overwrite = null) {
   if (!mayMutateRendererDocument('save-request')) return null;
   if (visualSurface?.composing || editorHistoryComposing()) return null;
   if (hasOpenContextualEditor() || hasVisualFieldDraft()) {
@@ -8131,14 +8164,9 @@ function saveMarkdownFile() {
   }
 
   const tabs = window.CustomTabs;
-  if (isEditMode && tabs?.reviewSaveConflict &&
+  if (!overwrite && isEditMode && tabs?.reviewSaveConflict &&
       (reloadConflictFor(currentFilePath) || tabs.hasSaveConflict?.(currentFilePath))) {
-    tabs.reviewSaveConflict(currentFilePath, saveRequestSession).then(handled => {
-      if (!handled) showNotification('Finish the pending Save before reviewing the file conflict.', 5000);
-    }).catch(error => {
-      console.error('Could not review the Save conflict:', error);
-      showMessageDialog('Could not review the file conflict', 'Your draft is still open. No file was saved.');
-    });
+    reviewCurrentSaveConflict();
     return null;
   }
   const sequence = allocatePositiveSafeInteger('sequence');
@@ -8155,7 +8183,8 @@ function saveMarkdownFile() {
         ? tabs.prepareSaveRequest(
             currentFilePath,
             saveRequestSession,
-            sequence
+            sequence,
+            overwrite?.draft ?? null
           )
         : null;
   } catch (error) {
@@ -8219,6 +8248,8 @@ function saveMarkdownFile() {
     stateKey,
     spellingKey: fileTrackingPathKey(currentFilePath),
     content: content,
+    overwrite: !!overwrite,
+    editModeRevision: isEditMode && hasUnsavedChanges ? editorModeRevision : null,
     identity: requestIdentity,
     identityKey,
     sequence,
@@ -8251,7 +8282,8 @@ function saveMarkdownFile() {
   } else if (!reservation.accepted) {
     settleUndeliveredSave(entry, reservation);
   } else {
-    const request = { ...envelope, saveToken: entry.saveToken, content };
+    const request = { ...envelope, saveToken: entry.saveToken, content,
+      ...(overwrite && { overwriteDisk: overwrite.disk }) };
     window.markaloo.saveMarkdown(request).catch(error => {
       console.error('Could not submit exact Save text:', error);
       // Cancellation may only win while the reservation is unsubmitted. It
@@ -8358,7 +8390,7 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('keydown', async (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'r') {
     e.preventDefault();
-    if (!mayMutateRendererDocument('shortcut-reload')) return;
+    if (isEditMode || !mayMutateRendererDocument('shortcut-reload')) return;
     if (currentDocumentActionOwner()) {
       if (typeof window.CustomTabs?.requestReloadWithConfirmation === 'function') {
         window.CustomTabs.requestReloadWithConfirmation();
@@ -8440,7 +8472,7 @@ function settleSaveResult(data, entry) {
     data.settlementOnly !== true &&
     entry.sequence > lastSettledSequence;
   const conflictAfterRequest = data.success === true &&
-    (data.conflict === true || reloadConflictFor(entry.path) ||
+    (data.conflict === true || (!entry.overwrite && reloadConflictFor(entry.path)) ||
       canonicalReloadPath(entry.path) !== entry.stateKey);
   if (entry.sequence > lastSettledSequence) {
     lastSettledSaveSequenceByDocument.set(
@@ -8461,6 +8493,9 @@ function settleSaveResult(data, entry) {
       data.settlementOnly !== true &&
       data.success === true,
     keepConflict: conflictAfterRequest,
+    overwrite: entry.overwrite,
+    reviewDiskConflict: data.diskConflict === true && !entry.overwrite &&
+      entry.editModeRevision != null && isEditMode && editorModeRevision === entry.editModeRevision,
     conflict: data.conflict === true || data.diskDisposition === 'uncertain' || conflictAfterRequest,
     deleted: data.deleted === true,
     failureCheckpoint: mayMutate && data.success === false &&
@@ -8513,6 +8548,7 @@ function applyRendererSaveResultDecision(decision) {
     if (decision.keepConflict) reloadConflicts.add(stateKey);
     else reloadConflicts.delete(stateKey);
     if (!isForCurrent) return true;
+    if (decision.overwrite && !decision.keepConflict) dismissFileUpdateNotification();
     if (isEditMode) {
       editSessionBaseline = Object.freeze({
         document: decision.savedContent, exactDocument: decision.savedContent,
@@ -8553,6 +8589,7 @@ function applyRendererSaveResultDecision(decision) {
     // failed write is a separate witness and cannot invent an edit when the
     // immutable request contained the clean baseline.
     updateUnsavedIndicator();
+    if (decision.reviewDiskConflict) return true;
     console.error('Save failed:', decision.error);
     showMessageDialog('File could not be saved', i18n('alert.saveFailed') + decision.error);
   }
@@ -8587,10 +8624,13 @@ async function handleSaveMarkdownResult(event, data) {
 
   entry.phase = 'applying';
   let settled = false;
+  let reviewDiskConflict = false;
   try {
     const decision = settleSaveResult(data, entry);
     if (window.CustomTabs?.applySaveResultDecision(decision) === true) {
-      settled = applyRendererSaveResultDecision(decision) && decision.success && !decision.keepConflict;
+      const applied = applyRendererSaveResultDecision(decision);
+      settled = applied && decision.success && !decision.keepConflict;
+      reviewDiskConflict = applied && decision.reviewDiskConflict;
     }
   } catch (error) {
     console.error('Could not settle Save in the editor:', error);
@@ -8613,6 +8653,10 @@ async function handleSaveMarkdownResult(event, data) {
       if (witness) {
         saveReleaseWitnesses[entry.saveSlot] = witness;
         finishPendingSave(entry, settled);
+        if (reviewDiskConflict && isEditMode && editorModeRevision === entry.editModeRevision &&
+            saveDocumentIdentityKey(currentSaveDocumentIdentity()) === entry.identityKey) {
+          reviewCurrentSaveConflict();
+        }
         return;
       }
     } catch (error) {

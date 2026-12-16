@@ -790,9 +790,9 @@ async function noDocumentCommands() {
   await exec("window.CustomTabs.closeTab(window.CustomTabs.getActiveTabId());true");
   await wait("unsaved last-tab close question", "!!document.getElementById('appMessageDialog')?.open");
   await choice("cancel");
-  check("cancelling last-tab close preserves the admitted editor and enabled document actions",
+  check("cancelling last-tab close preserves the admitted editor and keeps Reload disabled",
     await exec(`window.CustomTabs.getActiveTabId()===${emptyOwner}&&isEditMode&&hasUnsavedChanges&&
-      !refreshBtn.disabled&&!openEditorBtn.disabled&&currentSaveDocumentIdentity().tabId===${emptyOwner}`));
+      refreshBtn.disabled&&!openEditorBtn.disabled&&currentSaveDocumentIdentity().tabId===${emptyOwner}`));
   await exitQuestion();
   await choice("proceed");
   await wait("empty draft restored through explicit discard", `!isEditMode&&currentReloadSnapshot()===''&&!hasUnsavedChanges&&
@@ -1920,7 +1920,7 @@ async function run() {
   check("refused admission preserves the dirty owning editor selection history and discard checkpoint",
     refusal.refused && JSON.stringify(refusal.before) === JSON.stringify(refusal.after) &&
     JSON.stringify(await snapshot()) === JSON.stringify(alphaState) &&
-    await exec("!refreshBtn.disabled&&!openEditorBtn.disabled"), refusal);
+    await exec("refreshBtn.disabled&&!openEditorBtn.disabled"), refusal);
   if (proof === "admission") return finish();
   if (proof === "baseline") {
     check("Alpha returns with both its pre-session and in-session Undo points",

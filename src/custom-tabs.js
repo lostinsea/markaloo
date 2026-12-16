@@ -3001,7 +3001,10 @@
     // originalMarkdown yet, but this tab's text is still what it is about to
     // show. See snapshotActiveTab().
     const switchedState = documentState.get(tab);
-    if (switchedState) switchedState.foldedLive = tab.content;
+    if (switchedState) {
+      // The restored textarea has already normalized its line endings.
+      switchedState.foldedLive = fileOpenContext && inEditMode() ? liveDocument() : tab.content;
+    }
 
     // Render content
     if (window.renderMarkdown) {
@@ -3490,7 +3493,10 @@
   function snapshotExactEditorContent() {
     const tab = getActiveTab();
     if (!tab || !inEditMode()) throw new Error("An active editor is required.");
-    return cachedSpellingFor(tab, liveDocument());
+    const live = liveDocument(), state = documentState.get(tab);
+    // An exact Undo entry can differ from the disk baseline only by newlines.
+    // The fold witness already identifies its bytes; do not re-infer them.
+    return state && live === state.foldedLive ? state.content : cachedSpellingFor(tab, live);
   }
 
   function reconcileEditorContentForExit(tab) {
@@ -4018,7 +4024,7 @@
     );
   }
 
-  function prepareSaveRequest(filePath, pageSession, requestedSequence = null) {
+  function prepareSaveRequest(filePath, pageSession, requestedSequence = null, overwriteDraft = null) {
     const tab = snapshotActiveTab({ capturePosition: false });
     const baseIdentity = getActiveDocumentIdentity(filePath, pageSession);
     const selectionGeneration =
@@ -4036,7 +4042,7 @@
     ) {
       return null;
     }
-    if (documentState.get(tab)?.reloadConflict) {
+    if (overwriteDraft !== null ? tab.content !== overwriteDraft : documentState.get(tab)?.reloadConflict) {
       console.error("[CustomTabs] Refusing Save with an unresolved reload conflict");
       notify("Save is blocked by a file conflict. Copy any edits to a safe place before reloading or reopening.", 8000);
       return null;
@@ -4110,7 +4116,7 @@
     return tab?.filePath === filePath && !!documentState.get(tab)?.reloadConflict;
   }
 
-  async function reviewSaveConflict(filePath, pageSession) {
+  async function reviewSaveConflict(filePath, pageSession, resolution) {
     const tab = getActiveTab();
     const state = tab && documentState.get(tab);
     if (!state || tab.filePath !== filePath || !inEditMode() ||
@@ -4131,32 +4137,58 @@
       draft = liveDocument();
       sourceResolved = false;
     }
-    const isCurrent = captureDialogContext(tab);
+    const dialogCurrent = captureDialogContext(tab);
+    const isCurrent = () => inEditMode() && dialogCurrent() && (!resolution || resolution.isCurrent());
     const disk = await window.markaloo.readOwnedTabDiskSnapshot(request);
     if (!isCurrent()) return true;
+    const diskSource = disk && (fileHelpers.isMermaidFile(filePath)
+      ? normaliseFileContent(disk.content, filePath) : disk.content);
     const merged = disk && sourceResolved && !state.deletionTombstone
-      ? mergeExactSource(base, draft, disk.content) : null;
-    const buttons = [
-      { id: "cancel", label: "Keep draft", style: "secondary" },
+      ? mergeExactSource(base, draft, diskSource) : null;
+    const canResolve = resolution && disk && sourceResolved && !state.deletionTombstone;
+    const compareButtons = [
+      { id: "cancel", label: "Cancel", style: "secondary" },
       { id: "copy-draft", label: sourceResolved ? "Copy Markdown draft" : "Copy native editor text", style: "secondary" },
     ];
-    if (disk) buttons.push({ id: "copy-disk", label: "Copy exact disk text", style: "secondary" });
-    if (merged !== null) buttons.push({ id: "merge", label: "Merge into editor", style: "primary" });
-    const answer = await window.MarkalooDialogs.show({
+    if (disk) compareButtons.push({ id: "copy-disk", label: "Copy exact disk text", style: "secondary" });
+    if (merged !== null) compareButtons.push({ id: "merge", label: "Merge into editor", style: "primary" });
+    const compareMessage = !disk ? "The original file could not be read. Your draft remains open."
+      : merged === null ? "The changes cannot be merged safely. Copy either version to compare them without changing the file."
+        : "Merge the non-overlapping changes into the editor without writing the file.";
+    const dialog = {
       title: "Review file conflict",
-      message: !disk ? "The original file could not be read. Your draft remains open."
-        : merged === null ? "The changes cannot be merged safely. Copy either version to compare them without changing the file."
-          : "Merge the non-overlapping changes into the editor without writing the file.",
       fileName: safeDocumentLabel(tab.filename),
-      buttons, defaultId: "cancel", cancelId: "cancel", isCurrent,
+      defaultId: "cancel", cancelId: "cancel", isCurrent,
+    };
+    const compare = () => window.MarkalooDialogs.show({
+      ...dialog, message: compareMessage, buttons: compareButtons,
     });
+    let answer = canResolve ? await window.MarkalooDialogs.show({
+      ...dialog,
+      message: "The file changed on disk. Use the disk version in the editor, or replace the disk version with your draft.",
+      buttons: [
+        compareButtons[0],
+        { id: "compare", label: "Copy or merge", style: "secondary" },
+        { id: "use-disk", label: "Use disk version", style: "secondary" },
+        { id: "overwrite", label: "Overwrite disk with editor version", style: "danger" },
+      ],
+    }) : await compare();
+    if (answer.cause === "choice" && answer.choice === "compare" && isCurrent()) {
+      answer = await compare();
+    }
     if (answer.cause !== "choice" || !isCurrent()) return true;
     if (answer.choice === "copy-draft" || (answer.choice === "copy-disk" && disk)) {
       await navigator.clipboard.writeText(answer.choice === "copy-draft" ? draft : disk.content);
       notify("Text copied. The file and draft were not changed.", 5000);
       return true;
     }
-    if (answer.choice !== "merge" || merged === null) return true;
+    if (answer.choice === "overwrite" && canResolve) {
+      resolution.overwrite(draft, disk);
+      return true;
+    }
+    const replacement = answer.choice === "use-disk" && canResolve ? diskSource
+      : answer.choice === "merge" ? merged : null;
+    if (replacement === null) return true;
     const approval = await verifyDiskAdoption(tab, filePath, disk.content, disk.modifiedTime,
       disk.diskVersion, { replaceDocument: false, exactSource: true,
         allowUnsavedMutation: isCurrent, stillCurrent: isCurrent });
@@ -4168,24 +4200,26 @@
           !sameDiskVersion(checked.diskVersion, disk.diskVersion) ||
           !approvedReloadSnapshotMatches(approval, filePath, filePath) ||
           !completeDiskAdoption(approval, tab, filePath, { refuseUnresolved: true })) {
-        notify("The disk or draft changed during Merge. Your draft was kept.", 6000);
+        notify("The disk or draft changed during conflict review. Your draft was kept.", 6000);
         return true;
       }
       completed = true;
       if (state.deletionTombstone) return true;
-      installReadingCache(tab, state, merged);
-      installOriginalContent(state, disk.content);
-      state.foldedLive = normaliseNewlines(merged);
+      installReadingCache(tab, state, replacement);
+      installOriginalContent(state, diskSource);
+      state.foldedLive = normaliseNewlines(replacement);
       state.reloadConflict = state.saveFailure = false;
-      state.dirty = merged !== disk.content;
+      state.dirty = replacement !== diskSource;
       tab.hasUnsavedChanges = isDirty(tab);
       tab.diskVersion = disk.diskVersion;
       tab.mtimeMs = disk.modifiedTime;
       bumpDocumentRevision(tab);
-      window.installMergedEditorSource(draft, merged, disk.content);
+      window.installMergedEditorSource(draft, replacement, diskSource);
+      dismissUpdatePrompt();
       renderTabs();
       saveTabs();
-      notify("Merged into the editor. The file has not been saved.", 5000);
+      notify(answer.choice === "use-disk" ? "Disk version loaded. The file was not changed."
+        : "Merged into the editor. The file has not been saved.", 5000);
     } finally {
       if (!completed) abandonDiskAdoption(approval.capability);
     }
@@ -4311,7 +4345,8 @@
       if (typeof savedContent !== "string") return false;
       const currentContent = tab.content;
       installOriginalContent(state, savedContent);
-      state.reloadConflict = state.reloadConflict || decision.keepConflict || !liveSourceResolved;
+      state.reloadConflict = (!decision.overwrite && state.reloadConflict) ||
+        decision.keepConflict || !liveSourceResolved;
       state.saveFailure = false;
       if (liveSourceResolved && currentContent === savedContent) {
         installReadingCache(tab, state, savedContent);
@@ -6264,6 +6299,7 @@
   }
 
   async function reloadFromUpdatePrompt() {
+    if (inEditMode()) return;
     // Declining keeps the stale-file prompt visible.
     const tab = getActiveTab();
     const path = tab && tab.filePath;

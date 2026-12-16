@@ -2113,10 +2113,13 @@ can ask again if the notification that an editor producer settled was lost.
 A deferred update expires if it cannot get a new vote. It never authorizes
 installation, and a Close held behind it is checked as a fresh request.
 
-If Save reports a file conflict, activate Save again to review it. The review
-can copy the draft or the latest exact disk text and can merge non-overlapping
-changes into the editor without writing the file. If repeated text makes
-the alignment ambiguous, the draft and disk copies stay available separately.
+Reload is disabled while editing. If Save finds that the file changed on
+disk, **Use disk version** loads the exact disk text without writing and
+**Overwrite disk with editor version** saves the draft only if the disk still
+matches the reviewed version. Cancel keeps both versions. If the file changes
+again before the write, Save refuses; activate Save again to review the new
+version. The review can also copy either version or merge non-overlapping
+changes into the editor without writing the file.
 Close and Save wait for the current Visual composition or contextual editor
 to settle; this does not change how Visual dismisses retired dialogs.
 

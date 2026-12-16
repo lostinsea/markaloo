@@ -776,10 +776,15 @@ module.exports = async function lifecycleControls(check) {
     Object.assign(f.c, { tableColumnSizing: { cancel() { assert(!f.api.isPermitCurrent(permit)); } },
       tableCellSession: null, toggleEditBtn: { style: {}, setAttribute() {} },
       openEditorBtn: { setAttribute() {} }, refreshBtn: {}, updateEditorHistoryControls() {} });
+    const toastReload = {};
+    f.c.document.getElementById = id => id === "reloadFileBtn" ? toastReload : null;
     f.wrapper.classList = { toggle() {} };
     vm.runInContext(body("function setEditorPresentation(", "\nfunction captureDocumentEditor("), f.c);
     f.c.setEditorPresentation(true);
     assert(f.c.isEditMode); assert(f.api.isIntentCurrent(ticket));
+    assert(f.c.refreshBtn.disabled && toastReload.disabled);
+    f.c.setEditorPresentation(false);
+    assert(!f.c.refreshBtn.disabled && !toastReload.disabled);
   });
   await test("zoom correction yields to a no-travel successor without relying on scroll differences", () => {
     const f = fixture(), element = node(f.viewer);

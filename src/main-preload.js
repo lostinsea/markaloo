@@ -465,6 +465,10 @@ async function hashSaveSource(source) {
   for (let index = 0; index < source.length; index++) {
     view.setUint16(8 + index * 2, source.charCodeAt(index), true);
   }
+  return hashSaveBytes(bytes);
+}
+
+async function hashSaveBytes(bytes) {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -482,7 +486,7 @@ const DOCUMENT_EVENT_FIELDS = {
     "error", "reloadRequest", "reloadSession"],
   "save-markdown-result": ["success", "path", "requestId", "saveRequestSession",
     "saveRequest", "saveResultAttempt", "savedContent", "modifiedTime", "diskVersion",
-    "error", "failurePhase", "diskDisposition", "conflict", "deleted", "settlementOnly", "pathReplaced", "originalPathKey",
+    "error", "failurePhase", "diskDisposition", "conflict", "diskConflict", "deleted", "settlementOnly", "pathReplaced", "originalPathKey",
     "saveBlocked", "saveBlockedStage", "saveBlockedWhy",
     "saveSlot", "saveToken", "saveResultToken", "saveBodyHash"],
   "file-changed-externally": ["path", "modifiedTime", "watcher"],
@@ -1096,8 +1100,14 @@ const api = Object.freeze({
       throw new TypeError("Save text cannot be encoded exactly as UTF-8");
     }
     const saveBodyHash = await hashSaveSource(request.content);
+    const disk = request.overwriteDisk;
+    const overwriteDisk = disk === undefined ? undefined : {
+      diskVersion: copyDiskVersion(disk.diskVersion, "Save overwrite"),
+      hash: await hashSaveBytes(new TextEncoder().encode(disk.content)),
+    };
     ipcRenderer.send("save-markdown-file", {
       ...payload, filePath: payload.path, content: request.content, saveBodyHash,
+      ...(overwriteDisk && { overwriteDisk }),
     });
   },
   requestReload(request) {
