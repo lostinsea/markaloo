@@ -967,7 +967,7 @@ const baseline = process.argv.includes("--baseline");
 const dirtyOpenProbe = process.argv.includes("--probe-dirty-open");
 const proof = process.env.MARKALOO_CELL_PROOF || (process.argv.includes("--click") ? "click" : undefined);
 const groups = ["selection", "rows", "splice", "inline", "menus", "provenance",
-  "noop", "input", "click", "transaction", "adoption", "stale", "keyboard", "formatting", "many", "shared"];
+  "noop", "input", "click", "transaction", "adoption", "stale", "keyboard", "formatting", "lists", "many", "shared"];
 const uiGroups = groups.slice(4);
 const uiPartitions = { input: ["input"], remaining: uiGroups.filter(name => !["input", "shared"].includes(name)),
   shared: ["shared"] };
@@ -10046,6 +10046,123 @@ require("./test-userdata-isolation");
       (await state()).undo === imeBefore.undo + 1 && saves.length === imeSaves &&
       fs.readFileSync(imeFixture.file, "utf8") === original, { imeCompletion, after: await state() });
   }
+  async function lists() {
+    const bullet = "<ul><li>asdfdsaLongBulletToken</li></ul>";
+    const numbered = "<ol><li>NumberedLongToken</li>" + "<li>x</li>".repeat(8) + "<li>Ten</li><li>Wide</li></ol>";
+    const parent = "<ul><li>Parent</li></ul>";
+    const body = "# Cell lists\n\n| Bullet | Numbered | Nested |\n| --- | --- | --- |\n" +
+      `| ${bullet} | ${numbered} | ${parent} |\n\nUnchanged end.\n`;
+    const measurements = [];
+    for (const [label, viewport, dark] of [["normal", 1188, false], ["700", 700, true], ["48", 700, false]]) {
+      await withCellViewport("list " + label, viewport, 860, true, async () => {
+        const fixture = await fresh("lists-" + label, body);
+        const before = await state(), saveCount = saves.length;
+        const theme = await page(dark => {
+          const previous = { dark: document.body.classList.contains("dark-mode"), scheme: document.body.getAttribute("data-theme") };
+          document.body.removeAttribute("data-theme");
+          document.body.classList.toggle("dark-mode", dark);
+          return previous;
+        }, dark);
+        try {
+          await openCoreGrid(0);
+          if (label === "48") {
+            for (const column of [1, 2, 3]) {
+              await page(column => tableCellGrid.querySelectorAll(".table-column-handle")[column - 1].focus(), column);
+              for (let step = 0; step < 15; step++) {
+                if (await page(column => tableCellGrid.querySelector("tbody tr").cells[column]
+                  .getBoundingClientRect().width <= 48, column)) break;
+                await key("Left", ["shift"]);
+              }
+            }
+            await page(() => tableCellCancel.focus());
+          }
+          const scene = await page(() => {
+            const rect = node => node.getBoundingClientRect().toJSON();
+            const inputs = __cells.inputs().slice(3);
+            const sources = inputs.map(input => serializeSafeTableCell(input));
+            // Nested lists are a presentation probe, not part of the flat source grammar.
+            const branch = document.createElement("ol"), child = document.createElement("li");
+            child.textContent = "Child";
+            branch.append(child);
+            inputs[2].querySelector("li").append(branch);
+            // Exercise a wide native ordinal without needing 100 visible list rows.
+            inputs[1].querySelector("li:last-child").value = 100;
+            return { dark: document.body.classList.contains("dark-mode"), dpr: devicePixelRatio,
+              dialog: rect(tableCellDialog), grid: rect(tableCellGrid), cells: inputs.map((input, index) => {
+                const td = input.closest("td"), style = getComputedStyle(td);
+                return {
+                  editable: input.isContentEditable, bounds: rect(td), input: rect(input), source: sources[index],
+                  borders: [parseFloat(style.borderLeftWidth), parseFloat(style.borderRightWidth)],
+                  items: [...input.querySelectorAll("li")].map(li => {
+                    const range = document.createRange();
+                    range.selectNodeContents(li.firstChild);
+                    return { lines: [...range.getClientRects()].map(box => box.toJSON()),
+                      type: getComputedStyle(li).listStyleType, position: getComputedStyle(li).listStylePosition,
+                      padding: getComputedStyle(li.parentElement).paddingInlineStart };
+                  }),
+                };
+              }) };
+          });
+          // A 1 CSS px border is quantized to whole device pixels.
+          const border = Math.max(1, Math.floor(scene.dpr)) / scene.dpr;
+          const focused = scene.cells.length === 3 && scene.cells.every((cell, index) =>
+            cell.editable && cell.source === [bullet, numbered, parent][index] &&
+            cell.borders.every(width => Math.abs(width - border) < .02) &&
+            cell.items.length === [1, 11, 2][index] && cell.items.every(item => item.lines.length > 0));
+          check("cell list fixture has exact editable list markup and borders " + label,
+            focused && scene.dark === dark && (label !== "48" ||
+            scene.cells.every(cell => Math.abs(cell.bounds.width - 48) < .1)), scene);
+          if (!focused) throw new Error("Missing editable list fixture: " + JSON.stringify(scene));
+          const devTools = win.webContents.debugger;
+          const { root } = await devTools.sendCommand("DOM.getDocument");
+          const { nodeIds } = await devTools.sendCommand("DOM.querySelectorAll", {
+            nodeId: root.nodeId, selector: "#tableCellGrid tbody [data-table-cell] li",
+          });
+          const markers = [];
+          for (const nodeId of nodeIds) {
+            const { node } = await devTools.sendCommand("DOM.describeNode", { nodeId, depth: 1 });
+            const marker = node.pseudoElements?.find(node => node.pseudoType === "marker");
+            if (!marker) throw new Error("Missing native marker: " + JSON.stringify(node));
+            const { model } = await devTools.sendCommand("DOM.getBoxModel", { backendNodeId: marker.backendNodeId });
+            markers.push({ left: Math.min(model.content[0], model.content[6]),
+              right: Math.max(model.content[2], model.content[4]) });
+          }
+          scene.markers = markers;
+          measurements.push({ label, viewport, ...scene });
+          let index = 0;
+          const inside = scene.cells.every(cell => cell.items.every(item => {
+            const marker = markers[index++];
+            return marker && marker.right > marker.left && marker.left >= cell.bounds.left + cell.borders[0] &&
+              marker.right <= item.lines[0].left + .1 && item.lines.every(line =>
+                line.left >= cell.input.left && line.right <= cell.bounds.right - cell.borders[1] &&
+                Math.abs(line.left - item.lines[0].left) < .1);
+          }));
+          check("cell list markers and hanging text stay inside the grid cells " + label,
+            inside && index === 14 && markers.length === 14 &&
+            scene.cells[2].items[1].lines[0].left > scene.cells[2].items[0].lines[0].left, scene);
+          if (label === "48") check("cell list floor wraps both long tokens 48",
+            scene.cells.slice(0, 2).every(cell => cell.items[0].lines.length > 1), scene);
+          if (proof === "lists") await screenshot("cell-lists-" + label);
+          await page(() => {
+            __cells.inputs()[4].querySelector("li:last-child").removeAttribute("value");
+            __cells.inputs()[5].querySelector("li > ol").remove();
+          });
+          const completion = await update();
+          check("untouched list Update retains exact source history and disk " + label,
+            !completion.open && !completion.error && JSON.stringify(await state()) === JSON.stringify(before) &&
+            saves.length === saveCount && fs.readFileSync(fixture.file, "utf8") === body, completion);
+        } finally {
+          await cancel();
+          await page(theme => {
+            document.body.classList.toggle("dark-mode", theme.dark);
+            if (theme.scheme === null) document.body.removeAttribute("data-theme");
+            else document.body.setAttribute("data-theme", theme.scheme);
+          }, theme);
+          fs.writeFileSync(path.join(evidence, "cell-list-measurements.json"), JSON.stringify(measurements, null, 2));
+        }
+      });
+    }
+  }
   async function keyboard() {
     for (const button of ["tableCellUpdate", "tableCellCancel"]) {
       const footerFixture = await fresh("footer-" + button), footerSaves = saves.length;
@@ -11655,7 +11772,7 @@ require("./test-userdata-isolation");
       if (perfOnly) await performanceUnit();
       else {
         if (!focusedFunction) await pureInRenderer();
-        const scenarios = { menus, provenance, noop, input, click, transaction, adoption, stale, keyboard, formatting, many, shared };
+        const scenarios = { menus, provenance, noop, input, click, transaction, adoption, stale, keyboard, formatting, lists, many, shared };
         check("cell UI dispatcher contains exactly the declared scenarios",
           JSON.stringify(Object.keys(scenarios)) === JSON.stringify(uiGroups));
         const activeScenarios = detailPresentation ? { detail: detailPresentationCases } : openingPresentation

@@ -4902,6 +4902,12 @@ pre[class*="language-"] {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+/* The popup is outside .markdown-body. Give native outside markers a
+   gutter at each level without taking a fixed width from a narrow cell. */
+.table-cell-grid div[data-table-cell] ul { padding-inline-start: min(1.25em, 45%); }
+.table-cell-grid div[data-table-cell] ol { padding-inline-start: min(2em, 65%); }
+/* Compact decimal markers leave room for multiple digits at the resize floor. */
+.table-cell-grid div[data-table-cell] ol > li::marker { font: .75em system-ui, sans-serif; }
 .table-cell-grid .table-cell-literal {
   display: block;
   box-sizing: border-box;
