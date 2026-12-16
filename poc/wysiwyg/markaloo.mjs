@@ -412,6 +412,27 @@ export function createSurface(viewer, callbacks) {
   const current = () => !shell.hidden && session && mapping?.source === session.source &&
     callbacks.current(owner, session.source);
   const advanced = () => toolbar.querySelector('[data-action="advanced"]');
+  const isContextualInsertion = action => action === 'Table' || action === 'Mermaid';
+
+  function hasGapCaret(selection) {
+    return selection.rangeCount === 1 && selection.isCollapsed && gap.element.contains(selection.focusNode);
+  }
+
+  function contextualGap(action) {
+    if (!gap || gap.interior || !viewer.contains(gap.element) || !gap.element.isContentEditable ||
+        gap.element.textContent || !document.hasFocus()) return null;
+    const selection = document.getSelection(), focus = document.activeElement;
+    if (focus === gap.element ? !hasGapCaret(selection) :
+        focus !== gap.toolbarButton || focus.dataset.action !== action ||
+        (selection.rangeCount && !hasGapCaret(selection))) return null;
+    const { at, reuseGap } = gap;
+    const revision = gapRevision, projection = mapping;
+    return { kind: 'gap', at, restoreGap: () => {
+      if (!current() || composing || gap || gapRevision !== revision || mapping !== projection) return false;
+      openGap(at, null, reuseGap, true);
+      return true;
+    } };
+  }
 
   function clearGap() {
     const old = gap;
@@ -1321,7 +1342,12 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     const host = readSelection(inputHost, points);
-    if (action === 'Table' || action === 'Mermaid') {
+    if (isContextualInsertion(action)) {
+      const emptyBlock = contextualGap(action);
+      if (emptyBlock) {
+        callbacks.contextual(action, owner, session.source, emptyBlock);
+        return;
+      }
       const range = contextTarget ?? host?.block;
       if (range?.kind === action || range?.kind === 'writable') callbacks.contextual(action, owner, session.source, range);
       else notify(`Select a ${action.toLowerCase()} or an editable block.`);
@@ -1739,6 +1765,8 @@ export function createSurface(viewer, callbacks) {
 
   window.addEventListener('pointerdown', event => {
     if (event.isTrusted) suppressDragClick = false;
+    if (event.isTrusted && gap?.toolbarButton && !gap.toolbarButton.contains(event.target) &&
+        !gap.element.contains(event.target)) clearGap();
     if (event.isTrusted && compositionCaret?.heading) {
       compositionCaret.viewport = null;
       compositionCaret.retired = true;
@@ -1746,6 +1774,7 @@ export function createSurface(viewer, callbacks) {
   }, true);
   window.addEventListener('blur', event => {
     if (!event.isTrusted || !session) return;
+    if (gap?.toolbarButton) clearGap();
     if (compositionCaret?.heading) {
       compositionCaret.viewport = null;
       compositionCaret.retired = true;
@@ -1763,8 +1792,20 @@ export function createSurface(viewer, callbacks) {
       } else cancelMouseDrag();
     }
     if (gap?.element === event.target && event.relatedTarget !== dismissWarning &&
-        !gap.element.contains(event.relatedTarget)) clearGap();
+        !gap.element.contains(event.relatedTarget)) {
+      const button = event.relatedTarget;
+      // Only a direct handoff from the live caret to its contextual button can survive blur.
+      if (!composing && !gap.interior && toolbar.contains(button) && isContextualInsertion(button.dataset.action) &&
+          hasGapCaret(document.getSelection()) && current()) {
+        gap.toolbarButton = button;
+      } else clearGap();
+    }
     if (event.isTrusted && session && !viewer.contains(event.relatedTarget)) finishComposition('blur');
+  });
+  toolbar.addEventListener('focusout', event => {
+    if (!gap?.toolbarButton || gap.toolbarButton !== event.target) return;
+    if (event.relatedTarget === gap.element) gap.toolbarButton = null;
+    else clearGap();
   });
   viewer.addEventListener('focusin', event => {
     if (!current() || composing) return;
@@ -2171,10 +2212,11 @@ export function createSurface(viewer, callbacks) {
       else notify(`This ${kind.toLowerCase()} could not be tied to exact source. Use Advanced.`);
       return true;
     },
-    restoreContextualFocus(expectedOwner, source, dialog, opener) {
+    restoreContextualFocus(expectedOwner, source, dialog, opener, restoreGap) {
       if (shell.hidden || owner !== expectedOwner || !callbacks.current(owner, source) ||
           !document.hasFocus() || dialog.getClientRects().length) return;
       const needsFocus = () => document.activeElement === document.body || dialog.contains(document.activeElement);
+      if (restoreGap && (needsFocus() || document.activeElement === opener) && restoreGap()) return;
       if (!needsFocus()) return;
       if (opener?.isConnected && (viewer.contains(opener) || toolbar.contains(opener)) &&
           opener.getClientRects().length && !opener.matches(':disabled')) {

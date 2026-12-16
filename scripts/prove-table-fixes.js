@@ -3683,6 +3683,37 @@ const profileFixtureChecks = {
 const REVERTS = [
   ...[
     {
+      id: "VISUAL-EMPTY-BLOCK-INSERT",
+      what: "ignore the owned empty paragraph as a contextual insertion target",
+      from: `      const emptyBlock = contextualGap(action);`,
+      to: "      const emptyBlock = null;",
+      expect: [/^empty Enter block opens (?:Table|Mermaid) (?:at the caret|after toolbar focus transfer)$/],
+      expectedFailureCount: 4,
+    },
+    {
+      id: "VISUAL-EMPTY-BLOCK-FOCUS",
+      what: "discard the empty paragraph even when its caret is handed to the contextual toolbar button",
+      from: `        gap.toolbarButton = button;`,
+      to: "        clearGap();",
+      expect: [/^empty Enter block opens (?:Table|Mermaid) after toolbar focus transfer$/],
+      expectedFailureCount: 2,
+      mustPass: [/^empty Enter block opens Table at the caret$/, /^empty Enter block opens Mermaid at the caret$/],
+    },
+  ].map(record => ({
+    ...record,
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-empty-block-actions",
+    requireExactFailures: true, requireMustPassAssertions: true,
+    mustPass: ["Table", "Mermaid"].flatMap(kind => [
+      new RegExp(`^${kind} still accepts a non-empty editable block$`),
+      new RegExp(`^${kind} refuses an empty block without a caret$`),
+      new RegExp(`^${kind} refuses static non-editable content$`),
+      new RegExp(`^${kind} refuses a selection crossing the gap boundary$`),
+      new RegExp(`^${kind} refuses a retired toolbar target$`),
+    ]).concat(record.mustPass ?? []),
+  })),
+  ...[
+    {
       id: "VISUAL-FULL-CELL-CODE-TOOLBAR",
       what: "disable Visual Code when the range covers the entire cell text",
       file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
@@ -35551,7 +35582,7 @@ function proveCompanionTranscriptRoles() {
     REVERTS.filter((r) => Number.isSafeInteger(r.expectedFailureCount) && !SYNTAX_REVERT_IDS.includes(r.id))
       .map((r) => r.id)
       .join(",") ===
-        "VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
+        "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
         "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +

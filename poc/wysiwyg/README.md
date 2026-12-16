@@ -28,8 +28,10 @@ headings, links, images, lists, code, tables, diagrams and safe HTML in both
 presentations. The editor enables native carets only at verified text hosts
 and paragraph boundaries; DOM content is never serialized back to Markdown.
 Click a rendered table or Mermaid diagram and use its matching toolbar icon
-to open the existing editor for that exact occurrence. From writable text,
-the icons open the existing insertion dialogs. Updates are single document
+to open the existing editor for that exact occurrence. From writable text or
+an empty paragraph caret created with Enter, the icons open the existing
+insertion dialogs. An empty paragraph needs no placeholder text; insertion
+uses the caret's block boundary. Updates are single document
 Undo steps. Losing a contextual target closes
 its dialog without adopting its draft. A retired submission cannot publish
 a validation error in a replacement dialog; changing the submitted text
@@ -104,6 +106,9 @@ node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --table-cell-edges
 For the original stress fixture, run the same full-cell check with
 `--full-cell-code=C:\path\to\wysiwyg-stress.md` and its three local images
 beside it. The check verifies the fixture hash and edits a disposable copy.
+Run `npm run test:visual-empty-block-actions` in the Sandbox for the empty
+paragraph Table and Mermaid checks. To run them on the original stress fixture,
+first set `$env:MARKALOO_VISUAL_MANUAL_STRESS = 'C:\path\to\wysiwyg-stress.md'`.
 
 For the manual feedback checks, run the same entry point separately with
 `--manual-feedback=toolbar`, `notes`, `toc`, `space`, `selection`, and

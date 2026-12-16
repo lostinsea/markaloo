@@ -7557,13 +7557,15 @@ function openVisualContextual(kind, sequence, exact, range) {
   if (kind === 'Table') {
     const editing = range.kind === 'Table';
     const source = markdownEditor.value;
-    const position = MarkalooTableCells.normalise(exact.slice(0, editing ? range.from : range.to)).length;
+    const offset = range.kind === 'gap' ? range.at : editing ? range.from : range.to;
+    const position = MarkalooTableCells.normalise(exact.slice(0, offset)).length;
     const start = source.lastIndexOf('\n', position - 1) + 1;
     const newline = source.indexOf('\n', start);
     const sourceLine = { start, end: newline === -1 ? source.length : newline };
     openTableCellEditor(editing ? TableCellMode.UPDATE_TABLE : TableCellMode.INSERT, undefined,
       { visual: true, isCurrent, source, sourceLine, origin: 'markdown', sequence, tab, mode,
-        insertionPoint: position, originalTableStart: range.from });
+        insertionPoint: position, originalTableStart: range.from,
+        ...(range.kind === 'gap' && { restoreGap: range.restoreGap, opener: document.activeElement }) });
   } else {
     const editing = range.kind === 'Mermaid';
     const target = editing && visualMermaid.mermaidTarget(exact, range);
@@ -17540,7 +17542,8 @@ function closeTableCellEditor() {
   if (tableCellDialog.open) tableCellDialog.close();
   tableCellGrid.replaceChildren();
   if (session?.selection.visual && session.selection.isCurrent()) {
-    visualSurface.restoreContextualFocus(session.selection.sequence, session.exact, tableCellDialog);
+    visualSurface.restoreContextualFocus(session.selection.sequence, session.exact, tableCellDialog,
+      session.selection.opener, session.selection.restoreGap);
   } else if (session?.selection.isCurrent()) {
     restoreTableMenuSelection(session.selection, true);
   }
@@ -19080,12 +19083,14 @@ function closeMermaidTemplateDialog() {
 function dismissMermaidTemplateDialog() {
   if (!mermaidTemplateOverlay?.classList.contains('visible')) return;
   const visual = visualMermaidContext;
+  // Closing advances the dialog owner's document revision even when no bytes changed.
+  const restoreGap = visual?.range.restoreGap && visual.isCurrent() ? visual.range.restoreGap : null;
   closeMermaidTemplateDialog();
   if (visual) {
     // Save can retire the transaction without replacing the current editor.
     // Return to that editor, not to a retired opener.
     visualSurface.restoreContextualFocus(visual.sequence, visual.exact, mermaidTemplateOverlay,
-      visual.isCurrent() ? visual.opener : null);
+      visual.isCurrent() ? visual.opener : null, restoreGap);
   }
 }
 

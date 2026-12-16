@@ -51,6 +51,7 @@
     "test:visual-warning": "electron poc/wysiwyg/markaloo-check.cjs --warning-dismiss",
     "test:visual-table-popup": "electron poc/wysiwyg/markaloo-check.cjs --table-popup-formatting",
     "test:visual-full-cell-code": "electron poc/wysiwyg/markaloo-check.cjs --full-cell-code",
+    "test:visual-empty-block-actions": "electron poc/wysiwyg/markaloo-check.cjs --empty-block-actions",
     "test:visual-table-keys": "electron poc/wysiwyg/markaloo-check.cjs --table-cell-keys",
     "test:visual-mermaid-delete": "electron poc/wysiwyg/markaloo-check.cjs --mermaid-delete",
     "test:startup": "electron test/test-startup-perf.js",
