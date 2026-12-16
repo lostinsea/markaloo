@@ -849,6 +849,114 @@ async function runTableCellKeys() {
   return tableCheckResult(true, true, repaired, literalTyped);
 }
 
+async function runListDelete() {
+  const stress = process.env.MARKALOO_VISUAL_MANUAL_STRESS;
+  assert.ok(stress, 'Set MARKALOO_VISUAL_MANUAL_STRESS to the canonical stress fixture');
+  const bytes = fs.readFileSync(stress);
+  assert.equal(bytes.length, 526366);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),
+    'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
+  const source = bytes.toString('utf8'), file = path.join(evidence, 'list-delete.md');
+  const prose = 'Duplicate target: review this block without touching its identical neighbor.';
+  const middle = source.indexOf('\n## Middle checkpoint\n', source.indexOf('\n## Diagrams\n'));
+  const at = source.indexOf(prose, middle);
+  assert.ok(middle > 0 && at > middle && at < source.indexOf('\n## Lists and links\n', middle));
+  const past = at + prose.length;
+  assert.equal(source.slice(past, past + 2), '\n\n');
+  const draft = text => source.slice(0, at) + text + source.slice(past);
+  const first = `- ${prose}`, item = text => draft(`${first}\n-${text ? ` ${text}` : ''}`);
+  for (const [asset, name] of [['logo.png', 'markaloo-logo.png'], ['app-icon.png', 'markaloo-icon.png'],
+    ['file-icon.png', 'markaloo-file.png']]) {
+    fs.copyFileSync(path.join(__dirname, '../../assets', asset), path.join(evidence, name));
+  }
+  fs.writeFileSync(file, bytes);
+  const ready = `!readingRenderCompletion && !mermaidSettleResolve && visualRendered?.source ===
+    window.CustomTabs.snapshotExactEditorContent()`;
+  const body = `visualRendered?.blocks.find(block => block.from === ${at})?.body`;
+  const second = `(${body})?.children[1]`;
+  const caret = (text, offset) => `(() => {
+    const host = ${second}, selection = getSelection();
+    return host && document.activeElement === host && host.isContentEditable && host.textContent === ${q(text)} &&
+      selection.isCollapsed && selection.focusNode === ${text ? 'host.firstChild' : 'host'} &&
+      selection.focusOffset === ${offset};
+  })()`;
+  const awaitDraft = async (label, expected, witness = 'true') => {
+    await waitPage(label, `(${ready}) && (${witness})`, 24000);
+    assert.equal(await exact(), expected, label);
+  };
+  await open(file, 'Markaloo Visual Stress Document');
+  await awaitDraft('canonical middle paragraph and mounted unrelated table', source,
+    `(${body})?.tagName === 'P' && viewer.querySelector('table')?.isConnected`);
+  await page(`(() => {
+    const host = ${body};
+    if (!host.isContentEditable || host.textContent !== ${q(prose)}) throw new Error('Wrong middle paragraph');
+    host.scrollIntoView({ block: 'center', behavior: 'instant' });
+    host.focus();
+    getSelection().collapse(host.firstChild, host.textContent.length);
+  })()`);
+  await frame();
+  await click(action('bullet'));
+  await awaitDraft('toolbar creates the writable middle list', draft(first),
+    `document.activeElement === (${body})?.firstElementChild`);
+  shortcut('Enter');
+  await awaitDraft('Enter opens the new empty list item', item(''), caret('', 0));
+
+  const rows = [];
+  async function erase(label, key, text, anchor, head, expected, offset) {
+    await win.webContents.insertText(text);
+    await awaitDraft(`${label}: neighboring input reaches the new item`, item(text), caret(text, text.length));
+    const type = key === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward';
+    await page(`(() => {
+      const target = ${second}, selection = getSelection();
+      selection.setBaseAndExtent(target.firstChild, ${anchor}, target.firstChild, ${head});
+      if (selection.anchorOffset !== ${anchor} || selection.focusOffset !== ${head}) throw new Error('Wrong Delete range');
+      const table = viewer.querySelector('table'), generation = renderGeneration;
+      if (!table?.isConnected) throw new Error('Missing unrelated mounted table witness');
+      window.listDeleteProbe = null;
+      viewer.addEventListener('beforeinput', event => {
+        if (!event.isTrusted || event.target !== target || event.inputType !== ${q(type)}) return;
+        const start = performance.now();
+        const deadline = start + 12000;
+        const finish = () => {
+          if ((${ready}) && (${caret(expected, offset)})) {
+            window.listDeleteProbe = { ms: performance.now() - start, local: document.querySelector(
+              ${q(`${v} [role="status"]`)}).dataset.validation === 'local', renders: renderGeneration - generation,
+              retained: table.isConnected && viewer.querySelector('table') === table };
+          } else if (performance.now() < deadline) requestAnimationFrame(finish);
+        };
+        requestAnimationFrame(finish);
+      }, { capture: true, once: true });
+    })()`);
+    shortcut(key);
+    await awaitDraft(`${label}: trusted ${key} settles with exact source and caret`, item(expected), 'window.listDeleteProbe');
+    rows.push({ label, key, ...await page('window.listDeleteProbe') });
+  }
+
+  for (let i = 0; i < 5; i++) {
+    for (const [key, offset] of [['Backspace', 3], ['Delete', 2]]) {
+      await erase(`interior-${i + 1}`, key, 'abcde', offset, offset, 'abde', 2);
+      // A reverse whole-item selection also exercises the empty marker.
+      await page(`(() => {
+        const host = ${second};
+        getSelection().setBaseAndExtent(host.firstChild, 4, host.firstChild, 0);
+      })()`);
+      shortcut('Backspace');
+      await awaitDraft(`${key}: reversed selection leaves the same empty item`, item(''), caret('', 0));
+    }
+  }
+  console.log(`LIST_DELETE_TIMINGS ${q(rows)}`);
+  await screenshot('visual-list-delete-empty.png');
+  await click(action('undo'));
+  await awaitDraft('Undo restores the selected text and reversed range', item('abde'),
+    `document.activeElement === ${second} && getSelection().toString() === 'abde' &&
+      getSelection().anchorOffset === 4 && getSelection().focusOffset === 0`);
+  await click(action('redo'));
+  await awaitDraft('Redo restores the empty list item and caret', item(''), caret('', 0));
+  await save(item(''), file);
+  assert.deepEqual(rows.filter(({ local, renders, retained }) => !local || renders !== 0 || !retained), [],
+    'same-item Backspace and Delete use the mounted list projection without rendering unrelated content');
+}
+
 async function runMermaidDelete() {
   const stress = process.env.MARKALOO_VISUAL_MANUAL_STRESS;
   const file = path.join(evidence, 'gap-after-mermaid.md');
@@ -6003,6 +6111,7 @@ app.whenReady().then(async () => {
   else if (process.argv.includes('--warning-dismiss')) return runWarningDismissal();
   else if (process.argv.includes('--table-popup-formatting')) return runTablePopupFormatting();
   else if (process.argv.includes('--table-cell-keys')) return runTableCellKeys();
+  else if (process.argv.includes('--list-delete')) return runListDelete();
   else if (process.argv.includes('--mermaid-delete')) return runMermaidDelete();
   else if (process.argv.includes('--owners')) await runOwners();
   else if (process.argv.includes('--advanced-save')) await runAdvancedSave();

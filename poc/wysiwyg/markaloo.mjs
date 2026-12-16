@@ -1821,8 +1821,8 @@ export function createSurface(viewer, callbacks) {
     const host = readSelection(hostFor(event.target), points);
     if (!host) return;
     const { state } = session;
+    const range = host.block.type === 'list' ? { ...host.block, flatList: true } : null;
     if (type === 'insertText' && event.data) {
-      const range = host.block.type === 'list' ? { ...host.block, flatList: true } : null;
       submit(insertVisualText(state.tr, event.data), undefined, range);
     } else if (type === 'insertParagraph' || type === 'insertLineBreak') run('enter', host);
     else if (type === 'deleteContentBackward' || type === 'deleteContentForward') {
@@ -1845,7 +1845,7 @@ export function createSurface(viewer, callbacks) {
           notify('');
         } else presentResult(result, { gapAt: host.block.from, reuseGap: true });
       } else {
-        submit(state.tr.delete(from, to));
+        submit(state.tr.delete(from, to), undefined, range);
       }
     }
   });

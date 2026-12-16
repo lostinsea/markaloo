@@ -333,6 +333,27 @@ media identity, the reusable gap, Undo/Redo and exact disk Save. Set
 `MARKALOO_VISUAL_MANUAL_STRESS` to the pinned 526,366-byte payload to run the
 same focused lane there. Mounted timing is not presented-frame evidence.
 
+Same-item Backspace and Delete in a writable flat list now use the mounted
+list patch already used for typing. The source transaction was already
+local; the missing projection request caused a document redraw. Cross-item
+selections, structural list boundaries and lists that fail the existing
+local or mounted checks still take their previous paths.
+
+In offline Windows Sandbox (Electron 43.4.1), the canonical 526,366-byte
+fixture was opened unchanged, then a middle paragraph was converted to a list
+and a new item opened with Enter. With five native key samples per direction,
+median trusted `beforeinput` to DOM/selection-ready time fell from 923.4 to
+20.9 ms for Backspace and from 919.3 to 21.7 ms for Delete. The same check on
+`b89698f` recorded one redraw per key and failed its no-redraw assertion;
+the fix recorded none. The check also covers reverse selection to an empty
+item, subsequent typing, Undo/Redo and exact disk Save. It does not measure
+presented pixels or qualify physical keyboards or other platforms.
+
+```powershell
+$env:MARKALOO_VISUAL_MANUAL_STRESS = 'C:\path\to\wysiwyg-stress.md'
+node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --list-delete
+```
+
 The toolbar theme check compares toolbar and card controls against the
 Advanced header palette in light and dark mode. It checks the visible
 keyboard focus rings and that hover changes the background, not the label
