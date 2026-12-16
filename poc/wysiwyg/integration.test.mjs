@@ -461,10 +461,13 @@ test('inline Code refuses cross-host, multi-line, mixed mark, full paragraph, sp
   const original = 'Alpha 😀 with **bold**.\r\n\r\nNext line\ncontinues here.\n\nLast paragraph.';
   const session = createSession(original);
   const [first, second] = session.renderedBlocks();
-  for (const [from, to, options] of [
-    [1, 5, { composing: true }], [6, 7], [9, 15], [0, first.node.content.size], [2, 13, { block: 1 }],
+  for (const [from, to, reason, options] of [
+    [1, 5, 'composing', { composing: true }], [6, 7, 'projection'], [9, 15, 'codeWrapped'],
+    [0, first.node.content.size, 'codeSelection'], [2, 13, 'projection', { block: 1 }],
   ]) {
-    assert.equal(inlineCode(session, from, to, options).status, 'rejected');
+    const result = inlineCode(session, from, to, options);
+    assert.equal(result.status, 'rejected');
+    assert.equal(result.reasonCode, reason);
   }
   assert.equal(session.toggleInlineCode(first.position + 2, second.position + 3).status, 'rejected');
   assert.equal(session.source, original);

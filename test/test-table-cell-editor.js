@@ -1423,6 +1423,60 @@ async function sourceTests(core = false) {
         shared.rawMarkdownPolicy({ source, start, end, marked }).frames("**bold**").length === 0));
   const defaultTokenizer = marked.defaults.tokenizer;
   if (sourceOnly && !proof) {
+    const renderer = fs.readFileSync(path.join(ROOT, "src", "renderer.js"), "utf8");
+    const catalog = renderer.match(/const visualActionNames = \{[\s\S]+?(?=function i18n\()/);
+    check("Visual action message test uses the renderer catalog", !!catalog);
+    if (catalog) {
+      const feedback = vm.runInNewContext(catalog[0] + "\nvisualActionFeedback");
+      const formatCases = [["bold", "Bold"], ["italic", "Italic"], ["underline", "Underline"],
+        ["strike", "Strike"], ["code", "Code"], ["bullet", "Bulleted list"], ["number", "Numbered list"]]
+        .flatMap(([action, name]) => [
+          [action, "cellSelection", name, "Select text within the cell to apply formatting."],
+          [action, "multiCell", name, "The selection cannot cross cell boundaries. Select text within one editable cell."],
+        ]);
+      const cases = [
+        ...formatCases,
+        ["bold", "selection", "Bold", "Select text within one editable paragraph."],
+        ["bold", "panelOpen", "Bold", "Close Search or Notes before formatting this cell."],
+        ["bold", "stale", "Bold", "The document changed before this edit could be applied. Select the text again."],
+        ["bold", "busy", "Bold", "This editor is busy. Wait for the current action to finish."],
+        ["italic", "proseProtected", "Italic", "This selection includes protected content. Select text in an editable paragraph."],
+        ["underline", "noUnderline", "Underline", "No standard Markdown syntax. Use Advanced."],
+        ["strike", "unsupported", "Strike", "This format is unavailable here. Use Advanced to edit the Markdown."],
+        ["code", "codeSelection", "Code", "Select part of one plain paragraph line or one inline code span."],
+        ["code", "codeWrapped", "Code", "This selection uses incompatible formatting. Select plain text or a complete inline code span."],
+        ["code", "wrapped", "Code", "This selection uses incompatible formatting. Select plain text within one editable cell."],
+        ["code", "nonEditable", "Code", "This content is not editable here. Select text in an editable cell."],
+        ["code", "projection", "Code", "This change cannot be represented safely here. Use Advanced to edit the Markdown."],
+        ["code", "fencedCell", "Code", "This is a fenced code cell. Use Edit Table to change it."],
+        ["code", "fencedDraft", "Code", "This is a fenced code cell. Edit the code directly in this cell."],
+        ["Table", "cellCaret", "Table", "Place the caret inside the cell of the table you want to edit."],
+        ["Table", "tableRange", "Table", "The selection cannot cross cell boundaries. Click inside the table you want to edit."],
+        ["Table", "noLocation", "Table", "Click an editable paragraph first."],
+        ["Mermaid", "noLocation", "Mermaid", "Click an editable paragraph first."],
+        ["Table", "insertTarget", "Table", "Place the caret in an editable paragraph or a blank gap between blocks."],
+        ["Mermaid", "insertTarget", "Mermaid", "Place the caret in an editable paragraph or a blank gap between blocks."],
+        ["Mermaid", "insertNonEditable", "Mermaid", "This block is not editable. Place the caret in an editable paragraph."],
+        ["codeBlock", "blockSelection", "Code block language", "Select one existing code block to change its language."],
+        ["codeBlock", "readOnlyBlock", "Code block language", "This block cannot be edited directly. Use Advanced to edit the Markdown."],
+        ["editTable", "readOnlyBlock", "Edit Table", "This block cannot be edited directly. Use Advanced to edit the Markdown."],
+        ["editMermaid", "readOnlyBlock", "Edit Mermaid", "This block cannot be edited directly. Use Advanced to edit the Markdown."],
+        ...[["codeBlock", "Code block language"], ["editTable", "Edit Table"], ["editMermaid", "Edit Mermaid"]]
+          .map(([action, name]) => [action, "missingTarget", name,
+            "The original target is no longer available. Reopen it from the current preview."]),
+      ];
+      for (const [action, reason, name, nextStep] of cases) {
+        const actual = feedback(action, reason);
+        check(`Visual action message ${action}.${reason}`,
+          actual.key === `visualAction.${action}.${reason}` && actual.message === `${name}: ${nextStep}`, actual);
+      }
+      const fallback = feedback("code", "unrecognized-reason"), unknownAction = feedback("unrecognized-action", "wrapped");
+      check("Visual action message fallback is explicitly unknown",
+        fallback.key === "visualAction.code.unknown" &&
+          fallback.message === "Code: This action could not be completed. Try again from an editable location." &&
+          unknownAction.key === "visualAction.unknown.unknown" &&
+          unknownAction.message === "Visual editing: This action could not be completed. Try again from an editable location.");
+    }
     structuralRowSourceTests(cells, marked, protect);
     sharedTableSourceTests(cells, marked, protect);
   }
