@@ -1146,18 +1146,33 @@ const READING_LIFECYCLE_REVERTS = [
     ["R1399", "Undo", "Reader", "prevContent", "    noteActiveContentMutation({ preserveScrollOwner: true });"],
     ["R1400", "Redo", "editor", "nextContent", "    clearTimeout(previewDebounceTimer);"],
     ["R1401", "Redo", "Reader", "nextContent", "    noteActiveContentMutation({ preserveScrollOwner: true });"],
-  ].map(([id, action, mode, content, prefix]) => ({
-    id, what: "let the " + mode + " " + action + " continuation overwrite newer viewport intent",
-    from: prefix + "\n    const initial = renderMarkdown(" + content + ", null, viewport);\n    Promise.all([initial, viewport.completion]).then(() => {\n      if (readingViewport.isPermitCurrent(viewport.permit)) contentWrapper.scrollTop = scrollPos;",
-    to: prefix + "\n    const initial = renderMarkdown(" + content + ", null, viewport);\n    Promise.all([initial, viewport.completion]).then(() => {\n      contentWrapper.scrollTop = scrollPos;",
-    suite: "test:editor-history",
-    expect: [new RegExp("^" + action + " " + mode + " continuation yields only viewport work to newer intent$")],
-  })),
+  ].map(([id, action, mode, content, prefix]) => {
+    // Keep the local replay exit in the editor anchor so only the full-render fallback is mutated.
+    const replay = mode === "editor" ? "\n    if (project?.()) {\n      undoRedoRendering = false;\n      return;\n    }" : "";
+    const start = prefix + replay + "\n    const initial = renderMarkdown(" + content + ", null, viewport);\n    Promise.all([initial, viewport.completion]).then(() => {\n";
+    return {
+      id, what: "let the " + mode + " " + action + " continuation overwrite newer viewport intent",
+      from: start + "      if (readingViewport.isPermitCurrent(viewport.permit)) contentWrapper.scrollTop = scrollPos;",
+      to: start + "      contentWrapper.scrollTop = scrollPos;",
+      suite: "test:editor-history",
+      expect: [new RegExp("^" + action + " " + mode + " continuation yields only viewport work to newer intent$")],
+    };
+  }),
   {
     id: "R1402", what: "let view edit and delegated Notes completion overwrite a newer viewport",
     from: "    if (readingViewport.isPermitCurrent(viewport.permit)) contentWrapper.scrollTop = scrollPosition;",
     to: "    contentWrapper.scrollTop = scrollPosition;",
     expect: [/^view edit and Notes delegation keep source dirty history and autosave when scrolling is superseded$/],
+  },
+  {
+    id: "EDITOR-HISTORY-FALLBACK-ANCHORS", what: "require the editor full render to immediately follow debounce cancellation",
+    file: HARNESS,
+    suite: "test:editor-history",
+    from: '    const replay = mode === "editor" ? "\\n    if (project?.()) {\\n      undoRedoRendering = false;\\n      return;\\n    }" : "";',
+    to: '    const replay = "";',
+    expect: [/^R1398 anchors only the editor Undo full-render fallback$/,
+      /^R1400 anchors only the editor Redo full-render fallback$/],
+    expectedFailureCount: 2,
   },
   {
     id: "R1403", what: "restore Discard scroll after newer genuine input without changing its cleanup",
@@ -35913,7 +35928,7 @@ function proveCompanionTranscriptRoles() {
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
         "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +
         "R1525,R1526,R1527,MODE-TALL-TABLE-BOOKMARK,MODE-TALL-TABLE-BODY-PRIORITY,MODE-TALL-TABLE-SINGLE-RESTORE,MODE-TALL-TABLE-BROWSER-ANCHOR,MODE-TALL-TABLE-HISTORY-SEAL,MODE-TALL-TABLE-SPLIT-FIT,MODE-TALL-TABLE-PIN,MODE-TALL-TABLE-HANDLES,MODE-TALL-TABLE-HEADER-CLEARANCE,MODE-TALL-TABLE-PIN-LIMIT,MODE-DIAGRAM-EXIT,MODE-DIAGRAM-EXIT-INSET,R1528,R1529,R1530,R1531,R1532,R1533,R1534,R1535,R1536," +
-        "R1499,R1500,R1501,R1490,R1491,R1492,R1493,R1494,R1495,R1477,R1478,R1479,R1480,R1397," +
+        "R1499,R1500,R1501,R1490,R1491,R1492,R1493,R1494,R1495,R1477,R1478,R1479,R1480,R1397,EDITOR-HISTORY-FALLBACK-ANCHORS," +
         "R1329," +
         "R1223,R1224,R1225,R1226,R1227,R1228,R1229,R1230,R1231,R1232,R1233,R1234,R1235,R1236,R1237,R1238,R1239,R1240,R1241,R1242,R1243,R1244,R1245,R1246,R1247,R1248,R1249,R1250,R1251,R1252,R1253,R1254,R1255,R1548,R1549,R1256,R1257,R1258,R1259,R1260,R1261,R1262,R1263,R1264,R1265,R1266,R1267,R1268,R1269,R1270,R1271,R1272,R1273,R1274,R1275,R1276,R1277,R1278,R1279,R1280,R1281,R1282,R1283,R1284,R1285,R1286,R1287,R1288,R1289,R1290,R1291,R1292,R1293,R1294,R1295,R1296,R1297,R1298,R1222,R1216,R1217,R1218,R1219,R1220,R1221,R1215,R1212,R1213,R1214,R1199,R1198,R1197,R1196,R1195,R1524,R1194,R1193,R1190,R1191,R1192,R1189,R1185,R1186," +
         "TABLE-COLUMN-NUMBERING,TABLE-COLUMN-NUMBERING-PADDING,TABLE-RAW-ADOPTION-WHITESPACE,R1187,R1188,R1169,R1170,R1171,R1172,R1173,R1174,R1175,R1176,R1177,R1178,R1179,R1181,R1182,R1183,R1184,R1164,R1165,R1166,R1167,R1168,R1160,R1161,R1162,R1163," +
