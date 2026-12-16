@@ -28,6 +28,7 @@ const iconPaths = new Map([
   ['Mermaid', 'M9 3h6v5H9zM3 16h6v5H3zm12 0h6v5h-6zM12 8v4m-6 4v-4h12v4'],
   ['Image', 'M3 4h18v16H3zM3 16l5-5 4 4 3-3 6 6M16 8h.01'],
   ['advanced', 'M3 4h18v16H3zM12 4v16m-5-11-2 3 2 3m10-6 2 3-2 3'],
+  ['error', 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18m0 5v5m0 3h.01'],
 ]);
 
 function toolbarIcon(action) {
@@ -343,11 +344,14 @@ export function createSurface(viewer, callbacks) {
   status.role = 'status';
   const notice = document.createElement('div');
   notice.className = 'wysiwyg-notice';
+  const errorIcon = toolbarIcon('error');
+  errorIcon.classList.add('wysiwyg-notice-icon');
   const dismissWarning = document.createElement('button');
   dismissWarning.type = 'button';
   dismissWarning.ariaLabel = dismissWarning.title = 'Dismiss Visual edit warning';
   dismissWarning.append(toolbarIcon('done'));
   dismissWarning.hidden = true;
+  notice.append(errorIcon);
   notice.append(status, dismissWarning);
   const fieldDialog = createFieldDialog(callbacks.editingStatusChanged);
   shell.append(toolbar, notice, fieldDialog.dialog);

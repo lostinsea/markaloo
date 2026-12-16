@@ -3683,6 +3683,48 @@ const profileFixtureChecks = {
 const REVERTS = [
   ...[
     {
+      id: "VISUAL-ERROR-BANNER-PALETTE",
+      what: "restore ordinary surface styling for Visual errors",
+      file: path.join(ROOT, "poc", "wysiwyg", "markaloo.css"),
+      from: [
+        '#wysiwyg-surface .wysiwyg-notice:has(> [role="status"]:not(:empty)) {',
+        "  color: color-mix(in srgb, var(--edit-error-fg) 55%, var(--text-primary));",
+        "  background-color: color-mix(in srgb, var(--edit-error-fg) 24%, var(--header-bg));",
+        "  border: 1px solid currentColor;",
+        "}\n",
+      ].join("\n"),
+      to: "",
+      check: "palette",
+    },
+    {
+      id: "VISUAL-ERROR-BANNER-ICON",
+      what: "omit the Visual error icon from the banner",
+      file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+      from: "  notice.append(errorIcon);\n",
+      to: "",
+      check: "icon",
+    },
+  ].map(({ check, ...record }) => {
+    const themes = ["light", "dark", "clarity", "parchment", "abyss", "ember"];
+    return {
+      ...record,
+      suite: "test:visual-error-banner",
+      requireExactFailures: true, requireMustPassAssertions: true,
+      expect: [new RegExp(`^Visual error ${check} in (?:${themes.join("|")})$`)],
+      expectedFailureCount: themes.length,
+      mustPass: [
+        ...themes.flatMap(theme => [
+          new RegExp(`^Visual error ${check === "palette" ? "icon" : "palette"} in ${theme}$`),
+          new RegExp(`^Visual error fits at regular width in ${theme}$`),
+          new RegExp(`^Visual empty notice stays unstyled in ${theme}$`),
+        ]),
+        /^Visual error wraps without clipping the dismiss button at narrow width$/,
+        /^Visual error styling and dismissal preserve the exact Markdown$/,
+      ],
+    };
+  }),
+  ...[
+    {
       id: "VISUAL-EMPTY-BLOCK-INSERT",
       what: "ignore the owned empty paragraph as a contextual insertion target",
       from: `      const emptyBlock = contextualGap(action);`,
@@ -35582,6 +35624,7 @@ function proveCompanionTranscriptRoles() {
     REVERTS.filter((r) => Number.isSafeInteger(r.expectedFailureCount) && !SYNTAX_REVERT_IDS.includes(r.id))
       .map((r) => r.id)
       .join(",") ===
+        "VISUAL-ERROR-BANNER-PALETTE,VISUAL-ERROR-BANNER-ICON," +
         "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
         "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
