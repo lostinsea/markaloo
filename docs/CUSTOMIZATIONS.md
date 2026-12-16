@@ -779,6 +779,8 @@ flowchart LR
 - Unchanged source fragments keep authored spans, notes, escapes, entities and
   emoji shortcodes. Editor-owned markers never enter Markdown; authored spans
   are not stripped. New code uses Markdown code spans where they round-trip.
+  Inline code in editable table cells shares the main view's theme colors and
+  pill styling without changing the cell background or focus outline.
 - Capture and native-history markers use names absent from the cell's authored
   source. Live code shares that context. Authored attributes with the old marker
   names remain intact; they are not treated as editor metadata.
