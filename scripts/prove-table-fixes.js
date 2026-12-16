@@ -51,6 +51,8 @@ const MAIN = path.join(SRC, "main.js");
 const PROFILE_STARTUP = path.join(SRC, "profile-startup.js");
 const PROFILE_ENTRY_TEST = path.join(ROOT, "test", "test-profile-entry.js");
 const PROFILE_FIXTURE_SUITE = "profile-entry:closing-fixture";
+const MOUNTED_INPUT_TEST = path.join(ROOT, "poc", "wysiwyg", "mounted-insertion.test.mjs");
+const MOUNTED_INPUT_FIXTURE_SUITE = "visual:mounted-input-fixture";
 const OWNED_DIALOGS = path.join(SRC, "owned-dialogs.js");
 const APP_DIALOGS = path.join(SRC, "app-dialogs.js");
 const POPUP_THEME = path.join(SRC, "popup-theme.js");
@@ -3680,6 +3682,11 @@ const profileFixtureChecks = {
   retirement: /^profile fixture navigation retires the old page receipts, not disk saves$/,
   liveVote: /^profile fixture revisionless approvals require the absence of a live page$/,
 };
+const mountedInputFixtureChecks = {
+  list: /^trusted list Enter and printable input project only the list and place the caret$/,
+  heading: /^shipping useGap: ordinary heading gap, one source commit$/,
+  renderer: /^shipping gate inserts exactly one paragraph and admits zero replacements$/,
+};
 const REVERTS = [
   {
     id: "EDIT-SAVE-OVERWRITE-BYTES",
@@ -3936,6 +3943,17 @@ const REVERTS = [
       new RegExp(`^${kind} refuses a retired toolbar target$`),
     ]).concat(record.mustPass ?? []),
   })),
+  {
+    id: "VISUAL-MOUNTED-INPUT-COLLABORATOR",
+    what: "omit the contextual insertion predicate from the mounted input VM",
+    file: MOUNTED_INPUT_TEST,
+    from: "  vm.runInContext(between(surface, '  const isContextualInsertion =', '  function hasGapCaret('), scope);\n",
+    to: "",
+    suite: MOUNTED_INPUT_FIXTURE_SUITE,
+    expect: [mountedInputFixtureChecks.list, mountedInputFixtureChecks.heading],
+    mustPass: [mountedInputFixtureChecks.renderer],
+    expectedFailureCount: 2, requireExactFailures: true, requireMustPassAssertions: true,
+  },
   ...[
     {
       id: "VISUAL-FULL-CELL-CODE-TOOLBAR",
@@ -34798,7 +34816,14 @@ const unusableTabsTranscripts = Object.freeze([
   ["stdout", "tabs-unusable.stdout.log"], ["stderr", "tabs-unusable.stderr.log"],
 ]);
 function runSuite(suite) {
-  if (suite === PROFILE_FIXTURE_SUITE) return runProfileFixtureProofs();
+  // The other profile-entry cases include real startup admission.
+  if (suite === PROFILE_FIXTURE_SUITE) {
+    return runNodeFixtureProofs(PROFILE_ENTRY_TEST, "^profile fixture ", Object.values(profileFixtureChecks));
+  }
+  if (suite === MOUNTED_INPUT_FIXTURE_SUITE) {
+    const checks = Object.values(mountedInputFixtureChecks);
+    return runNodeFixtureProofs(MOUNTED_INPUT_TEST, checks.map(check => check.source).join("|"), checks);
+  }
   const virtual = VIRTUAL_SUITES[suite];
   const npmScript = virtual ? virtual.npmScript : suite || "test:tables";
   if (virtual?.environment.SEC08_OWNED_METADATA_FOCUSED_HARNESS === "1") {
@@ -34837,16 +34862,14 @@ function runSuite(suite) {
   return run;
 }
 
-function runProfileFixtureProofs() {
-  // The remaining entry tests include real startup admission. Never invoke
-  // the npm wrapper for these fixture-only mutations, even on the pinned Node.
+function runNodeFixtureProofs(file, pattern, checks) {
   const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap",
-    "--test-name-pattern=^profile fixture ", PROFILE_ENTRY_TEST], {
+    `--test-name-pattern=${pattern}`, file], {
     cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
   });
   const stdout = result.stdout || "";
-  const outcomes = [...stdout.matchAll(/^(not )?ok (\d+) - (profile fixture .+)\r?$/gm)];
-  const total = Object.keys(profileFixtureChecks).length;
+  const outcomes = [...stdout.matchAll(/^(not )?ok (\d+) - (.+)\r?$/gm)];
+  const total = checks.length;
   const passed = outcomes.filter(([, failed]) => !failed).length;
   const failed = outcomes.length - passed;
   const names = new Set(outcomes.map(([, , , name]) => name));
@@ -34855,7 +34878,7 @@ function runProfileFixtureProofs() {
       .map(([, count]) => Number(count)).join(",") === String(value);
   const accounted = outcomes.length === total && names.size === total &&
     outcomes.every(([, , index], i) => Number(index) === i + 1) &&
-    Object.values(profileFixtureChecks).every(check => [...names].some(name => check.test(name))) &&
+    checks.every(check => [...names].some(name => check.test(name))) &&
     hasCount("tests", total) && hasCount("pass", passed) && hasCount("fail", failed) &&
     ["cancelled", "skipped", "todo"].every(field => hasCount(field, 0));
   return {
@@ -34876,7 +34899,7 @@ function runProfileFixtureProofs() {
     exitCode: result.status ?? 1,
     signal: result.signal,
     executionError: result.error ? String(result.error) :
-      accounted ? null : "Profile fixture TAP did not account for the exact selected cases",
+      accounted ? null : `Fixture TAP for ${path.basename(file)} did not account for the exact selected cases`,
   };
 }
 
@@ -35878,7 +35901,8 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-PROTECTED-PROSE-FEEDBACK,VISUAL-TABLE-PANEL-FEEDBACK,VISUAL-READONLY-RAW-CODE-TARGET," +
         "VISUAL-READONLY-RAW-MERMAID-TARGET,VISUAL-TABLE-MERMAID-BUSY-FEEDBACK,VISUAL-TABLE-VISIBLE-MERMAID-FEEDBACK," +
         "VISUAL-TABLE-REDRAW-UNSAFE-FEEDBACK,VISUAL-TABLE-REDRAW-INERT-FEEDBACK,TABLE-POPUP-WRAPPED-FORMAT-FEEDBACK," +
-        "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
+        "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-MOUNTED-INPUT-COLLABORATOR," +
+        "VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
         "TABLE-POPUP-FULL-CELL-CODE,TABLE-POPUP-INLINE-CODE-STYLE,TABLE-POPUP-FULL-CODE-DIRECTION," +
         "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
@@ -36565,7 +36589,8 @@ function proveSuiteNames() {
     ...new Set(
       REVERTS.filter((r) => {
         if (!r.suite) return false;
-        return r.suite !== PROFILE_FIXTURE_SUITE && !declared.has(r.suite) && !VIRTUAL_SUITES[r.suite];
+        return r.suite !== PROFILE_FIXTURE_SUITE && r.suite !== MOUNTED_INPUT_FIXTURE_SUITE &&
+          !declared.has(r.suite) && !VIRTUAL_SUITES[r.suite];
       }).map((r) => `${r.id} -> ${r.suite}`),
     ),
   ];

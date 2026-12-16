@@ -48,6 +48,13 @@ const inputSurface = [
   ["  viewer.addEventListener('beforeinput'", "  viewer.addEventListener('input'"],
 ].map(([start, end]) => between(surface, start, end)).join('\n');
 
+function loadInputSurface(scope) {
+  vm.runInContext(between(surface, '  const isContextualInsertion =', '  function hasGapCaret('), scope);
+  assert.equal(vm.runInContext('typeof isContextualInsertion', scope), 'function',
+    'undeclared sliced identifier: isContextualInsertion');
+  vm.runInContext(inputSurface, scope);
+}
+
 class Element {
   constructor(tag, text = '') {
     this.tagName = tag.toUpperCase();
@@ -288,7 +295,7 @@ test('trusted list Enter and printable input project only the list and place the
       place() { return true; }, redraw() { redraws++; },
       callbacks: { stageProseRange: f.context.stageVisualProseRange, noteAttribute() {} },
     });
-    vm.runInContext(inputSurface, scope);
+    loadInputSurface(scope);
     f.state.flush = () => { if (stale) f.context.renderGeneration++; };
     const input = (inputType, data) => beforeinput({
       target: focused, isTrusted: true, inputType, data, preventDefault() { prevented++; },
@@ -576,7 +583,7 @@ for (const scenario of ['accept', 'owner refusal', 'focus lost during flush', 'o
       scope.current = () => true;
       scope.tableInput = null;
       scope.cancelMouseDrag = () => {};
-      vm.runInContext(inputSurface, scope);
+      loadInputSurface(scope);
       handler({ isTrusted: true, target: f.gap, inputType: 'insertText', data: 'N',
         preventDefault() { prevented = true; } });
       assert.ok(prevented);
