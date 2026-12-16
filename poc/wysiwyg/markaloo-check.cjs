@@ -353,7 +353,7 @@ async function run() {
     'both history directions must be populated before applying the unsupported shortcut');
   shortcut('U', 'control');
   await waitPage('underline shortcut explains the Advanced-only policy',
-    `document.querySelector(${q(`${v} [role="status"]`)}).textContent.includes('no standard underline syntax')`);
+    `document.querySelector(${q(`${v} [role="status"]`)}).textContent === 'Underline: No standard Markdown syntax. Use Advanced.'`);
   assert.deepEqual(await page('historySnapshot()'), historyBeforeUnderline);
   await assertExact('underline shortcut emits nothing and leaves existing underline markup exact', expected);
   await screenshot('underline-policy.png');
@@ -511,11 +511,11 @@ async function runErrorBanner() {
   await open(file, fixture ? 'Markaloo Visual Stress Document' : 'Visual fixture');
 
   const banner = `${v} .wysiwyg-notice`;
-  const message = 'Markdown has no standard underline syntax. Use Advanced.';
+  const message = 'Underline: No standard Markdown syntax. Use Advanced.';
   const announce = async () => {
     await selectText(`${input} p[contenteditable=true]`, 1);
     shortcut('U', 'control');
-    await waitPage('the real Visual refusal has its original text',
+    await waitPage('the real Visual refusal names Underline and the next step',
       `document.querySelector(${q(`${banner} [role="status"]`)}).textContent === ${q(message)}`);
   };
   const measure = () => page(`(() => {
@@ -612,7 +612,7 @@ async function runWarningDismissal() {
   const prose = '#viewer p[contenteditable=true]';
   const status = `${v} [role="status"]`;
   const dismiss = `${v} button[aria-label="Dismiss Visual edit warning"]`;
-  const message = 'Markdown has no standard underline syntax. Use Advanced.';
+  const message = 'Underline: No standard Markdown syntax. Use Advanced.';
   const warn = async () => {
     await selectText(prose, 1, 1, { preventScroll: true });
     shortcut('U', 'control');
@@ -811,6 +811,28 @@ async function runTablePopupFormatting() {
   await waitPage('partial selection becomes bold without changing surrounding text', `document.querySelector(${q(cell)}).textContent ===
     'Before selected after' && document.querySelector(${q(`${cell} strong`)})?.textContent === 'selected' &&
     getSelection().toString() === 'selected' && document.activeElement.matches(${q(cell)})`);
+  await page(`(() => {
+    const root = document.querySelector(${q(cell)});
+    const textAt = (element, offset) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node; (node = walker.nextNode()); offset -= node.length) {
+        if (offset < node.length) return [node, offset];
+      }
+      throw new Error('Missing popup range endpoint');
+    };
+    getSelection().setBaseAndExtent(...textAt(root, 5), ...textAt(root.querySelector('strong'), 3));
+  })()`);
+  await frame();
+  const popupBefore = await page(`tableCellInputs.get(document.querySelector(${q(cell)})).engine.readSource()`);
+  assert.equal(popupBefore, 'Before **selected** after');
+  assert.equal(await page(`getSelection().toString() === 'e sel' &&
+    !document.querySelector(${q(format('code'))}).disabled`), true, 'Code receives a range crossing a Bold boundary');
+  await pointer(format('code'));
+  const wrapped = await page(`tableCellDialog.open &&
+    tableCellInputs.get(document.querySelector(${q(cell)})).engine.readSource() === ${q(popupBefore)} &&
+    tableCellError.textContent === 'Code: This selection uses incompatible formatting. Select plain text within one editable cell.'`);
+  console.log(`${wrapped ? 'PASS' : 'FAIL'}  popup Code names an incompatible wrapping without editing the draft`);
+  if (wrapped) await screenshot('visual-table-popup-wrapped-refusal.png');
   await selectText(cell, 4, 8, { index: 1 });
   await pointer(format('code'));
   const codeResult = await page(`({
@@ -920,7 +942,7 @@ async function runTablePopupFormatting() {
   await click(action('redo'));
   await assertExact('document Redo restores the exact table bytes', expected);
   await save(expected, file);
-  return [controls, popupBreak, literal, ...boundaries];
+  return [controls, popupBreak, literal, wrapped, ...boundaries];
 }
 
 async function runTablePopupCodeStyle() {
@@ -1072,11 +1094,12 @@ async function runTablePopupFullCode(canonicalPath) {
       code: root.querySelector('code')?.textContent ?? null, fenced: !!root.querySelector('pre'),
       source: tableCellInputs.get(root).engine.readSource(), error: tableCellError.textContent };
   })()`);
-  const refuse = async (name, selection, text) => {
+  const refuse = async (name, selection, text, message) => {
     await page(selection);
     await frame();
     assert.equal(await page('getSelection().getRangeAt(0).toString().trim()'), text, name);
     assert.equal(await page(`${button}.disabled`), true, name);
+    assert.deepEqual(await page(`[${button}.title, ${button}.ariaDescription]`), [message, message], name);
     await pointer(code);
     assert.equal((await state()).source, value, name);
     console.log(`PASS ${name}`);
@@ -1099,7 +1122,8 @@ async function runTablePopupFullCode(canonicalPath) {
   assert.equal((await state()).source, value);
 
   if (!canonicalPath) {
-    await refuse('popup Code refuses an empty selection', `getSelection().collapse(${first}.firstChild, 0)`, '');
+    await refuse('popup Code refuses an empty selection', `getSelection().collapse(${first}.firstChild, 0)`, '',
+      'Code: Select text within the cell to apply formatting.');
     await refuse('popup Code refuses a cross-cell selection', `(() => {
       ${first}.blur();
       const row = ${first}.closest('tr');
@@ -1108,8 +1132,10 @@ async function runTablePopupFullCode(canonicalPath) {
       if (range.commonAncestorContainer !== row || range.startOffset !== 1 || range.endOffset !== 3) {
         throw new Error('Unproved cross-cell selection');
       }
-    })()`, value + 'Keep | this');
-    await refuse('popup Code refuses a structural row label', `getSelection().selectAllChildren(${first}.closest('tr').firstElementChild)`, 'Row 1');
+    })()`, value + 'Keep | this', 'Code: The selection cannot cross cell boundaries. Select text within one editable cell.');
+    await refuse('popup Code refuses a structural row label',
+      `getSelection().selectAllChildren(${first}.closest('tr').firstElementChild)`, 'Row 1',
+      'Code: This content is not editable here. Select text in an editable cell.');
     await page(`(() => {
       const root = document.querySelectorAll(${q(base)})[1];
       root.focus();
@@ -1146,7 +1172,8 @@ async function runTablePopupFullCode(canonicalPath) {
     await pointer(code);
     assert.equal(await page(`(() => {
       const root = document.querySelectorAll(${q(base)})[2];
-      return tableCellError.textContent !== '' && !root.querySelector('code,pre') &&
+      return tableCellError.textContent === 'Code: This change cannot be represented safely here. Use Advanced to edit the Markdown.' &&
+        !root.querySelector('code,pre') &&
         tableCellInputs.get(root).engine.readSource() === ${q(invalid.source)};
     })()`), true);
     console.log('PASS popup Code refuses a multiline triple-backtick projection');
@@ -1164,6 +1191,8 @@ async function runTablePopupFullCode(canonicalPath) {
     })()`), true);
     await frame();
     assert.equal(await page(`${button}.disabled`), true);
+    const fencedMessage = 'Code: This is a fenced code cell. Edit the code directly in this cell.';
+    assert.deepEqual(await page(`[${button}.title, ${button}.ariaDescription]`), [fencedMessage, fencedMessage]);
     await pointer(code);
     assert.equal(await page(`document.querySelector(${q(`${base}.table-cell-literal`)}).value`), fence);
     await assertExact('popup Code leaves the literal fenced cell unchanged', source);
@@ -1303,26 +1332,32 @@ async function runFullCellCode(canonicalPath) {
     await frame();
     const observed = await state();
     assert.equal(observed.selected.trim(), text, label);
-    assert.ok(observed.disabled && observed.reason.includes(reason), `${label}: ${q(observed)}`);
+    assert.ok(observed.disabled && observed.reason === reason, `${label}: ${q(observed)}`);
     await pointer(code, { scroll: false });
     assert.equal(await exact(), source, label);
     console.log(`PASS ${label}`);
   };
   if (!canonicalPath) {
     await refuse('Code refuses a collapsed cell selection', `getSelection().collapse(document.querySelector(${q(cell)}).firstChild, 0)`,
-      '', 'Select text within the cell');
+      '', 'Code: Select text within the cell to apply formatting.');
     await refuse('Code refuses a range crossing cells', `(() => {
       const cell = document.querySelector(${q(cell)});
       getSelection().setBaseAndExtent(cell.firstChild, cell.textContent.length, cell.nextElementSibling.firstChild, 4);
-    })()`, 'Keep', 'cannot cross cell boundaries');
+    })()`, 'Keep', 'Code: The selection cannot cross cell boundaries. Select text within one editable cell.');
+    shortcut('B', 'control');
+    await waitPage('the native Bold shortcut names the multi-cell refusal',
+      `document.querySelector(${q(`${v} [role="status"]`)}).textContent ===
+        'Bold: The selection cannot cross cell boundaries. Select text within one editable cell.'`);
+    await assertExact('the multi-cell shortcut leaves Visual source unchanged', source);
+    await screenshot('visual-bold-multi-cell.png');
     await refuse('Code refuses a range starting at the row boundary', `(() => {
       const cell = document.querySelector(${q(cell)});
       getSelection().setBaseAndExtent(cell.parentElement, 0, cell.firstChild, cell.textContent.length);
-    })()`, value, 'cannot cross cell boundaries');
+    })()`, value, 'Code: The selection cannot cross cell boundaries. Select text within one editable cell.');
     await refuse('Code refuses a non-editable fenced cell', `(() => {
       const text = viewer.querySelector('td pre code').firstChild;
       getSelection().setBaseAndExtent(text, 0, text, 'protected'.length);
-    })()`, 'protected', 'fenced code cell');
+    })()`, 'protected', 'Code: This is a fenced code cell. Use Edit Table to change it.');
   }
 
   await pointer(cell);
@@ -1508,7 +1543,13 @@ async function runEmptyBlockActions() {
   // The revert audit runs without the local stress artifact.
   const bytes = fixture ? fs.readFileSync(fixture) : Buffer.from(
     `# Markaloo Visual Stress Document\n\n## Middle checkpoint\n\n${prose}\n\n## Lists and links\n\n` +
-    '<div style="border: 1px solid teal;">\nA raw block for exact-source preservation.\n</div>\n');
+    '<div style="border: 1px solid teal;">\nA raw block for exact-source preservation.\n</div>\n\n' +
+    '<table><tr><td>Raw test table</td></tr></table>\n\n' +
+    '| Heading |\n| --- |\n| Editable test cell |\n\n' +
+    '> Protected quote text\n\n' +
+    '<div class="mermaid">flowchart LR\n    RawA --> RawB</div>\n\n' +
+    '<pre><code>raw HTML code</code></pre>\n\n' +
+    '```mermaid\r\nflowchart LR\n    Start --> Middle\r\n    Middle --> Finish\n```\n\n    indented code\n');
   if (fixture) {
     assert.equal(bytes.length, 526366);
     assert.equal(createHash('sha256').update(bytes).digest('hex'),
@@ -1567,11 +1608,133 @@ async function runEmptyBlockActions() {
     await click(kind === 'Table' ? '#tableCellCancel' : '#mermaidTemplateCancelBtn');
     await waitPage('contextual dialog closed', closed);
   };
-  const requireRefusal = async (label, kind) => {
+  const noLocation = 'Click an editable paragraph first.';
+  const insertTarget = 'Place the caret in an editable paragraph or a blank gap between blocks.';
+  const requireRefusal = async (label, kind, reason) => {
     await pointer(action(kind), { scroll: false });
-    check(label, await page(`(${closed}) && ${status}.includes('editable block')`) && await exact() === source);
+    const actual = await page(status);
+    check(label, await page(closed) && actual === `${kind}: ${reason}` && await exact() === source, actual);
   };
 
+  for (const kind of ['Table', 'Mermaid']) {
+    await focusProse();
+    assert.equal(await page(`(() => {
+      const retired = (${body}).cloneNode();
+      return !retired.isConnected && visualSurface.openContextual(${q(kind)}, retired);
+    })()`), true, 'the current projection handled a detached target');
+    check(`Edit ${kind} names a missing existing target`, await page(closed) && await page(status) ===
+      `Edit ${kind}: The original target is no longer available. Reopen it from the current preview.` &&
+      await exact() === source, await page(status));
+  }
+  if (!fixture) {
+    const readOnlyBlock = 'This block cannot be edited directly. Use Advanced to edit the Markdown.';
+    assert.equal(await page(`(() => {
+      const raw = [...viewer.querySelectorAll('table')].find(el => el.textContent.trim() === 'Raw test table');
+      return viewer.contains(raw) && visualSurface.openContextual('Table', raw);
+    })()`), true, 'the current preview contains a rendered raw HTML table');
+    check('Edit Table directs a live raw HTML table to Advanced',
+      await page(closed) && await page(status) === `Edit Table: ${readOnlyBlock}` && await exact() === source,
+      await page(status));
+
+    for (const [command, label] of [['strong', 'Bold'], ['em', 'Italic'],
+      ['bullet', 'Bulleted list'], ['ordered', 'Numbered list']]) {
+      await page(`(() => {
+        const quote = viewer.querySelector('blockquote p');
+        viewer.focus({ preventScroll: true });
+        const text = quote?.firstChild;
+        if (quote?.isContentEditable || text?.textContent !== 'Protected quote text') throw new Error('Expected protected quote');
+        getSelection().setBaseAndExtent(text, 0, text, 9);
+        if (getSelection().toString() !== 'Protected') throw new Error('Expected a protected selection');
+      })()`);
+      await click(action(command));
+      check(`${label} names protected prose`, await page(status) ===
+        `${label}: This selection includes protected content. Select text in an editable paragraph.` &&
+        await exact() === source, await page(status));
+    }
+
+    assert.equal(await page(`(() => {
+      if (searchPanel.classList.contains('visible')) return false;
+      toggleSearchPanel();
+      const entry = visualRendered.blocks.find(block => block.type === 'table' &&
+        block.body.querySelector('td')?.textContent === 'Editable test cell');
+      if (!entry || !searchPanel.classList.contains('visible') ||
+          !ownsVisualSource(fileOpenSequence, ${q(source)}) || readingRenderCompletion ||
+          canPatchVisualProjection(fileOpenSequence, visualRendered, ${q(source)})) return false;
+      viewer.focus({ preventScroll: true });
+      const text = entry.body.querySelector('td').firstChild;
+      getSelection().setBaseAndExtent(text, 0, text, 8);
+      return getSelection().toString() === 'Editable';
+    })()`), true, 'Search alone blocks the live editable table projection with text selected');
+    await click(action('strong'));
+    check('Bold tells the user to close Search before formatting a cell',
+      await page(status) === 'Bold: Close Search or Notes before formatting this cell.' &&
+      await exact() === source, await page(status));
+    await page('toggleSearchPanel()');
+
+    const from = source.indexOf('```mermaid'), to = source.indexOf('```\n', from + 3) + 3;
+    assert.ok(from >= 0 && to > from && source.slice(from, to).includes('LR\n    Start --> Middle\r\n'));
+    assert.equal(await page(`(() => {
+      const block = visualRendered.blocks.find(entry => entry.type === 'mermaid');
+      const range = { kind: 'Mermaid', from: ${from}, to: ${to} };
+      if (!block?.body.isConnected || visualMermaid.mermaidTarget(${q(source)}, range)) return false;
+      openVisualContextual('Mermaid', fileOpenSequence, ${q(source)}, range);
+      return true;
+    })()`), true, 'the mixed-ending Mermaid target exists in the current projection');
+    check('Edit Mermaid directs unsupported existing fences to Advanced',
+      await page(closed) && await page(status) === `Edit Mermaid: ${readOnlyBlock}` && await exact() === source,
+      await page(status));
+    assert.equal(await page(`(() => {
+      const raw = viewer.querySelector('div.mermaid');
+      visualSurface.notify('');
+      return viewer.contains(raw) && visualSurface.openContextual('Mermaid', raw);
+    })()`), true, 'the current preview has a live non-PRE Mermaid target');
+    check('Edit Mermaid directs raw HTML diagrams to Advanced',
+      await page(closed) && await page(status) === `Edit Mermaid: ${readOnlyBlock}` && await exact() === source,
+      await page(status));
+    await page(`(() => {
+      const code = [...viewer.querySelectorAll('pre > code')].find(el => el.textContent === 'raw HTML code');
+      if (!code || visualRendered.blocks.some(entry => entry.type === 'code' && entry.body === code.parentElement)) {
+        throw new Error('Expected live raw code without a Markdown code mapping');
+      }
+      getSelection().selectAllChildren(code);
+    })()`);
+    await click(action('code'));
+    check('Code language directs live raw HTML code to Advanced',
+      await page(closed) && await page(status) === `Code block language: ${readOnlyBlock}` && await exact() === source,
+      await page(status));
+    await page(`(() => {
+      const code = [...viewer.querySelectorAll('pre > code')].find(el => el.textContent.trim() === 'indented code');
+      if (!code?.firstChild) throw new Error('Expected indented code in the live preview');
+      visualSurface.notify('');
+      getSelection().selectAllChildren(code);
+    })()`);
+    await click(action('code'));
+    check('Code language directs indented blocks to Advanced',
+      await page(closed) && await page(status) === `Code block language: ${readOnlyBlock}` && await exact() === source,
+      await page(status));
+
+    assert.equal(await page(`(() => {
+      const diagram = viewer.querySelector('pre.mermaid[data-mermaid-src]');
+      const key = diagram?.dataset.mermaidSrc, svg = mermaidSvgCache.get(key);
+      const cell = [...viewer.querySelectorAll('td')].find(el => el.textContent === 'Editable test cell');
+      if (!svg || !cell || mermaidSettleResolve || !canPatchVisualProjection(fileOpenSequence, visualRendered, ${q(source)})) {
+        return false;
+      }
+      viewer.focus({ preventScroll: true });
+      getSelection().setBaseAndExtent(cell.firstChild, 0, cell.firstChild, 8);
+      const button = document.querySelector(${q(action('strong'))});
+      if (button.disabled || getSelection().toString() !== 'Editable') return false;
+      // Hold only the cache and pending signal during this synchronous action.
+      markMermaidBusy();
+      mermaidSvgCache.delete(key);
+      try { button.click(); }
+      finally { mermaidSvgCache.set(key, svg); markMermaidSettled(mermaidRunSeq); }
+      return true;
+    })()`), true, 'a known pending Mermaid refresh temporarily removes a live cache entry');
+    check('Bold asks the user to wait during a pending Mermaid redraw', await page(status) ===
+      'Bold: This editor is busy. Wait for the current action to finish.' &&
+      await exact() === source, await page(status));
+  }
   for (const kind of ['Table', 'Mermaid']) {
     await focusProse();
     await pointer(action(kind), { scroll: false });
@@ -1582,7 +1745,8 @@ async function runEmptyBlockActions() {
     await enter();
     await page('getSelection().removeAllRanges()');
     assert.equal(await page(`document.activeElement === ${gap} && getSelection().rangeCount === 0`), true);
-    await requireRefusal(`${kind} refuses an empty block without a caret`, kind);
+    await requireRefusal(`${kind} refuses an empty block without a caret`, kind, noLocation);
+    await screenshot(`visual-${kind.toLowerCase()}-no-caret.png`);
 
     await focusProse();
     await page(`(() => {
@@ -1593,13 +1757,14 @@ async function runEmptyBlockActions() {
       getSelection().collapse(block.firstChild, 2);
       if (getSelection().focusNode !== block.firstChild) throw new Error('Missing static caret witness');
     })()`);
-    await requireRefusal(`${kind} refuses static non-editable content`, kind);
+    await requireRefusal(`${kind} refuses static non-editable content`, kind,
+      'This block is not editable. Place the caret in an editable paragraph.');
 
     await enter();
     await page(`getSelection().setBaseAndExtent(${gap}, 0, (${following}).firstChild, 2)`);
     assert.equal(await page(`!getSelection().isCollapsed && getSelection().anchorNode === ${gap} &&
       (${following}).contains(getSelection().focusNode)`), true);
-    await requireRefusal(`${kind} refuses a selection crossing the gap boundary`, kind);
+    await requireRefusal(`${kind} refuses a selection crossing the gap boundary`, kind, insertTarget);
 
     const button = `document.querySelector(${q(action(kind))})`;
     await enter();
@@ -1607,7 +1772,7 @@ async function runEmptyBlockActions() {
       getSelection().removeAllRanges()`);
     assert.equal(await page(`!${gap} && document.activeElement.id === 'menuBtn' && getSelection().rangeCount === 0`),
       true, 'Leaving the contextual button retires the handoff');
-    await requireRefusal(`${kind} refuses a retired toolbar target`, kind);
+    await requireRefusal(`${kind} refuses a retired toolbar target`, kind, noLocation);
 
     await click(`${v} button[aria-label="Dismiss Visual edit warning"]`);
     await enter();
@@ -1682,7 +1847,7 @@ async function runEmptyBlockActions() {
     const otherKind = kind === 'Table' ? 'Mermaid' : 'Table';
     await pointer(action(otherKind), { scroll: false });
     check(`${otherKind} refuses insertion on a ${kind} atom`, await page(`(${closed}) &&
-      (document.querySelector(${q(action(otherKind))}).disabled || ${status}.includes('editable block'))`) &&
+      (document.querySelector(${q(action(otherKind))}).disabled || ${status} === ${q(`${otherKind}: ${insertTarget}`)})`) &&
       await exact() === expected);
     await pointer(action(kind), { scroll: false });
     const updateTarget = kind === 'Table' ? `tableCellDialog.open && tableCellSession?.mode === TableCellMode.UPDATE_TABLE &&
@@ -6863,7 +7028,8 @@ async function runTableMain(canonicalPath) {
   }
   shortcut('B', 'control');
   await waitPage('keyboard formatting across cells explains the refusal',
-    `document.querySelector('#wysiwyg-surface [role=status]').textContent.includes('cannot cross cell boundaries')`);
+    `document.querySelector('#wysiwyg-surface [role=status]').textContent ===
+      'Bold: The selection cannot cross cell boundaries. Select text within one editable cell.'`);
   assert.equal(await exact(), source, 'a cross-cell range changes no source');
   const specs = [
     ['strong', '**', '**', 'strong'], ['em', '*', '*', 'em'], ['code', '`', '`', 'code'],
@@ -6875,7 +7041,9 @@ async function runTableMain(canonicalPath) {
     const state = await toolbarState();
     for (const name of block) {
       const [disabled, title, description] = state[name];
-      assert.ok(disabled && /unavailable inside table cells/.test(title) && description === title,
+      const expected = name === 'Table' ? 'Table: Place the caret inside the cell of the table you want to edit.' :
+        `${name === 'style' ? 'Paragraph style' : name}: This action is unavailable inside table cells. Click an editable paragraph outside the table.`;
+      assert.ok(disabled && title === expected && description === title,
         `${name} is disabled with a visible and accessible reason`);
     }
     for (const name of inline) assert.equal(state[name][0], false, `${name} is available`);

@@ -394,6 +394,9 @@ export function createSurface(viewer, callbacks) {
     status.textContent = message;
     dismissWarning.hidden = !message;
   };
+  const notifyAction = (action, reason) => notify(callbacks.actionMessage(action, reason));
+  const formatResult = (result, action) => action && result.status === 'rejected' ?
+    { ...result, reason: callbacks.actionMessage(action, result.reasonCode ?? 'projection') } : result;
   dismissWarning.addEventListener('focus', () => {
     if (current()) warningFocus = selectionPoints() || warningFocus;
   });
@@ -705,16 +708,17 @@ export function createSurface(viewer, callbacks) {
     return true;
   }
 
-  function submitRange(points, command, project = false) {
+  function submitRange(points, command, project = false, action) {
     if (!writableRange(points)) {
-      notify('Use Advanced to edit across protected Markdown.');
+      if (action) notifyAction(action, 'proseProtected');
+      else notify('Use Advanced to edit across protected Markdown.');
       return;
     }
     const { start, end, anchor, head } = points;
     const range = project && !gap && start.block.type === 'paragraph' && end.block.type === 'paragraph' ?
       { from: Math.min(start.block.from, end.block.from), to: Math.max(start.block.to, end.block.to) } : null;
-    return presentResult(session.submitRange(start.position + anchor, end.position + head, command),
-      undefined, undefined, range);
+    const result = session.submitRange(start.position + anchor, end.position + head, command);
+    return presentResult(action ? formatResult(result, action) : result, undefined, undefined, range);
   }
 
   const projectsProse = action => ['strong', 'em', 'bullet', 'ordered'].includes(action);
@@ -802,8 +806,9 @@ export function createSurface(viewer, callbacks) {
     callbacks.restoreImageViewport(sequence, source, anchor, permit, image, gapElement);
   }
 
-  function submit(tr, caret, proseRange) {
-    return presentResult(session.submit(tr, composing), caret, undefined, proseRange);
+  function submit(tr, caret, proseRange, action) {
+    const result = session.submit(tr, composing);
+    return presentResult(action ? formatResult(result, action) : result, caret, undefined, proseRange);
   }
 
   function restoreStyleCaret(host, caret, viewport, permit) {
@@ -1287,9 +1292,10 @@ export function createSurface(viewer, callbacks) {
     const tableSelection = selectedTableCell();
     const cellCommand = cellCommands.get(action);
     if (tableSelection && (cellCommand || cellInsertions.has(action) || stylePicker)) {
-      const reason = tableActionReason(stylePicker && action !== 'paragraph' ? 'heading' : action, tableSelection);
+      const control = stylePicker && action !== 'paragraph' ? 'heading' : action;
+      const reason = tableActionReason(control, tableSelection);
       if (reason) {
-        notify(reason);
+        notifyAction(cellCommand ?? control, reason);
         return;
       }
     }
@@ -1331,7 +1337,8 @@ export function createSurface(viewer, callbacks) {
           const block = entry && session.renderedBlocks().find(block => block.from === entry.from && block.to === entry.to);
           const target = block && session.codeTarget(block);
           if (target) openCodeLanguage(points, block, target);
-          else notify('Select one code block at a time to change its language.');
+          else notifyAction('codeBlock', first !== last ? 'blockSelection' :
+            viewer.contains(first) ? 'readOnlyBlock' : 'missingTarget');
           return;
         }
       }
@@ -1345,23 +1352,26 @@ export function createSurface(viewer, callbacks) {
           Math.max(anchor, head) === start.node.content.size;
         if (anchor === head || fullBlock) {
           if (writableRange(points)) openCodeLanguage(points);
-          else notify('Select editable text or a code block first.');
+          else notifyAction('code', 'proseProtected');
         } else {
           const { from, to } = start.block;
           const result = session.toggleInlineCode(start.position + anchor, start.position + head, { composing });
-          presentResult(result, undefined, undefined, { from, to, inlineCode: true });
+          presentResult(formatResult(result, 'code'), undefined, undefined, { from, to, inlineCode: true });
         }
-      } else notify('Select text in one paragraph or a single code block.');
+      } else if (context?.type === 'code') notifyAction('codeBlock', 'readOnlyBlock');
+      else notifyAction('code', !selection.rangeCount ? 'noLocation' :
+        !points && viewer.contains(selection.focusNode) ? 'proseProtected' : 'selection');
       return;
     }
     if (points && points.start !== points.end) {
       const command = commands.get(action);
       if (command && action !== 'enter') {
-        if (submitRange(points, command, projectsProse(action))?.status === 'unchanged' &&
+        if (submitRange(points, command, projectsProse(action), cellCommand)?.status === 'unchanged' &&
             ['bullet', 'ordered'].includes(action)) {
-          notify('Select writable paragraph text, or use Advanced for this list change.');
+          notifyAction(cellCommand, 'selection');
         }
-      } else notify('Select a single edit location.');
+      } else if (isContextualInsertion(action)) notifyAction(action, 'insertTarget');
+      else notify('Select a single edit location.');
       return;
     }
     const host = readSelection(inputHost, points);
@@ -1373,7 +1383,12 @@ export function createSurface(viewer, callbacks) {
       }
       const range = contextTarget ?? host?.block;
       if (range?.kind === action || range?.kind === 'writable') callbacks.contextual(action, owner, session.source, range);
-      else notify(`Select a ${action.toLowerCase()} or an editable block.`);
+      else {
+        const selection = document.getSelection();
+        notifyAction(action, !selection.rangeCount ? 'noLocation' :
+          !gap && !range && selection.isCollapsed && viewer.contains(selection.focusNode) ?
+            'insertNonEditable' : 'insertTarget');
+      }
       return;
     }
     if (action === 'paragraph' && (contextTarget || !host || host.block.type === 'list' || host.node.type.spec.code)) {
@@ -1394,6 +1409,11 @@ export function createSurface(viewer, callbacks) {
     }
     if (!host) {
       if (action === 'enter' && contextTarget) openGap(nextBoundary(contextTarget.to));
+      else if (cellCommand) {
+        const selection = document.getSelection();
+        notifyAction(cellCommand, !selection.rangeCount ? 'noLocation' :
+          viewer.contains(selection.focusNode) ? 'proseProtected' : 'selection');
+      }
       return;
     }
     const { state } = session;
@@ -1410,10 +1430,10 @@ export function createSurface(viewer, callbacks) {
     const proseRange = !gap && host.block.type === 'paragraph' && projectsProse(action) ? host.block :
       !gap && action === 'enter' && host.block.type === 'list' ? { ...host.block, flatList: true } : null;
     if (!commands.get(action)?.(state, tr => retainStyleAnchor ? submitStyle(tr, host, style, stylePicker) :
-      submit(tr, undefined, proseRange))) {
-      notify(multilineConversionRefused(action, state)
-        ? 'Use Advanced to convert multiline code without losing line breaks.'
-        : 'This command does not apply to the current selection.');
+      submit(tr, undefined, proseRange, cellCommand))) {
+      if (multilineConversionRefused(action, state)) notify('Use Advanced to convert multiline code without losing line breaks.');
+      else if (cellCommand) notifyAction(cellCommand, 'selection');
+      else notify('This command does not apply to the current selection.');
     } else if (!retainStyleAnchor && active && viewer.contains(active.element)) {
       const { anchor, head } = session.state.selection;
       if (anchor >= active.position && head >= active.position) place(active, anchor - active.position, head - active.position);
@@ -1448,12 +1468,12 @@ export function createSurface(viewer, callbacks) {
         mapping.blocks.some(block => block.body === cell.closest('table') &&
           block.from === contextTarget.from && block.to === contextTarget.to)) return '';
     if (cellInsertions.has(action) || action === 'paragraph' || action === 'heading') {
-      return 'Block insertion and paragraph styles are unavailable inside table cells.';
+      return action === 'Table' ? (cell ? 'cellCaret' : 'tableRange') : 'inTable';
     }
-    if (!cell) return 'Select text within one table cell. Formatting cannot cross cell boundaries.';
-    if (cell.querySelector('pre')) return 'Use Edit Table or Advanced to change this fenced code cell.';
+    if (!cell) return 'multiCell';
+    if (cell.querySelector('pre')) return 'fencedCell';
     if (range.collapsed || (action === 'code' && !range.toString().trim())) {
-      return 'Select text within the cell to apply formatting.';
+      return 'cellSelection';
     }
     return '';
   }
@@ -1516,12 +1536,13 @@ export function createSurface(viewer, callbacks) {
     const selected = selectedTableCell();
     for (const [action, { element, label }] of tableControls) {
       const reason = selected && tableActionReason(action, selected);
+      const message = reason && callbacks.actionMessage(cellCommands.get(action) ?? action, reason);
       const name = selected && action === 'code' ? 'Inline Code' :
         selected && action === 'Table' && !reason ? 'Edit Table' : label;
       if (element.disabled !== !!reason) element.disabled = !!reason;
       if (element.ariaLabel !== name) element.ariaLabel = name;
-      if (element.title !== (reason || name)) element.title = reason || name;
-      if (element.ariaDescription !== (reason || null)) element.ariaDescription = reason || null;
+      if (element.title !== (message || name)) element.title = message || name;
+      if (element.ariaDescription !== (message || null)) element.ariaDescription = message || null;
       if (action === 'style') {
         for (const option of element.options) {
           if (/^h[1-6]$/.test(option.value) && option.disabled !== !!selected) option.disabled = !!selected;
@@ -1625,7 +1646,7 @@ export function createSurface(viewer, callbacks) {
     const { start, end } = points ?? {};
     if (!existing && start !== end && session.renderedBlocks().some(block => block.type === 'code' &&
       block.from >= Math.min(start.block.from, end.block.from) && block.from <= Math.max(start.block.from, end.block.from))) {
-      notify('Select one code block at a time to change its language.');
+      notifyAction('codeBlock', 'blockSelection');
       return;
     }
     const language = target?.language ?? '';
@@ -1642,7 +1663,7 @@ export function createSurface(viewer, callbacks) {
     const element = existing && mapping.blocks.find(entry => entry.from === existing.from && entry.to === existing.to &&
       entry.type === 'code')?.body;
     if (existing && element?.tagName !== 'PRE') {
-      notify('This code block could not be tied to the preview. Use Advanced.');
+      notifyAction('codeBlock', 'missingTarget');
       return;
     }
     const code = element?.querySelector(':scope > code');
@@ -2066,7 +2087,7 @@ export function createSurface(viewer, callbacks) {
     if (command) {
       event.preventDefault();
       event.stopPropagation();
-      if (command === 'underline') notify('Markdown has no standard underline syntax. Use Advanced.');
+      if (command === 'underline') notifyAction(command, 'noUnderline');
       else run(command);
     } else if (event.key === 'Enter' && !event.ctrlKey && !event.altKey && !event.metaKey) {
       if (event.target.closest(interactive)) return;
@@ -2291,7 +2312,10 @@ export function createSurface(viewer, callbacks) {
       const block = entry && session.renderedBlocks().find(block => block.from === entry.from &&
         block.to === entry.to && block.kind === kind);
       if (block) callbacks.contextual(kind, owner, session.source, block);
-      else notify(`This ${kind.toLowerCase()} could not be tied to exact source. Use Advanced.`);
+      else {
+        const readOnly = viewer.contains(element) && element.matches(kind === 'Table' ? 'table' : '.mermaid');
+        notifyAction(kind === 'Table' ? 'editTable' : 'editMermaid', readOnly ? 'readOnlyBlock' : 'missingTarget');
+      }
       return true;
     },
     restoreContextualFocus(expectedOwner, source, dialog, opener, restoreGap) {

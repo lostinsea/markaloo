@@ -851,6 +851,12 @@ flowchart LR
   Leaving the cell or moving its caret abandons an unfinished typed delimiter.
 - Loading, live formatting and Update use the same emoji, Markdown and sanitization
   pipeline. New literal text stays literal rather than becoming a link or emoji.
+- Visual action refusals name the action and give one next step. Table and
+  Mermaid distinguish missing insertion carets from non-editable or stale
+  targets. Formatting distinguishes cross-cell selections, fenced code cells,
+  protected prose, incompatible inline structure, and source projections that
+  are temporarily blocked or cannot be edited safely.
+  These messages do not enable new commands or change what a popup can apply.
 - Tab moves between cells. Enter and Shift+Enter move down and up a column.
   Ctrl+Enter updates; Escape cancels. Cell Undo is separate from document Undo.
   Native cell Undo/Redo cannot consume the Markdown editor's history.

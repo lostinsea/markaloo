@@ -980,7 +980,6 @@ const UI_STRINGS = {
   'tableCells.formatCode': 'Format selected cell text as inline code',
   'tableCells.formatBullet': 'Create a bulleted list from selected cell text',
   'tableCells.formatNumber': 'Create a numbered list from selected cell text',
-  'tableCells.formatSelection': 'Select text in one editable cell that supports this format.',
   'tableCells.moveActions': 'Move',
   'tableCells.moveUp': 'Move row up',
   'tableCells.moveDown': 'Move row down',
@@ -1013,6 +1012,53 @@ const UI_STRINGS = {
   'render.failed': 'Error rendering markdown:',
   'render.unknownError': 'Unknown rendering error',
 };
+
+const visualActionNames = {
+  bold: 'Bold', italic: 'Italic', underline: 'Underline', strike: 'Strike', code: 'Code',
+  bullet: 'Bulleted list', number: 'Numbered list', style: 'Paragraph style', heading: 'Heading',
+  paragraph: 'Paragraph', Table: 'Table', Mermaid: 'Mermaid', Image: 'Image',
+  editTable: 'Edit Table', editMermaid: 'Edit Mermaid', codeBlock: 'Code block language',
+};
+
+const visualActionMessages = {
+  cellSelection: 'Select text within the cell to apply formatting.',
+  multiCell: 'The selection cannot cross cell boundaries. Select text within one editable cell.',
+  nonEditable: 'This content is not editable here. Select text in an editable cell.',
+  wrapped: 'This selection uses incompatible formatting. Select plain text within one editable cell.',
+  projection: 'This change cannot be represented safely here. Use Advanced to edit the Markdown.',
+  fencedCell: 'This is a fenced code cell. Use Edit Table to change it.',
+  fencedDraft: 'This is a fenced code cell. Edit the code directly in this cell.',
+  cellCaret: 'Place the caret inside the cell of the table you want to edit.',
+  tableRange: 'The selection cannot cross cell boundaries. Click inside the table you want to edit.',
+  selection: 'Select text within one editable paragraph.',
+  codeSelection: 'Select part of one plain paragraph line or one inline code span.',
+  codeWrapped: 'This selection uses incompatible formatting. Select plain text or a complete inline code span.',
+  proseProtected: 'This selection includes protected content. Select text in an editable paragraph.',
+  noLocation: 'Click an editable paragraph first.',
+  insertTarget: 'Place the caret in an editable paragraph or a blank gap between blocks.',
+  insertNonEditable: 'This block is not editable. Place the caret in an editable paragraph.',
+  inTable: 'This action is unavailable inside table cells. Click an editable paragraph outside the table.',
+  blockSelection: 'Select one existing code block to change its language.',
+  readOnlyBlock: 'This block cannot be edited directly. Use Advanced to edit the Markdown.',
+  missingTarget: 'The original target is no longer available. Reopen it from the current preview.',
+  noUnderline: 'No standard Markdown syntax. Use Advanced.',
+  unsupported: 'This format is unavailable here. Use Advanced to edit the Markdown.',
+  composing: 'Finish entering text before applying formatting.',
+  busy: 'This editor is busy. Wait for the current action to finish.',
+  panelOpen: 'Close Search or Notes before formatting this cell.',
+  stale: 'The document changed before this edit could be applied. Select the text again.',
+  shortcode: 'This edit would change an emoji shortcode. Use Advanced to edit the shortcode.',
+  unknown: 'This action could not be completed. Try again from an editable location.',
+};
+
+function visualActionFeedback(action, reason) {
+  const known = Object.hasOwn(visualActionNames, action);
+  const category = known && Object.hasOwn(visualActionMessages, reason) ? reason : 'unknown';
+  return {
+    key: `visualAction.${known ? action : 'unknown'}.${category}`,
+    message: `${known ? visualActionNames[action] : 'Visual editing'}: ${visualActionMessages[category]}`,
+  };
+}
 
 function i18n(key, params) {
   let str = UI_STRINGS[key] || key;
@@ -6269,6 +6315,7 @@ async function loadVisualSurface() {
     restoreHeadingViewport: restoreVisualContextViewport,
     isViewportPermitCurrent: readingViewport.isPermitCurrent,
     stageProseRange: stageVisualProseRange,
+    actionMessage: (action, reason) => visualActionFeedback(action, reason).message,
     formatTableCell: formatVisualTableCell,
     stageHistoryTable: stageVisualHistoryTable,
     keepsSpecialBlocks: keepsVisualCodeSpecialBlocks,
@@ -7090,11 +7137,14 @@ function patchVisualCode(sequence, projection, previous, next, source, relabel) 
   return { projection: admitVisualProjection(projection, entry, body, 'code', source, !!relabel), body };
 }
 
-function stageVisualTable(sequence, before, candidate, from, cellTarget = null) {
+function stageVisualTable(sequence, before, candidate, from, cellTarget = null, onRefusal) {
   const projection = visualRendered;
-  if (!projection || !canPatchVisualProjection(sequence, projection, before) ||
-      [...viewer.querySelectorAll('.mermaid')].some(pre => pre.dataset.mermaidSrc &&
-        !mermaidSvgCache.has(pre.dataset.mermaidSrc))) return null;
+  if (!projection || !canPatchVisualProjection(sequence, projection, before)) return null;
+  if ([...viewer.querySelectorAll('.mermaid')].some(pre => pre.dataset.mermaidSrc &&
+      !mermaidSvgCache.has(pre.dataset.mermaidSrc))) {
+    if (mermaidSettleResolve) onRefusal?.('busy');
+    return null;
+  }
   const entry = projection.blocks.find(block => block.from === from && block.body.tagName === 'TABLE');
   if (!entry) return null;
   const old = entry.body;
@@ -7191,53 +7241,66 @@ function stageVisualHistoryTable(sequence, before, candidate, from, { row, colum
 }
 
 function formatVisualTableCell(sequence, exact, cell, selection, command, input) {
-  const refused = 'This cell or selection cannot be formatted safely. Select text within one cell or use Advanced.';
-  if (!ownsVisualSource(sequence, exact) || !cell || !input && selection.collapsed ||
-      !cell.contains(selection.startContainer) || !cell.contains(selection.endContainer)) return { reason: refused };
+  const refuse = reason => ({ reason: input ? i18n('tableCells.cellType') : visualActionFeedback(command, reason).message });
+  if (!ownsVisualSource(sequence, exact)) return refuse('stale');
+  if (!cell) return refuse('cellSelection');
+  if (!input && selection.collapsed) return refuse('cellSelection');
+  if (!cell.contains(selection.startContainer) || !cell.contains(selection.endContainer)) return refuse('multiCell');
   const table = cell.closest('table');
   const projection = visualRendered;
   const entry = projection?.blocks.find(block => block.body === table && block.type === 'table');
-  if (!entry || !canPatchVisualProjection(sequence, projection, exact)) return { reason: refused };
+  if (!entry) return refuse(viewer.contains(cell) ? 'nonEditable' : 'stale');
+  if (!canPatchVisualProjection(sequence, projection, exact)) {
+    return refuse(notesPanel.classList.contains('visible') || searchPanel.classList.contains('visible') ?
+      'panelOpen' : readingRenderCompletion ? 'busy' : 'stale');
+  }
   const row = cell.parentElement.rowIndex, column = cell.cellIndex;
-  if (table.rows[row]?.cells[column] !== cell) return { reason: refused };
+  if (table.rows[row]?.cells[column] !== cell) return refuse('projection');
   const rawTable = exact.slice(entry.from, entry.to);
   // A bracket can acquire reference meaning after a formatting delimiter is
   // added. Only the shipping parse knows which document definitions are live.
-  if (!projection.tableLinks && rawTable.includes('[')) return { reason: refused };
+  if (!projection.tableLinks && rawTable.includes('[')) return refuse('projection');
   const model = MarkalooTableCells.index(rawTable, marked, protectTableSource);
   const record = model.tables.length === 1 && model.tables[0];
   if (!record?.writable || record.start !== 0 || rawTable.slice(model.view.offsets[record.end]).trim() ||
       record.syntax?.value?.hasRaw || record.rows.length !== table.rows.length ||
-      record.rows.some((line, index) => line.cells.length !== table.rows[index].cells.length)) return { reason: refused };
+      record.rows.some((line, index) => line.cells.length !== table.rows[index].cells.length)) return refuse('nonEditable');
   const sourceCell = record.rows[row]?.cells[column];
-  if (!sourceCell) return { reason: refused };
+  if (!sourceCell) return refuse('projection');
   const from = model.view.offsets[sourceCell.start], to = model.view.offsets[sourceCell.end];
   const raw = rawTable.slice(from, to);
+  let refusal = 'projection';
   const formatted = MarkalooInlineFormatting.formatVisualCellSelection({
     cell, range: selection, text: sourceCell.text, raw, command, input, marked, links: projection.tableLinks,
     transform: parseEmojis, sanitize: sanitizeTableHtml,
+    onRefusal: input ? undefined : reason => { refusal = reason; },
   });
   const text = input ? formatted?.source : formatted;
-  if (text == null || text === raw) return { reason: refused };
+  if (text == null || text === raw) return refuse(refusal);
   let checked;
   try {
     checked = MarkalooTableCells.replaceCells({ mode: TableCellMode.UPDATE_TABLE, model, table: record, rows: record.rows },
       [{ cell: sourceCell, text }], marked, protectTableSource);
   } catch (error) {
     if (!error.message?.startsWith('tableCells.')) throw error;
-    return { reason: refused };
+    return refuse('projection');
   }
-  if (checked !== rawTable.slice(0, from) + text + rawTable.slice(to)) return { reason: refused };
+  if (checked !== rawTable.slice(0, from) + text + rawTable.slice(to)) return refuse('projection');
   const candidate = exact.slice(0, entry.from) + checked + exact.slice(entry.to);
+  refusal = 'projection';
   const stage = stageVisualTable(sequence, exact, candidate, entry.from,
-    { row, column, cell, input: !!input, links: projection.tableLinks });
-  if (!stage) return { reason: refused };
+    { row, column, cell, input: !!input, links: projection.tableLinks },
+    reason => { refusal = reason; });
+  if (!stage) return refuse(refusal);
   const anchor = captureVisualContextViewport(sequence, exact, candidate, entry.from, 'table');
   const viewportMutation = { before: readingViewport.capturePermit(), after: null,
     visualHistoryCell: input ? { row, column } : null };
   const local = visualSurface.replaceContextualBlock(sequence, exact, candidate, stage.range, stage.apply,
     undefined, viewportMutation);
-  if (local?.status !== 'changed') return { reason: local?.reason ?? refused };
+  if (local?.status !== 'changed') {
+    if (input && local?.reason != null) return { reason: local.reason };
+    return refuse(local?.reasonCode ?? (local ? 'projection' : 'stale'));
+  }
   finishVisualContextUpdate('Table', sequence, candidate, anchor, viewportMutation, false, local, stage);
   return { projected: local.projected === true, caret: input ? formatted.caret : undefined };
 }
@@ -7630,7 +7693,7 @@ function openVisualContextual(kind, sequence, exact, range) {
     const editing = range.kind === 'Mermaid';
     const target = editing && visualMermaid.mermaidTarget(exact, range);
     if (editing && !target) {
-      visualSurface.notify('This Mermaid fence is not directly editable. Use Advanced.');
+      visualSurface.notify(visualActionFeedback('editMermaid', 'readOnlyBlock').message);
       return;
     }
     openMermaidTemplateDialog(target ? target.body : null, editing ? 'edit' : 'insert',
@@ -17772,31 +17835,71 @@ function refreshTableCellRowActions() {
   refreshTableCellFormatting();
 }
 
-function selectedTableCellFormat() {
+function selectedTableCellFormat(onRefusal) {
   const session = tableCellSession;
   if (!session?.selection.visual || !session.ready || !tableCellDialog.open || session.confirmation ||
-      session.submitting || session.applied || session.sizing?.isComposing()) return null;
+      session.submitting || session.applied || session.sizing?.isComposing()) {
+    if (onRefusal) onRefusal(session?.sizing?.isComposing() ? 'composing' :
+      session?.confirmation || session?.submitting ? 'busy' : 'missingTarget');
+    return null;
+  }
   const selection = document.getSelection();
-  if (selection?.rangeCount !== 1 || selection.isCollapsed) return null;
-  const { commonAncestorContainer: node } = selection.getRangeAt(0);
+  if (selection?.rangeCount !== 1 || selection.isCollapsed) {
+    if (onRefusal) onRefusal(tableCellInputs.get(document.activeElement)?.literal ? 'fencedDraft' : 'cellSelection');
+    return null;
+  }
+  const range = selection.getRangeAt(0), { commonAncestorContainer: node } = range;
   const input = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('[data-table-cell]');
   const cell = input && tableCellInputs.get(input);
-  return cell?.rowState.editable && !cell.literal && cell.input === input &&
-    tableCellGrid.contains(input) && session.rows.includes(cell.rowState) ? { session, cell } : null;
+  if (cell?.rowState.editable && !cell.literal && cell.input === input &&
+      tableCellGrid.contains(input) && session.rows.includes(cell.rowState)) return { session, cell };
+  if (onRefusal) {
+    const cellAt = endpoint => (endpoint.nodeType === Node.ELEMENT_NODE ? endpoint :
+      endpoint.parentElement)?.closest('[data-table-cell]');
+    const start = cellAt(range.startContainer), end = cellAt(range.endContainer);
+    let multiple = start && end && start !== end;
+    if (!input && !multiple && tableCellGrid.contains(node)) {
+      // A row-relative DOM range can cross cells without ending inside either input.
+      let found = false;
+      for (const entry of session.cells) {
+        if (!range.intersectsNode(entry.input)) continue;
+        if (found) { multiple = true; break; }
+        found = true;
+      }
+    }
+    onRefusal(cell?.literal ? 'fencedDraft' : multiple ? 'multiCell' : 'nonEditable');
+  }
+  return null;
 }
 
 function refreshTableCellFormatting() {
-  const enabled = !!selectedTableCellFormat();
-  for (const button of tableCellFormatButtons) button.disabled = !enabled;
+  let refusal;
+  const report = tableCellSession?.selection.visual && tableCellDialog.open ? reason => { refusal = reason; } : undefined;
+  const enabled = !!selectedTableCellFormat(report);
+  for (const button of tableCellFormatButtons) {
+    const message = refusal ? visualActionFeedback(button.dataset.tableCellFormat, refusal).message : null;
+    const title = message ?? button.ariaLabel;
+    button.disabled = !enabled;
+    if (button.title !== title) button.title = title;
+    if (button.ariaDescription !== message) button.ariaDescription = message;
+  }
 }
 
 function formatTableCellDraft(command) {
   try {
-    const target = selectedTableCellFormat();
-    if (!target) throw new Error('tableCells.formatSelection');
+    let refusal;
+    const report = reason => { refusal = reason; };
+    const target = selectedTableCellFormat(report);
+    if (!target) {
+      tableCellError.textContent = visualActionFeedback(command, refusal).message;
+      return;
+    }
     const { session, cell } = target;
     requireTableCellMutation(session, 'table-cell-format');
-    if (!cell.engine.formatSelection(command)) throw new Error('tableCells.formatSelection');
+    if (!cell.engine.formatSelection(command, report)) {
+      tableCellError.textContent = visualActionFeedback(command, refusal).message;
+      return;
+    }
     session.sizing?.refresh();
   } catch (error) {
     showTableCellError(error);

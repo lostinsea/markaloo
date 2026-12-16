@@ -746,9 +746,9 @@ export function createSession(source, {
 } = {}) {
   let current = open(source, opaqueRanges);
   const undo = [], redo = [];
-  const reject = reason => ({ status: 'rejected', reason });
-  const rejectStale = () => reject('The document changed before this edit could be applied. Try again.');
-  const rejectShortcode = () => reject('Type the emoji itself, or use Advanced for emoji shortcodes.');
+  const reject = (reason, reasonCode) => reasonCode ? { status: 'rejected', reason, reasonCode } : { status: 'rejected', reason };
+  const rejectStale = () => reject('The document changed before this edit could be applied. Try again.', 'stale');
+  const rejectShortcode = () => reject('Type the emoji itself, or use Advanced for emoji shortcodes.', 'shortcode');
   function readBlock({ from, to }) {
     const raw = current.source.slice(from, to);
     const records = scan(raw);
@@ -923,17 +923,17 @@ export function createSession(source, {
       if (base === current) current = { ...base, state: base.state.apply(tr) };
       return { status: 'unchanged' };
     }
-    if (tr.doc.childCount !== base.state.doc.childCount) return reject('Edit inside writable Markdown.');
+    if (tr.doc.childCount !== base.state.doc.childCount) return reject('Edit inside writable Markdown.', 'proseProtected');
     const edits = [];
     base.state.doc.forEach((node, offset, i) => {
       if (!node.eq(tr.doc.child(i))) edits.push({ i, offset, end: offset + node.nodeSize });
     });
-    if (edits.length !== 1) return reject('Edit inside writable Markdown.');
+    if (edits.length !== 1) return reject('Edit inside writable Markdown.', 'proseProtected');
     const { i, offset, end } = edits[0];
     const changed = tr.doc.child(i), owner = base.owners[i];
     const { from, to } = base.state.selection;
     if (!owner || changed.type !== nodes.section || changed.attrs.id !== i || from <= offset || to >= end) {
-      return reject('Edit inside one writable section.');
+      return reject('Edit inside one writable section.', 'proseProtected');
     }
     const update = rewrite(base, owner, tr.before.child(i), changed, fullValidation, expandShortcodes,
       tr.getMeta('partialList'));
@@ -1106,9 +1106,10 @@ export function createSession(source, {
     },
     toggleInlineCode(anchor, head, { composing = false, keepsSpecialBlocks } = {}) {
       const { state, source, records, owners } = current;
-      const refuse = () => reject('Select part of one plain paragraph line or one inline code span. Use Advanced for other code changes.');
+      const refuse = (reasonCode = 'codeSelection') => reject(
+        'Select part of one plain paragraph line or one inline code span. Use Advanced for other code changes.', reasonCode);
       if (composing || ![anchor, head].every(pos => Number.isInteger(pos) && pos > 0 && pos < state.doc.content.size) ||
-          anchor === head) return refuse();
+          anchor === head) return refuse(composing ? 'composing' : 'codeSelection');
       const selection = TextSelection.between(state.doc.resolve(anchor), state.doc.resolve(head));
       const { $from, $to } = selection;
       const owner = owners[$from.index(0)];
@@ -1123,10 +1124,11 @@ export function createSession(source, {
       const original = source.slice(from, to), text = paragraph.textContent;
       const start = $from.parentOffset, end = $to.parentOffset, selected = text.slice(start, end);
       if (/[\r\n]/.test(original) || original.includes('@@@') || !selected.isWellFormed() ||
-          expandShortcodes && expandShortcodes(original) !== original) return refuse();
+          expandShortcodes && expandShortcodes(original) !== original) return refuse('projection');
       const parsed = readBlock({ from, to });
-      const edit = parsed?.token.type === 'paragraph' && inlineCodeReplacement(parsed, original, start, end);
-      if (!edit) return refuse();
+      if (parsed?.token.type !== 'paragraph') return refuse('projection');
+      const edit = inlineCodeReplacement(parsed, original, start, end);
+      if (!edit) return refuse('codeWrapped');
       const { left, right, remove } = edit;
       const tr = state.tr.setSelection(selection);
       if (remove) tr.removeMark(selection.from, selection.to, marks.code);
@@ -1140,16 +1142,16 @@ export function createSession(source, {
         // paragraph delimiter. Serialize in context, but never respell either neighbor.
         const unwrapped = spellEdges(original, canonical, !!prefix, !!suffix);
         if (unwrapped.length < prefix.length + suffix.length ||
-            !unwrapped.startsWith(prefix) || !unwrapped.endsWith(suffix)) return refuse();
+            !unwrapped.startsWith(prefix) || !unwrapped.endsWith(suffix)) return refuse('projection');
         insert = unwrapped.slice(prefix.length, unwrapped.length - suffix.length);
       }
       const replacement = prefix + insert + suffix;
-      if (replacement.includes('@@@')) return refuse();
+      if (replacement.includes('@@@')) return refuse('projection');
       if (expandShortcodes && expandShortcodes(replacement) !== replacement) return rejectShortcode();
       const changed = nodes.section.create(null, nextParagraph);
       const [local, ...extra] = scan(replacement) ?? [];
       if (extra.length || local?.token.type !== 'paragraph' || local.from !== 0 || local.to !== replacement.length ||
-          !block(local.token)?.eq(nextParagraph) || canonical !== canonicalParagraph(replacement)) return refuse();
+          !block(local.token)?.eq(nextParagraph) || canonical !== canonicalParagraph(replacement)) return refuse('projection');
       const splice = { from: from + left, to: from + right, insert };
       const candidate = source.slice(0, splice.from) + insert + source.slice(splice.to);
       const delta = insert.length - (right - left);
@@ -1159,7 +1161,7 @@ export function createSession(source, {
       const localProof = !fullValidation && !longTicks && blankBounded(source, from, to);
       const next = localProof ? rebaseSingleRecord(records, first, delta) :
         validateWhole(current, { from, first, count: 1 }, changed, candidate, replacement, delta)?.records;
-      if (!next) return refuse();
+      if (!next) return refuse('projection');
       const rebased = !delta ? owners : owners.map(entry => entry === owner ? { ...entry, to: entry.to + delta } :
         entry.first > first ? { ...entry, from: entry.from + delta, to: entry.to + delta } : entry);
       return admit({ source: candidate, owners: rebased, records: next, validation: localProof ? 'local' : 'whole' },
@@ -1310,14 +1312,14 @@ export function createSession(source, {
       return { from: record.from, to: record.to, kind: current.state.doc.child(index).attrs.label };
     },
     submit(tr, composing = false, keepsSpecialBlocks, viewportMutation) {
-      if (composing || tr.getMeta('composition') != null) return reject('IME is deferred in this prototype.');
-      if (tr.before !== current.state.doc) return reject('This edit belongs to a stale view.');
+      if (composing || tr.getMeta('composition') != null) return reject('IME is deferred in this prototype.', 'composing');
+      if (tr.before !== current.state.doc) return reject('This edit belongs to a stale view.', 'stale');
       return submitEdit(current, tr, keepsSpecialBlocks, viewportMutation);
     },
     submitRange(anchor, head, command, keepsSpecialBlocks) {
       const { doc } = current.state;
       const a = doc.resolve(anchor), b = doc.resolve(head);
-      if (!a.parent.isTextblock || !b.parent.isTextblock) return reject('Select writable text.');
+      if (!a.parent.isTextblock || !b.parent.isTextblock) return reject('Select writable text.', 'selection');
       const first = Math.min(a.index(0), b.index(0)), last = Math.max(a.index(0), b.index(0));
       if (first === last) {
         this.submit(current.state.tr.setSelection(TextSelection.create(doc, anchor, head)));
@@ -1329,7 +1331,7 @@ export function createSession(source, {
       let merged;
       for (let i = first; i <= last; i++) {
         const owner = current.owners[i];
-        if (!owner) return reject('Use Advanced to edit across protected Markdown.');
+        if (!owner) return reject('Use Advanced to edit across protected Markdown.', 'proseProtected');
         merged = merged ? { ...merged, to: owner.to, count: merged.count + owner.count } : owner;
         doc.child(i).forEach(block => blocks.push(block));
       }
