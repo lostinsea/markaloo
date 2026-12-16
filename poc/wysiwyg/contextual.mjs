@@ -25,10 +25,10 @@ export function applyMermaid(source, range, code) {
   const ending = target?.ending ?? source.match(newline)?.[0] ?? '\n';
   const encoded = body.replace(/\n/g, ending);
   const insert = !target;
-  if (insert && range.kind !== 'writable') return null;
+  if (insert && range.kind !== 'writable' && range.kind !== 'gap') return null;
   if (!insert && body === target.body.replace(newline, '\n')) return source;
   const marker = target?.marker ?? '```';
-  const spliceAt = target?.from ?? range.to;
+  const spliceAt = range.kind === 'gap' ? range.at : target?.from ?? range.to;
   const block = insert ? `${ending}${ending}${marker}mermaid${ending}${encoded}${ending}${marker}${ending}${ending}`
     : encoded;
   const result = source.slice(0, spliceAt) + block + source.slice(target?.to ?? spliceAt);
@@ -37,7 +37,7 @@ export function applyMermaid(source, range, code) {
   // that closes early must not turn its tail into Markdown or absorb neighbors.
   const before = tokenRecords(source), after = tokenRecords(result);
   const start = source.charCodeAt(0) === 0xfeff ? 1 : 0;
-  const beforeBoundary = tokenRecords(source.slice(start, insert ? range.to : range.from)).length;
+  const beforeBoundary = tokenRecords(source.slice(start, insert ? spliceAt : range.from)).length;
   const changed = after[beforeBoundary];
   if (after.length !== before.length + Number(insert) ||
       changed?.type !== 'code' || !/^mermaid$/i.test(changed.lang) || changed.text !== body) return null;

@@ -992,6 +992,226 @@ async function runTableCellKeys() {
   return tableCheckResult(true, true, repaired, literalTyped);
 }
 
+async function runEmptyBlockActions() {
+  const fixture = process.env.MARKALOO_VISUAL_MANUAL_STRESS;
+  const prose = 'Duplicate target: review this block without touching its identical neighbor.';
+  // The revert audit runs without the local stress artifact.
+  const bytes = fixture ? fs.readFileSync(fixture) : Buffer.from(
+    `# Markaloo Visual Stress Document\n\n## Middle checkpoint\n\n${prose}\n\n## Lists and links\n\n` +
+    '<div style="border: 1px solid teal;">\nA raw block for exact-source preservation.\n</div>\n');
+  if (fixture) {
+    assert.equal(bytes.length, 526366);
+    assert.equal(createHash('sha256').update(bytes).digest('hex'),
+      'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
+    for (const [asset, name] of [['logo.png', 'markaloo-logo.png'], ['app-icon.png', 'markaloo-icon.png'],
+      ['file-icon.png', 'markaloo-file.png']]) {
+      fs.copyFileSync(path.join(__dirname, '../../assets', asset), path.join(evidence, name));
+    }
+  }
+  const source = bytes.toString('utf8');
+  const paragraphAt = source.indexOf(prose, source.indexOf('\n## Middle checkpoint\n'));
+  const paragraphEnd = paragraphAt + prose.length;
+  const at = source.indexOf('## Lists and links\n', paragraphEnd);
+  assert.ok(paragraphAt > 0 && at > paragraphEnd);
+  assert.equal(source.slice(paragraphEnd, at), '\n\n');
+  const body = `visualRendered?.blocks.find(block => block.from === ${paragraphAt})?.body`;
+  const following = `visualRendered?.blocks.find(block => block.from === ${at})?.body`;
+  const gap = `document.querySelector('#viewer .wysiwyg-gap')`;
+  const gapCaret = `${gap} && document.activeElement === ${gap} && getSelection().isCollapsed &&
+    ${gap}.contains(getSelection().focusNode)`;
+  const closed = "!tableCellDialog.open && !mermaidTemplateOverlay.classList.contains('visible')";
+  const status = `document.querySelector(${q(`${v} [role="status"]`)}).textContent`;
+  const rows = [];
+  const check = (label, passed, detail = '') => {
+    rows.push(passed);
+    console.log(`${passed ? 'PASS' : 'FAIL'} ${label}${!passed && detail ? `  -> ${detail}` : ''}`);
+  };
+  const file = path.join(evidence, 'empty-block-actions.md');
+  fs.writeFileSync(file, bytes);
+  await open(file, 'Markaloo Visual Stress Document');
+  const ready = `!readingRenderCompletion && !mermaidSettleResolve &&
+    visualRendered?.source === window.CustomTabs.snapshotExactEditorContent()`;
+  const focusProse = async () => {
+    await waitPage('canonical middle paragraph in the live projection', `${ready} && (${body})?.isContentEditable`);
+    await page(`(() => {
+      const host = ${body};
+      if (host.textContent !== ${q(prose)}) throw new Error('Wrong canonical paragraph');
+      host.scrollIntoView({ block: 'center', behavior: 'instant' });
+      host.focus({ preventScroll: true });
+      getSelection().collapse(host.firstChild, ${prose.length});
+    })()`);
+  };
+  const enter = async () => {
+    await focusProse();
+    shortcut('Enter');
+    await waitPage('trusted Enter created the exact empty editable slot', `(${gapCaret}) &&
+      ${gap}.isContentEditable && ${gap}.textContent === '' && ${gap}.nextElementSibling === (${following})`);
+    assert.equal(await exact(), source, 'Enter did not write dummy text');
+  };
+  const dialog = (kind, position) => kind === 'Table'
+    ? `tableCellDialog.open && !tableCellSetup.hidden && tableCellSession?.mode === TableCellMode.INSERT &&
+      tableCellSession.insertionOffset === ${position}`
+    : `mermaidTemplateOverlay.classList.contains('visible') && mermaidDialogMode === 'insert' &&
+      (visualMermaidContext?.range.at ?? visualMermaidContext?.range.to) === ${position}`;
+  const cancel = async kind => {
+    await click(kind === 'Table' ? '#tableCellCancel' : '#mermaidTemplateCancelBtn');
+    await waitPage('contextual dialog closed', closed);
+  };
+  const requireRefusal = async (label, kind) => {
+    await pointer(action(kind), { scroll: false });
+    check(label, await page(`(${closed}) && ${status}.includes('editable block')`) && await exact() === source);
+  };
+
+  for (const kind of ['Table', 'Mermaid']) {
+    await focusProse();
+    await pointer(action(kind), { scroll: false });
+    assert.equal(await page(dialog(kind, paragraphEnd)), true, `non-empty paragraph opens ${kind} after its text`);
+    await cancel(kind);
+    check(`${kind} still accepts a non-empty editable block`, await exact() === source);
+
+    await enter();
+    await page('getSelection().removeAllRanges()');
+    assert.equal(await page(`document.activeElement === ${gap} && getSelection().rangeCount === 0`), true);
+    await requireRefusal(`${kind} refuses an empty block without a caret`, kind);
+
+    await focusProse();
+    await page(`(() => {
+      const block = [...viewer.querySelectorAll('div')].find(el => !el.isContentEditable &&
+        el.textContent.trim() === 'A raw block for exact-source preservation.' && el.firstChild?.nodeType === 3);
+      if (!block) throw new Error('Missing canonical static text');
+      viewer.focus({ preventScroll: true });
+      getSelection().collapse(block.firstChild, 2);
+      if (getSelection().focusNode !== block.firstChild) throw new Error('Missing static caret witness');
+    })()`);
+    await requireRefusal(`${kind} refuses static non-editable content`, kind);
+
+    await enter();
+    await page(`getSelection().setBaseAndExtent(${gap}, 0, (${following}).firstChild, 2)`);
+    assert.equal(await page(`!getSelection().isCollapsed && getSelection().anchorNode === ${gap} &&
+      (${following}).contains(getSelection().focusNode)`), true);
+    await requireRefusal(`${kind} refuses a selection crossing the gap boundary`, kind);
+
+    const button = `document.querySelector(${q(action(kind))})`;
+    await enter();
+    await page(`${button}.focus({ preventScroll: true }); document.getElementById('menuBtn').focus();
+      getSelection().removeAllRanges()`);
+    assert.equal(await page(`!${gap} && document.activeElement.id === 'menuBtn' && getSelection().rangeCount === 0`),
+      true, 'Leaving the contextual button retires the handoff');
+    await requireRefusal(`${kind} refuses a retired toolbar target`, kind);
+
+    await click(`${v} button[aria-label="Dismiss Visual edit warning"]`);
+    await enter();
+    await screenshot(`empty-${kind.toLowerCase()}-caret.png`);
+    await pointer(action(kind), { scroll: false });
+    const pointerOpened = await page(dialog(kind, at));
+    check(`empty Enter block opens ${kind} at the caret`, pointerOpened, await page(status));
+    if (pointerOpened) {
+      if (kind === 'Mermaid') await page(`Promise.all(mermaidTemplateOverlay.getAnimations({ subtree: true })
+        .filter(animation => animation.effect.getTiming().iterations !== Infinity)
+        .map(animation => animation.finished)).then(() => true)`);
+      await screenshot(`empty-${kind.toLowerCase()}-dialog.png`);
+      const opener = await page(`({
+        active: document.activeElement?.id,
+        current: ${kind === 'Table' ? 'tableCellSession.selection' : 'visualMermaidContext'}.isCurrent()
+      })`);
+      await cancel(kind);
+      assert.equal(await page(`!!(${gapCaret})`), true,
+        `${kind} cancel restores the empty caret: ${q(opener)} -> ${q(await page(`({
+          active: document.activeElement?.outerHTML.slice(0, 100), focus: document.hasFocus(),
+          gap: !!${gap}, selection: getSelection().focusNode?.nodeName
+        })`))}`);
+    } else {
+      assert.equal(await page(closed), true, 'An unexpected dialog is not a safe reset');
+      await screenshot(`empty-${kind.toLowerCase()}-refused.png`);
+    }
+
+    await enter();
+    await page(`${button}.focus({ preventScroll: true }); getSelection().removeAllRanges()`);
+    assert.equal(await page(`document.activeElement === ${button} && getSelection().rangeCount === 0`), true);
+    shortcut('Space');
+    await frame();
+    const keyboardOpened = await page(dialog(kind, at));
+    check(`empty Enter block opens ${kind} after toolbar focus transfer`, keyboardOpened, await page(status));
+    if (!keyboardOpened) {
+      assert.equal(await page(closed), true, 'An unexpected dialog is not a safe reset');
+      console.log(`NOT RUN ${kind} insertion, Undo, Redo and Save require the owned dialog`);
+      continue;
+    }
+
+    let inserted;
+    if (kind === 'Table') {
+      await page('tableCellColumns.value = "1"; tableCellDataRows.value = "0"');
+      await click('#tableCellStart');
+      await waitPage('one editable header', 'tableCellGrid.querySelectorAll("[contenteditable=true]").length === 1');
+      await click('#tableCellUpdate');
+      inserted = '| Header 1 |\n| --- |\n\n';
+    } else {
+      const code = 'flowchart LR\n  EmptyGap --> Inserted';
+      await page(`mermaidTemplateCode.value = ${q(code)}`);
+      await click('#mermaidTemplateInsertBtn');
+      inserted = `\n\n\`\`\`mermaid\n${code}\n\`\`\`\n\n`;
+    }
+    const expected = source.slice(0, at) + inserted + source.slice(at);
+    await assertExact(`${kind} inserts at the empty block without replacing either neighbor`, expected);
+    await waitPage('insert finished and rebound', `(${closed}) && (${ready})`);
+    assert.deepEqual(fs.readFileSync(file), bytes, 'Insert is not Save');
+
+    const start = at + (kind === 'Table' ? 0 : 2);
+    const atom = `visualRendered.blocks.find(block => block.from === ${start})?.body`;
+    const center = await page(`(() => {
+      const body = ${atom};
+      const target = body?.closest(${q(kind === 'Table' ? '.table-container' : '.mermaid-container')});
+      if (!target) throw new Error('Missing projected inserted ${kind} atom');
+      target.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const { left, top, height } = target.getBoundingClientRect();
+      const x = Math.round(left + 12), y = Math.round(top + height / 2);
+      if (!target.contains(document.elementFromPoint(x, y))) throw new Error('Inserted atom is not reachable');
+      return { x, y };
+    })()`);
+    await pointerAt(center.x, center.y);
+    const otherKind = kind === 'Table' ? 'Mermaid' : 'Table';
+    await pointer(action(otherKind), { scroll: false });
+    check(`${otherKind} refuses insertion on a ${kind} atom`, await page(`(${closed}) &&
+      (document.querySelector(${q(action(otherKind))}).disabled || ${status}.includes('editable block'))`) &&
+      await exact() === expected);
+    await pointer(action(kind), { scroll: false });
+    const updateTarget = kind === 'Table' ? `tableCellDialog.open && tableCellSession?.mode === TableCellMode.UPDATE_TABLE &&
+      tableCellSession.selection.originalTableStart === ${start}` :
+      `mermaidTemplateOverlay.classList.contains('visible') && mermaidDialogMode === 'edit' &&
+      visualMermaidContext?.range.from === ${start}`;
+    await waitPage(`${kind} atom still opens its exact existing editor`, updateTarget);
+    let updated;
+    if (kind === 'Table') {
+      await selectText('#tableCellGrid [contenteditable=true]', 0, 'Header 1'.length);
+      await win.webContents.insertText('New header');
+      await click('#tableCellUpdate');
+      updated = inserted.replace('Header 1', 'New header');
+    } else {
+      await page(`mermaidTemplateCode.value = mermaidTemplateCode.value.replace('Inserted', 'Updated')`);
+      await click('#mermaidTemplateInsertBtn');
+      updated = inserted.replace('Inserted', 'Updated');
+    }
+    await assertExact(`${kind} Update edits only the existing atom`, source.slice(0, at) + updated + source.slice(at));
+    await waitPage('update finished and rebound', `(${closed}) && (${ready})`);
+    await click(action('undo'));
+    await assertExact(`${kind} Update is one exact Undo`, expected);
+    await waitPage('update undo rebound', ready);
+
+    await click(action('undo'));
+    await assertExact(`${kind} insertion is one exact Undo`, source);
+    await waitPage('undo rebound', ready);
+    await click(action('redo'));
+    await assertExact(`${kind} Redo restores the exact insertion`, expected);
+    await waitPage('redo rebound', ready);
+    await save(expected, file);
+    await click(action('undo'));
+    await assertExact(`${kind} can undo after Save`, source);
+    await waitPage('saved undo rebound', ready);
+    await save(source, file);
+  }
+  return tableCheckResult(...rows);
+}
+
 async function runListDelete() {
   const stress = process.env.MARKALOO_VISUAL_MANUAL_STRESS;
   assert.ok(stress, 'Set MARKALOO_VISUAL_MANUAL_STRESS to the canonical stress fixture');
@@ -6257,6 +6477,7 @@ app.whenReady().then(async () => {
   else if (process.argv.includes('--warning-dismiss')) return runWarningDismissal();
   else if (process.argv.includes('--table-popup-formatting')) return runTablePopupFormatting();
   else if (process.argv.includes('--table-cell-keys')) return runTableCellKeys();
+  else if (process.argv.includes('--empty-block-actions')) return runEmptyBlockActions();
   else if (process.argv.includes('--list-delete')) return runListDelete();
   else if (process.argv.includes('--mermaid-delete')) return runMermaidDelete();
   else if (process.argv.includes('--owners')) await runOwners();
