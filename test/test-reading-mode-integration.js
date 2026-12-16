@@ -186,6 +186,14 @@ function installMode(a) {
     },
   });
   f.editor.value = tab.content;
+  s.window.markdownEditor = f.editor;
+  s.getActiveTab = () => s.window.CustomTabs.getActiveTab();
+  s.inEditMode = () => s.isEditMode;
+  s.documentState = { get: owner => owner === tab ? {
+    normalisedOriginalContent: tab.originalContent.replace(/\r\n?/g, "\n"),
+  } : undefined };
+  vm.runInContext(tabSection("  function hasActiveEditorDraftChanges(", "  function reconcileEditorContentForExit(") +
+    "\nwindow.CustomTabs.hasActiveEditorDraftChanges = hasActiveEditorDraftChanges;", s);
   vm.runInContext(["hasOpenContextualEditor", "hasVisualFieldDraft", "prepareOwnedEditorRead", "normaliseReloadSnapshot",
     "sameReloadDocument", "setEditorPresentation"]
     .map(name => declaration(name)).join("\n"), s);
@@ -459,6 +467,31 @@ for (const [kind, original, cached] of [
   assert.equal(tab.originalContent, original);
   assert.equal(s.originalMarkdown, reader);
   assert.equal(f.editor.value.replace(/\r\n?/g, "\n"), exact.replace(/\r\n?/g, "\n"));
+});
+test("Exit restores a retained Reader draft even after the edit returns to disk text", async () => {
+  const disk = "Saved Reader text.\n", retained = disk + "Retained note.\n";
+  const a = integration(retained), { f, s, tab } = a;
+  installMode(a);
+  tab.originalContent = disk;
+  s.hasUnsavedChanges = true;
+  s.saveFailedFor = () => true;
+  await s.changeCurrentDocumentEditor(true);
+  assert.equal(s.editSessionBaseline?.exactDocument, retained);
+  assert.equal(s.editSessionBaseline?.dirty, true);
+  f.editor.value = disk;
+  s.hasUnsavedChanges = false;
+  assert.equal(s.window.CustomTabs.hasActiveEditorDraftChanges(tab), false);
+  let questions = 0;
+  s.confirmUnsavedAction = async () => {
+    questions++;
+    return { approved: true, isCurrent: () => true };
+  };
+  await s.changeCurrentDocumentEditor(false);
+  assert.equal(questions, 1);
+  assert.equal(s.isEditMode, false);
+  assert.equal(s.hasUnsavedChanges, true);
+  assert.equal(tab.content, retained);
+  assert.equal(tab.originalContent, disk);
 });
 test("View rebinds the exact wrapped character after same-source rerender, not an offscreen fingerprint", async () => {
   const text = "Earlier prose.\n\nabcdefghijklmnopqrstuvwx";
@@ -1938,6 +1971,7 @@ test("saved clean exit flushes a pending light preview with a private insertion 
   previous.scrollLeft = 23;
   const before = a.capture().location;
   f.editor.value = edited; s.originalMarkdown = edited; s.hasUnsavedChanges = false; s.previewDebounceTimer = 71;
+  a.tab.originalContent = edited;
   s.captureEditSessionBaseline(true, edited);
   const warnings = [];
   s.console = { ...console, warn: (...args) => warnings.push(args) };
@@ -1956,6 +1990,7 @@ test("an already running saved preview completes before exit capture without ret
   await s.changeCurrentDocumentEditor(true); f.preview.scrollTop = 0;
   a.decorate = () => focusModeAtom(a);
   f.editor.value = s.originalMarkdown = baseline.slice(0, 14) + "unique-prefix!" + baseline.slice(14);
+  a.tab.originalContent = s.originalMarkdown;
   s.hasUnsavedChanges = false; s.previewDebounceTimer = null;
   s.captureEditSessionBaseline(true, s.originalMarkdown);
   let comparisons = 0;

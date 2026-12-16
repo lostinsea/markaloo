@@ -2211,8 +2211,11 @@ return async function changeCurrentDocumentEditor(open) {
   if (!mayMutateRendererDocument('toggle-edit-mode-after-await')) return;
   if (!isCurrent()) return;
   if (!prepareOwnedEditorRead()) return;
+  // Discard must still restore a retained dirty Reader checkpoint, even if
+  // the user removed that pre-existing draft and returned to disk text.
   const hasLiveExitEdit = () => hasUnsavedChanges ||
-    !sameReloadDocument(markdownEditor.value, editSessionBaseline?.document ?? originalMarkdown);
+    window.CustomTabs.hasActiveEditorDraftChanges(tab) ||
+    (editSessionBaseline?.dirty === true && !sameReloadDocument(markdownEditor.value, editSessionBaseline.document));
   if (!open && checkedSaveRevision && !hasLiveExitEdit() &&
       window.CustomTabs.getSourceRevision?.(tab) !== checkedSaveRevision.source) {
     showNotification('The document changed while Save was pending. Click Exit again to confirm.', 5000);
@@ -7969,7 +7972,8 @@ markdownEditor.addEventListener('input', () => {
   if (!mayMutateRendererDocument('editor-input-preview')) return;
   if (!isEditMode) return;
 
-  setDocumentDirtyFromContent(markdownEditor.value);
+  noteActiveContentMutation();
+  setDocumentDirtyState(window.CustomTabs.hasActiveEditorDraftChanges());
 
   // Clear existing timer
   clearTimeout(previewDebounceTimer);

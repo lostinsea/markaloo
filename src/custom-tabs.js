@@ -3499,6 +3499,17 @@
     return state && live === state.foldedLive ? state.content : cachedSpellingFor(tab, live);
   }
 
+  function hasActiveEditorDraftChanges(tab = getActiveTab()) {
+    const state = documentState.get(tab);
+    if (!state || tab !== getActiveTab() || !inEditMode() || !window.markdownEditor) return false;
+    const live = window.markdownEditor.value;
+    // Only the fold that owns this textarea value can distinguish two drafts
+    // with identical visible text. A cached draft or tab badge may be stale.
+    return live === state.foldedLive && live === state.normalisedContent
+      ? state.dirty
+      : live !== state.normalisedOriginalContent;
+  }
+
   function reconcileEditorContentForExit(tab) {
     const state = documentState.get(tab);
     if (!state || getActiveTab() !== tab || !inEditMode() || !window.markdownEditor) return false;
@@ -6789,6 +6800,7 @@
     confirmDocumentReplacement,
     captureDialogContext,
     reconcileEditorContentForExit,
+    hasActiveEditorDraftChanges,
     restoreEditorBaseline,
     snapshotExactEditorContent,
     adoptExactEditorContent,

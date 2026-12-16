@@ -2138,6 +2138,10 @@ matches the reviewed version. Cancel keeps both versions. If the file changes
 again before the write, Save refuses; activate Save again to review the new
 version. The review can also copy either version or merge non-overlapping
 changes into the editor without writing the file.
+After **Use disk version**, Undo can restore a draft that differs only in its
+original line endings. Typing and erasing text does not clear that exact
+difference: Exit Edit asks before discarding it. The textarea's ordinary
+newline normalization does not itself make an unchanged document dirty.
 Close and Save wait for the current Visual composition or contextual editor
 to settle; this does not change how Visual dismisses retired dialogs.
 
