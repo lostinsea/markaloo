@@ -3857,21 +3857,20 @@ const REVERTS = [
     id: "VISUAL-TABLE-MERMAID-BUSY-FEEDBACK",
     what: "tell the user to use Advanced while a pending Mermaid redraw blocks the table projection",
     file: path.join(SRC, "renderer.js"),
-    from: "    if (onRefusal && cellTarget && !cellTarget.input && (mermaidSettleResolve ||\n",
-    to: "    if (onRefusal && cellTarget && !cellTarget.input && (\n",
+    from: "      let pending = mermaidSettleResolve;\n",
+    to: "      let pending = false;\n",
     suite: "test:visual-empty-block-actions",
     expect: [/^Bold asks the user to wait during a pending Mermaid redraw$/],
-    mustPass: [/^Bold tells the user to close Search before formatting a cell$/, /^empty Enter block opens Table at the caret$/],
+    mustPass: [/^Bold tells the user to close Search before formatting a cell$/, /^empty Enter block opens Table at the caret$/,
+      /^Bold still asks the user to wait for a visible batch with a genuinely queued offscreen miss$/],
     expectedFailureCount: 1, requireExactFailures: true, requireMustPassAssertions: true,
   },
   {
     id: "VISUAL-TABLE-VISIBLE-MERMAID-FEEDBACK",
     what: "tell the user to use Advanced during a real visible-only Mermaid redraw",
     file: path.join(SRC, "renderer.js"),
-    from: "    if (onRefusal && cellTarget && !cellTarget.input && (mermaidSettleResolve ||\n" +
-      "        (visibleMermaidRedraw?.generation === renderGeneration &&\n" +
-      "          visibleMermaidRedraw.nodes.some(pre => viewer.contains(pre) && missingSvg(pre)))) &&\n",
-    to: "    if (onRefusal && cellTarget && !cellTarget.input && mermaidSettleResolve &&\n",
+    from: "      if (pending && prepareVisualTableProjection",
+    to: "      if (mermaidSettleResolve && prepareVisualTableProjection",
     suite: "test:visual-empty-block-actions",
     expect: [/^Bold asks the user to wait during a visible-only Mermaid redraw$/,
       /^Refused Bold checks table image markup without an active document$/],
@@ -3879,6 +3878,7 @@ const REVERTS = [
       /^Bold directs an idle Mermaid cache miss to Advanced$/,
       /^Unsafe live Code projection still directs the user to Advanced while Mermaid is pending$/,
       /^An unsafe table stage still directs the user to Advanced during a visible redraw$/,
+      /^Bold directs mixed pending and nonpending Mermaid cache misses to Advanced$/,
       /^A retired table owner still gets stale feedback while Mermaid is pending$/,
       /^Bold succeeds without a banner after the visible redraw releases$/,
       /^A deferred flag with no Mermaid diagram does not block Bold$/],
@@ -3888,10 +3888,9 @@ const REVERTS = [
     id: "VISUAL-TABLE-REDRAW-UNSAFE-FEEDBACK",
     what: "tell the user to wait even if the table stage would reject the edit after redraw",
     file: path.join(SRC, "renderer.js"),
-    from: "          visibleMermaidRedraw.nodes.some(pre => viewer.contains(pre) && missingSvg(pre)))) &&\n" +
-      "        prepareVisualTableProjection(projection, before, candidate, from, cellTarget,\n" +
-      "          document.implementation.createHTMLDocument())) onRefusal('busy');",
-    to: "          visibleMermaidRedraw.nodes.some(pre => viewer.contains(pre) && missingSvg(pre))))) onRefusal('busy');",
+    from: "      if (pending && prepareVisualTableProjection(projection, before, candidate, from, cellTarget,\n" +
+      "        document.implementation.createHTMLDocument())) onRefusal('busy');",
+    to: "      if (pending) onRefusal('busy');",
     suite: "test:visual-empty-block-actions",
     expect: [/^An unsafe table stage still directs the user to Advanced during a visible redraw$/,
       /^Refused Bold checks table image markup without an active document$/],
@@ -3904,13 +3903,44 @@ const REVERTS = [
     id: "VISUAL-TABLE-REDRAW-INERT-FEEDBACK",
     what: "parse table images in the active document even though the formatting action is refused",
     file: path.join(SRC, "renderer.js"),
-    from: "        prepareVisualTableProjection(projection, before, candidate, from, cellTarget,\n" +
-      "          document.implementation.createHTMLDocument())) onRefusal('busy');",
-    to: "        prepareVisualTableProjection(projection, before, candidate, from, cellTarget)) onRefusal('busy');",
+    from: "      if (pending && prepareVisualTableProjection(projection, before, candidate, from, cellTarget,\n" +
+      "        document.implementation.createHTMLDocument())) onRefusal('busy');",
+    to: "      if (pending && prepareVisualTableProjection(projection, before, candidate, from, cellTarget)) onRefusal('busy');",
     suite: "test:visual-empty-block-actions",
     expect: [/^Refused Bold checks table image markup without an active document$/],
     mustPass: [/^Bold asks the user to wait during a visible-only Mermaid redraw$/,
       /^An unsafe table stage still directs the user to Advanced during a visible redraw$/,
+      /^Bold succeeds without a banner after the visible redraw releases$/],
+    expectedFailureCount: 1, requireExactFailures: true, requireMustPassAssertions: true,
+  },
+  {
+    id: "VISUAL-TABLE-MIXED-MERMAID-FEEDBACK",
+    what: "tell the user to wait when the visible batch can refill only some of the missing cache keys",
+    file: path.join(SRC, "renderer.js"),
+    from: "        pending = diagrams.every(pre => !missingSvg(pre) || pendingKeys.has(pre.dataset.mermaidSrc));",
+    to: "        pending = true;",
+    suite: "test:visual-empty-block-actions",
+    expect: [/^Bold directs mixed pending and nonpending Mermaid cache misses to Advanced$/],
+    mustPass: [/^Bold asks the user to wait during a visible-only Mermaid redraw$/,
+      /^Bold asks the user to wait during a pending Mermaid redraw$/,
+      /^Bold still asks the user to wait for a visible batch with a genuinely queued offscreen miss$/,
+      /^Bold directs an idle Mermaid cache miss to Advanced$/,
+      /^Unsafe live Code projection still directs the user to Advanced while Mermaid is pending$/,
+      /^An unsafe table stage still directs the user to Advanced during a visible redraw$/,
+      /^Bold succeeds without a banner after the visible redraw releases$/,
+      /^A deferred flag with no Mermaid diagram does not block Bold$/],
+    expectedFailureCount: 1, requireExactFailures: true, requireMustPassAssertions: true,
+  },
+  {
+    id: "VISUAL-TABLE-QUEUED-MERMAID-FEEDBACK",
+    what: "mistake genuinely queued offscreen Mermaid work for a nonpending miss",
+    file: path.join(SRC, "renderer.js"),
+    from: "        const pendingKeys = new Set([...redraw.nodes, ...redraw.deferred]\n",
+    to: "        const pendingKeys = new Set(redraw.nodes\n",
+    suite: "test:visual-empty-block-actions",
+    expect: [/^Bold still asks the user to wait for a visible batch with a genuinely queued offscreen miss$/],
+    mustPass: [/^Bold asks the user to wait during a visible-only Mermaid redraw$/,
+      /^Bold directs mixed pending and nonpending Mermaid cache misses to Advanced$/,
       /^Bold succeeds without a banner after the visible redraw releases$/],
     expectedFailureCount: 1, requireExactFailures: true, requireMustPassAssertions: true,
   },
@@ -35915,7 +35945,9 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-ACTION-MISSING-CARET,VISUAL-READONLY-ACTION-TARGET,VISUAL-READONLY-TABLE-TARGET," +
         "VISUAL-PROTECTED-PROSE-FEEDBACK,VISUAL-TABLE-PANEL-FEEDBACK,VISUAL-READONLY-RAW-CODE-TARGET," +
         "VISUAL-READONLY-RAW-MERMAID-TARGET,VISUAL-TABLE-MERMAID-BUSY-FEEDBACK,VISUAL-TABLE-VISIBLE-MERMAID-FEEDBACK," +
-        "VISUAL-TABLE-REDRAW-UNSAFE-FEEDBACK,VISUAL-TABLE-REDRAW-INERT-FEEDBACK,TABLE-POPUP-WRAPPED-FORMAT-FEEDBACK," +
+        "VISUAL-TABLE-REDRAW-UNSAFE-FEEDBACK,VISUAL-TABLE-REDRAW-INERT-FEEDBACK,VISUAL-TABLE-MIXED-MERMAID-FEEDBACK," +
+        "VISUAL-TABLE-QUEUED-MERMAID-FEEDBACK," +
+        "TABLE-POPUP-WRAPPED-FORMAT-FEEDBACK," +
         "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-MOUNTED-INPUT-COLLABORATOR," +
         "VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
         "TABLE-POPUP-FULL-CELL-CODE,TABLE-POPUP-INLINE-CODE-STYLE,TABLE-POPUP-FULL-CODE-DIRECTION," +

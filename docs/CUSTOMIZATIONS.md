@@ -857,8 +857,9 @@ flowchart LR
   protected prose, incompatible inline structure, and source projections that
   are temporarily blocked or cannot be edited safely.
   A pending visible Mermaid theme redraw can ask the user to wait even when
-  no offscreen diagrams are queued. Unsafe table projections still direct the
-  user to Advanced.
+  no offscreen diagrams are queued. If a missing cache key isn't covered by
+  the visible batch or its queued follow-up, or the table projection is unsafe,
+  the message directs the user to Advanced instead.
   These messages do not enable new commands or change what a popup can apply.
 - Tab moves between cells. Enter and Shift+Enter move down and up a column.
   Ctrl+Enter updates; Escape cancels. Cell Undo is separate from document Undo.
