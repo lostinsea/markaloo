@@ -970,6 +970,57 @@ export function createSession(source, {
       });
       return blocks;
     },
+    historyBlock({ from, to }) {
+      const { records, owners, state } = current;
+      const first = records?.findIndex(record => record.from <= from && to <= record.to);
+      if (first == null || first < 0) return null;
+      const record = records[first];
+      let index = 0;
+      for (let i = 0; i < state.doc.childCount; i++) {
+        const owner = owners[i], count = owner?.count ?? 1;
+        if (index === first && count === 1) {
+          const node = state.doc.child(i);
+          if (owner ? record.type === 'paragraph' || record.type === 'list' :
+            record.type === 'table' && node.attrs.label === 'Table') {
+            return { record, node, first, index: i, writable: !!owner,
+              raw: current.source.slice(record.from, record.to) };
+          }
+          return null;
+        }
+        if (index > first) break;
+        index += count;
+      }
+      return null;
+    },
+    stageHistoryBlock(before, target, source) {
+      const base = current;
+      const { records, owners, state } = base;
+      const { first, index, record, node, writable } = before;
+      const next = target.record, delta = source.length - base.source.length;
+      // The exact host entry authorizes this one section, not a reconstruction
+      // of the document or a second call through acceptChange.
+      if (target.first !== first || target.index !== index || target.writable !== writable ||
+          record !== records?.[first] || node !== state.doc.maybeChild(index) ||
+          record.type !== next.type || record.from !== next.from || record.to + delta !== next.to ||
+          source.slice(next.from, next.to) !== target.raw ||
+          base.source.slice(0, record.from) !== source.slice(0, next.from) ||
+          base.source.slice(record.to) !== source.slice(next.to)) return null;
+      let at = 0;
+      for (let i = 0; i < index; i++) at += state.doc.child(i).nodeSize;
+      const update = {
+        source, validation: 'local',
+        records: rebaseSingleRecord(records, first, delta),
+        owners: owners.map((owner, i) => owner && i >= index ? {
+          ...owner, from: i === index ? owner.from : owner.from + delta, to: owner.to + delta,
+        } : owner),
+        state: state.apply(state.tr.replaceWith(at, at + node.nodeSize, target.node)),
+      };
+      return () => {
+        if (current !== base) return false;
+        current = update;
+        return true;
+      };
+    },
     replaceContextualBlock({ from, to, kind, localTableCell = false }, candidate, guard, viewportMutation) {
       const { source, records, owners, state } = current;
       if (!records || !['Table', 'Mermaid'].includes(kind) || candidate === source ||

@@ -370,6 +370,7 @@ export function createSurface(viewer, callbacks) {
   });
 
   let session, owner, mapping, hosts = new Map(), active, gap, pendingCaret, contextTarget;
+  let historySession;
   let gapRevision = 0;
   document.addEventListener('focusin', () => {
     // The repaint may yield before rebinding; a newer focus action wins.
@@ -612,6 +613,22 @@ export function createSurface(viewer, callbacks) {
       const interior = caret.gapItem == null ? null : [...hosts.values()].find(host =>
         host.block.from === caret.gapAt && host.item === caret.gapItem);
       if (caret.gapItem == null || interior) openGap(caret.gapAt, interior, caret.reuseGap, caret.preventGapScroll);
+    } else if (caret.cell) {
+      const { row, column } = caret.cell;
+      const cell = mapping.blocks.find(block => block.from === caret.from && block.type === 'table')
+        ?.body.rows[row]?.cells[column];
+      if (!cell || !isTableInput(cell)) return;
+      const point = ({ path, offset }) => {
+        const node = path.reduce((parent, i) => parent?.childNodes[i], cell);
+        const size = node?.nodeType === Node.TEXT_NODE ? node.length : node?.childNodes.length;
+        return offset <= size ? [node, offset] : null;
+      };
+      const anchor = point(caret.anchor), head = point(caret.head);
+      if (!anchor || !head) return;
+      focusTableInput(cell);
+      cell.focus({ preventScroll: true });
+      document.getSelection().setBaseAndExtent(...anchor, ...head);
+      syncTableToolbar();
     } else if (caret.from != null) {
       const host = [...hosts.values()].find(host => host.block.from === caret.from && host.item === caret.item);
       const endHost = caret.endFrom == null ? host : [...hosts.values()].find(host =>
@@ -977,7 +994,7 @@ export function createSurface(viewer, callbacks) {
     return true;
   }
 
-  function patchProseRange(splice, { from, to, inlineCode = false, flatList = false }) {
+  function patchProseRange(splice, { from, to, inlineCode = false, flatList = false }, history = false) {
     if (!splice || splice.from < from || splice.to > to || !mapping || mapping.source === session.source) return false;
     const delta = session.source.length - mapping.source.length;
     const blocks = session.renderedBlocks();
@@ -986,7 +1003,7 @@ export function createSurface(viewer, callbacks) {
         next.some(block => !block.node || !['paragraph', 'list'].includes(block.type))) return false;
     const updates = bindingUpdates(new Map(blocks.map(block => [block.from, block])), from, to, delta, true);
     if (!updates) return false;
-    const stage = callbacks.stageProseRange(owner, mapping, from, to, next, session.source, inlineCode, flatList);
+    const stage = callbacks.stageProseRange(owner, mapping, from, to, next, session.source, inlineCode, flatList, history);
     if (!stage) return false;
 
     const pending = [];
@@ -1010,9 +1027,9 @@ export function createSurface(viewer, callbacks) {
     const { anchor, head } = session.state.selection;
     const at = pos => pending.find(host => host.position <= pos && pos <= host.position + host.node.content.size);
     const start = at(anchor), end = at(head);
-    if (!start || !end) return false;
-    const a = pointAt(start.element, anchor - start.position), b = pointAt(end.element, head - end.position);
-    if (!a || !b) return false;
+    const a = start && pointAt(start.element, anchor - start.position);
+    const b = end && pointAt(end.element, head - end.position);
+    if (!history && (!a || !b)) return false;
 
     const scrollTop = scroller.scrollTop, scrollLeft = scroller.scrollLeft;
     const projected = stage.apply();
@@ -1026,15 +1043,17 @@ export function createSurface(viewer, callbacks) {
       host.element.contentEditable = 'true';
       callbacks.noteAttribute(host.element, 'contenteditable');
     }
-    active = start;
+    active = history ? (active && hosts.get(active.element)) : start;
     dragStart = contextTarget = null;
     selectImage(null);
     blockedImage = false;
-    end.element.focus({ preventScroll: true });
-    document.getSelection().setBaseAndExtent(...a, ...b);
+    if (!history) {
+      end.element.focus({ preventScroll: true });
+      document.getSelection().setBaseAndExtent(...a, ...b);
+    }
     scroller.scrollTop = scrollTop;
     scroller.scrollLeft = scrollLeft;
-    if (flatList) revealCaret(end.element, end.element);
+    if (flatList && !history) revealCaret(end.element, end.element);
     return true;
   }
 
@@ -2121,6 +2140,47 @@ export function createSurface(viewer, callbacks) {
 
   return {
     notify,
+    captureHistoryBlock(splice) {
+      const block = session.historyBlock(splice);
+      return block && { historySession, block };
+    },
+    prepareHistoryReplay(edge, source) {
+      if (!current() || composing || gap || historySession !== edge.target.historySession ||
+          session.source !== edge.before) return null;
+      const previous = session.historyBlock(edge.splice);
+      if (!previous) return null;
+      const { from, to, type } = previous.record;
+      const install = session.stageHistoryBlock(previous, edge.target.block, source);
+      if (!install) return null;
+      const stage = edge.cell && callbacks.stageHistoryTable(owner, edge.before, source, from, edge.cell);
+      if (type === 'table' && !stage) return null;
+      const projection = mapping, edit = session;
+      return {
+        reverse: { historySession, block: previous },
+        apply() {
+          if (mapping !== projection || session !== edit || !callbacks.current(owner, source) || !install()) return false;
+          notify('');
+          if (stage) {
+            const { scrollTop, scrollLeft } = scroller;
+            const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
+            const updates = bindingUpdates(blocks, from, to, source.length - edge.before.length);
+            if (!updates) return false;
+            const projected = stage.apply();
+            if (!projected) return false;
+            mapping = projected;
+            rebaseBindings(updates);
+            contextTarget = null;
+            stage.layout();
+            scroller.scrollTop = scrollTop;
+            scroller.scrollLeft = scrollLeft;
+          } else if (!patchProseRange(edge.splice, { from, to, flatList: type === 'list' }, true)) return false;
+          const caret = pendingCaret;
+          restoreCaret(caret);
+          if (pendingCaret === caret) pendingCaret = null;
+          return true;
+        },
+      };
+    },
     replaceContextualBlock(expectedOwner, before, candidate, range, apply, guard, viewportMutation) {
       if (!current() || composing || gap || owner !== expectedOwner || session.source !== before) return null;
       const result = session.replaceContextualBlock(range, candidate, guard, viewportMutation);
@@ -2151,6 +2211,23 @@ export function createSurface(viewer, callbacks) {
       return { ...result, projected: true };
     },
     captureHistoryCaret() {
+      const table = selectedTableCell();
+      const cell = table?.cell;
+      if (cell && (cell === document.activeElement || toolbar.contains(document.activeElement))) {
+        const entry = mapping.blocks.find(block => block.type === 'table' && block.body === cell.closest('table'));
+        const point = (node, offset) => {
+          const path = [];
+          for (; node !== cell; node = node.parentNode) {
+            path.unshift(Array.prototype.indexOf.call(node.parentNode.childNodes, node));
+          }
+          return { path, offset };
+        };
+        if (entry) return {
+          from: entry.from, cell: { row: cell.parentElement.rowIndex, column: cell.cellIndex },
+          anchor: point(table.selection.anchorNode, table.selection.anchorOffset),
+          head: point(table.selection.focusNode, table.selection.focusOffset),
+        };
+      }
       const caret = (fieldDialog.dialog.open || fieldDialog.applying) && fieldHistoryCaret ||
         (activeImage && { imageAt: imageHosts.get(activeImage).block.from }) || captureCaret();
       // An interior gap has a real source-backed empty item on the old side of the edit.
@@ -2183,6 +2260,7 @@ export function createSurface(viewer, callbacks) {
       viewer.tabIndex = -1;
       if (owner !== nextOwner || session?.source !== source) {
         owner = nextOwner;
+        historySession = Symbol();
         composing = repairNeeded = false;
         compositionFinish = compositionCaret = null;
         session = createSession(source, {

@@ -3476,7 +3476,7 @@ function historyUndo() {
   const entry = undoHistory.at(-1);
   const reverse = historyCurrentFor(entry, currentContent);
   const viewport = {};
-  if (window.markaloo?.wysiwygPocEnabled) prepareVisualHistory(entry, reverse, viewport);
+  const project = window.markaloo?.wysiwygPocEnabled ? prepareVisualHistory(entry, reverse, viewport) : null;
   const prevContent = historyApply(entry);
   undoHistory.pop();
   redoHistory.push(reverse);
@@ -3489,6 +3489,10 @@ function historyUndo() {
     exactTypingSource = window.CustomTabs.snapshotExactEditorContent();
     setDocumentDirtyFromContent(prevContent, { preserveScrollOwner: true, exact: typeof entry !== 'string' });
     clearTimeout(previewDebounceTimer);
+    if (project?.()) {
+      undoRedoRendering = false;
+      return;
+    }
     const initial = renderMarkdown(prevContent, null, viewport);
     Promise.all([initial, viewport.completion]).then(() => {
       if (readingViewport.isPermitCurrent(viewport.permit)) contentWrapper.scrollTop = scrollPos;
@@ -3521,7 +3525,7 @@ function historyRedo() {
   const entry = redoHistory.at(-1);
   const reverse = historyCurrentFor(entry, currentContent);
   const viewport = {};
-  if (window.markaloo?.wysiwygPocEnabled) prepareVisualHistory(entry, reverse, viewport);
+  const project = window.markaloo?.wysiwygPocEnabled ? prepareVisualHistory(entry, reverse, viewport) : null;
   const nextContent = historyApply(entry);
   redoHistory.pop();
   undoHistory.push(reverse);
@@ -3534,6 +3538,10 @@ function historyRedo() {
     exactTypingSource = window.CustomTabs.snapshotExactEditorContent();
     setDocumentDirtyFromContent(nextContent, { preserveScrollOwner: true, exact: typeof entry !== 'string' });
     clearTimeout(previewDebounceTimer);
+    if (project?.()) {
+      undoRedoRendering = false;
+      return;
+    }
     const initial = renderMarkdown(nextContent, null, viewport);
     Promise.all([initial, viewport.completion]).then(() => {
       if (readingViewport.isPermitCurrent(viewport.permit)) contentWrapper.scrollTop = scrollPos;
@@ -6211,6 +6219,7 @@ let visualHeadingEdit = null;
 const visualCanonical = new WeakMap();
 const visualHistoryCarets = new WeakMap();
 const visualHistoryHeadings = new WeakMap();
+const visualHistoryEdges = new WeakMap();
 const visualRoot = '../poc/wysiwyg/';
 
 async function loadVisualSurface() {
@@ -6261,6 +6270,7 @@ async function loadVisualSurface() {
     isViewportPermitCurrent: readingViewport.isPermitCurrent,
     stageProseRange: stageVisualProseRange,
     formatTableCell: formatVisualTableCell,
+    stageHistoryTable: stageVisualHistoryTable,
     keepsSpecialBlocks: keepsVisualCodeSpecialBlocks,
     noteAttribute: noteReadingAttribute,
     expandAncestors: element => expandToHeader(null, element),
@@ -6953,7 +6963,7 @@ function stageVisualMermaidParagraphRemoval(sequence, projection, splice, block,
   };
 }
 
-function stageVisualProseRange(sequence, projection, from, to, next, source, inlineCode, flatList) {
+function stageVisualProseRange(sequence, projection, from, to, next, source, inlineCode, flatList, history = false) {
   const current = () => canPatchVisualProjection(sequence, projection, source) && (!flatList ||
     (visualSurface?.owner === sequence && !visualSurface.composing &&
       projection.tab === currentDocumentActionOwner() && !!projection.documentKey &&
@@ -6969,8 +6979,8 @@ function stageVisualProseRange(sequence, projection, from, to, next, source, inl
   if (flatList && !sameList) return null;
   const parent = old[0].parentElement;
   if (parent !== viewer && readingCollapsibleSections.get(parent?.previousElementSibling)?.section !== parent) return null;
-  const focus = flatList ? document.activeElement : null;
-  const mounted = () => (!flatList || old[0].contains(focus) && document.activeElement === focus) &&
+  const focus = flatList && !history ? document.activeElement : null;
+  const mounted = () => (!focus || old[0].contains(focus) && document.activeElement === focus) &&
     viewer.contains(parent) && old.every((body, i) => (flatList || body.tagName === 'P') &&
       body.parentElement === parent && (!i || old[i - 1].nextSibling === body));
   const canonicalBody = body => {
@@ -7168,6 +7178,18 @@ function stageVisualTable(sequence, before, candidate, from, cellTarget = null) 
   };
 }
 
+function stageVisualHistoryTable(sequence, before, candidate, from, { row, column }) {
+  const entry = visualRendered?.blocks.find(block => block.from === from && block.type === 'table');
+  const cell = entry?.body.rows[row]?.cells[column];
+  if (!cell) return null;
+  const links = visualRendered.tableLinks;
+  const end = entry.to + candidate.length - before.length;
+  if (!links && (before.slice(from, entry.to).includes('[') || candidate.slice(from, end).includes('['))) return null;
+  return stageVisualTable(sequence, before, candidate, from, {
+    row, column, cell, input: true, links,
+  });
+}
+
 function formatVisualTableCell(sequence, exact, cell, selection, command, input) {
   const refused = 'This cell or selection cannot be formatted safely. Select text within one cell or use Advanced.';
   if (!ownsVisualSource(sequence, exact) || !cell || !input && selection.collapsed ||
@@ -7211,7 +7233,8 @@ function formatVisualTableCell(sequence, exact, cell, selection, command, input)
     { row, column, cell, input: !!input, links: projection.tableLinks });
   if (!stage) return { reason: refused };
   const anchor = captureVisualContextViewport(sequence, exact, candidate, entry.from, 'table');
-  const viewportMutation = { before: readingViewport.capturePermit(), after: null };
+  const viewportMutation = { before: readingViewport.capturePermit(), after: null,
+    visualHistoryCell: input ? { row, column } : null };
   const local = visualSurface.replaceContextualBlock(sequence, exact, candidate, stage.range, stage.apply,
     undefined, viewportMutation);
   if (local?.status !== 'changed') return { reason: local?.reason ?? refused };
@@ -7319,6 +7342,31 @@ function prepareVisualHistory(entry, reverse, viewport) {
     visualHistoryHeadings.set(reverse, { from, currentEnd: targetEnd, targetEnd: currentEnd });
   }
   visualSurface.restoreHistoryCaret(entry.source, visualHistoryCarets.get(entry));
+  const edge = visualHistoryEdges.get(entry);
+  if (!edge || !visualRendered || edge.sequence !== fileOpenSequence || edge.before !== reverse.source ||
+      visualRendered.tab !== currentDocumentActionOwner() || !visualRendered.documentKey ||
+      visualRendered.documentKey !== saveDocumentIdentityKey(currentSaveDocumentIdentity()) ||
+      !canPatchVisualProjection(edge.sequence, visualRendered, edge.before)) return;
+  const replay = visualSurface.prepareHistoryReplay(edge, entry.source);
+  if (!replay) return;
+  const protection = visualOpaqueGuard.prepare(edge.before, entry.source, edge.splice);
+  if (!protection) return;
+  return () => {
+    protection();
+    try {
+      if (!replay.apply()) return false;
+      visualHistoryEdges.set(reverse, { ...edge, before: entry.source,
+        splice: invertVisualHistorySplice(edge.before, edge.splice), target: replay.reverse });
+      return true;
+    } catch (error) {
+      console.error('Could not project the accepted Visual history edit:', error);
+      return false;
+    }
+  };
+}
+
+function invertVisualHistorySplice(source, { from, to, insert }) {
+  return { from, to: from + insert.length, insert: source.slice(from, to) };
 }
 
 function currentVisualHeading(source, from, to = null) {
@@ -7529,6 +7577,9 @@ function commitVisualSource(sequence, before, candidate, validation, splice, vie
   const heading = target && target.from <= splice.from && splice.to <= target.to ? target : null;
   const headingViewport = !viewportMutation && heading?.body === document.activeElement
     ? { before: readingViewport.capturePermit() } : null;
+  const cell = viewportMutation?.visualHistoryCell;
+  const historyBlock = validation === 'local' && (!viewportMutation || cell) &&
+    visualSurface.captureHistoryBlock(splice);
   if (visualSurface.mayAdoptField?.() === false || !window.CustomTabs.adoptExactEditorContent(candidate)) return false;
   const delta = candidate.length - before.length;
   visualHeadingEdit = heading ? { heading, source: candidate, sequence, delta, viewport: headingViewport } : null;
@@ -7536,6 +7587,12 @@ function commitVisualSource(sequence, before, candidate, validation, splice, vie
   cancelEditorDeferredWork();
   historyPushExact(before);
   const entry = undoHistory.at(-1);
+  // Keep the proof on the existing exact history stop. Do not retain a DOM
+  // projection or a document model for each keystroke.
+  if (historyBlock && (historyBlock.block.record.type !== 'table' || cell)) {
+    visualHistoryEdges.set(entry, { sequence, before: candidate, target: historyBlock,
+      splice: invertVisualHistorySplice(before, splice), cell });
+  }
   if (caret) visualHistoryCarets.set(entry, caret);
   if (heading) visualHistoryHeadings.set(entry, { from: heading.from, currentEnd: heading.to + delta, targetEnd: heading.to });
   markdownEditor.value = candidate;

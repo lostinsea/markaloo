@@ -30,10 +30,11 @@ shell.openExternal = async () => { throw new Error('The visual fixture must stay
 process.env.MARKALOO_WYSIWYG_POC = '1';
 const seededInvocation = process.argv.some(arg => arg.startsWith('--seed'));
 let seeded;
+const historyStress = process.argv.find(arg => arg.startsWith('--history-stress='))?.slice('--history-stress='.length);
 const watchdog = setTimeout(() => {
   try { seeded?.watchdog(); }
   finally { console.error('Visual POC watchdog expired'); app.exit(2); }
-}, seededInvocation ? 270000 : nativeImageOpen ? 130000 : 100000);
+}, seededInvocation || historyStress ? 270000 : nativeImageOpen ? 130000 : 100000);
 try {
   if (seededInvocation) {
     console.log(`Evidence: ${evidence}`);
@@ -2602,6 +2603,229 @@ async function runToolbarTheme() {
   }
   assert.notEqual(palettes[0].button, palettes[1].button);
   assert.notEqual(palettes[0].text, palettes[1].text);
+}
+
+async function runHistoryStress() {
+  const bytes = fs.readFileSync(historyStress);
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  assert.equal(bytes.length, 526366);
+  assert.equal(hash, 'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
+  const source = bytes.toString('utf8');
+  const file = path.join(evidence, 'history-stress.md');
+  fs.writeFileSync(file, bytes);
+  await open(file, 'Markaloo Visual Stress Document');
+  await waitPage('settled history stress projection', '!readingRenderCompletion && visualRendered?.source === window.CustomTabs.snapshotExactEditorContent()');
+  const baseline = process.argv.includes('--history-baseline');
+  const samples = {};
+  const median = values => {
+    const ordered = [...values].sort((a, b) => a - b);
+    return (ordered[(ordered.length - 1) >> 1] + ordered[ordered.length >> 1]) / 2;
+  };
+  await page(`(async () => {
+    const { Lexer } = await import('marked');
+    const timings = window.historyStressTimings = {};
+    for (const [object, name, key] of [[marked.Lexer.prototype, 'lex', 'largeLex'],
+      [Lexer.prototype, 'lex', 'sourceLex'],
+      [CustomTabs, 'adoptExactEditorContent', 'adopt'], [Selection.prototype, 'setBaseAndExtent', 'selection']]) {
+      const original = object[name];
+      object[name] = function (...args) {
+        if (!timings.active || ((key === 'largeLex' || key === 'sourceLex') && args[0].length < 100000))
+          return original.apply(this, args);
+        const start = performance.now();
+        try { return original.apply(this, args); }
+        finally { timings[key] = (timings[key] || 0) + performance.now() - start; }
+      };
+    }
+    const entry = historyCurrentFor;
+    historyCurrentFor = (...args) => {
+      const start = performance.now();
+      try { return entry(...args); }
+      finally { if (timings.active) timings.historyEntry = performance.now() - start; }
+    };
+  })()`);
+  for (const [kind, probe, prefix, count] of [
+    ['paragraph', 'Duplicate target: review this block without touching its identical neighbor.', '', 3],
+    ['list', 'Duplicate target: review this block without touching its identical neighbor.', '- ', 3],
+    ['table', 'Duplicate row 001, field 01, review state pending', '', 3],
+  ]) {
+    let before = source;
+    if (kind === 'list') {
+      // The fixture's authored lists are nested. Create an editable flat list
+      // through Visual, never by substituting different fixture bytes.
+      const paragraph = `${input} p[contenteditable=true]`;
+      const index = await page(`[...document.querySelectorAll(${q(paragraph)})]
+        .findIndex(node => node.textContent === ${q(probe)})`);
+      assert.ok(index >= 0);
+      await selectText(paragraph, 2, 2, { index });
+      await pointer(action('bullet'));
+      before = source.replace(probe, '- ' + probe);
+      await assertExact('the Visual toolbar creates one flat list in the pinned fixture', before);
+      await waitPage('flat list is bound', `!readingRenderCompletion && visualRendered.source === ${q(before)}`);
+    }
+    const sourceAt = before.indexOf(prefix + probe) + prefix.length;
+    assert.ok(sourceAt >= prefix.length && before.slice(sourceAt, sourceAt + probe.length) === probe);
+    const tag = { paragraph: 'p', list: 'li', table: 'td' }[kind];
+    const selector = `${input} ${tag}`;
+    const at = 8;
+    await page(`(() => {
+      window.historyStressTarget = () => [...document.querySelectorAll(${q(selector)})]
+        .find(node => node.textContent.startsWith(${q(probe.slice(0, at))}));
+      const target = historyStressTarget();
+      if (target?.textContent !== ${q(probe)}) throw new Error('Unproved Visual history target');
+      target.scrollIntoView({ block: 'center' });
+    })()`);
+    await frame();
+    async function activateCell() {
+      const point = await page(`(() => {
+        const cell = historyStressTarget();
+        cell.scrollIntoView({ block: 'center' });
+        const rect = cell.getBoundingClientRect();
+        const x = Math.round(rect.left + 12), y = Math.round(rect.top + rect.height / 2);
+        if (!cell.contains(document.elementFromPoint(x, y))) throw new Error('Unreachable table cell');
+        return { x, y };
+      })()`);
+      await pointerAt(point.x, point.y);
+    }
+    async function select(offset) {
+      await page(`(() => {
+        const target = historyStressTarget();
+        if (!document.hasFocus() || !target.isContentEditable || target.firstChild.nodeType !== Node.TEXT_NODE)
+          throw new Error('Missing focused text host');
+        target.focus({ preventScroll: true });
+        getSelection().collapse(target.firstChild, ${offset});
+      })()`);
+    }
+    async function traverse(direction, i, offset, expectedSource) {
+      const text = probe.slice(0, at) + 'z'.repeat(i) + probe.slice(at);
+      const key = direction === 'undo' ? 'z' : 'y';
+      await page(`(() => {
+        const generation = renderGeneration;
+        const timings = historyStressTimings;
+        window.historyStressSample = new Promise((resolve, reject) => {
+          let expired = false;
+          const timer = setTimeout(() => {
+            expired = true;
+            timings.active = false;
+            reject(new Error('Native history did not reach ready state'));
+          }, 12000);
+          document.addEventListener('keydown', event => {
+            if (!event.isTrusted || !event.ctrlKey || event.key.toLowerCase() !== ${q(key)}) {
+              clearTimeout(timer);
+              reject(new Error('Expected native Ctrl+${key.toUpperCase()}'));
+              return;
+            }
+            for (const name of ['largeLex', 'sourceLex', 'adopt', 'historyEntry', 'selection']) timings[name] = 0;
+            timings.active = true;
+            const start = performance.now();
+            const ready = () => {
+              if (expired) return;
+              const target = historyStressTarget();
+              const selection = getSelection();
+              const caret = document.activeElement === target && selection.isCollapsed &&
+                selection.anchorNode === target?.firstChild && selection.anchorOffset === ${offset};
+              if (!readingRenderCompletion && visualRendered?.source?.length === ${expectedSource.length} &&
+                  target?.textContent === ${q(text)} && (${baseline && kind === 'table'} || caret)) {
+                clearTimeout(timer);
+                timings.active = false;
+                resolve({ ms: performance.now() - start, caret, renders: renderGeneration - generation,
+                  largeLex: timings.largeLex, sourceLex: timings.sourceLex, adopt: timings.adopt, historyEntry: timings.historyEntry,
+                  selection: timings.selection });
+              } else requestAnimationFrame(ready);
+            };
+            queueMicrotask(ready);
+          }, { capture: true, once: true });
+        });
+        return true;
+      })()`);
+      shortcut(key.toUpperCase(), 'control');
+      const sample = await page('historyStressSample');
+      assert.equal(await exact(), expectedSource);
+      assert.equal(await page(`document.hasFocus() && visualRendered.source === window.CustomTabs.snapshotExactEditorContent()`), true);
+      if (!baseline) {
+        assert.equal(sample.renders, 0, 'local history must not enter the full renderer');
+        assert.equal(sample.largeLex, 0, 'local history must not lex the full source');
+        assert.equal(sample.sourceLex, 0, 'local history must not reopen the Visual source model');
+      }
+      return sample;
+    }
+    const state = i => before.slice(0, sourceAt + at) + 'z'.repeat(i) + before.slice(sourceAt + at);
+    const group = {};
+    console.log(`Measuring ${kind} history`);
+    for (let trial = 0; trial < 7; trial++) {
+      if (kind === 'table') await activateCell();
+      for (let i = 0; i < count; i++) {
+        await select(at + i);
+        await win.webContents.insertText('z');
+        await waitPage(`typed ${kind} ${i + 1}`, `!readingRenderCompletion && visualRendered?.source?.length === ${state(i + 1).length}`);
+        assert.equal(await exact(), state(i + 1));
+      }
+      for (let i = count - 1; i >= 0; i--) {
+        const label = i === count - 1 ? 'undo' : 'repeatedUndo';
+        (group[label] ??= []).push(await traverse('undo', i, at + i, state(i)));
+      }
+      for (let i = 1; i <= count; i++) {
+        const label = i === 1 ? 'redo' : 'repeatedRedo';
+        (group[label] ??= []).push(await traverse('redo', i, at + i, state(i)));
+      }
+      for (let i = count - 1; i >= 0; i--) await traverse('undo', i, at + i, state(i));
+      assert.equal(await page('undoHistory.length'), kind === 'list' ? 1 : 0, 'history must not add a stop');
+      assert.ok(fs.readFileSync(file).equals(bytes), 'history cannot implicitly save');
+    }
+    for (const [label, values] of Object.entries(group)) {
+      const kept = values.slice(label.startsWith('repeated') ? 2 : 1);
+      samples[`${kind}.${label}`] = Object.fromEntries(
+        ['ms', 'renders', 'largeLex', 'sourceLex', 'adopt', 'historyEntry', 'selection'].map(key =>
+          [key, median(kept.map(sample => sample[key]))]));
+      samples[`${kind}.${label}`].caret = kept.every(sample => sample.caret);
+    }
+    if (kind === 'list') {
+      const generation = await page('renderGeneration');
+      await click(action('undo'));
+      await assertExact('one structural Undo removes the list without changing the duplicate neighbor', source);
+      await waitPage('structural history fallback is bound', `!readingRenderCompletion && visualRendered.source === ${q(source)}`);
+      assert.equal(await page('renderGeneration'), generation + 1, 'structural history must still use the full renderer');
+    }
+    if (kind === 'table' && !baseline) {
+      const right = at + 4;
+      await activateCell();
+      await page(`(() => {
+        const node = historyStressTarget().firstChild;
+        getSelection().setBaseAndExtent(node, ${right}, node, ${at});
+      })()`);
+      await win.webContents.insertText('z');
+      const draft = source.slice(0, sourceAt + at) + 'z' + source.slice(sourceAt + right);
+      await assertExact('native replacement changes only the backward-selected cell text', draft);
+      assert.equal(await page('hasUnsavedChanges'), true);
+      await save(draft, file);
+      await click(action('undo'));
+      await assertExact('Undo after Save restores the original fixture bytes', source);
+      await waitPage('Undo restores the backward selection and marks the saved tab dirty', `(() => {
+        const node = historyStressTarget().firstChild, selection = getSelection();
+        return hasUnsavedChanges && !readingRenderCompletion && selection.anchorNode === node &&
+          selection.focusNode === node && selection.anchorOffset === ${right} && selection.focusOffset === ${at};
+      })()`);
+      await screenshot('history-table-undo-selection.png');
+      await click(action('redo'));
+      await assertExact('Redo at the saved stop restores the exact replacement', draft);
+      await waitPage('Redo restores the cell caret and clears dirty against the saved bytes', `(() => {
+        const node = historyStressTarget().firstChild, selection = getSelection();
+        return !hasUnsavedChanges && !readingRenderCompletion && selection.isCollapsed &&
+          selection.anchorNode === node && selection.anchorOffset === ${at + 1};
+      })()`);
+      assert.deepEqual(fs.readFileSync(file), Buffer.from(draft), 'traversal does not rewrite the saved bytes');
+      await screenshot('history-table-redo-caret.png');
+    }
+  }
+  console.log('HISTORY_STRESS ' + JSON.stringify(samples));
+  const comparison = process.argv.find(arg => arg.startsWith('--history-compare='))?.slice('--history-compare='.length);
+  if (comparison) {
+    const prior = JSON.parse(fs.readFileSync(comparison, 'utf8'));
+    for (const [label, sample] of Object.entries(samples)) {
+      assert.ok(prior[label]?.renders > 0 && prior[label]?.largeLex > 0, `${label}: invalid whole-render control`);
+      assert.ok(sample.ms < prior[label].ms * 0.5,
+        `${label}: ${sample.ms} ms did not halve ${prior[label].ms} ms`);
+    }
+  }
 }
 
 async function profile(detailed = false, location = 'start') {
@@ -6573,6 +6797,7 @@ app.whenReady().then(async () => {
   else if (process.argv.includes('--image-insert-opaque-viewport')) await runImageInsertViewport('opaque');
   else if (process.argv.includes('--image-fallback-pointer')) await runImageFallbackFocus('pointer');
   else if (process.argv.includes('--heading-typing')) await runHeadingTyping();
+  else if (historyStress) await runHistoryStress();
   else if (process.argv.includes('--profile') || process.argv.includes('--profile-detail')) {
     const location = process.argv.find(arg => arg.startsWith('--location='))?.slice('--location='.length) ?? 'start';
     assert.ok(['start', 'middle', 'end'].includes(location), `Unknown profile location: ${location}`);
