@@ -112,6 +112,8 @@ async function run() {
       hasReadingSource: (candidate, source, key) =>
         candidate === tab && key === readingKey() && source?.source === tab.content,
       snapshotExactEditorContent: () => markdownEditor.value,
+      hasActiveEditorDraftChanges: candidate =>
+        candidate === tab && markdownEditor.value !== originalMarkdown,
     };
     const mayMutateRendererDocument = () => true, frozenForShutdown = () => false;
     const currentDocumentActionOwner = () => tab, currentSaveDocumentIdentity = () => ({documentGeneration: 1});

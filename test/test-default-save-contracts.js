@@ -2066,7 +2066,8 @@ function installReadingViewportFixture(page, context) {
 function installOrdinaryInput(fixture, transformSource = value => value, deferPreview = false) {
   const { page, control, context } = fixture;
   Object.assign(control.state, { saveFailure: false, content: control.tab.content,
-    foldedLive: control.tab.content });
+    foldedLive: control.tab.content, normalisedContent: control.tab.content,
+    normalisedOriginalContent: control.tab.originalContent });
   const listeners = [], timers = new Map();
   const menuClasses = new Set(["visible"]), noteMenuClasses = new Set(["visible"]);
   const classes = values => ({
@@ -2097,6 +2098,8 @@ function installOrdinaryInput(fixture, transformSource = value => value, deferPr
   Object.assign(page, {
     Event,
     documentState: new Map([[control.tab, control.state]]),
+    getActiveTab: () => page.CustomTabs.getActiveTab(),
+    inEditMode: () => page.isEditMode,
     activeTabForMutations: control.tab, activeTabId: control.tab.id,
     tabs: [control.tab], previewDebounceTimer: null, fileOpenSequence: 1, editorModeRevision: 1,
     TIMING: { previewDebounceDelay: 1 },
@@ -2154,6 +2157,9 @@ function installOrdinaryInput(fixture, transformSource = value => value, deferPr
   const documentStateReader = between(customTabs, "__documentState: (tab) => {",
     "__reloadState:").replace("__documentState:", "").trim().replace(/,$/, "");
   page.CustomTabs.__documentState = vm.runInContext("(" + documentStateReader + ")", context);
+  vm.runInContext(between(customTabs, "  function hasActiveEditorDraftChanges(",
+    "  function reconcileEditorContentForExit(") +
+    "\nwindow.CustomTabs.hasActiveEditorDraftChanges = hasActiveEditorDraftChanges;", context);
   const inputSource =
     between(renderer, "function normaliseReloadSnapshot(", "function setDocumentDirtyState(") +
     between(renderer, "function setDocumentDirtyState(", "function withFileTrackingResumeHeld(") +

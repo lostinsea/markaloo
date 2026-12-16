@@ -93,7 +93,18 @@ function fixture() {
     return true;
   } };
   context.window.CustomTabs.getActiveTab = () => context.ownerToken;
+  context.window.markdownEditor = context.markdownEditor;
+  context.getActiveTab = () => context.window.CustomTabs.getActiveTab();
+  context.inEditMode = () => context.isEditMode;
+  context.documentState = { get: tab => tab === context.ownerToken ? {
+    foldedLive: cells.normalise(context.exactSource),
+    normalisedContent: cells.normalise(context.exactSource),
+    normalisedOriginalContent: cells.normalise(context.originalMarkdown),
+    dirty: context.exactSource !== context.originalMarkdown,
+  } : undefined };
   vm.createContext(context);
+  vm.runInContext(between(tabs, "  function hasActiveEditorDraftChanges(", "  function reconcileEditorContentForExit(") +
+    "\nwindow.CustomTabs.hasActiveEditorDraftChanges = hasActiveEditorDraftChanges;", context);
   vm.runInContext(read("reading-viewport.js") +
     between(renderer, "function createReadingViewportLifecycle(", "\nconst readingViewport =") +
     "\nvar readingViewport = createReadingViewportLifecycle();", context);

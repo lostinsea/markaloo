@@ -241,6 +241,149 @@ async function checkEditSaveConflict() {
   check("leaving edit mode restores both Reload controls", await exec(
     "!refreshBtn.disabled&&!document.getElementById('reloadFileBtn').disabled"));
 }
+async function checkExactDraftExit() {
+  const crlf = "# Exact Exit draft\r\n\r\nOnly the line endings change.\r\n";
+  const lf = crlf.replace(/\r\n/g, "\n");
+  await open("exact-exit-peer.md", "# Exact Exit peer\n\nSeparate tab.\n");
+  const peer = await exec("window.CustomTabs.getActiveTabId()");
+  const file = await open("exact-draft-exit.md", crlf);
+  const draftTab = await exec("window.CustomTabs.getActiveTabId()");
+  const exact = () => exec("window.CustomTabs.snapshotExactEditorContent()");
+  const question = "document.getElementById('appMessageDialog')?.open&&" +
+    "document.getElementById('appMessageTitle').textContent==='Discard unsaved changes?'";
+  const choose = id => exec(`document.querySelector('#appMessageButtons [data-dialog-choice="${id}"]')?.click();true`);
+  const advanced = async () => {
+    await wait("owned editor entered", "isEditMode&&!readingRenderCompletion");
+    if (await exec("!!visualSurface&&!contentWrapper.classList.contains('split-view')")) {
+      await exec(`document.querySelector('#wysiwyg-surface [data-action="advanced"]').click();true`);
+    }
+    await wait("Advanced editor ready", "isEditMode&&contentWrapper.classList.contains('split-view')&&!readingRenderCompletion");
+  };
+  const enter = async () => {
+    await exec("document.getElementById('openEditorBtn').click();true");
+    await advanced();
+  };
+  const exit = async () => {
+    await exec("document.getElementById('exitEditBtn').click();true");
+    if (await exec("!!visualSurface")) {
+      await exec(`document.querySelector('#wysiwyg-surface [data-action="done"]').click();true`);
+    }
+    await wait("Exit outcome", `!isEditMode||(${question})`);
+  };
+  const tracking = () => exec(`({
+    owner: saveDocumentIdentityKey(currentSaveDocumentIdentity()),
+    watching: isFileTrackingActive, dirty: hasUnsavedChanges,
+    tabDirty: window.CustomTabs.getActiveTab().hasUnsavedChanges
+  })`);
+  const insert = async () => {
+    await exec("markdownEditor.focus();markdownEditor.setSelectionRange(markdownEditor.value.length,markdownEditor.value.length);true");
+    await win.webContents.insertText("x");
+    await wait("native insert reached the exact draft", 'window.CustomTabs.snapshotExactEditorContent().endsWith("x")&&hasUnsavedChanges');
+  };
+  const erase = async () => {
+    await exec("markdownEditor.focus();markdownEditor.setSelectionRange(markdownEditor.value.length,markdownEditor.value.length);true");
+    win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Backspace" });
+    win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Backspace" });
+    await wait("native Backspace restored the exact draft",
+      `window.CustomTabs.snapshotExactEditorContent()===${JSON.stringify(crlf)}&&!readingRenderCompletion`);
+  };
+
+  await enter();
+  const { owner } = await tracking();
+  const owned = await deletionState();
+  const cleanCrlf = !!owner && owned?.known === true && await exact() === crlf &&
+    await exec(`markdownEditor.value===${JSON.stringify(lf)}&&!hasUnsavedChanges&&isFileTrackingActive`);
+  await exit();
+  check("untouched CRLF editor is clean despite the textarea normalization",
+    cleanCrlf && fs.readFileSync(file, "utf8") === crlf && await exec(`!isEditMode&&!(${question})`));
+  if (await exec(question)) await choose("cancel");
+  await wait("initial Exit settles", "editorExitOperation===null&&!readingRenderCompletion");
+  if (await exec("isEditMode")) await advanced();
+  else await enter();
+
+  fs.writeFileSync(file, lf);
+  await exec("document.getElementById('saveButton').click();true");
+  await wait("clean Save acknowledges the changed disk",
+    "!window.getPendingSaveStatus().pending&&document.getElementById('appMessageDialog')?.open&&" +
+    "document.getElementById('appMessageTitle').textContent==='File could not be saved'&&" +
+    "reloadConflictFor(currentFilePath)");
+  await exec("document.activeElement.click();true");
+  await exec("document.getElementById('saveButton').click();true");
+  await wait("Save review for a disk-only newline change",
+    "document.getElementById('appMessageDialog')?.open&&document.getElementById('appMessageTitle').textContent==='Review file conflict'");
+  await choose("use-disk");
+  await wait("exact LF disk adoption",
+    `isEditMode&&!hasUnsavedChanges&&!readingRenderCompletion&&
+      window.CustomTabs.getActiveTab().originalContent===${JSON.stringify(lf)}`);
+  if (await exact() !== lf || fs.readFileSync(file, "utf8") !== lf) throw new Error("LF adoption did not preserve disk bytes");
+  await exec("document.getElementById('undoButton').click();true");
+  if (await exact() !== crlf || !await exec("hasUnsavedChanges&&!isFileTrackingActive")) {
+    throw new Error("Undo did not establish the owned newline-only draft");
+  }
+  await insert();
+  await erase();
+  const afterTyping = await tracking();
+  check("typing and Backspace keep the exact Undo draft dirty and its watcher paused",
+    afterTyping.owner === owner && afterTyping.dirty && afterTyping.tabDirty && !afterTyping.watching &&
+    fs.readFileSync(file, "utf8") === lf, afterTyping);
+  await exit();
+  const asked = await exec(`isEditMode&&(${question})`);
+  const beforeCancel = await tracking();
+  check("Exit asks before discarding the exact newline-only draft", asked && !beforeCancel.watching && beforeCancel.owner === owner,
+    { asked, beforeCancel });
+  if (asked) {
+    await capture("exact-draft-exit-question");
+    await choose("cancel");
+    await wait("Cancel settles the owned Exit", `isEditMode&&editorExitOperation===null&&!(${question})`);
+    await advanced();
+  } else {
+    // Re-establish the draft independently so a broken Exit does not block the next case.
+    await enter();
+    await exec(`window.CustomTabs.adoptExactEditorContent(${JSON.stringify(crlf)});true`);
+  }
+  if (await exact() !== crlf || fs.readFileSync(file, "utf8") !== lf) {
+    throw new Error("Cannot continue without the exact draft and unchanged LF disk");
+  }
+  await insert();
+  await exec(`window.CustomTabs.switchToTab(${peer});true`);
+  await wait("other tab is painted with the first draft folded", `window.CustomTabs.getActiveTabId()===${peer}&&
+    viewer.textContent.includes('Separate tab.')`);
+  await exec(`window.CustomTabs.switchToTab(${draftTab});true`);
+  await wait("folded draft editor restored", `window.CustomTabs.getActiveTabId()===${draftTab}&&
+    isEditMode&&!readingRenderCompletion`);
+  await advanced();
+  if (await exact() !== crlf + "x") throw new Error("Tab round-trip lost the exact pre-Backspace draft");
+  await erase();
+
+  // Neither presentation flag may override the live, owned draft at Exit.
+  await exec("hasUnsavedChanges=false;window.CustomTabs.getActiveTab().hasUnsavedChanges=false;true");
+  await exit();
+  const staleAsked = await exec(`isEditMode&&(${question})`);
+  check("exact Exit still asks with stale clean renderer and tab flags", staleAsked);
+  if (staleAsked) await choose("proceed");
+  await wait("owned Exit settles", "!isEditMode&&editorExitOperation===null&&!readingRenderCompletion");
+  const discarded = await tracking();
+  check("leaving the newline-only draft keeps LF disk bytes and resumes the same watcher",
+    discarded.owner === owner && discarded.watching && !discarded.dirty && fs.readFileSync(file, "utf8") === lf,
+    discarded);
+
+  await enter();
+  check("approved Discard restores the exact LF checkpoint in the tab and editor",
+    staleAsked && await exact() === lf && await exec(`window.CustomTabs.getActiveTab().content===${JSON.stringify(lf)}`));
+  await exec(`window.CustomTabs.adoptExactEditorContent(${JSON.stringify(lf)});
+    const tab=window.CustomTabs.getActiveTab();
+    tab.content='# Old cached source\\n';
+    tab.hasUnsavedChanges=true;true`);
+  if (!await exec(`markdownEditor.value===${JSON.stringify(lf)}&&
+      window.CustomTabs.getActiveTab().content!==markdownEditor.value&&
+      window.CustomTabs.getActiveTab().hasUnsavedChanges&&!hasUnsavedChanges`)) {
+    throw new Error("Stale-cache control did not separate the editor from the tab cache");
+  }
+  await exit();
+  const staleCacheExit = await exec(`!isEditMode&&!(${question})`);
+  check("equal live text exits without asking despite an older dirty tab cache", staleCacheExit);
+  if (!staleCacheExit) await choose("cancel");
+}
 async function checkPreDialogSnapshot() {
   const body = "# Pre-dialog check\n\nEarlier content.\n";
   const file = await open("pre-dialog-check.md", body);
@@ -722,8 +865,10 @@ app.whenReady().then(async () => {
     await exec("window.confirm=()=>{throw new Error('Unexpected native renderer confirmation')};true");
     win.setSize(1100, 780);
     console.log("Reload dialog evidence: " + batch);
-    if (!process.argv.includes("--edit-save-conflict")) await run();
-    await checkEditSaveConflict();
+    const exactExitOnly = process.env.MARKALOO_RELOAD_DIALOG_PROOF === "exact-draft-exit";
+    if (!exactExitOnly && !process.argv.includes("--edit-save-conflict")) await run();
+    if (!exactExitOnly) await checkEditSaveConflict();
+    if (exactExitOnly || !process.argv.includes("--edit-save-conflict")) await checkExactDraftExit();
   } catch (error) {
     failed = true;
     check("reload dialog harness reaches completion", false, error.stack || String(error));

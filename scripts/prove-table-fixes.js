@@ -312,6 +312,10 @@ const VIRTUAL_SUITES = Object.freeze({
     npmScript: "test:document-editor",
     environment: Object.freeze({ MARKALOO_EDITOR_PROOF: "commands" }),
   }),
+  "test:exact-draft-exit": Object.freeze({
+    npmScript: "test:reload-dialog",
+    environment: Object.freeze({ MARKALOO_RELOAD_DIALOG_PROOF: "exact-draft-exit" }),
+  }),
   "test:document-editor-noop": Object.freeze({
     npmScript: "test:document-editor",
     environment: Object.freeze({ MARKALOO_EDITOR_PROOF: "noop" }),
@@ -2318,6 +2322,28 @@ const READING_LOCATION_REVERTS = [
       /^normal dialog journeys have no unexpected renderer errors$/,
     ],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "EXIT-EXACT-DRAFT", what: "compare the newline-normalized textarea instead of the exact owned draft",
+    file: RENDERER, suite: "test:exact-draft-exit",
+    from: "  noteActiveContentMutation();\n  setDocumentDirtyState(window.CustomTabs.hasActiveEditorDraftChanges());",
+    to: "  setDocumentDirtyFromContent(markdownEditor.value);",
+    also: {
+      from: "    window.CustomTabs.hasActiveEditorDraftChanges(tab) ||\n",
+      to: "",
+    },
+    expect: [
+      /^typing and Backspace keep the exact Undo draft dirty and its watcher paused$/,
+      /^Exit asks before discarding the exact newline-only draft$/,
+      /^exact Exit still asks with stale clean renderer and tab flags$/,
+      /^approved Discard restores the exact LF checkpoint in the tab and editor$/,
+    ],
+    mustPass: [
+      /^untouched CRLF editor is clean despite the textarea normalization$/,
+      /^leaving the newline-only draft keeps LF disk bytes and resumes the same watcher$/,
+      /^equal live text exits without asking despite an older dirty tab cache$/,
+    ],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 4,
   },
   {
     id: "R1551", what: "make unsaveable mixed-newline text block the Discard question",
@@ -4413,8 +4439,11 @@ const REVERTS = [
     id: "R1801",
     what: "trust stale editor state while Exit waits for Save, discard consent, or preview",
     file: RENDERER,
-    from: "  const hasLiveExitEdit = () => hasUnsavedChanges ||\n    !sameReloadDocument(markdownEditor.value, editSessionBaseline?.document ?? originalMarkdown);",
-    to: "  const hasLiveExitEdit = () => hasUnsavedChanges;",
+    from: "  const hasLiveExitEdit = () => hasUnsavedChanges ||\n" +
+      "    window.CustomTabs.hasActiveEditorDraftChanges(tab) ||\n" +
+      "    (editSessionBaseline?.dirty === true && !sameReloadDocument(markdownEditor.value, editSessionBaseline.document));",
+    to: "  const hasLiveExitEdit = () => hasUnsavedChanges ||\n" +
+      "    (editSessionBaseline?.dirty === true && !sameReloadDocument(markdownEditor.value, editSessionBaseline.document));",
     also: {
       from: "  const exitSourceIsCurrent = () => markdownEditor.value === exitText &&\n    window.CustomTabs.getSourceRevision?.(tab) === exitRevision;",
       to: "  const exitSourceIsCurrent = () => true;",
@@ -35958,7 +35987,7 @@ function proveCompanionTranscriptRoles() {
         "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
-        "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +
+        "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,EXIT-EXACT-DRAFT,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +
         "R1525,R1526,R1527,MODE-TALL-TABLE-BOOKMARK,MODE-TALL-TABLE-BODY-PRIORITY,MODE-TALL-TABLE-SINGLE-RESTORE,MODE-TALL-TABLE-BROWSER-ANCHOR,MODE-TALL-TABLE-HISTORY-SEAL,MODE-TALL-TABLE-SPLIT-FIT,MODE-TALL-TABLE-PIN,MODE-TALL-TABLE-HANDLES,MODE-TALL-TABLE-HEADER-CLEARANCE,MODE-TALL-TABLE-PIN-LIMIT,MODE-DIAGRAM-EXIT,MODE-DIAGRAM-EXIT-INSET,R1528,R1529,R1530,R1531,R1532,R1533,R1534,R1535,R1536," +
         "R1499,R1500,R1501,R1490,R1491,R1492,R1493,R1494,R1495,R1477,R1478,R1479,R1480,R1397,EDITOR-HISTORY-FALLBACK-ANCHORS," +
         "R1329," +
