@@ -1433,7 +1433,7 @@ window.MarkalooInlineFormatting = (() => {
    * Does not modify the witness or selection, or establish document authority.
    */
   function formatVisualCellSelection({ cell, range, text, raw, command, marked, links = {}, transform, sanitize,
-    witnessProvenance, input }) {
+    witnessProvenance, input, allowWholeCellCode = false }) {
     const tag = { bold: 'strong', italic: 'em', code: 'code', bullet: 'ul', number: 'ol' }[command];
     if ((!input && typeof tag !== 'string') || !cell?.matches?.(witnessProvenance ? '[data-table-cell]' : 'td,th') ||
         !range || !input && range.collapsed ||
@@ -1446,14 +1446,13 @@ window.MarkalooInlineFormatting = (() => {
       if (serializeCell(holder, provenance, false, undefined, true).source !== raw) return null;
       const shape = visualCellShape(holder, provenance, true);
       const witness = visualCellShape(cell, witnessProvenance);
-      const start = witness.point(range.startContainer, range.startOffset);
-      const end = witness.point(range.endContainer, range.endOffset);
+      let start = witness.point(range.startContainer, range.startOffset);
+      let end = witness.point(range.endContainer, range.endOffset);
       if (!Number.isInteger(start) || !Number.isInteger(end) || start > end ||
           !sameVisualCellShape(shape.root, witness.root)) return null;
 
       const list = tag === 'ul' || tag === 'ol';
-      // Only the main Visual Code command gains whole-cell formatting; the
-      // popup's draft formatting and the separate text-input path stay scoped.
+      // Main Visual also supports removing a whole-cell code span.
       const renderedCode = tag === 'code' && !witnessProvenance && !input;
       const textOutside = selection => {
         const before = selection.cloneRange(), after = selection.cloneRange();
@@ -1512,16 +1511,30 @@ window.MarkalooInlineFormatting = (() => {
         });
         return literal !== next && matches(literal) ? { source: literal, caret: plan.caret } : null;
       }
-      const frameEdge = (frame, point, first) => {
+      const frameEdge = (frame, point, first, canDescend) => {
         while (frame) {
           if (point === (first ? frame.start : frame.end) ||
               point === (first ? frame.innerStart : frame.innerEnd)) return true;
           const child = first ? frame.children?.[0] : frame.children?.at(-1);
-          if (!child?.children?.length) return false;
+          if (!child?.children?.length || canDescend && !canDescend(child)) return false;
           frame = child;
         }
         return false;
       };
+      const inlineFrame = item => item.copy.matches?.('strong,em,b,i,del,s');
+      const plainInline = frame => inlineFrame(frame) && !frame.copy.attributes.length;
+      const wholePopupCell = tag === 'code' && allowWholeCellCode && witnessProvenance &&
+        frameEdge(shape.top, start, true, plainInline) && frameEdge(shape.top, end, false, plainInline);
+      if (wholePopupCell) {
+        // Cell-edge and text-edge selections are equivalent through a sole
+        // plain mark. Keep that mark around the code instead of selecting it.
+        let frame = shape.top;
+        while (frame.children.length === 1 && plainInline(frame.children[0])) {
+          frame = frame.children[0];
+          start = Math.max(start, frame.innerStart);
+          end = Math.min(end, frame.innerEnd);
+        }
+      }
       const entire = frame => frameEdge(frame, start, true) && frameEdge(frame, end, false);
       const sameMark = node => tag === node.localName ||
         (tag === 'strong' && node.localName === 'b') || (tag === 'em' && node.localName === 'i');
@@ -1560,7 +1573,6 @@ window.MarkalooInlineFormatting = (() => {
 
       // Only a direct run of proved text/inline frames in one semantic parent
       // can be moved. BR is a line boundary only for the list commands.
-      const inlineFrame = item => item.copy.matches?.('strong,em,b,i,del,s');
       const target = (group, lift = false) => {
         if (group.innerStart > start || end > group.innerEnd ||
             (group !== shape.top && (list || group.copy.attributes.length ||
@@ -1607,7 +1619,7 @@ window.MarkalooInlineFormatting = (() => {
       const wrapper = doc.createElement(tag);
       let sources;
       if (tag === 'code') {
-        if (!renderedCode && !textOutside(selection)) return null;
+        if (!renderedCode && !wholePopupCell && !textOutside(selection)) return null;
         const prefix = selection.cloneRange();
         prefix.selectNodeContents(group.copy);
         prefix.setEnd(selection.startContainer, selection.startOffset);
@@ -1819,12 +1831,17 @@ window.MarkalooInlineFormatting = (() => {
       return path.reverse();
     };
     const nodeAt = (root, path) => path.reduce((node, at) => node.childNodes[at], root);
-    const rangeState = (root, range) => immutable({
+    const rangeState = (root, range, backward = false) => immutable({
       start: pathTo(root, range.startContainer), startOffset: range.startOffset,
-      end: pathTo(root, range.endContainer), endOffset: range.endOffset,
+      end: pathTo(root, range.endContainer), endOffset: range.endOffset, backward,
     });
     const historyIdentity = () => element.firstChild || element;
     const restoreRange = (root, state) => {
+      if (state.backward) {
+        getSelection().setBaseAndExtent(nodeAt(root, state.end), state.endOffset,
+          nodeAt(root, state.start), state.startOffset);
+        return;
+      }
       const range = document.createRange();
       range.setStart(nodeAt(root, state.start), state.startOffset);
       range.setEnd(nodeAt(root, state.end), state.endOffset);
@@ -1872,7 +1889,7 @@ window.MarkalooInlineFormatting = (() => {
       range.selectNodeContents(element);
       ctx.selection.removeAllRanges(); ctx.selection.addRange(range);
       const before = element.innerHTML;
-      const beforeNode = historyIdentity(), beforeCaret = rangeState(element, ctx.range);
+      const beforeNode = historyIdentity(), beforeCaret = rangeState(element, ctx.range, ctx.backward);
       cell.converting = true;
       try {
         if (!document.execCommand('insertHTML', false, proposed.innerHTML) ||
@@ -1889,7 +1906,7 @@ window.MarkalooInlineFormatting = (() => {
         const afterNode = historyIdentity();
         if (afterNode !== beforeNode) historyCarets.set(afterNode, immutable({
           beforeNode: new WeakRef(beforeNode), beforeCaret,
-          afterCaret: rangeState(element, getSelection().getRangeAt(0)),
+          afterCaret: rangeState(element, getSelection().getRangeAt(0), ctx.backward),
         }));
         clearError();
       } finally { cell.converting = false; }
@@ -2393,7 +2410,7 @@ window.MarkalooInlineFormatting = (() => {
         const raw = serializeSurface(element, ownership, dependencies);
         const { text } = visualCellSource(raw);
         const next = formatVisualCellSelection({ ...dependencies, cell: element, range, text, raw, command,
-          links: ownership.links, witnessProvenance: ownership });
+          links: ownership.links, witnessProvenance: ownership, allowWholeCellCode: sourcePolicy.formatWithControls === true });
         if (!next) return false;
         const start = prefix(range).length, end = start + range.toString().length;
         const forward = selection.anchorNode === range.startContainer && selection.anchorOffset === range.startOffset;
@@ -2405,12 +2422,13 @@ window.MarkalooInlineFormatting = (() => {
         if (!current() || !element.contains(retained.commonAncestorContainer)) return false;
         selection.removeAllRanges();
         selection.addRange(retained);
-        return replaceContents({ selection, range: retained }, proposed, capture.fragments, () => {
-          const first = textPoint(element, start), last = textPoint(element, end, true);
-          if (!first || !last) fail('tableCells.mapping');
-          const [a, b] = forward ? [first, last] : [last, first];
-          selection.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
-        });
+        return replaceContents({ selection, range: retained, backward: command === 'code' && !forward },
+          proposed, capture.fragments, () => {
+            const first = textPoint(element, start), last = textPoint(element, end, true);
+            if (!first || !last) fail('tableCells.mapping');
+            const [a, b] = forward ? [first, last] : [last, first];
+            selection.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
+          });
       },
       readSource() {
         if (!current()) fail('tableCells.stale');

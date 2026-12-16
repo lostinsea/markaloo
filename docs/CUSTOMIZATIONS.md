@@ -652,6 +652,10 @@ flowchart LR
   Insert setup stays compact.
 - Clicking unused space inside a cell selects and focuses that cell.
   Text clicks and drag selection keep their normal behavior.
+- In the Visual grid, **Code** can wrap part or all of one editable cell's
+  text as inline code, including text inside a surrounding bold or italic mark.
+  It does not cross cell boundaries or convert
+  structural selections or literal fenced cells.
 - Movement keeps cell source, column alignment and editor state together.
   Draft changes reach the document only through Update, as one Undo step.
 - Editing opens at least 800px wide when the viewport allows it. Both vertical

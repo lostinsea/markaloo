@@ -3811,6 +3811,35 @@ const REVERTS = [
       /^Code refuses a non-editable fenced cell$/],
     expectedFailureCount: 1, requireExactFailures: true, requireMustPassAssertions: true,
   })),
+  {
+    id: "TABLE-POPUP-FULL-CELL-CODE",
+    what: "restore the whole-cell Code refusal in the Visual table dialog",
+    file: path.join(SRC, "inline-formatting.js"),
+    suite: "test:visual-table-popup",
+    from: "        if (!renderedCode && !wholePopupCell && !textOutside(selection)) return null;",
+    to: "        if (!renderedCode && !textOutside(selection)) return null;",
+    expect: [/^popup Code applies to the full editable cell selection$/,
+      /^popup Code applies to the full text inside an inline mark$/],
+    mustPass: [/^popup Code applies to a partial cell selection$/,
+      /^popup Code refuses an empty selection$/,
+      /^popup Code refuses a cross-cell selection$/,
+      /^popup Code refuses a structural row label$/,
+      /^popup Code refuses a multiline triple-backtick projection$/,
+      /^popup Code leaves the literal fenced cell unchanged$/],
+    expectedFailureCount: 2, requireExactFailures: true, requireMustPassAssertions: true,
+  },
+  {
+    id: "TABLE-POPUP-FULL-CODE-DIRECTION",
+    what: "restore popup Code history with ordered range endpoints only",
+    file: path.join(SRC, "inline-formatting.js"),
+    suite: "test:visual-table-popup",
+    from: "      if (state.backward) {",
+    to: "      if (false) {",
+    expect: [/^popup native Undo and Redo retain the backward selection$/],
+    mustPass: [/^popup Code applies to the full editable cell selection$/,
+      /^Update changes only the proved cell bytes$/],
+    expectedFailureCount: 1, requireExactFailures: true, requireMustPassAssertions: true,
+  },
   ...[
     ["R1858", "omit the shutdown fixture's save queue count",
       "    saveQueuePendingCount: 0,\n", "", ["bindings", "queue", "commitDeadline", "commitTimeout", "liveVote"]],
@@ -35675,6 +35704,7 @@ function proveCompanionTranscriptRoles() {
         "EDIT-SAVE-OVERWRITE-BYTES,EDIT-RELOAD-DISABLED," +
         "VISUAL-ERROR-BANNER-PALETTE,VISUAL-ERROR-BANNER-ICON," +
         "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
+        "TABLE-POPUP-FULL-CELL-CODE,TABLE-POPUP-FULL-CODE-DIRECTION," +
         "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
