@@ -1884,7 +1884,184 @@ async function runEmptyBlockActions() {
     await waitPage('saved undo rebound', ready);
     await save(source, file);
   }
+  if (!fixture) await checkVisibleMermaidRedrawFeedback(check, status);
   return tableCheckResult(...rows);
+}
+
+async function checkVisibleMermaidRedrawFeedback(check, status) {
+  const heading = 'Visual Mermaid redraw feedback';
+  const tableSource = '| Heading |\n| --- |\n| Editable test cell |\n| ![Local fixture image](redraw-fixture.svg) |\n';
+  const plain = `# ${heading}\n\n${tableSource}`;
+  const source = `${plain}\n\`\`\`mermaid\nflowchart LR\n  Before --> After\n\`\`\`\n\n` +
+    '| Guard | Another heading |\n| --- | --- |\n| Keep @@@ literally | Editable unsafe cell |\n';
+  const file = path.join(evidence, 'visible-redraw-feedback.md');
+  const cell = '#viewer tbody td';
+  const diagram = '#viewer pre.mermaid[data-mermaid-src]';
+  const bold = action('strong');
+  const code = action('code');
+  const advanced = 'This change cannot be represented safely here. Use Advanced to edit the Markdown.';
+  const select = async (button, target = cell) => {
+    await pointer(target);
+    await selectText(target, 0, 'Editable'.length, { preventScroll: true });
+    assert.equal(await page(`getSelection().toString() === 'Editable' &&
+      !document.querySelector(${q(button)}).disabled`), true, 'the selected table text admits the toolbar action');
+  };
+  const current = exactSource => `canPatchVisualProjection(fileOpenSequence, visualRendered, ${q(exactSource)})`;
+  const drawn = `document.querySelector(${q(diagram)})`;
+  const ready = `${current(source)} && !mermaidSettleResolve &&
+    ${drawn}?.querySelector('svg') && mermaidSvgCache.has(${drawn}.dataset.mermaidSrc)`;
+  fs.writeFileSync(path.join(evidence, 'redraw-fixture.svg'),
+    '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><circle cx="6" cy="6" r="5" fill="teal"/></svg>');
+  fs.writeFileSync(file, source);
+  await open(file, heading);
+  await waitPage('the live table and its single Mermaid diagram have rendered', ready);
+  await page('mermaidWorkQueue.then(() => true)');
+  await select(bold);
+  assert.equal(await page(`(() => {
+    const key = ${drawn}.dataset.mermaidSrc, svg = mermaidSvgCache.get(key);
+    if (!svg || mermaidSettleResolve) return false;
+    mermaidSvgCache.delete(key);
+    try { document.querySelector(${q(bold)}).click(); }
+    finally { mermaidSvgCache.set(key, svg); }
+    return true;
+  })()`), true, 'the current projection has a cache miss without a pending redraw');
+  check('Bold directs an idle Mermaid cache miss to Advanced',
+    await page(status) === `Bold: ${advanced}` && await exact() === source, await page(status));
+
+  await select(bold);
+  await page(`(() => {
+    const diagram = ${drawn};
+    const rect = diagram.getBoundingClientRect();
+    if (viewer.querySelectorAll('.mermaid').length !== 1 || !isMermaidNodeVisible(diagram) ||
+        rect.bottom <= 0 || rect.top >= innerHeight || !(${ready})) {
+      throw new Error('Expected exactly one visible, cached live Mermaid diagram');
+    }
+    const run = mermaid.run;
+    const probe = window.visualRedrawProbe = { diagram, svg: diagram.querySelector('svg'),
+      sequence: mermaidRunSeq, projection: visualRendered, cell: document.querySelector(${q(cell)}) };
+    const hold = new Promise(resolve => { probe.release = resolve; });
+    probe.stop = () => {
+      mermaid.run = run;
+      probe.release();
+    };
+    mermaid.run = async function (...args) {
+      const result = await run.apply(this, args);
+      const nodes = args[0].nodes;
+      if (nodes?.length !== 1 || !nodes[0].closest('.mermaid-measurement') ||
+          nodes[0].dataset.mermaidSrc !== diagram.dataset.mermaidSrc || !nodes[0].querySelector('svg')) {
+        throw new Error('Expected one freshly drawn Mermaid measurement clone');
+      }
+      probe.entered = true;
+      await hold;
+      return result;
+    };
+    darkModeToggle.click();
+    probe.done = mermaidWorkQueue;
+  })()`);
+  const held = `(() => {
+    const probe = window.visualRedrawProbe;
+    return probe.entered && mermaidRunSeq === probe.sequence + 1 &&
+      !mermaidSettleResolve && (${current(source)}) && visualRendered === probe.projection &&
+      probe.cell === document.querySelector(${q(cell)}) &&
+      probe.diagram.querySelector('svg') === probe.svg && !mermaidSvgCache.has(probe.diagram.dataset.mermaidSrc);
+  })()`;
+  try {
+    await waitPage('the real redraw awaits adoption with no deferred work and the original table still current', held);
+    await select(code);
+    assert.equal(await page(`(() => {
+      const cell = document.querySelector(${q(cell)}), text = cell.firstChild;
+      const original = text.data;
+      try {
+        text.appendData('!');
+        if (getSelection().toString() !== 'Editable' || document.querySelector(${q(code)}).disabled ||
+            cell.textContent === 'Editable test cell' || !(${held})) return false;
+        document.querySelector(${q(code)}).click();
+        return true;
+      } finally { text.data = original; }
+    })()`), true, 'Code is enabled but the live cell text no longer agrees with its source');
+    check('Unsafe live Code projection still directs the user to Advanced while Mermaid is pending',
+      await page(status) === `Code: ${advanced}` && await exact() === source, await page(status));
+
+    const unsafeCell = '#viewer tbody td:nth-child(2)';
+    await select(bold, unsafeCell);
+    assert.equal(await page(`(${held}) && document.querySelector(${q(unsafeCell)})
+      .previousElementSibling.textContent === 'Keep @@@ literally'`), true);
+    await pointer(bold, { scroll: false });
+    check('An unsafe table stage still directs the user to Advanced during a visible redraw',
+      await page(status) === `Bold: ${advanced}` && await exact() === source, await page(status));
+
+    await select(bold);
+    check('A retired table owner still gets stale feedback while Mermaid is pending', await page(`(() => {
+      const retired = formatVisualTableCell(fileOpenSequence - 1, ${q(source)},
+        document.querySelector(${q(cell)}), getSelection().getRangeAt(0), 'bold');
+      return (${held}) && retired.reason === 'Bold: The document changed before this edit could be applied. Select the text again.';
+    })()`) && await exact() === source);
+    await page(`(() => {
+      const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+      const observations = [];
+      window.redrawMarkupProbe = { observations, restore() {
+        Object.defineProperty(Element.prototype, 'innerHTML', descriptor);
+        delete window.redrawMarkupProbe;
+      } };
+      Object.defineProperty(Element.prototype, 'innerHTML', { ...descriptor, set(value) {
+        descriptor.set.call(this, value);
+        if (this.firstElementChild?.matches('table') && this.querySelector('img[alt="Local fixture image"]')) {
+          observations.push(this.ownerDocument.defaultView === null);
+        }
+      } });
+    })()`);
+    let markup;
+    try {
+      await pointer(bold, { scroll: false });
+    } finally {
+      markup = await page(`(() => {
+        const probe = window.redrawMarkupProbe;
+        probe.restore();
+        return probe.observations;
+      })()`);
+    }
+    assert.equal(await page(held), true, 'the redraw remains held after the toolbar click');
+    check('Bold asks the user to wait during a visible-only Mermaid redraw',
+      await page(status) === 'Bold: This editor is busy. Wait for the current action to finish.' &&
+      await exact() === source, await page(status));
+    check('Refused Bold checks table image markup without an active document',
+      markup.length === 2 && markup.every(Boolean), q(markup));
+    await screenshot('visual-mermaid-redraw-wait.png');
+  } finally {
+    await page(`(async () => {
+      const probe = window.visualRedrawProbe;
+      probe.stop();
+      await probe.done;
+      delete window.visualRedrawProbe;
+    })()`);
+  }
+  await waitPage('the real Mermaid redraw repopulates the cache without a document render', ready);
+  await select(bold);
+  await pointer(bold, { scroll: false });
+  const formatted = source.replace('Editable', '**Editable**');
+  check('Bold succeeds without a banner after the visible redraw releases',
+    await exact() === formatted &&
+    await page(`document.querySelector(${q(`${cell} strong`)})?.textContent === 'Editable' && ${status} === ''`),
+    await page(status));
+  await screenshot('visual-mermaid-redraw-released.png');
+  assert.deepEqual(fs.readFileSync(file), Buffer.from(source), 'formatting did not Save the fixture');
+  if (await exact() === formatted) await click(action('undo'));
+  await waitPage('the original fixture is clean before changing owners', `${current(source)} && !hasUnsavedChanges`);
+
+  const noDiagram = path.join(evidence, 'no-mermaid-feedback.md');
+  fs.writeFileSync(noDiagram, plain);
+  await open(noDiagram, heading);
+  await waitPage('a current table projection with no Mermaid diagram', `${current(plain)} && !viewer.querySelector('.mermaid')`);
+  await select(bold);
+  assert.equal(await page(`(() => {
+    if (mermaidSettleResolve || viewer.querySelector('.mermaid')) return false;
+    markMermaidBusy();
+    try { document.querySelector(${q(bold)}).click(); }
+    finally { markMermaidSettled(mermaidRunSeq); }
+    return true;
+  })()`), true, 'a deferred flag alone is not a cache miss in this document');
+  check('A deferred flag with no Mermaid diagram does not block Bold',
+    await exact() === plain.replace('Editable', '**Editable**') && await page(status) === '', await page(status));
 }
 
 async function runListDelete() {

@@ -5356,6 +5356,7 @@ const MERMAID_CATCHUP_TIMEOUT_MS = 100;
 let mermaidCatchUpHandle = null;
 let mermaidSettled = Promise.resolve();
 let mermaidSettleResolve = null;
+let visibleMermaidRedraw = null;
 
 // Test/observability seam: resolves when no deferred re-theme work is pending.
 // Without it a caller cannot tell "all diagrams are themed" from "the visible
@@ -5505,7 +5506,15 @@ async function applyMermaidTheme(isDark) {
   // during the visible batch cannot observe a stale resolved promise.
   if (deferred.length > 0) markMermaidBusy();
 
-  await renderMermaidBatch(visible, seq);
+  // The settle promise tracks deferred work only. Keep the visible batch
+  // separate so a cache miss can explain a refusal without changing that contract.
+  const redraw = { generation: renderGeneration, nodes: visible };
+  visibleMermaidRedraw = redraw;
+  try {
+    await renderMermaidBatch(visible, seq);
+  } finally {
+    if (visibleMermaidRedraw === redraw) visibleMermaidRedraw = null;
+  }
 
   if (seq !== mermaidRunSeq) return; // superseded while mermaid was working
   if (deferred.length === 0) {
@@ -7137,14 +7146,7 @@ function patchVisualCode(sequence, projection, previous, next, source, relabel) 
   return { projection: admitVisualProjection(projection, entry, body, 'code', source, !!relabel), body };
 }
 
-function stageVisualTable(sequence, before, candidate, from, cellTarget = null, onRefusal) {
-  const projection = visualRendered;
-  if (!projection || !canPatchVisualProjection(sequence, projection, before)) return null;
-  if ([...viewer.querySelectorAll('.mermaid')].some(pre => pre.dataset.mermaidSrc &&
-      !mermaidSvgCache.has(pre.dataset.mermaidSrc))) {
-    if (mermaidSettleResolve) onRefusal?.('busy');
-    return null;
-  }
+function prepareVisualTableProjection(projection, before, candidate, from, cellTarget, markupDocument = document) {
   const entry = projection.blocks.find(block => block.from === from && block.body.tagName === 'TABLE');
   if (!entry) return null;
   const old = entry.body;
@@ -7166,7 +7168,7 @@ function stageVisualTable(sequence, before, candidate, from, cellTarget = null, 
     const tokens = lexer.lex(renderedText);
     if (tokens.length !== 1 || tokens[0].type !== 'table' ||
         (cellTarget && tokens[0].raw.trimEnd() !== renderedText.trimEnd())) return null;
-    const stage = document.createElement('div');
+    const stage = markupDocument.createElement('div');
     stage.innerHTML = sanitizeHtml(marked.parser(tokens));
     const body = stage.firstElementChild;
     if (stage.children.length !== 1 || body?.tagName !== 'TABLE' ||
@@ -7179,9 +7181,10 @@ function stageVisualTable(sequence, before, candidate, from, cellTarget = null, 
   const body = render(candidate.slice(from, end));
   if (!body) return null;
   const canonical = body.outerHTML;
+  let next;
   if (cellTarget) {
     const { row, column, cell } = cellTarget;
-    const next = body.rows[row]?.cells[column];
+    next = body.rows[row]?.cells[column];
     if (old.rows[row]?.cells[column] !== cell || next?.tagName !== cell.tagName ||
         (!cellTarget.input && next.textContent !== cell.textContent)) return null;
     if (cellTarget.input) next.normalize();
@@ -7192,6 +7195,29 @@ function stageVisualTable(sequence, before, candidate, from, cellTarget = null, 
           return line.cells.length !== cells.length || [...line.cells].some((prior, c) =>
             (r !== row || c !== column) && prior.outerHTML !== cells[c].outerHTML);
         })) return null;
+  }
+  return { entry, old, wrapper, mounted, range, body, canonical, next };
+}
+
+function stageVisualTable(sequence, before, candidate, from, cellTarget = null, onRefusal) {
+  const projection = visualRendered;
+  if (!projection || !canPatchVisualProjection(sequence, projection, before)) return null;
+  const missingSvg = pre => pre.dataset.mermaidSrc && !mermaidSvgCache.has(pre.dataset.mermaidSrc);
+  if ([...viewer.querySelectorAll('.mermaid')].some(missingSvg)) {
+    // A redraw must not mask a separate table safety refusal. Parse the
+    // preflight in an inert document so a refused edit cannot reload images.
+    if (onRefusal && cellTarget && !cellTarget.input && (mermaidSettleResolve ||
+        (visibleMermaidRedraw?.generation === renderGeneration &&
+          visibleMermaidRedraw.nodes.some(pre => viewer.contains(pre) && missingSvg(pre)))) &&
+        prepareVisualTableProjection(projection, before, candidate, from, cellTarget,
+          document.implementation.createHTMLDocument())) onRefusal('busy');
+    return null;
+  }
+  const prepared = prepareVisualTableProjection(projection, before, candidate, from, cellTarget);
+  if (!prepared) return null;
+  const { entry, old, wrapper, mounted, range, body, canonical, next } = prepared;
+  if (cellTarget) {
+    const { row, column, cell } = cellTarget;
     return {
       range,
       apply() {

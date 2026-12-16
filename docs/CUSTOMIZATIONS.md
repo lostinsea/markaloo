@@ -856,6 +856,9 @@ flowchart LR
   targets. Formatting distinguishes cross-cell selections, fenced code cells,
   protected prose, incompatible inline structure, and source projections that
   are temporarily blocked or cannot be edited safely.
+  A pending visible Mermaid theme redraw can ask the user to wait even when
+  no offscreen diagrams are queued. Unsafe table projections still direct the
+  user to Advanced.
   These messages do not enable new commands or change what a popup can apply.
 - Tab moves between cells. Enter and Shift+Enter move down and up a column.
   Ctrl+Enter updates; Escape cancels. Cell Undo is separate from document Undo.
