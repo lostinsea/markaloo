@@ -37,7 +37,7 @@ while validation is pending keeps the newer draft open.
 
 Select text in one standard table cell to use **Bold**, **Italic**, **Inline
 Code**, or a bulleted or numbered list from the main toolbar. Inline Code
-requires a partial cell selection. Block insertion and paragraph styles are
+works on part or all of one editable cell's text. Block insertion and paragraph styles are
 unavailable for selected cell text; cross-cell or unsupported selections leave
 the source untouched. With a caret in the clicked table instead, **Image** and
 **Text** insert after that table. Use its Table button or double-click a cell
@@ -97,8 +97,13 @@ From the repository root, run these checks in Windows Sandbox:
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --rendered-acceptance
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --rendered-context
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --table-main
+npm run test:visual-full-cell-code
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --table-cell-edges
 ```
+
+For the original stress fixture, run the same full-cell check with
+`--full-cell-code=C:\path\to\wysiwyg-stress.md` and its three local images
+beside it. The check verifies the fixture hash and edits a disposable copy.
 
 For the manual feedback checks, run the same entry point separately with
 `--manual-feedback=toolbar`, `notes`, `toc`, `space`, `selection`, and

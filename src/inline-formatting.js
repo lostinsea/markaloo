@@ -1452,6 +1452,9 @@ window.MarkalooInlineFormatting = (() => {
           !sameVisualCellShape(shape.root, witness.root)) return null;
 
       const list = tag === 'ul' || tag === 'ol';
+      // Only the main Visual Code command gains whole-cell formatting; the
+      // popup's draft formatting and the separate text-input path stay scoped.
+      const renderedCode = tag === 'code' && !witnessProvenance && !input;
       const textOutside = selection => {
         const before = selection.cloneRange(), after = selection.cloneRange();
         before.selectNodeContents(shape.root);
@@ -1462,7 +1465,7 @@ window.MarkalooInlineFormatting = (() => {
       };
       const significant = shape.top.children.filter(item => item.copy.nodeType !== Node.TEXT_NODE ||
         item.copy.data.trim());
-      if (significant.length === 1 && significant[0].copy.nodeName === 'CODE') return null;
+      if (!renderedCode && significant.length === 1 && significant[0].copy.nodeName === 'CODE') return null;
       const sourceSlice = (from, to) => raw.slice(offsets[from], offsets[to]);
       const candidate = (from, to, source) => raw.slice(0, offsets[from]) + source + raw.slice(offsets[to]);
       const matches = value => {
@@ -1533,9 +1536,11 @@ window.MarkalooInlineFormatting = (() => {
         let body;
         if (tag === 'code') {
           if (!frame.copy.firstChild || [...frame.copy.childNodes].some(node => node.nodeType !== Node.TEXT_NODE)) return null;
-          const selection = shape.root.ownerDocument.createRange();
-          selection.selectNode(frame.copy);
-          if (!textOutside(selection)) return null;
+          if (!renderedCode) {
+            const selection = shape.root.ownerDocument.createRange();
+            selection.selectNode(frame.copy);
+            if (!textOutside(selection)) return null;
+          }
           const plain = document.createElement('div');
           plain.textContent = frame.copy.textContent;
           body = serializeCell(plain, provenance);
@@ -1602,7 +1607,7 @@ window.MarkalooInlineFormatting = (() => {
       const wrapper = doc.createElement(tag);
       let sources;
       if (tag === 'code') {
-        if (!textOutside(selection)) return null;
+        if (!renderedCode && !textOutside(selection)) return null;
         const prefix = selection.cloneRange();
         prefix.selectNodeContents(group.copy);
         prefix.setEnd(selection.startContainer, selection.startOffset);

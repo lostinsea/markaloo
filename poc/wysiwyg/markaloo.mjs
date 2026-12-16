@@ -1390,10 +1390,10 @@ export function createSurface(viewer, callbacks) {
     if (!a && !b) return null;
     const cell = a === b ? a : null;
     const range = selection.getRangeAt(0);
-    return { cell, selection, range, partial: !!cell && range.toString().length < cell.textContent.length };
+    return { cell, selection, range };
   }
 
-  function tableActionReason(action, { cell, range, partial }) {
+  function tableActionReason(action, { cell, range }) {
     if ((action === 'Table' || action === 'Image' || action === 'style' || action === 'paragraph') &&
         cell && range.collapsed && contextTarget?.kind === 'Table' &&
         mapping.blocks.some(block => block.body === cell.closest('table') &&
@@ -1403,8 +1403,9 @@ export function createSurface(viewer, callbacks) {
     }
     if (!cell) return 'Select text within one table cell. Formatting cannot cross cell boundaries.';
     if (cell.querySelector('pre')) return 'Use Edit Table or Advanced to change this fenced code cell.';
-    if (range.collapsed) return 'Select text within the cell to apply formatting.';
-    if (action === 'code' && !partial) return 'Select part of the cell for inline code; fenced code is unavailable here.';
+    if (range.collapsed || (action === 'code' && !range.toString().trim())) {
+      return 'Select text within the cell to apply formatting.';
+    }
     return '';
   }
 

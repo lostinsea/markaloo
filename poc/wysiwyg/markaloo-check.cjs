@@ -728,6 +728,149 @@ async function runTablePopupFormatting() {
   return tableCheckResult(controls, popupBreak, literal, ...boundaries);
 }
 
+async function runFullCellCode(canonicalPath) {
+  const file = path.join(evidence, 'full-cell-code.md');
+  const heading = canonicalPath ? 'Markaloo Visual Stress Document' : 'Full cell code';
+  const value = canonicalPath ? 'Duplicate row 001, field 01, review state pending' : 'Before selected after';
+  const selected = canonicalPath ? 'review' : 'selected';
+  if (canonicalPath) {
+    const bytes = fs.readFileSync(canonicalPath);
+    assert.equal(createHash('sha256').update(bytes).digest('hex'),
+      'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
+    fs.writeFileSync(file, bytes);
+    for (const asset of ['markaloo-logo.png', 'markaloo-icon.png', 'markaloo-file.png']) {
+      fs.copyFileSync(path.join(path.dirname(canonicalPath), asset), path.join(evidence, asset));
+    }
+  } else {
+    fs.writeFileSync(file, `\uFEFF# ${heading}\r\n\r\n| Name | Other |\r\n| --- | --- |\r\n| ${value} | Keep \\| this |\r\n` +
+      '\r\n| Snippet |\r\n| --- |\r\n| ```text\r\nprotected\r\n``` |\r\n');
+  }
+  const source = fs.readFileSync(file, 'utf8');
+  const replace = next => source.replace(`| ${value} |`, `| ${next} |`);
+  await open(file, heading);
+  const cell = '#viewer table:first-of-type tbody td:first-child';
+  const code = action('code');
+  const state = () => page(`(() => {
+    const selection = getSelection(), range = selection.getRangeAt(0);
+    const button = document.querySelector(${q(code)});
+    return { selected: range.toString(), collapsed: range.collapsed, disabled: button.disabled,
+      reason: button.title, inCell: document.querySelector(${q(cell)}).contains(range.commonAncestorContainer) };
+  })()`);
+  const ready = expected => waitPage('the exact draft owns the rendered fixture',
+    `visualRendered?.source === ${q(expected)} && !readingRenderCompletion`);
+  const checkFormat = async (label, selected, expected) => {
+    await pointer(code, { scroll: false });
+    if (await exact() !== expected) {
+      const reason = await page(`document.querySelector(${q(`${v} [role="status"]`)}).textContent`);
+      console.log(`FAIL ${label}${reason ? `  -> ${reason}` : ''}`);
+      return false;
+    }
+    await ready(expected);
+    const observed = await page(`({
+      code: document.querySelector(${q(`${cell} code`)})?.textContent,
+      selected: getSelection().toString(),
+      inCell: getSelection().rangeCount > 0 &&
+        document.querySelector(${q(cell)}).contains(getSelection().getRangeAt(0).commonAncestorContainer),
+      fenced: !!document.querySelector(${q(cell)}).querySelector('pre')
+    })`);
+    assert.deepEqual(observed, { code: selected, selected, inCell: true, fenced: false },
+      'the result is inline code with the selection retained in the cell');
+    console.log(`PASS ${label}`);
+    return true;
+  };
+  await ready(source);
+  await pointer(cell);
+  await selectText(cell, value.indexOf(selected), value.indexOf(selected) + selected.length);
+  assert.deepEqual(await state(), { selected, collapsed: false, disabled: false,
+    reason: 'Inline Code', inCell: true }, 'the partial range is inside the editable cell');
+  if (!await checkFormat('partial cell selection remains inline Code', selected,
+    replace(value.replace(selected, '`' + selected + '`')))) return tableCheckResult(false);
+  await click(action('undo'));
+  await ready(source);
+
+  const refuse = async (label, selection, text, reason) => {
+    await page(selection);
+    await frame();
+    const observed = await state();
+    assert.equal(observed.selected.trim(), text, label);
+    assert.ok(observed.disabled && observed.reason.includes(reason), `${label}: ${q(observed)}`);
+    await pointer(code, { scroll: false });
+    assert.equal(await exact(), source, label);
+    console.log(`PASS ${label}`);
+  };
+  if (!canonicalPath) {
+    await refuse('Code refuses a collapsed cell selection', `getSelection().collapse(document.querySelector(${q(cell)}).firstChild, 0)`,
+      '', 'Select text within the cell');
+    await refuse('Code refuses a range crossing cells', `(() => {
+      const cell = document.querySelector(${q(cell)});
+      getSelection().setBaseAndExtent(cell.firstChild, cell.textContent.length, cell.nextElementSibling.firstChild, 4);
+    })()`, 'Keep', 'cannot cross cell boundaries');
+    await refuse('Code refuses a range starting at the row boundary', `(() => {
+      const cell = document.querySelector(${q(cell)});
+      getSelection().setBaseAndExtent(cell.parentElement, 0, cell.firstChild, cell.textContent.length);
+    })()`, value, 'cannot cross cell boundaries');
+    await refuse('Code refuses a non-editable fenced cell', `(() => {
+      const text = viewer.querySelector('td pre code').firstChild;
+      getSelection().setBaseAndExtent(text, 0, text, 'protected'.length);
+    })()`, 'protected', 'fenced code cell');
+  }
+
+  await pointer(cell);
+  const [start, end] = await page(`(() => {
+    const cell = document.querySelector(${q(cell)}), text = cell.firstChild;
+    cell.scrollIntoView({ block: 'center', behavior: 'instant' });
+    return [0, text.length].map(offset => {
+      const caret = document.createRange();
+      caret.setStart(text, offset);
+      caret.collapse(true);
+      const rect = caret.getBoundingClientRect();
+      const point = { x: Math.round(rect.left), y: Math.round((rect.top + rect.bottom) / 2) };
+      const hit = document.caretPositionFromPoint(point.x, point.y);
+      if (hit?.offsetNode !== text || hit.offset !== offset) throw new Error('Unproved full-cell caret point');
+      return point;
+    });
+  })()`);
+  await drag(end, start);
+  const full = await state();
+  assert.equal(full.selected, value, 'the native drag selected the complete text value');
+  assert.ok(full.inCell && !full.collapsed, `the native range stays inside the cell: ${q(full)}`);
+  const endpoints = await page(`(() => {
+    const selection = getSelection(), range = selection.getRangeAt(0);
+    return { start: [range.startContainer.nodeName, range.startOffset], end: [range.endContainer.nodeName, range.endOffset],
+      backward: selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset };
+  })()`);
+  assert.equal(endpoints.backward, true, 'the native drag is backward');
+  console.log(`Full-cell endpoints: ${q(endpoints)}`);
+  await screenshot('full-cell-code-before.png');
+  if (full.disabled) {
+    console.log(`FAIL full cell selection becomes inline Code  -> ${full.reason}`);
+    return tableCheckResult(false);
+  }
+  const expected = replace('`' + value + '`');
+  if (!await checkFormat('full cell selection becomes inline Code', full.selected, expected)) return tableCheckResult(false);
+  assert.equal(await page(`(() => {
+    const selection = getSelection(), range = selection.getRangeAt(0);
+    return selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
+  })()`), true, 'Code keeps the backward selection');
+  await screenshot('full-cell-code-after.png');
+  assert.deepEqual(fs.readFileSync(file), Buffer.from(source), 'Code does not save to disk');
+  await click(action('undo'));
+  await assertExact('one Undo restores the original cell', source);
+  await click(action('redo'));
+  await assertExact('Redo restores the full-cell inline span', expected);
+  await ready(expected);
+  await pointer(cell);
+  await page(`getSelection().selectAllChildren(document.querySelector(${q(cell)}))`);
+  await frame();
+  assert.equal((await state()).selected, full.selected, 'the cell-boundary selection covers the entire code span');
+  await pointer(code, { scroll: false });
+  await assertExact('Code toggles a whole-cell inline span back to text', source);
+  await click(action('undo'));
+  await assertExact('Undo restores the toggled whole-cell span', expected);
+  await save(expected, file);
+  return tableCheckResult(true);
+}
+
 async function runTableCellKeys() {
   const file = path.join(evidence, 'table-cell-keys.md');
   const source = '# Cell keys\r\n\r\n| A | B |\r\n| --- | --- |\r\n| Before selected after | Keep \\| this |\r\n| Z | **Bold** |\r\n';
@@ -6054,6 +6197,9 @@ app.whenReady().then(async () => {
   const singleProse = process.argv.find(arg => arg.startsWith('--single-prose='));
   const styleAnchor = process.argv.find(arg => /^--style-anchor(?:=|$)/.test(arg));
   const tableMain = process.argv.find(arg => /^--table-main(?:=|$)/.test(arg));
+  const fullCellCode = process.argv.find(arg => /^--full-cell-code(?:=|$)/.test(arg));
+  if (fullCellCode) return runFullCellCode(fullCellCode === '--full-cell-code' ? null :
+    fullCellCode.slice('--full-cell-code='.length));
   if (tableMain) {
     await runTableMain(tableMain === '--table-main' ? null : tableMain.slice('--table-main='.length));
     return;

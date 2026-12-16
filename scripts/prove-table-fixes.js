@@ -3682,6 +3682,36 @@ const profileFixtureChecks = {
 };
 const REVERTS = [
   ...[
+    {
+      id: "VISUAL-FULL-CELL-CODE-TOOLBAR",
+      what: "disable Visual Code when the range covers the entire cell text",
+      file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+      from: `    if (range.collapsed || (action === 'code' && !range.toString().trim())) {`,
+      to: ["    if (action === 'code' && !range.collapsed && range.toString().length === cell.textContent.length) {",
+        "      return 'Select part of the cell for inline code; fenced code is unavailable here.';",
+        "    }",
+        "    if (range.collapsed || (action === 'code' && !range.toString().trim())) {",
+      ].join("\n"),
+    },
+    {
+      id: "VISUAL-FULL-CELL-CODE-SOURCE",
+      what: "restore the formatter's whole-cell veto in main Visual",
+      file: path.join(SRC, "inline-formatting.js"),
+      from: `      const renderedCode = tag === 'code' && !witnessProvenance && !input;`,
+      to: "      const renderedCode = false;",
+    },
+  ].map(record => ({
+    ...record,
+    suite: "test:visual-full-cell-code",
+    expect: [/^full cell selection becomes inline Code$/],
+    mustPass: [/^partial cell selection remains inline Code$/,
+      /^Code refuses a collapsed cell selection$/,
+      /^Code refuses a range crossing cells$/,
+      /^Code refuses a range starting at the row boundary$/,
+      /^Code refuses a non-editable fenced cell$/],
+    expectedFailureCount: 1, requireExactFailures: true, requireMustPassAssertions: true,
+  })),
+  ...[
     ["R1858", "omit the shutdown fixture's save queue count",
       "    saveQueuePendingCount: 0,\n", "", ["bindings", "queue", "commitDeadline", "commitTimeout", "liveVote"]],
     ["R1859", "omit the shutdown fixture's receipt owner",
@@ -35521,6 +35551,7 @@ function proveCompanionTranscriptRoles() {
     REVERTS.filter((r) => Number.isSafeInteger(r.expectedFailureCount) && !SYNTAX_REVERT_IDS.includes(r.id))
       .map((r) => r.id)
       .join(",") ===
+        "VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
         "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
