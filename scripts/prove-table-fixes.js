@@ -3829,6 +3829,22 @@ const REVERTS = [
     expectedFailureCount: 2, requireExactFailures: true, requireMustPassAssertions: true,
   },
   {
+    id: "TABLE-POPUP-INLINE-CODE-STYLE",
+    what: "leave editable table code out of the reader's inline code palette",
+    file: CSS,
+    suite: "test:visual-table-popup",
+    from: '.inline-source-editor code,\n.table-cell-grid :where([contenteditable="true"] code:not([class*="language-"])) {\n' +
+      "  background: var(--code-inline-bg);",
+    to: ".inline-source-editor code {\n  background: var(--code-inline-bg);",
+    expect: [/^light editable table inline code matches the main view$/,
+      /^dark editable table inline code matches the main view$/],
+    mustPass: [/^light inline code preserves table geometry and cell focus$/,
+      /^dark inline code preserves table geometry and cell focus$/,
+      /^Cancel leaves the inline-code style fixture unchanged$/,
+      /^light language-tagged table code keeps its syntax palette and font$/],
+    expectedFailureCount: 2, requireExactFailures: true, requireMustPassAssertions: true,
+  },
+  {
     id: "TABLE-POPUP-FULL-CODE-DIRECTION",
     what: "restore popup Code history with ordered range endpoints only",
     file: path.join(SRC, "inline-formatting.js"),
@@ -20177,7 +20193,7 @@ const REVERTS = [
     what: "move the inline-code colour rule AFTER the syntax block, inverting the source-order tie",
     file: CSS,
     from:
-      ".markdown-body code,\n.inline-source-editor code {\n" +
+      '.markdown-body code,\n.inline-source-editor code,\n.table-cell-grid :where([contenteditable="true"] code:not([class*="language-"])) {\n' +
       "  background: var(--code-inline-bg);\n" +
       "  color: var(--code-inline-fg);\n" +
       "}",
@@ -20186,7 +20202,7 @@ const REVERTS = [
       file: CSS,
       from: "/* Inline code */\n:not(pre) > code[class*=\"language-\"] {",
       to:
-        ".markdown-body code,\n.inline-source-editor code {\n" +
+        '.markdown-body code,\n.inline-source-editor code,\n.table-cell-grid :where([contenteditable="true"] code:not([class*="language-"])) {\n' +
         "  background: var(--code-inline-bg);\n" +
         "  color: var(--code-inline-fg);\n" +
         "}\n\n" +
@@ -35704,7 +35720,7 @@ function proveCompanionTranscriptRoles() {
         "EDIT-SAVE-OVERWRITE-BYTES,EDIT-RELOAD-DISABLED," +
         "VISUAL-ERROR-BANNER-PALETTE,VISUAL-ERROR-BANNER-ICON," +
         "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
-        "TABLE-POPUP-FULL-CELL-CODE,TABLE-POPUP-FULL-CODE-DIRECTION," +
+        "TABLE-POPUP-FULL-CELL-CODE,TABLE-POPUP-INLINE-CODE-STYLE,TABLE-POPUP-FULL-CODE-DIRECTION," +
         "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +

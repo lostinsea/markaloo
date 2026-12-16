@@ -923,6 +923,119 @@ async function runTablePopupFormatting() {
   return [controls, popupBreak, literal, ...boundaries];
 }
 
+async function runTablePopupCodeStyle() {
+  const file = path.join(evidence, 'table-popup-code-style.md');
+  const source = '# Inline code comparison\n\nMain view: check `status_ok` now.\n\n' +
+    '| Selected cell | Unselected cell |\n| --- | --- |\n' +
+    '| Check status_ok now | Check `status_ok` now <code class="language-js">42</code> |\n';
+  const cell = '#tableCellGrid tbody [contenteditable="true"]';
+  const snapshot = () => page(`(() => {
+    const properties = ['display', 'fontFamily', 'fontSize', 'lineHeight', 'color', 'backgroundColor',
+      'padding', 'borderRadius', 'borderWidth', 'borderStyle'];
+    const read = node => {
+      const style = getComputedStyle(node);
+      return Object.fromEntries(properties.map(prop => [prop, style[prop]]));
+    };
+    const main = document.querySelector('#viewer p code');
+    const grid = document.getElementById('tableCellGrid');
+    const table = grid.querySelector('table');
+    const palette = root => {
+      const code = root.querySelector('code.language-js');
+      if (code?.textContent !== '42') throw new Error('Unproved language-tagged code');
+      const { color, backgroundColor } = getComputedStyle(code);
+      return [color, backgroundColor];
+    };
+    const width = node => node.getBoundingClientRect().width;
+    const height = node => node.getBoundingClientRect().height;
+    return {
+      main: read(main),
+      syntax: [palette(document.getElementById('viewer')), palette(grid)],
+      syntaxFont: getComputedStyle(grid.querySelector('code.language-js')).fontFamily,
+      defaultCodeFont: getComputedStyle(document.querySelector('[data-table-cell-format="code"] code')).fontFamily,
+      size: [width(table), height(table)],
+      cells: [...grid.querySelectorAll(${q(cell)})].map(node => {
+        const code = node.querySelector('code');
+        const owner = node.closest('td');
+        const style = getComputedStyle(owner);
+        const box = node.getBoundingClientRect(), viewport = grid.getBoundingClientRect();
+        return {
+          text: code?.textContent ?? null, code: code ? read(code) : null,
+          visible: code ? [...code.getClientRects()].some(rect => rect.width > 0) &&
+            [...code.getClientRects()].every(rect =>
+              rect.left >= Math.max(box.left, viewport.left) && rect.right <= Math.min(box.right, viewport.right) &&
+              rect.top >= Math.max(box.top, viewport.top) && rect.bottom <= Math.min(box.bottom, viewport.bottom)) : false,
+          width: width(owner), selected: owner.classList.contains('table-cell-selected'),
+          focused: node === document.activeElement, outline: style.outline,
+          editorOutline: getComputedStyle(node).outline, cellBg: style.backgroundColor,
+          editorBg: getComputedStyle(node).backgroundColor,
+        };
+      }),
+    };
+  })()`);
+  const contrast = (fg, bg) => {
+    const luminance = color => {
+      const channels = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color)?.slice(1);
+      return channels?.map(byte => Number(byte) / 255)
+        .map(n => n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)
+        .reduce((sum, n, i) => sum + n * [0.2126, 0.7152, 0.0722][i], 0) ?? NaN;
+    };
+    const [a, b] = [luminance(fg), luminance(bg)];
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  };
+  fs.writeFileSync(file, source);
+  await open(file, 'Inline code comparison');
+  const results = [];
+  for (const mode of ['light', 'dark']) {
+    await page(`document.querySelector('.custom-theme-option[data-mode=${mode}]').click()`);
+    await waitPage(`${mode} default theme is active`, `!document.body.dataset.theme &&
+      document.body.classList.contains('dark-mode') === ${mode === 'dark'}`);
+    await waitPage('the main view renders the comparison code', `document.querySelector('#viewer p code')?.textContent === 'status_ok'`);
+    await page('document.fonts.ready.then(() => true)');
+    await screenshot(`inline-code-main-${mode}.png`);
+    await openRenderedContext('Table', 1);
+    await waitPage('the comparison has an owned table draft', `tableCellDialog.open &&
+      tableCellSession?.selection.visual && tableCellSession.selection.isCurrent() &&
+      document.querySelectorAll(${q(cell)}).length === 2`);
+    await pointer(cell);
+    await selectText(cell, 6, 15);
+    const before = await snapshot();
+    assert.deepEqual(before.cells.map(({ text, selected, focused }) => ({ text, selected, focused })), [
+      { text: null, selected: true, focused: true }, { text: 'status_ok', selected: false, focused: false },
+    ], 'the selection is in a plain editable cell next to an authored code span');
+    assert.equal(before.cells[0].outline.includes('solid 2px'), true, 'the selected-cell outline is live');
+    assert.equal(await page('getSelection().toString()'), 'status_ok');
+
+    await pointer('[data-table-cell-format="code"]');
+    await waitPage('Code formats just the chosen text', `document.querySelector(${q(`${cell} code`)})?.textContent ===
+      'status_ok' && document.querySelector(${q(cell)}).textContent === 'Check status_ok now'`);
+    await selectText(cell, 5); // Keep the cell selected, but show the pill without a text-selection overlay.
+    const after = await snapshot();
+    const ratio = contrast(after.main.color, after.main.backgroundColor);
+    const matches = ratio >= 4.5 && after.cells.every(({ code }) => code &&
+      Object.keys(after.main).every(prop => code[prop] === after.main[prop]));
+    const syntax = after.syntax[0].every((value, i) => value === after.syntax[1][i]) &&
+      (mode === 'dark' || after.syntax[0][0] !== after.main.color) &&
+      after.syntaxFont === after.defaultCodeFont && after.syntaxFont !== after.main.fontFamily;
+    const geometry = after.size.every((value, i) => Math.abs(value - before.size[i]) <= 1) &&
+      after.cells.every(({ text, code, visible, width, ...state }, i) => {
+        const { text: oldText, code: oldCode, visible: oldVisible, width: oldWidth, ...oldState } = before.cells[i];
+        return text === 'status_ok' && visible && Math.abs(width - oldWidth) <= 12 &&
+          Object.keys(state).every(prop => state[prop] === oldState[prop]);
+      });
+    console.log(`${matches ? 'PASS' : 'FAIL'}  ${mode} editable table inline code matches the main view`);
+    console.log(`${geometry ? 'PASS' : 'FAIL'}  ${mode} inline code preserves table geometry and cell focus`);
+    console.log(`${syntax ? 'PASS' : 'FAIL'}  ${mode} language-tagged table code keeps its syntax palette and font`);
+    console.log(JSON.stringify({ mode, contrast: ratio, themeStyle: after.main,
+      ...(matches && geometry && syntax ? {} : { before, after }) }));
+    results.push(matches, geometry, syntax);
+    await screenshot(`inline-code-popup-${mode}.png`);
+    await pointer('#tableCellCancel');
+    await waitPage('Cancel closes the inline-code comparison', '!tableCellDialog.open');
+    await assertExact('Cancel leaves the inline-code style fixture unchanged', source);
+  }
+  return results;
+}
+
 async function runTablePopupFullCode(canonicalPath) {
   const file = path.join(evidence, 'popup-full-cell-code.md');
   const heading = canonicalPath ? 'Markaloo Visual Stress Document' : 'Popup full cell code';
@@ -7098,13 +7211,14 @@ app.whenReady().then(async () => {
   else if (process.argv.includes('--warning-dismiss')) return runWarningDismissal();
   else if (process.argv.includes('--error-banner')) return runErrorBanner();
   else if (process.argv.includes('--table-popup-layout')) return runTablePopupLayout();
+  else if (process.argv.includes('--table-popup-code-style')) return tableCheckResult(...await runTablePopupCodeStyle());
   else if (process.argv.includes('--table-popup-formatting')) {
     const formatting = await runTablePopupFormatting();
     if (!formatting.every(Boolean)) {
       console.log('NOT RUN  full-cell Code checks require the popup formatting suite to settle');
       return tableCheckResult(...formatting);
     }
-    return tableCheckResult(...formatting, ...await runTablePopupFullCode());
+    return tableCheckResult(...formatting, ...await runTablePopupFullCode(), ...await runTablePopupCodeStyle());
   }
   else if (process.argv.some(arg => arg === '--table-popup-full-code' || arg.startsWith('--table-popup-full-code='))) {
     const fixture = process.argv.find(arg => arg.startsWith('--table-popup-full-code='));

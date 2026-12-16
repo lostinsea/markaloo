@@ -9910,7 +9910,8 @@ app.whenReady().then(async () => {
     let deScopedSeen = 0;
     const groupedDarkCodeCompared = [];
     const GROUPED_BASELINE_SELECTORS = {
-      "styles.css|.markdown-body code": ".markdown-body code, .inline-source-editor code",
+      "styles.css|.markdown-body code":
+        '.markdown-body code, .inline-source-editor code, .table-cell-grid :where([contenteditable="true"] code:not([class*="language-"]))',
       "styles.css|.markdown-body .table-container.table-breakout":
         ".markdown-body .table-container.table-breakout, .markdown-body .mermaid-container.mermaid-breakout",
       "custom-styles.css|.tools-menu-item.has-flyout": ".tools-menu-item.has-flyout, button.tools-menu-item",
