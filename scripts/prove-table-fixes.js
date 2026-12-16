@@ -3835,11 +3835,61 @@ const REVERTS = [
     id: "VISUAL-TABLE-MERMAID-BUSY-FEEDBACK",
     what: "tell the user to use Advanced while a pending Mermaid redraw blocks the table projection",
     file: path.join(SRC, "renderer.js"),
-    from: "    if (mermaidSettleResolve) onRefusal?.('busy');",
-    to: "    if (mermaidSettleResolve) onRefusal?.('projection');",
+    from: "    if (onRefusal && cellTarget && !cellTarget.input && (mermaidSettleResolve ||\n",
+    to: "    if (onRefusal && cellTarget && !cellTarget.input && (\n",
     suite: "test:visual-empty-block-actions",
     expect: [/^Bold asks the user to wait during a pending Mermaid redraw$/],
     mustPass: [/^Bold tells the user to close Search before formatting a cell$/, /^empty Enter block opens Table at the caret$/],
+    expectedFailureCount: 1, requireExactFailures: true, requireMustPassAssertions: true,
+  },
+  {
+    id: "VISUAL-TABLE-VISIBLE-MERMAID-FEEDBACK",
+    what: "tell the user to use Advanced during a real visible-only Mermaid redraw",
+    file: path.join(SRC, "renderer.js"),
+    from: "    if (onRefusal && cellTarget && !cellTarget.input && (mermaidSettleResolve ||\n" +
+      "        (visibleMermaidRedraw?.generation === renderGeneration &&\n" +
+      "          visibleMermaidRedraw.nodes.some(pre => viewer.contains(pre) && missingSvg(pre)))) &&\n",
+    to: "    if (onRefusal && cellTarget && !cellTarget.input && mermaidSettleResolve &&\n",
+    suite: "test:visual-empty-block-actions",
+    expect: [/^Bold asks the user to wait during a visible-only Mermaid redraw$/,
+      /^Refused Bold checks table image markup without an active document$/],
+    mustPass: [/^Bold asks the user to wait during a pending Mermaid redraw$/,
+      /^Bold directs an idle Mermaid cache miss to Advanced$/,
+      /^Unsafe live Code projection still directs the user to Advanced while Mermaid is pending$/,
+      /^An unsafe table stage still directs the user to Advanced during a visible redraw$/,
+      /^A retired table owner still gets stale feedback while Mermaid is pending$/,
+      /^Bold succeeds without a banner after the visible redraw releases$/,
+      /^A deferred flag with no Mermaid diagram does not block Bold$/],
+    expectedFailureCount: 2, requireExactFailures: true, requireMustPassAssertions: true,
+  },
+  {
+    id: "VISUAL-TABLE-REDRAW-UNSAFE-FEEDBACK",
+    what: "tell the user to wait even if the table stage would reject the edit after redraw",
+    file: path.join(SRC, "renderer.js"),
+    from: "          visibleMermaidRedraw.nodes.some(pre => viewer.contains(pre) && missingSvg(pre)))) &&\n" +
+      "        prepareVisualTableProjection(projection, before, candidate, from, cellTarget,\n" +
+      "          document.implementation.createHTMLDocument())) onRefusal('busy');",
+    to: "          visibleMermaidRedraw.nodes.some(pre => viewer.contains(pre) && missingSvg(pre))))) onRefusal('busy');",
+    suite: "test:visual-empty-block-actions",
+    expect: [/^An unsafe table stage still directs the user to Advanced during a visible redraw$/,
+      /^Refused Bold checks table image markup without an active document$/],
+    mustPass: [/^Bold asks the user to wait during a visible-only Mermaid redraw$/,
+      /^Unsafe live Code projection still directs the user to Advanced while Mermaid is pending$/,
+      /^Bold succeeds without a banner after the visible redraw releases$/],
+    expectedFailureCount: 2, requireExactFailures: true, requireMustPassAssertions: true,
+  },
+  {
+    id: "VISUAL-TABLE-REDRAW-INERT-FEEDBACK",
+    what: "parse table images in the active document even though the formatting action is refused",
+    file: path.join(SRC, "renderer.js"),
+    from: "        prepareVisualTableProjection(projection, before, candidate, from, cellTarget,\n" +
+      "          document.implementation.createHTMLDocument())) onRefusal('busy');",
+    to: "        prepareVisualTableProjection(projection, before, candidate, from, cellTarget)) onRefusal('busy');",
+    suite: "test:visual-empty-block-actions",
+    expect: [/^Refused Bold checks table image markup without an active document$/],
+    mustPass: [/^Bold asks the user to wait during a visible-only Mermaid redraw$/,
+      /^An unsafe table stage still directs the user to Advanced during a visible redraw$/,
+      /^Bold succeeds without a banner after the visible redraw releases$/],
     expectedFailureCount: 1, requireExactFailures: true, requireMustPassAssertions: true,
   },
   {
@@ -35826,7 +35876,8 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-ERROR-BANNER-PALETTE,VISUAL-ERROR-BANNER-ICON," +
         "VISUAL-ACTION-MISSING-CARET,VISUAL-READONLY-ACTION-TARGET,VISUAL-READONLY-TABLE-TARGET," +
         "VISUAL-PROTECTED-PROSE-FEEDBACK,VISUAL-TABLE-PANEL-FEEDBACK,VISUAL-READONLY-RAW-CODE-TARGET," +
-        "VISUAL-READONLY-RAW-MERMAID-TARGET,VISUAL-TABLE-MERMAID-BUSY-FEEDBACK,TABLE-POPUP-WRAPPED-FORMAT-FEEDBACK," +
+        "VISUAL-READONLY-RAW-MERMAID-TARGET,VISUAL-TABLE-MERMAID-BUSY-FEEDBACK,VISUAL-TABLE-VISIBLE-MERMAID-FEEDBACK," +
+        "VISUAL-TABLE-REDRAW-UNSAFE-FEEDBACK,VISUAL-TABLE-REDRAW-INERT-FEEDBACK,TABLE-POPUP-WRAPPED-FORMAT-FEEDBACK," +
         "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
         "TABLE-POPUP-FULL-CELL-CODE,TABLE-POPUP-INLINE-CODE-STYLE,TABLE-POPUP-FULL-CODE-DIRECTION," +
         "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
