@@ -805,7 +805,7 @@ async function runTablePopupFormatting() {
   console.log(controls ? `PASS  ${groups}` : `FAIL  ${groups}`);
   if (!controls) {
     console.log('NOT RUN  cell actions require the formatting toolbar');
-    return tableCheckResult(false);
+    return [false];
   }
   await pointer(format('bold'));
   await waitPage('partial selection becomes bold without changing surrounding text', `document.querySelector(${q(cell)}).textContent ===
@@ -920,7 +920,209 @@ async function runTablePopupFormatting() {
   await click(action('redo'));
   await assertExact('document Redo restores the exact table bytes', expected);
   await save(expected, file);
-  return tableCheckResult(controls, popupBreak, literal, ...boundaries);
+  return [controls, popupBreak, literal, ...boundaries];
+}
+
+async function runTablePopupFullCode(canonicalPath) {
+  const file = path.join(evidence, 'popup-full-cell-code.md');
+  const heading = canonicalPath ? 'Markaloo Visual Stress Document' : 'Popup full cell code';
+  const value = canonicalPath ? 'Duplicate row 001, field 01, review state pending' : 'Use code here';
+  const source = canonicalPath ? fs.readFileSync(canonicalPath, 'utf8') :
+    `\uFEFF# ${heading}\r\n\r\n| A | B | C |\r\n| --- | --- | --- |\r\n` +
+    `| ${value} | **Keep \\| this** | &#96;&#96;&#96;text<br>protected |\r\n`;
+  if (canonicalPath) {
+    assert.equal(createHash('sha256').update(source).digest('hex'),
+      'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
+    for (const asset of ['markaloo-logo.png', 'markaloo-icon.png', 'markaloo-file.png']) {
+      fs.copyFileSync(path.join(path.dirname(canonicalPath), asset), path.join(evidence, asset));
+    }
+    win.setContentSize(1320, 780);
+    await waitPage('desktop popup proof viewport', 'innerWidth === 1320 && innerHeight === 780');
+  }
+  fs.writeFileSync(file, source);
+  const base = '#tableCellGrid tbody [data-table-cell]';
+  const cell = `#tableCellGrid tbody tr:first-child td:first-of-type [data-table-cell]`;
+  const first = `document.querySelector(${q(cell)})`;
+  const code = '[data-table-cell-format="code"]';
+  const button = `document.querySelector(${q(code)})`;
+  const openTable = async () => {
+    await openRenderedContext('Table', 1);
+    await waitPage('editable Visual table draft is owned', `tableCellDialog.open && tableCellSession?.ready &&
+      tableCellSession.selection.visual && tableCellSession.selection.isCurrent()`);
+  };
+  const state = () => page(`(() => {
+    const root = ${first}, selection = getSelection(), range = selection.getRangeAt(0);
+    return { selected: range.toString(), inCell: root.contains(range.commonAncestorContainer),
+      backward: !range.collapsed && selection.anchorNode === range.endContainer &&
+        selection.anchorOffset === range.endOffset,
+      focused: document.activeElement === root, disabled: ${button}.disabled,
+      code: root.querySelector('code')?.textContent ?? null, fenced: !!root.querySelector('pre'),
+      source: tableCellInputs.get(root).engine.readSource(), error: tableCellError.textContent };
+  })()`);
+  const refuse = async (name, selection, text) => {
+    await page(selection);
+    await frame();
+    assert.equal(await page('getSelection().getRangeAt(0).toString().trim()'), text, name);
+    assert.equal(await page(`${button}.disabled`), true, name);
+    await pointer(code);
+    assert.equal((await state()).source, value, name);
+    console.log(`PASS ${name}`);
+  };
+  await open(file, heading);
+  await openTable();
+  const partial = canonicalPath ? 'review' : 'code';
+  const mod = process.platform === 'darwin' ? 'meta' : 'ctrl';
+  const results = [];
+  await selectText(cell, value.indexOf(partial), value.indexOf(partial) + partial.length);
+  assert.equal((await state()).selected, partial);
+  await pointer(code);
+  let observed = await state();
+  assert.equal(observed.code, partial);
+  assert.equal(observed.source, value.replace(partial, '`' + partial + '`'));
+  assert.equal(observed.selected, partial);
+  console.log('PASS popup Code applies to a partial cell selection');
+  shortcut('Z', mod);
+  await waitPage('native popup Undo restores plain text', `!${first}.querySelector('code')`);
+  assert.equal((await state()).source, value);
+
+  if (!canonicalPath) {
+    await refuse('popup Code refuses an empty selection', `getSelection().collapse(${first}.firstChild, 0)`, '');
+    await refuse('popup Code refuses a cross-cell selection', `(() => {
+      ${first}.blur();
+      const row = ${first}.closest('tr');
+      getSelection().setBaseAndExtent(row, 1, row, 3);
+      const range = getSelection().getRangeAt(0);
+      if (range.commonAncestorContainer !== row || range.startOffset !== 1 || range.endOffset !== 3) {
+        throw new Error('Unproved cross-cell selection');
+      }
+    })()`, value + 'Keep | this');
+    await refuse('popup Code refuses a structural row label', `getSelection().selectAllChildren(${first}.closest('tr').firstElementChild)`, 'Row 1');
+    await page(`(() => {
+      const root = document.querySelectorAll(${q(base)})[1];
+      root.focus();
+      getSelection().selectAllChildren(root);
+    })()`);
+    await frame();
+    assert.equal(await page(`getSelection().toString() === 'Keep | this' && !${button}.disabled &&
+      getSelection().getRangeAt(0).commonAncestorContainer === document.querySelectorAll(${q(base)})[1]`), true);
+    await pointer(code);
+    const richName = 'popup Code applies to the full text inside an inline mark';
+    const rich = await page(`(() => {
+      const root = document.querySelectorAll(${q(base)})[1];
+      return { code: root.querySelector('strong code')?.textContent ?? null,
+        source: tableCellInputs.get(root).engine.readSource(), selected: getSelection().toString() };
+    })()`);
+    const richPass = rich.code === 'Keep | this';
+    assert.deepEqual(rich, { code: richPass ? 'Keep | this' : null,
+      source: richPass ? '**`Keep \\| this`**' : '**Keep \\| this**', selected: 'Keep | this' });
+    results.push(richPass);
+    console.log(`${richPass ? 'PASS' : 'FAIL'} ${richName}`);
+    await page(`(() => {
+      const root = document.querySelectorAll(${q(base)})[2];
+      root.focus();
+      getSelection().selectAllChildren(root);
+    })()`);
+    await frame();
+    const invalid = await page(`(() => {
+      const root = document.querySelectorAll(${q(base)})[2];
+      return { value: getSelection().toString(), br: !!root.querySelector('br'), disabled: ${button}.disabled,
+        source: tableCellInputs.get(root).engine.readSource() };
+    })()`);
+    assert.deepEqual(invalid, { value: '```text\nprotected', br: true, disabled: false,
+      source: '&#96;&#96;&#96;text<br>protected' });
+    await pointer(code);
+    assert.equal(await page(`(() => {
+      const root = document.querySelectorAll(${q(base)})[2];
+      return tableCellError.textContent !== '' && !root.querySelector('code,pre') &&
+        tableCellInputs.get(root).engine.readSource() === ${q(invalid.source)};
+    })()`), true);
+    console.log('PASS popup Code refuses a multiline triple-backtick projection');
+    const fence = '```text\nprotected\n```';
+    assert.equal(await page(`(() => {
+      const root = document.querySelectorAll(${q(base)})[2];
+      const transfer = new DataTransfer();
+      transfer.setData('text/plain', ${q(fence)});
+      root.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }));
+      const literal = document.querySelector(${q(`${base}.table-cell-literal`)});
+      literal.focus();
+      literal.select();
+      return literal.value === ${q(fence)} &&
+        literal.selectionEnd - literal.selectionStart === literal.value.length;
+    })()`), true);
+    await frame();
+    assert.equal(await page(`${button}.disabled`), true);
+    await pointer(code);
+    assert.equal(await page(`document.querySelector(${q(`${base}.table-cell-literal`)}).value`), fence);
+    await assertExact('popup Code leaves the literal fenced cell unchanged', source);
+    await pointer('#tableCellCancel');
+    await openTable();
+  }
+
+  await pointer(cell);
+  const [start, end] = await page(`(() => {
+    const root = ${first}, text = document.createTreeWalker(root, NodeFilter.SHOW_TEXT).nextNode();
+    if (text?.data !== ${q(value)} || root.textContent !== text.data) throw new Error('Unproved full-cell value');
+    return [0, text.length].map(offset => {
+      const caret = document.createRange();
+      caret.setStart(text, offset);
+      caret.collapse(true);
+      const rect = caret.getBoundingClientRect();
+      const point = { x: Math.round(rect.left), y: Math.round((rect.top + rect.bottom) / 2) };
+      const hit = document.caretPositionFromPoint(point.x, point.y);
+      if (hit?.offsetNode !== text || hit.offset !== offset) throw new Error('Unproved popup caret point');
+      return point;
+    });
+  })()`);
+  await drag(end, start);
+  assert.deepEqual(await state(), { selected: value, inCell: true, backward: true, focused: true,
+    disabled: false, code: null, fenced: false, source: value, error: '' });
+  if (canonicalPath) await screenshot('popup-full-cell-selected.png');
+  await pointer(code, { scroll: false });
+  observed = await state();
+  const wrapped = '`' + value + '`';
+  const name = 'popup Code applies to the full editable cell selection';
+  if (observed.source === value && observed.error) {
+    assert.equal(observed.code, null);
+    assert.equal(observed.selected, value);
+    await assertExact('the refused popup action leaves the exact source untouched', source);
+    console.log(`FAIL ${name}`);
+    console.log(observed.error);
+    console.log('NOT RUN  popup history and Update require successful full-cell Code');
+    return [...results, false];
+  }
+  assert.deepEqual(observed, { selected: value, inCell: true, backward: true, focused: true,
+    disabled: false, code: value, fenced: false, source: wrapped, error: '' });
+  console.log(`PASS ${name}`);
+  if (canonicalPath) await screenshot('popup-full-cell-inline-code.png');
+
+  const checkHistory = async (key, modifiers, expectedCode, expectedSource) => {
+    shortcut(key, ...modifiers);
+    await waitPage(`native popup ${key} restores its snapshot`, `${expectedCode ? '' : '!'}${first}.querySelector('code')`);
+    const { selected, inCell, focused, backward, source: actual } = await state();
+    assert.deepEqual({ selected, inCell, focused, actual },
+      { selected: value, inCell: true, focused: true, actual: expectedSource });
+    return backward;
+  };
+  const undoDirection = await checkHistory('Z', [mod], false, value);
+  const redoDirection = await checkHistory(process.platform === 'darwin' ? 'Z' : 'Y',
+    process.platform === 'darwin' ? [mod, 'shift'] : [mod], true, wrapped);
+  const retainsDirection = undoDirection && redoDirection;
+  console.log(`${retainsDirection ? 'PASS' : 'FAIL'} popup native Undo and Redo retain the backward selection`);
+  await assertExact('full-cell Code and native history stay local to the popup', source);
+  const expected = source.replace(`| ${value} |`, `| ${wrapped} |`);
+  assert.notEqual(expected, source);
+  await pointer('#tableCellUpdate');
+  await waitPage('Update closes the full-cell Code popup', '!tableCellDialog.open');
+  await assertExact('Update changes only the proved cell bytes', expected);
+  assert.deepEqual(fs.readFileSync(file), Buffer.from(source));
+  await click(action('undo'));
+  await assertExact('one document Undo reverses full-cell Code Update', source);
+  await click(action('redo'));
+  await assertExact('one document Redo restores full-cell Code Update', expected);
+  await waitPage('the first table renders the exact inline Code value',
+    `viewer.querySelector('table:first-of-type tbody td:first-child code')?.textContent === ${q(value)}`);
+  await save(expected, file);
+  return [...results, true, retainsDirection];
 }
 
 async function runFullCellCode(canonicalPath) {
@@ -6896,7 +7098,18 @@ app.whenReady().then(async () => {
   else if (process.argv.includes('--warning-dismiss')) return runWarningDismissal();
   else if (process.argv.includes('--error-banner')) return runErrorBanner();
   else if (process.argv.includes('--table-popup-layout')) return runTablePopupLayout();
-  else if (process.argv.includes('--table-popup-formatting')) return runTablePopupFormatting();
+  else if (process.argv.includes('--table-popup-formatting')) {
+    const formatting = await runTablePopupFormatting();
+    if (!formatting.every(Boolean)) {
+      console.log('NOT RUN  full-cell Code checks require the popup formatting suite to settle');
+      return tableCheckResult(...formatting);
+    }
+    return tableCheckResult(...formatting, ...await runTablePopupFullCode());
+  }
+  else if (process.argv.some(arg => arg === '--table-popup-full-code' || arg.startsWith('--table-popup-full-code='))) {
+    const fixture = process.argv.find(arg => arg.startsWith('--table-popup-full-code='));
+    return tableCheckResult(...await runTablePopupFullCode(fixture?.slice('--table-popup-full-code='.length)));
+  }
   else if (process.argv.includes('--table-cell-keys')) return runTableCellKeys();
   else if (process.argv.includes('--empty-block-actions')) return runEmptyBlockActions();
   else if (process.argv.includes('--list-delete')) return runListDelete();
