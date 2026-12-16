@@ -96,7 +96,27 @@ body.dark-mode #wysiwyg-surface { color-scheme: dark; }
   align-items: center;
   justify-content: space-between;
 }
-#wysiwyg-surface .wysiwyg-notice [role="status"]:not(:empty) { padding: .25rem .5rem; }
+#wysiwyg-surface .wysiwyg-notice:has(> [role="status"]:not(:empty)) {
+  color: color-mix(in srgb, var(--edit-error-fg) 55%, var(--text-primary));
+  background-color: color-mix(in srgb, var(--edit-error-fg) 24%, var(--header-bg));
+  border: 1px solid currentColor;
+}
+#wysiwyg-surface .wysiwyg-notice-icon {
+  display: none;
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-inline-start: .5rem;
+}
+#wysiwyg-surface .wysiwyg-notice:has(> [role="status"]:not(:empty)) > .wysiwyg-notice-icon {
+  display: block;
+}
+#wysiwyg-surface .wysiwyg-notice [role="status"]:not(:empty) {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: .25rem .5rem;
+}
 #wysiwyg-surface .wysiwyg-notice button:not([hidden]) {
   display: grid;
   place-items: center;

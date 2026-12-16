@@ -494,6 +494,112 @@ async function run() {
   console.log('PASS long ordered markers use the same numbering and geometry in Reading and Visual');
 }
 
+async function runErrorBanner() {
+  const fixture = process.env.MARKALOO_VISUAL_MANUAL_STRESS;
+  const file = fixture ? path.join(evidence, 'wysiwyg-stress.md') : filename;
+  const source = fixture ? fs.readFileSync(fixture, 'utf8') : original;
+  if (fixture) {
+    assert.equal(createHash('sha256').update(source).digest('hex'),
+      'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
+    fs.writeFileSync(file, source);
+    for (const [asset, name] of [['logo.png', 'markaloo-logo.png'], ['app-icon.png', 'markaloo-icon.png'],
+      ['file-icon.png', 'markaloo-file.png']]) {
+      fs.copyFileSync(path.join(__dirname, '../../assets', asset), path.join(evidence, name));
+    }
+  }
+  await open(file, fixture ? 'Markaloo Visual Stress Document' : 'Visual fixture');
+
+  const banner = `${v} .wysiwyg-notice`;
+  const message = 'Markdown has no standard underline syntax. Use Advanced.';
+  const announce = async () => {
+    await selectText(`${input} p[contenteditable=true]`, 1);
+    shortcut('U', 'control');
+    await waitPage('the real Visual refusal has its original text',
+      `document.querySelector(${q(`${banner} [role="status"]`)}).textContent === ${q(message)}`);
+  };
+  const measure = () => page(`(() => {
+    const banner = document.querySelector(${q(banner)});
+    const status = banner.querySelector('[role="status"]');
+    const icon = banner.querySelector(':scope > svg');
+    const dismiss = banner.querySelector('button');
+    const style = getComputedStyle(banner), textStyle = getComputedStyle(status);
+    const context = document.createElement('canvas').getContext('2d');
+    const rgba = color => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      return [...context.getImageData(0, 0, 1, 1).data];
+    };
+    const luminance = ([r, g, b]) => [r, g, b].map(byte => byte / 255)
+      .map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)
+      .reduce((sum, channel, i) => sum + channel * [.2126, .7152, .0722][i], 0);
+    const contrast = (a, b) => {
+      const x = luminance(a), y = luminance(b);
+      return (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
+    };
+    const fill = rgba(style.backgroundColor), border = rgba(style.borderTopColor);
+    const header = rgba(getComputedStyle(banner.parentElement).backgroundColor);
+    const box = banner.getBoundingClientRect(), textBox = status.getBoundingClientRect();
+    const closeBox = dismiss.getBoundingClientRect(), iconBox = icon?.getBoundingClientRect();
+    const words = document.createRange();
+    words.selectNodeContents(status);
+    return {
+      fill, borderWidth: parseFloat(style.borderTopWidth),
+      contrast: [contrast(rgba(textStyle.color), fill), contrast(border, fill), contrast(border, header)],
+      icon: !!icon?.checkVisibility() && icon.getAttribute('aria-hidden') === 'true' &&
+        !!icon.querySelector('path[d]') && getComputedStyle(icon).stroke === textStyle.color &&
+        iconBox.width >= 16 && iconBox.right <= textBox.left + 1,
+      oneLiveRegion: banner.querySelectorAll('[role="status"], [role="alert"], [aria-live]').length === 1,
+      fits: dismiss.checkVisibility() && closeBox.width >= 28 && closeBox.height >= 28 &&
+        textBox.right <= closeBox.left + 1 && closeBox.right <= box.right &&
+        status.scrollWidth <= status.clientWidth && banner.scrollWidth <= banner.clientWidth &&
+        box.left >= 0 && box.right <= innerWidth,
+      lines: words.getClientRects().length,
+      empty: !status.textContent && !icon?.checkVisibility() && !dismiss.checkVisibility() && box.height === 0,
+    };
+  })()`);
+  const results = [];
+  function check(label, passed, details = '') {
+    results.push(passed);
+    console.log(`${passed ? 'PASS' : 'FAIL'}  ${label}${!passed && details ? `  -> ${details}` : ''}`);
+  }
+  await waitPage('installed theme controls', "!!document.querySelector('.custom-scheme-option[data-scheme=abyss]')");
+  for (const [mode, scheme] of [['light', ''], ['dark', ''], ['light', 'clarity'], ['light', 'parchment'],
+    ['dark', 'abyss'], ['dark', 'ember']]) {
+    const label = scheme || mode;
+    const option = scheme ? `.custom-scheme-option[data-scheme=${scheme}]` : `.custom-theme-option[data-mode=${mode}]`;
+    await page(`document.querySelector(${q(option)}).click()`);
+    await waitPage(`body applies ${label}`,
+      `document.body.classList.contains('dark-mode') === ${mode === 'dark'} &&
+        (document.body.dataset.theme || '') === ${q(scheme)}`);
+    const empty = await measure();
+    await announce();
+    const visible = await measure();
+    const [r, g, b, alpha] = visible.fill;
+    const [text, innerBorder, outerBorder] = visible.contrast;
+    const palette = alpha === 255 && r - g >= 20 && r > b && text >= 4.5 && innerBorder >= 3 && outerBorder >= 3 &&
+      visible.borderWidth >= 1;
+    check(`Visual error palette in ${label}`, palette, JSON.stringify(visible));
+    check(`Visual error icon in ${label}`, visible.icon && visible.oneLiveRegion, JSON.stringify(visible));
+    check(`Visual error fits at regular width in ${label}`, visible.fits && visible.lines === 1);
+    if (!scheme && palette && visible.icon) await screenshot(`visual-error-${mode}.png`);
+    await click(`${banner} button[aria-label="Dismiss Visual edit warning"]`);
+    const dismissed = await measure();
+    check(`Visual empty notice stays unstyled in ${label}`, empty.empty && empty.fill[3] === 0 && empty.borderWidth === 0 &&
+      dismissed.empty && dismissed.fill[3] === 0 && dismissed.borderWidth === 0);
+  }
+
+  win.setContentSize(360, 720);
+  await waitPage('owned narrow viewport', 'innerWidth <= 360');
+  await announce();
+  const narrow = await measure();
+  check('Visual error wraps without clipping the dismiss button at narrow width', narrow.fits && narrow.lines > 1,
+    JSON.stringify(narrow));
+  if (narrow.fits && narrow.lines > 1 && narrow.icon) await screenshot('visual-error-narrow-ember.png');
+  await assertExact('Visual error styling and dismissal preserve the exact Markdown', source);
+  return tableCheckResult(...results);
+}
+
 async function runWarningDismissal() {
   const file = path.join(evidence, 'warning.md');
   const other = path.join(evidence, 'other-warning-owner.md');
@@ -6475,6 +6581,7 @@ app.whenReady().then(async () => {
     await runRenderedAcceptance(process.argv.includes('--rendered-context'));
   }
   else if (process.argv.includes('--warning-dismiss')) return runWarningDismissal();
+  else if (process.argv.includes('--error-banner')) return runErrorBanner();
   else if (process.argv.includes('--table-popup-formatting')) return runTablePopupFormatting();
   else if (process.argv.includes('--table-cell-keys')) return runTableCellKeys();
   else if (process.argv.includes('--empty-block-actions')) return runEmptyBlockActions();

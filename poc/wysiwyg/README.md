@@ -18,9 +18,10 @@ steps and run `npm run build-installer -- --config poc/wysiwyg/preview-builder.c
 The installer is written to `dist-visual-preview`. It uses a separate app and
 profile identity and does not check for Markaloo updates. Do not publish it as
 a Markaloo release.
-Use **Dismiss Visual edit warning** to clear a refusal without changing the
-document. A successful edit or history operation, or leaving the document,
-also clears the old warning.
+Visual refusals appear in a red-tinted banner with an error icon in both light
+and dark themes. Use **Dismiss Visual edit warning** to clear a refusal without
+changing the document. A successful edit or history operation, or leaving the
+document, also clears the old warning.
 
 Visual reuses the POC 1 source validator and the real tab's edit-session
 owner, exact draft, undo/redo and Save. Markaloo's ordinary viewer renders
@@ -247,6 +248,7 @@ node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --keyboard
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --context-toolbar
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --dialog-focus
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --toolbar-theme
+npm run test:visual-error-banner
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --profile
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --profile --location=middle
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --profile --location=end

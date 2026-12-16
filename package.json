@@ -49,6 +49,7 @@
     "test:visual-fence-relabel": "electron poc/wysiwyg/markaloo-check.cjs --contextual-media=code-fence",
     "test:visual-mounted-insertion": "electron poc/wysiwyg/markaloo-check.cjs --mounted-paragraph-insertion",
     "test:visual-warning": "electron poc/wysiwyg/markaloo-check.cjs --warning-dismiss",
+    "test:visual-error-banner": "electron poc/wysiwyg/markaloo-check.cjs --error-banner",
     "test:visual-table-popup": "electron poc/wysiwyg/markaloo-check.cjs --table-popup-formatting",
     "test:visual-full-cell-code": "electron poc/wysiwyg/markaloo-check.cjs --full-cell-code",
     "test:visual-empty-block-actions": "electron poc/wysiwyg/markaloo-check.cjs --empty-block-actions",
