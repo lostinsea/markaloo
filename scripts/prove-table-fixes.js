@@ -269,7 +269,7 @@ const VIRTUAL_SUITES = Object.freeze({
     }),
   ])),
   ...Object.fromEntries(["selection", "rows", "splice", "inline", "menus", "provenance", "noop",
-    "transaction", "adoption", "stale", "keyboard", "many"].map(group => [
+    "transaction", "adoption", "stale", "keyboard", "many", "shared"].map(group => [
     "test:table-cells-" + group, Object.freeze({
       npmScript: ["selection", "rows", "splice", "inline"].includes(group)
         ? "test:table-cells-source" : "test:table-cells-proof",
@@ -5468,13 +5468,23 @@ const REVERTS = [
   ...F22_MEASUREMENT_REVERTS,
   ...SAVED_TABLE_CODE_REVERTS,
   {
-    id: "0140-EDITOR-TOOLBAR-ROW", what: "stack the Move controls below the structure controls even when both fit",
+    id: "0140-EDITOR-TOOLBAR-ROW", what: "stack the table toolbar groups even when they fit on one row",
     file: CSS, suite: "test:table-cells-movement",
-    from: ".table-cell-toolbar { display: flex; flex-wrap: wrap;",
-    to: ".table-cell-toolbar { display: flex; flex-direction: column; flex-wrap: wrap;",
-    expect: [/^table toolbar shares a wrapping horizontal layout without changing its named groups$/],
+    from: ".table-cell-toolbar { display: flex; flex-wrap: nowrap;",
+    to: ".table-cell-toolbar { display: flex; flex-direction: column; flex-wrap: nowrap;",
+    expect: [/^structure Move and formatting share one horizontal table toolbar$/],
     mustPass: [/^cell hit resolution accepts text descendants and unused owned cell space$/,
       /^trusted pointer selection accepts the owned text$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "TABLE-CELL-RECOVERY-REVEAL", what: "leave a focused row recovery button outside the toolbar scrollport",
+    file: RENDERER, suite: "test:table-cells-shared",
+    from: "        if (!focus) tableCellInsertBelow.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });\n",
+    to: "",
+    expect: [/^selected-row recovery reveals its focused toolbar button without scrolling the grid or dialog$/],
+    mustPass: [/^selected-row removal starts with its recovery button scrolled out of reach$/,
+      /^empty selected-row recovery updates only its captured source gap as one Undo without Save$/],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
@@ -5534,10 +5544,21 @@ const REVERTS = [
       /^edge cancellation setup actually changes width and captures its pointer /,
       /^edge growth remains within the viewport gutter$/,
       /^edge shrink retains the existing comfortable resize floor$/,
-      /^implicit capture release after pointerup cannot cancel a completed edge width$/],
+      /^implicit capture release after pointerup cannot cancel a completed edge width$/,
+      /^clamped edge drag reaches the collapsed width range$/],
     mustPass: [/^untrusted edge input cannot start resizing$/,
       /^cancel API restores the exact prior width preference$/],
-    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 16,
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 17,
+  },
+  {
+    id: "TABLE-CELL-EDGE-CLAMP", what: "replace the preferred width after a drag that cannot resize the dialog",
+    file: RENDERER, suite: "test:table-cells-movement",
+    from: "before.previewWidth !== undefined && Math.abs(before.previewWidth - before.bounds.width) > .5",
+    to: "before.previewWidth !== undefined",
+    expect: [/^clamped edge drag preserves the previous width preference when the window grows again$/],
+    mustPass: [/^clamped edge drag reaches the collapsed width range$/,
+      /^completed edge resizing retains width preference and natural height right$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
     id: "0140-EDITOR-EDGE-RELEASE", what: "cancel completed edge width on implicit pointer capture release",
@@ -35658,8 +35679,8 @@ function proveCompanionTranscriptRoles() {
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +
-        "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW,0140-EDITOR-CELL-HIT," +
-        "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
+        "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
+        "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
         "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +
         "R1525,R1526,R1527,MODE-TALL-TABLE-BOOKMARK,MODE-TALL-TABLE-BODY-PRIORITY,MODE-TALL-TABLE-SINGLE-RESTORE,MODE-TALL-TABLE-BROWSER-ANCHOR,MODE-TALL-TABLE-HISTORY-SEAL,MODE-TALL-TABLE-SPLIT-FIT,MODE-TALL-TABLE-PIN,MODE-TALL-TABLE-HANDLES,MODE-TALL-TABLE-HEADER-CLEARANCE,MODE-TALL-TABLE-PIN-LIMIT,MODE-DIAGRAM-EXIT,MODE-DIAGRAM-EXIT-INSET,R1528,R1529,R1530,R1531,R1532,R1533,R1534,R1535,R1536," +

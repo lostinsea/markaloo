@@ -4818,13 +4818,17 @@ pre[class*="language-"] {
   width: calc(100vw - 48px);
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - 32px);
-  min-width: min(480px, calc(100vw - 24px));
+  --table-cell-min-width: 752px;
+  min-width: min(var(--table-cell-min-width), calc(100vw - 24px));
   min-height: min(320px, calc(100vh - 32px));
   resize: both;
   overflow: auto;
 }
 .table-cell-dialog[open] { display: flex; flex-direction: column; }
-.table-cell-dialog.table-cell-setup-open { width: min(480px, calc(100vw - 24px)); }
+.table-cell-dialog.table-cell-setup-open {
+  --table-cell-min-width: 480px;
+  width: min(480px, calc(100vw - 24px));
+}
 .table-cell-setup { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 20px; }
 .table-cell-setup label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .table-cell-setup input { width: 70px; padding: 4px 8px; }
@@ -4832,10 +4836,12 @@ pre[class*="language-"] {
 .table-cell-dialog::backdrop { background: rgba(0, 0, 0, .45); }
 .table-cell-dialog h2 { margin: 0; font-size: 18px; }
 .table-cell-dialog > p { margin: 8px 20px; font-size: 13px; }
-.table-cell-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 20px 0; flex-shrink: 0; }
-.table-cell-setup-open .table-cell-toolbar, .table-cell-toolbar[hidden] { display: none; }
-.table-cell-row-actions { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%; }
-.table-cell-move-actions { align-items: center; }
+/* Scroll the strip, not the modal, and leave room for the button focus rings. */
+.table-cell-toolbar { display: flex; flex-wrap: nowrap; align-items: center; gap: 12px; margin: 4px 16px 0; padding: 4px; flex-shrink: 0; overflow-x: auto; scroll-padding-inline: 4px; }
+.table-cell-setup-open .table-cell-toolbar, .table-cell-format-toolbar[hidden] { display: none; }
+.table-cell-row-actions { display: flex; gap: 4px; }
+.table-cell-row-actions, .table-cell-format-toolbar { flex: 0 0 auto; flex-wrap: nowrap; align-items: center; white-space: nowrap; }
+.table-cell-format-toolbar { display: flex; gap: 12px; }
 .table-cell-move-actions > span, .table-cell-format-toolbar > span { margin-right: 4px; font-size: 12px; color: var(--text-secondary); }
 .table-cell-width-edge { position: absolute; top: 8px; bottom: 20px; width: 6px; cursor: ew-resize; touch-action: none; z-index: 3; }
 .table-cell-width-left { left: 0; }

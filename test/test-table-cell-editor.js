@@ -2160,34 +2160,43 @@ function tableCellHitSourceTests() {
   const styles = lf(fs.readFileSync(path.join(ROOT, "src", "styles.css"), "utf8"));
   const html = lf(fs.readFileSync(path.join(ROOT, "src", "index.html"), "utf8"));
   const toolbar = styles.match(/\.table-cell-toolbar \{([^}]*)\}/)?.[1];
-  check("table toolbar shares a wrapping horizontal layout without changing its named groups",
-    toolbar?.includes("display: flex;") && toolbar.includes("flex-wrap: wrap;") &&
+  check("structure Move and formatting share one horizontal table toolbar",
+    toolbar?.includes("display: flex;") && toolbar.includes("flex-wrap: nowrap;") &&
+    toolbar.includes("overflow-x: auto;") &&
     !toolbar.includes("flex-direction: column") &&
-    /<div class="table-cell-toolbar">[\s\S]*id="tableCellRowActions"[\s\S]*id="tableCellMoveActions"[\s\S]*<\/div>\s*<\/div>\s*<p id="tableCellCounts"/.test(html));
+    /<div class="table-cell-toolbar">\s*<div id="tableCellRowActions"[\s\S]*?<\/div>\s*<div id="tableCellMoveActions"[\s\S]*?<\/div>\s*<div id="tableCellFormatActions"[^>]*hidden>[\s\S]*?<\/div>\s*<\/div>\s*<\/div>\s*<p id="tableCellCounts"/.test(html));
 }
 
-async function tableCellToolbarLayoutChecks(page, check, wrapped) {
+async function tableCellToolbarLayoutChecks(page, check, overflows) {
   const layout = await page(() => {
     const rect = node => node.getBoundingClientRect().toJSON();
     const toolbar = document.querySelector(".table-cell-toolbar");
     const groups = ["tableCellRowActions", "tableCellMoveActions"].map(id => document.getElementById(id));
-    return { viewport: { width: innerWidth, height: innerHeight },
+    const [first, last] = [groups[0].firstElementChild, groups[1].lastElementChild];
+    const hit = node => {
+      const box = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    };
+    const initialScroll = toolbar.scrollLeft;
+    toolbar.scrollLeft = 0;
+    const layout = { viewport: { width: innerWidth, height: innerHeight },
       dialog: rect(document.getElementById("tableCellDialog")), toolbar: rect(toolbar),
       counts: rect(document.getElementById("tableCellCounts")),
       gap: parseFloat(getComputedStyle(toolbar).columnGap),
+      overflow: toolbar.scrollWidth - toolbar.clientWidth,
+      dialogOverflow: tableCellDialog.scrollWidth - tableCellDialog.clientWidth,
+      firstHit: hit(first),
       groups: groups.map(group => ({
         bounds: rect(group), role: group.getAttribute("role"), name: group.getAttribute("aria-label"),
-        gap: parseFloat(getComputedStyle(group).columnGap),
         children: [...group.children].map(node => {
-          const box = node.getBoundingClientRect(), style = getComputedStyle(node);
-          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
           return { id: node.id, tag: node.tagName, text: node.textContent.trim(), bounds: rect(node),
-            name: node.getAttribute("aria-label"), title: node.title, disabled: !!node.disabled,
-            margin: parseFloat(style.marginLeft) + parseFloat(style.marginRight),
-            visible: style.visibility === "visible" && node.getClientRects().length > 0,
-            hit: !!hit && node.contains(hit) };
+            name: node.getAttribute("aria-label"), title: node.title, hit: hit(node) };
         }),
       })) };
+    toolbar.scrollLeft = toolbar.scrollWidth;
+    layout.lastHit = hit(last);
+    toolbar.scrollLeft = initialScroll;
+    return layout;
   });
   const [structure, move] = layout.groups;
   const inside = (box, outer) => box.width > 0 && box.height > 0 &&
@@ -2198,32 +2207,25 @@ async function tableCellToolbarLayoutChecks(page, check, wrapped) {
     "tableCellMoveUp", "tableCellMoveDown", "tableCellMoveLeft", "tableCellMoveRight"];
   const children = layout.groups.flatMap(group => group.children);
   const buttons = children.filter(child => child.tag === "BUTTON");
-  const singleLine = group => group.children.every(child =>
+  const singleLine = children => children.every(child =>
     Math.abs((child.bounds.top + child.bounds.bottom) / 2 -
-      (group.children[0].bounds.top + group.children[0].bounds.bottom) / 2) <= 1);
-  const demand = layout.groups.map(group => group.children.reduce((sum, child) =>
-    sum + child.bounds.width + child.margin, 0) + group.gap * (group.children.length - 1));
+      (children[0].bounds.top + children[0].bounds.bottom) / 2) <= 1);
   check("table toolbar retains ordered named structure and Move groups",
     structure.role === "group" && structure.name === "Table structure" &&
     move.role === "group" && move.name === "Move" && move.children[0].text === "Move" &&
     JSON.stringify(buttons.map(button => button.id)) === JSON.stringify(ids) &&
     buttons.every(button => button.name && button.title === button.name), layout);
-  check("table toolbar controls stay visible hit-testable and inside the dialog and viewport",
+  check(overflows ? "narrow table toolbar scrolls to both ends without scrolling the dialog" :
+    "table toolbar controls fit without clipping in the dialog and viewport",
     inside(layout.dialog, { left: 0, top: 0, right: layout.viewport.width, bottom: layout.viewport.height }) &&
     inside(layout.toolbar, layout.dialog) && layout.counts.top >= layout.toolbar.bottom &&
-    layout.groups.every(group => inside(group.bounds, layout.toolbar) &&
-      group.children.every(child => child.visible && child.hit && inside(child.bounds, group.bounds))), layout);
-  check("table toolbar fixture proves " + (wrapped ? "insufficient" : "sufficient") + " horizontal space",
-    demand.every(width => width <= layout.toolbar.width) &&
-    (wrapped ? demand[0] + layout.gap + demand[1] > layout.toolbar.width :
-      demand[0] + layout.gap + demand[1] <= layout.toolbar.width), { demand, layout });
-  check(wrapped ? "table toolbar wraps Move below structure only when needed" :
-    "table toolbar places Move immediately right of structure on the same line",
-    singleLine(structure) && singleLine(move) && (wrapped
-      ? move.bounds.top >= structure.bounds.bottom &&
-        Math.abs(move.bounds.left - structure.bounds.left) <= 1
-      : Math.abs(move.bounds.top - structure.bounds.top) <= 1 &&
-        Math.abs(move.bounds.left - structure.bounds.right - layout.gap) <= 1), layout);
+    layout.dialogOverflow <= 1 &&
+    (overflows ? layout.overflow > 0 && layout.firstHit && layout.lastHit :
+      layout.overflow <= 1 && children.every(child => child.hit && inside(child.bounds, layout.toolbar))), layout);
+  check("table toolbar places Move immediately right of structure on the same line",
+    singleLine(children) &&
+    children.every((child, index) => !index || child.bounds.left >= children[index - 1].bounds.right - .5) &&
+    Math.abs(move.bounds.left - structure.bounds.right - layout.gap) <= 1, layout);
 }
 
 function numberColumnRawSourceTests(cells, marked, protect) {
@@ -2382,6 +2384,7 @@ async function rowRemovalSessionSourceTests(cells) {
   const control = () => ({ disabled: false, attributes: {},
     setAttribute(name, value) { this.attributes[name] = value; }, focus() { focused = this; } });
   const above = control(), below = control(), remove = control(), updateButton = control();
+  below.scrollIntoView = () => {};
   const left = control(), right = control(), deleteColumn = control(), numberColumn = control();
   const up = control(), down = control(), moveLeft = control(), moveRight = control();
   const classList = () => {
@@ -3219,6 +3222,7 @@ async function columnSizingSourceTests(cells, movement = false) {
   }
   const context = vm.createContext({ document, window, ResizeObserver, queueMicrotask,
     getComputedStyle: element => ({ zoom: "1", minWidth: "65px", paddingLeft: "8px", paddingRight: "8px",
+      getPropertyValue: name => name === "--table-cell-min-width" ? "752px" : "",
       borderLeftWidth: "1px", borderRightWidth: "1px", ...element.computedStyle }),
     requestAnimationFrame: callback => { frames.set(++nextFrame, callback); return nextFrame; },
     cancelAnimationFrame: id => frames.delete(id),
@@ -4128,7 +4132,7 @@ async function columnSizingSourceTests(cells, movement = false) {
     window.emit("pointermove", { clientX: 5000 });
     check("edge growth remains within the viewport gutter", edgePopup.style.width === "1576px");
     window.emit("pointermove", { clientX: -5000 });
-    check("edge shrink retains the existing comfortable resize floor", edgePopup.style.width === "480px");
+    check("edge shrink retains the existing comfortable resize floor", edgePopup.style.width === "752px");
     check("the shared cancellation API consumes an active edge gesture", controller.cancel() === true);
     check("cancel API restores the exact prior width preference", edgePopup.style.width === "50vw");
     edge.emit("pointerdown", { isTrusted: true, clientX: 200 });
@@ -4139,6 +4143,19 @@ async function columnSizingSourceTests(cells, movement = false) {
     check("implicit capture release after pointerup cannot cancel a completed edge width",
       Math.abs(parseFloat(edgePopup.style.width) - 55) < .001 && edgePopup.style.width.endsWith("vw") &&
       edgePopup.style.height === "" && !edge.hasPointerCapture(7));
+    const widthPreference = edgePopup.style.width;
+    window.innerWidth = 700;
+    window.emit("resize");
+    edgePopup.bounds.width = 676;
+    edge.emit("pointerdown", { isTrusted: true, clientX: 680 });
+    const clampedMove = window.emit("pointermove", { clientX: 620 });
+    check("clamped edge drag reaches the collapsed width range",
+      clampedMove.defaultPrevented && edgePopup.style.width === "676px" && edge.hasPointerCapture(7));
+    window.emit("pointerup", { clientX: 620 });
+    window.innerWidth = 1600;
+    window.emit("resize");
+    check("clamped edge drag preserves the previous width preference when the window grows again",
+      widthPreference.endsWith("vw") && edgePopup.style.width === widthPreference);
     controller.dispose();
   }
   check("disposing every instance leaves no owned widths observers listeners or frames",
@@ -6932,7 +6949,7 @@ require("./test-userdata-isolation");
           check("cell reference dialog uses its preferred window share while retaining a qualified wide surface in " + theme + " mode",
             layout.dialog.width >= 1100 &&
             Math.abs(layout.dialog.width - Math.min(layout.viewport.width - 24,
-              Math.max(480, layout.viewport.width * preferredWidth))) <= 1, layout);
+              Math.max(752, layout.viewport.width * preferredWidth))) <= 1, layout);
           check("cell help shares the compact button bar and the grid follows its row controls in " + theme + " mode",
             layout.scopeInCopy && layout.helpInCopy && layout.copy.right <= layout.actions.left - 4 &&
             layout.copy.height <= layout.actions.height + 2 &&
@@ -11049,15 +11066,39 @@ require("./test-userdata-isolation");
         return new Promise(resolve=>window.__sharedAnswer=resolve);
       }};true`);
     try {
-      await mouse("tableCellRemoveAdded");
-      check("every selected data-row removal waits for its explicit confirmation",
-        await exec("!!tableCellSession.confirmation&&tableCellGrid.inert&&tableCellUpdate.disabled&&__sharedConfirmation.defaultId==='cancel'"));
-      const pending = await draft();
-      await exec("changeTableCellColumns('right');changeTableCellRows('below');updateTableCells();true");
-      check("pending confirmation refuses row/column/commit mutation",
-        JSON.stringify(await draft()) === JSON.stringify(pending));
-      await exec("__sharedAnswer({choice:'remove',cause:'choice'});true");
-      await wait("selected empty scope", "tableCellSession.rows.length===1&&!tableCellSession.confirmation");
+      await withCellViewport("selected-row recovery toolbar", 400, 800, true, async () => {
+        const scrolled = await exec(`(() => {
+          const toolbar = tableCellRemoveAdded.closest('.table-cell-toolbar');
+          const strip = toolbar.getBoundingClientRect(), below = tableCellInsertBelow.getBoundingClientRect();
+          toolbar.scrollLeft = (below.left + below.right) / 2 - strip.left + 2;
+          const hit = node => {
+            const r = node.getBoundingClientRect();
+            return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+          };
+          return { belowHit: hit(tableCellInsertBelow), removeHit: hit(tableCellRemoveAdded),
+            scroll: toolbar.scrollLeft, dialogScroll: tableCellDialog.scrollTop, gridScroll: tableCellGrid.scrollTop };
+        })()`);
+        check("selected-row removal starts with its recovery button scrolled out of reach",
+          scrolled.scroll > 0 && !scrolled.belowHit && scrolled.removeHit, scrolled);
+        await mouse("tableCellRemoveAdded");
+        check("every selected data-row removal waits for its explicit confirmation",
+          await exec("!!tableCellSession.confirmation&&tableCellGrid.inert&&tableCellUpdate.disabled&&__sharedConfirmation.defaultId==='cancel'"));
+        const pending = await draft();
+        await exec("changeTableCellColumns('right');changeTableCellRows('below');updateTableCells();true");
+        check("pending confirmation refuses row/column/commit mutation",
+          JSON.stringify(await draft()) === JSON.stringify(pending));
+        await exec("__sharedAnswer({choice:'remove',cause:'choice'});true");
+        await wait("selected empty scope", "tableCellSession.rows.length===1&&!tableCellSession.confirmation");
+        const revealed = await exec(`(() => {
+          const r = tableCellInsertBelow.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          return { hit: tableCellInsertBelow.contains(hit), focused: document.activeElement === tableCellInsertBelow,
+            dialogScroll: tableCellDialog.scrollTop, gridScroll: tableCellGrid.scrollTop };
+        })()`);
+        check("selected-row recovery reveals its focused toolbar button without scrolling the grid or dialog",
+          revealed.hit && revealed.focused && revealed.dialogScroll === scrolled.dialogScroll &&
+          revealed.gridScroll === scrolled.gridScroll, revealed);
+      });
     } finally { await exec("window.MarkalooDialogs=__sharedDialogs;true"); }
     await noSelection("empty selected scope fallback focus", ["tableCellInsertBelow"]);
     await mouse("tableCellSession.rows[0].cells[1].input");
@@ -11404,9 +11445,10 @@ require("./test-userdata-isolation");
         check("the initial row-label allocation contains its actual header text " + name + "/" + viewport,
           geometry.labelOverflow <= 1, geometry);
         if (name === "tiny") {
+          // Source mode shows only structure and Move; Visual also needs space for formatting.
           await tableCellToolbarLayoutChecks(page, check, viewport <= 400);
           const expectedPopup = Math.min(geometry.viewport - 24,
-            Math.max(480, Math.min(800, geometry.viewport - 48)));
+            Math.max(752, Math.min(800, geometry.viewport - 48)));
           const share = (geometry.client - geometry.fixed) / rows[0].length;
           check("tiny source opens readably within the viewport " + viewport,
             Math.abs(geometry.popup - expectedPopup) <= .6 &&

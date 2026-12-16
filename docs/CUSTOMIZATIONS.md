@@ -646,8 +646,10 @@ flowchart LR
 - The separate **Move** toolbar group moves the selected body row up/down or
   the selected column left/right. The header stays first; selected-row editing
   keeps movement inside its selected rows and cannot move whole columns.
-- Move follows the structure controls on the same line when space allows.
-  The groups wrap inside narrow dialogs.
+- Structure, Move and (in Visual) cell formatting share one toolbar row.
+  The grid dialog has a 752px minimum where the viewport allows it. On
+  narrower windows the toolbar scrolls sideways independently of the dialog;
+  Insert setup stays compact.
 - Clicking unused space inside a cell selects and focuses that cell.
   Text clicks and drag selection keep their normal behavior.
 - Movement keeps cell source, column alignment and editor state together.

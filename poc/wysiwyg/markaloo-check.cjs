@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { app, BrowserWindow, contentTracing, dialog, shell } = require('electron');
+const { app, BrowserWindow, contentTracing, dialog, screen, shell } = require('electron');
 const evidence = fs.mkdtempSync(path.join(os.tmpdir(), 'markaloo-wysiwyg-'));
 app.setPath('userData', path.join(evidence, 'profile'));
 const filename = path.join(evidence, 'visual.md');
@@ -693,6 +693,94 @@ function tableCheckResult(...results) {
   const failed = results.filter(result => !result).length;
   console.log(`=== ${results.length - failed} passed, ${failed} failed ===`);
   return failed ? 1 : 0;
+}
+
+async function runTablePopupLayout() {
+  const expected = ['tableCellInsertAbove', 'tableCellInsertBelow', 'tableCellRemoveAdded',
+    'tableCellInsertLeft', 'tableCellInsertRight', 'tableCellDeleteColumn', 'tableCellNumberColumn',
+    'tableCellMoveUp', 'tableCellMoveDown', 'tableCellMoveLeft', 'tableCellMoveRight',
+    'bold', 'italic', 'code', 'bullet', 'number'];
+  const rows = [];
+  const display = screen.getDisplayMatching(win.getBounds());
+  const narrowHeight = Math.min(800, display.workAreaSize.height - 64);
+  assert.equal(win.webContents.getZoomFactor(), 1);
+  const atSize = (width, height) => `innerWidth === ${width} && innerHeight === ${height} && devicePixelRatio === ${display.scaleFactor}`;
+  win.setFullScreen(true);
+  await waitPage('full desktop viewport', atSize(display.size.width, display.size.height));
+  await open(filename, 'Visual fixture');
+  await openRenderedContext('Table', 1);
+  await waitPage('owned visual table grid', 'tableCellDialog.open && tableCellSession?.ready && tableCellSession.selection.visual');
+  for (const [size, width, height] of [['desktop', display.size.width, display.size.height],
+    ['minimum', 784, narrowHeight], ['overflow', 700, narrowHeight], ['overflow', 400, narrowHeight]]) {
+    if (size === 'minimum') {
+      win.setFullScreen(false);
+      await wait('window exits fullscreen', () => !win.isFullScreen());
+    }
+    if (size !== 'desktop') win.setContentSize(width, height);
+    await waitPage('exact viewport at 100%', atSize(width, height));
+    const narrow = size === 'overflow';
+    for (const theme of narrow ? ['dark'] : ['light', 'dark']) {
+      await page(`(() => {
+        document.body.removeAttribute('data-theme');
+        document.body.classList.toggle('dark-mode', ${theme === 'dark'});
+      })()`);
+      await frame();
+      await waitPage('table dialog theme transitions finish',
+        `tableCellDialog.getAnimations({ subtree: true }).every(animation => animation.playState === 'finished')`);
+      const layout = await page(`(() => {
+        const dialog = tableCellDialog, toolbar = dialog.querySelector('.table-cell-toolbar');
+        const box = node => node.getBoundingClientRect().toJSON();
+        const inside = (a, b) => a.width > 0 && a.height > 0 &&
+          a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom;
+        const hit = node => {
+          const r = box(node);
+          return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        };
+        const buttons = [...dialog.querySelectorAll('#tableCellRowActions button, #tableCellMoveActions button, #tableCellFormatActions button')];
+        toolbar.scrollLeft = 0;
+        const viewport = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+        const surface = box(dialog), strip = box(toolbar);
+        const boxes = buttons.map(box);
+        const captions = ['tableCellMoveActions', 'tableCellFormatActions'].map(id =>
+          document.getElementById(id).querySelector('span'));
+        const firstHit = hit(buttons[0]);
+        const allFit = [...buttons, ...captions].every(node => inside(box(node), strip) && hit(node));
+        toolbar.scrollLeft = toolbar.scrollWidth;
+        const lastHit = hit(buttons.at(-1)), scroll = toolbar.scrollLeft;
+        toolbar.scrollLeft = 0;
+        return { width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
+          theme: document.body.classList.contains('dark-mode') ? 'dark' : 'light',
+          ids: buttons.map(button => button.id || button.dataset.tableCellFormat),
+          dialogWidth: surface.width, minWidth: getComputedStyle(dialog).minWidth,
+          toolbarHeight: strip.height, controlRows: new Set(boxes.map(r => r.y)).size,
+          captionAligned: captions.every(node => {
+            const r = box(node);
+            return Math.abs(r.y + r.height / 2 - (boxes[0].y + boxes[0].height / 2)) <= 1;
+          }),
+          ordered: boxes.every((r, i) => !i || r.left >= boxes[i - 1].right),
+          allFit, firstHit, lastHit, scroll, overflow: toolbar.scrollWidth - toolbar.clientWidth,
+          chromeFits: inside(surface, viewport) && dialog.scrollWidth === dialog.clientWidth &&
+            [tableCellClose, tableCellGrid, tableCellScope, tableCellHelp, tableCellUpdate, tableCellCancel]
+              .every(node => inside(box(node), surface)) &&
+            [tableCellClose, tableCellUpdate, tableCellCancel].every(hit) };
+      })()`);
+      rows.push(layout);
+      fs.writeFileSync(path.join(evidence, 'table-popup-layout.json'), JSON.stringify(rows, null, 2));
+      assert.deepEqual(layout.ids, expected);
+      assert.equal(layout.theme, theme);
+      assert.equal(layout.controlRows, 1, JSON.stringify(layout));
+      assert.ok(layout.captionAligned && layout.ordered && layout.chromeFits, JSON.stringify(layout));
+      if (narrow) {
+        assert.ok(layout.overflow > 0 && layout.scroll > 0 && layout.firstHit && layout.lastHit, JSON.stringify(layout));
+      } else {
+        assert.ok(layout.allFit && layout.overflow === 0, JSON.stringify(layout));
+        if (size === 'minimum') assert.equal(layout.dialogWidth, 752, JSON.stringify(layout));
+        await screenshot(`table-popup-${width}-${theme}.png`);
+      }
+    }
+  }
+  await click('#tableCellCancel');
+  await assertExact('Cancel leaves the exact source unchanged after layout checks', original);
 }
 
 async function runTablePopupFormatting() {
@@ -6807,6 +6895,7 @@ app.whenReady().then(async () => {
   }
   else if (process.argv.includes('--warning-dismiss')) return runWarningDismissal();
   else if (process.argv.includes('--error-banner')) return runErrorBanner();
+  else if (process.argv.includes('--table-popup-layout')) return runTablePopupLayout();
   else if (process.argv.includes('--table-popup-formatting')) return runTablePopupFormatting();
   else if (process.argv.includes('--table-cell-keys')) return runTableCellKeys();
   else if (process.argv.includes('--empty-block-actions')) return runEmptyBlockActions();

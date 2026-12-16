@@ -12504,6 +12504,8 @@ function createTableCellSizing({
 }) {
   const listeners = [];
   let disposed = false, gesture = null, timer = 0;
+  const minWidth = Number.parseFloat(getComputedStyle(dialog).getPropertyValue('--table-cell-min-width'));
+  if (!Number.isFinite(minWidth) || minWidth <= 0) throw new Error('tableCells.layoutFailed');
   // Choose preferences before layout; viewport clamps must not become the reference.
   let width = Math.max(0, initialWidth) / window.innerWidth;
   let height = null;
@@ -12566,7 +12568,9 @@ function createTableCellSizing({
     if (before.end?.commit && !before.invalid &&
         before.viewportWidth === window.innerWidth && before.viewportHeight === window.innerHeight) {
       if (before.edge) {
-        if (before.previewWidth !== undefined) width = before.previewWidth / before.viewportWidth;
+        if (before.previewWidth !== undefined && Math.abs(before.previewWidth - before.bounds.width) > .5) {
+          width = before.previewWidth / before.viewportWidth;
+        }
       } else {
         const bounds = dialog.getBoundingClientRect();
         const changed = (axis, coordinate) =>
@@ -12591,7 +12595,7 @@ function createTableCellSizing({
   });
   listen(window, 'pointermove', event => {
     if (!current() || !gesture?.edge || gesture.pointerId !== event.pointerId || gesture.invalid) return;
-    const maximum = Math.max(0, window.innerWidth - 24), minimum = Math.min(480, maximum);
+    const maximum = Math.max(0, window.innerWidth - 24), minimum = Math.min(minWidth, maximum);
     // The modal stays centered, so each edge travels half the width change.
     const wanted = gesture.bounds.width + (gesture.side === 'right' ? 2 : -2) * (event.clientX - gesture.clientX);
     gesture.previewWidth = Math.max(minimum, Math.min(maximum, wanted));
@@ -17996,6 +18000,7 @@ async function confirmTableCellDraftAction(session, cell, kind) {
       refreshTableCellRowActions();
       if (session.selection.isCurrent()) {
         (focus?.input || tableCellInsertBelow).focus({ preventScroll: true });
+        if (!focus) tableCellInsertBelow.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
       }
     }
   }
