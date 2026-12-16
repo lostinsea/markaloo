@@ -271,7 +271,7 @@ const VIRTUAL_SUITES = Object.freeze({
     }),
   ])),
   ...Object.fromEntries(["selection", "rows", "splice", "inline", "menus", "provenance", "noop",
-    "transaction", "adoption", "stale", "keyboard", "many", "shared"].map(group => [
+    "transaction", "adoption", "stale", "keyboard", "lists", "many", "shared"].map(group => [
     "test:table-cells-" + group, Object.freeze({
       npmScript: ["selection", "rows", "splice", "inline"].includes(group)
         ? "test:table-cells-source" : "test:table-cells-proof",
@@ -5768,6 +5768,20 @@ const REVERTS = [
     mustPass: [/^cell hit resolution accepts text descendants and unused owned cell space$/,
       /^trusted pointer selection accepts the owned text$/],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "TABLE-CELL-LIST-GUTTER", what: "paint native list markers outside the popup cell border",
+    file: CSS, suite: "test:table-cells-lists",
+    from: ".table-cell-grid div[data-table-cell] ul { padding-inline-start: min(1.25em, 45%); }\n" +
+      ".table-cell-grid div[data-table-cell] ol { padding-inline-start: min(2em, 65%); }\n" +
+      "/* Compact decimal markers leave room for multiple digits at the resize floor. */\n" +
+      ".table-cell-grid div[data-table-cell] ol > li::marker { font: .75em system-ui, sans-serif; }\n",
+    to: "",
+    expect: [/^cell list markers and hanging text stay inside the grid cells (?:normal|700|48)$/],
+    mustPass: [/^cell list fixture has exact editable list markup and borders (?:normal|700|48)$/,
+      /^cell list floor wraps both long tokens 48$/,
+      /^untouched list Update retains exact source history and disk (?:normal|700|48)$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 3,
   },
   {
     id: "TABLE-CELL-RECOVERY-REVEAL", what: "leave a focused row recovery button outside the toolbar scrollport",
@@ -35984,7 +35998,7 @@ function proveCompanionTranscriptRoles() {
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +
-        "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
+        "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
         "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,EXIT-EXACT-DRAFT,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +

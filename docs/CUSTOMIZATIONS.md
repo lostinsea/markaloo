@@ -652,6 +652,9 @@ flowchart LR
   Insert setup stays compact.
 - Clicking unused space inside a cell selects and focuses that cell.
   Text clicks and drag selection keep their normal behavior.
+- Bulleted and numbered lists in the cell grid reserve space for their native
+  markers inside the cell. Wrapped lines align with the item text, not the
+  marker. This does not change the accepted cell source or how it is saved.
 - In the Visual grid, **Code** can wrap part or all of one editable cell's
   text as inline code, including text inside a surrounding bold or italic mark.
   It does not cross cell boundaries or convert
