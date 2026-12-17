@@ -75,16 +75,26 @@ boundaries do not join. Enter or Backspace on an empty list item still exits
 to a paragraph caret. At an interior item, typing separates the lists while
 keeping the existing numbers to the right. Moving a caret alone never adds
 source bytes. In tight nested and task lists with one source line per item,
-Visual also allows typing and Backspace in verified plain-text runs, including
-text beside a link or checkbox. Indentation, markers, links, and checkboxes
-are not editable through those runs. Use Advanced for structure, formatting,
-and lists with unsupported markup or continuation lines. Raw HTML and CSS
+Visual also allows typing, Backspace, and a trusted Enter split at a verified
+plain-text caret, including text beside a link or checkbox. The split keeps
+children with the original item and starts a new unchecked task when applicable.
+It uses the same escaped space as prose when Markdown would otherwise consume
+a moved leading space, turn an empty nested dash into a heading underline, or
+treat an empty checkbox as literal text. Undo and Redo
+restore both the exact source and the caret. Indentation, markers,
+links, and checkboxes are not directly editable through those runs. Use Advanced
+for formatting, unsupported markup or continuation lines, and splits that cannot
+retain the mapped list structure. Raw HTML and CSS
 also keep the normal renderer's output and can be changed only in Advanced.
 
 Run `electron poc/wysiwyg/markaloo-check.cjs --enter-split-join` in an offline
 Windows Sandbox with `MARKALOO_VISUAL_MANUAL_STRESS` set to the pinned stress
 fixture path (with its three sibling images). The probe opens disposable
 copies and checks trusted input, exact source, join caret and Save/reopen.
+Run `--list-enter` with the same fixture for the row-by-row Enter matrix and
+focused boundary controls. It saves the cumulative edits and checks both
+halves of every split after reopening; `--list-enter-smoke` runs just the
+focused controls without the stress fixture.
 Drag across writable paragraphs to apply Bold, Italic, heading styles, or a
 flat list in one Undo step. Bulleted and numbered lists use only the selected
 text when a drag starts or ends inside a paragraph, leaving unselected text

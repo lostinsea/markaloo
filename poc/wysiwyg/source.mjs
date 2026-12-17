@@ -45,6 +45,9 @@ const entity = /&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/gi;
 const invalidText = /[\u0000-\u0009\u000b-\u001f\u007f]/;
 const eols = /\r\n?|\n/g;
 const blockGap = '\n\n';
+const listSpace = '&#32;';
+const emptyListSpace = '&#x20;';
+const encodeListLeadingSpaces = text => text.replace(/^ +/, spaces => listSpace.repeat(spaces.length));
 const recordIndex = records => records?.map(({ from, to, token, listText }) =>
   ({ from, to, type: token.type, ...(listText && { listText }) }));
 
@@ -65,7 +68,8 @@ function listTextPlan(token, raw) {
     const items = [];
     for (const item of list.items) {
       const line = lines.next().value;
-      const marker = /^ *(?:[-+*]|\d{1,9}[.)]) /.exec(line?.[0] ?? '');
+      const lineText = line?.[0].replace(/(?:\r\n?|\n)$/, '') ?? '';
+      const marker = /^( *)([-+*]|\d{1,9}[.)])( |$)/.exec(lineText);
       if (!marker) return null;
       let from = marker[0].length;
       const tokens = item.tokens.slice();
@@ -74,33 +78,50 @@ function listTextPlan(token, raw) {
         if (box?.type !== 'checkbox' || !line[0].startsWith(box.raw, from)) return null;
         from += box.raw.length;
       }
-      const [body, child, extra] = tokens;
-      const lineText = line[0].replace(/(?:\r\n?|\n)$/, '');
-      if (body?.type !== 'text' || extra || child && child.type !== 'list' ||
-          !lineText.startsWith(body.text, from) || /[^ ]/.test(lineText.slice(from + body.text.length))) return null;
+      const content = from;
+      const body = tokens[0]?.type === 'text' ? tokens.shift() : null;
+      if (!body && tokens[0]?.type === 'space' && from === lineText.length) tokens.shift();
+      const [child, extra] = tokens;
+      if (extra || child && child.type !== 'list' || !lineText.startsWith(body?.text ?? '', from)) return null;
       const parts = [];
-      for (const part of body.tokens ?? []) {
-        if (part.type === 'text' && part.raw === part.text && part.text.trim() && !part.text.match(entity)) {
-          parts.push({ run: run++, from: line.index + from, text: part.text });
+      // An empty task needs a payload to remain a checkbox. An empty nested
+      // dash can otherwise become a Setext underline for its parent.
+      const emptySpace = box || marker[2] === '-' && marker[1];
+      const placeholder = emptySpace && lineText.slice(content) === emptyListSpace ? emptyListSpace : '';
+      if (placeholder) from = lineText.length;
+      for (const part of placeholder ? [] : body?.tokens ?? []) {
+        const escaped = !parts.length && /^(?:&#32;)+/.exec(part.raw)?.[0];
+        const rest = part.raw.slice(escaped?.length ?? 0);
+        if (part.type === 'text' && part.raw === part.text && part.text.trim() && !rest.match(entity)) {
+          const leading = escaped ? escaped.length / listSpace.length : 0;
+          parts.push({ run: run++, from: line.index + from, text: ' '.repeat(leading) + rest, ...(leading && { leading }) });
         } else if (part.type === 'link' && part.tokens.length === 1 &&
             part.tokens[0].type === 'text' && part.tokens[0].raw === part.text) {
+          if (!parts.length) parts.push({ run: run++, from: line.index + from, text: '', painted: '', beforeLink: true });
           parts.push({ raw: part.raw, href: part.href, title: part.title, label: part.text });
         } else return null;
         if (!line[0].startsWith(part.raw, from)) return null;
         from += part.raw.length;
       }
       const tail = lineText.slice(from);
-      if (!parts.length || /[^ ]/.test(tail) || tail && parts.at(-1).run == null) return null;
+      if (/[^ ]/.test(tail) || tail && parts.at(-1)?.run == null) return null;
+      if (!parts.length && (!body || placeholder)) {
+        parts.push({ run: run++, from: line.index + content, text: '', painted: body ? ' ' : '',
+          placeholder, fill: marker[3] ? '' : ' ' });
+      } else if (!parts.length) return null;
       if (tail) {
         // Marked trims spaces from the final item. Keep the exact authored
         // suffix available at the caret so typing the next word can continue.
         const last = parts.at(-1);
-        last.painted = last.text;
+        last.painted ??= last.text;
         last.text += tail;
       }
       const nested = child ? walk(child) : null;
       if (child && !nested) return null;
-      items.push({ checked: box?.checked ?? null, parts, nested });
+      items.push({ checked: box?.checked ?? null, parts, nested, line: {
+        from: line.index, to: line.index + lineText.length, content: line.index + content,
+        indent: marker[1], marker: marker[2], ending: line[0].slice(lineText.length),
+      } });
     }
     return { ordered: list.ordered, start: list.start, items };
   }
@@ -108,12 +129,41 @@ function listTextPlan(token, raw) {
   return plan && !lines.next().value?.[0] ? plan : null;
 }
 
-function listTextRun(plan, run) {
-  for (const { parts, nested } of plan.items) {
-    const part = parts.find(part => part.run === run) ?? (nested && listTextRun(nested, run));
-    if (part) return part;
+function listTextLocation(plan, run, path = []) {
+  for (const [index, item] of plan.items.entries()) {
+    const part = item.parts.find(part => part.run === run);
+    if (part) return { plan, index, item, part, path };
+    const nested = item.nested && listTextLocation(item.nested, run, [...path, index]);
+    if (nested) return nested;
   }
   return null;
+}
+
+function listTextShape(plan, edit) {
+  return {
+    ordered: plan.ordered, start: plan.start,
+    items: plan.items.flatMap(item => {
+      const changed = edit?.(item);
+      return (changed ?? [item]).map(({ checked, parts, nested }) => ({
+        checked, parts: parts.flatMap(part => part.run == null ? [part] : part.text ? [part.text] : []),
+        nested: nested && listTextShape(nested, edit),
+      }));
+    }),
+  };
+}
+
+function lastListTextLine(item) {
+  while (item.nested) item = item.nested.items.at(-1);
+  return item.line;
+}
+
+function listTextOffset(part, offset) {
+  return part.from + offset + Math.min(offset, part.leading ?? 0) * (listSpace.length - 1);
+}
+
+function listTextSpelling(part) {
+  const leading = part.leading ?? 0;
+  return part.placeholder || listSpace.repeat(leading) + part.text.slice(leading);
 }
 
 // Marked sees LF. Only CRLF changes offset width; all positions still refer to
@@ -1286,16 +1336,20 @@ export function createSession(source, {
       const base = current, { records, source } = base;
       const first = records?.findIndex(record => record.from === at);
       const record = records?.[first];
-      const part = record?.listText && listTextRun(record.listText, run);
+      const location = record?.listText && listTextLocation(record.listText, run);
+      const part = location?.part;
       const ambiguous = () => reject('This list edit would change protected Markdown. Use Advanced.');
       if (!part || this.renderedBlocks().find(block => block.from === at)?.kind !== 'Unsupported list' ||
           !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || end > part.text.length ||
-          source.slice(at + part.from, at + part.from + part.text.length) !== part.text ||
+          !source.startsWith(listTextSpelling(part), at + part.from) ||
           /[\r\n]/.test(insert) || invalidText.test(insert)) return ambiguous();
       const text = part.text.slice(0, start) + insert + part.text.slice(end);
       if (text === part.text) return { status: 'unchanged' };
       if (!text.isWellFormed() || !text.trim() || expandShortcodes && expandShortcodes(text) !== text) return ambiguous();
-      const from = at + part.from + start, to = at + part.from + end;
+      const from = at + listTextOffset(part, part.leading ? 0 : start);
+      const to = at + listTextOffset(part, part.leading ? part.text.length : end) + (part.placeholder?.length ?? 0);
+      if (part.leading) insert = encodeListLeadingSpaces(text);
+      if (part.fill) insert = part.fill + insert;
       const candidate = source.slice(0, from) + insert + source.slice(to);
       const delta = insert.length - (to - from);
       const parsed = scan(candidate);
@@ -1306,11 +1360,75 @@ export function createSession(source, {
       // Only the chosen text run may change interpretation. This also proves
       // nesting, checkbox state, link resolution and every sibling after lexing.
       const signature = (plan, edited) => JSON.stringify(plan, (key, value) =>
-        key === 'from' || key === 'painted' ? undefined : edited && value === part ? { ...part, text } : value);
+        ['from', 'painted', 'line', 'placeholder', 'fill', 'leading', 'beforeLink'].includes(key) ? undefined :
+          edited && value === part ? { ...part, text } : value);
       if (signature(parsed[first].listText, false) !== signature(record.listText, true)) return ambiguous();
       const update = open(candidate, opaqueRanges, parsed);
       if (update.state.doc.child(first).attrs.label !== 'Unsupported list') return ambiguous();
       return admit({ ...update, validation: 'whole' }, { from, to, insert }, update.state, undefined, undefined, base);
+    },
+    splitListText(at, run, offset) {
+      const base = current, { records, source } = base;
+      const first = records?.findIndex(record => record.from === at);
+      const record = records?.[first];
+      const location = record?.listText && listTextLocation(record.listText, run);
+      const ambiguous = () => reject('This list split would change protected Markdown. Use Advanced.');
+      if (!location || this.renderedBlocks().find(block => block.from === at)?.kind !== 'Unsupported list') return ambiguous();
+      const { plan, index, item, part, path } = location;
+      if (!Number.isInteger(offset) || offset < 0 || offset > part.text.length || !part.text ||
+          !source.startsWith(listTextSpelling(part), at + part.from)) return ambiguous();
+      const { line } = item, end = lastListTextLine(item);
+      const seam = at + listTextOffset(part, offset);
+      const left = source.slice(at + line.content, seam), right = source.slice(seam, at + line.to);
+      if (expandShortcodes && (expandShortcodes(left) !== left || expandShortcodes(right) !== right)) return ambiguous();
+      const number = plan.start + index + 1;
+      if (plan.ordered && number > 999999999) return ambiguous();
+      const marker = plan.ordered ? `${number}${line.marker.at(-1)}` : line.marker;
+      const task = item.checked !== null;
+      const ending = end.ending || line.ending ||
+        source.slice(at + end.to).match(/^(?:\r\n?|\n)/)?.[0] ||
+        source.slice(0, at + line.from).match(eols)?.at(-1) || '\n';
+      const body = text => task && !text ? emptyListSpace : encodeListLeadingSpaces(text);
+      // Descendants stay with the authored item. Renumber only following
+      // canonical siblings in this list, not children or custom spellings.
+      const after = plan.items.slice(index + 1);
+      let suffix = '', cursor = at + end.to;
+      for (const [i, sibling] of after.entries()) {
+        const old = number + i;
+        if (!plan.ordered || sibling.line.marker.slice(0, -1) !== String(old)) continue;
+        // A wider marker can outdent an existing child. The list still
+        // renders the correct ordinal when this authored marker is retained.
+        if (sibling.nested && String(old + 1).length > String(old).length &&
+            sibling.nested.items[0].line.indent.length < sibling.line.indent.length + String(old + 1).length + 2) continue;
+        const markerAt = at + sibling.line.from + sibling.line.indent.length;
+        suffix += source.slice(cursor, markerAt) + String(old + 1);
+        cursor = markerAt + String(old).length;
+      }
+      const from = seam, to = cursor;
+      const emptyLeft = !left && (task || path.length && line.marker === '-') ? emptyListSpace : '';
+      const insert = emptyLeft + source.slice(at + line.to, at + end.to) +
+        ending + line.indent + marker + (right || task ? ' ' : '') + (task ? '[ ] ' : '') + body(right) + suffix;
+      const candidate = source.slice(0, from) + insert + source.slice(to);
+      const parsed = scan(candidate);
+      const delta = insert.length - (to - from);
+      if (parsed?.length !== records.length || !sameRecords(records, parsed, 0, 0, first, 0) ||
+          !sameRecords(records, parsed, first + 1, first + 1, records.length - first - 1, delta) ||
+          parsed[first].from !== at || !parsed[first].listText ||
+          listLineEnd(candidate, parsed[first].to) !== listLineEnd(source, record.to) + delta) return ambiguous();
+      const partIndex = item.parts.indexOf(part);
+      const shape = listTextShape(record.listText, row => row === item ? [
+        { ...item, parts: [...item.parts.slice(0, partIndex), { ...part, text: part.text.slice(0, offset) }] },
+        { checked: task ? false : null, parts: [{ ...part, text: part.text.slice(offset) }, ...item.parts.slice(partIndex + 1)],
+          nested: null },
+      ] : null);
+      if (JSON.stringify(listTextShape(parsed[first].listText)) !== JSON.stringify(shape)) return ambiguous();
+      const nextPlan = path.reduce((list, parent) => list.items[parent].nested, parsed[first].listText);
+      const next = nextPlan.items[index + 1].parts[0];
+      if (next.run == null) return ambiguous();
+      const update = open(candidate, opaqueRanges, parsed);
+      if (update.state.doc.child(first).attrs.label !== 'Unsupported list') return ambiguous();
+      const result = admit({ ...update, validation: 'whole' }, { from, to, insert }, update.state, undefined, undefined, base);
+      return { ...result, caret: { from: at, listTextRun: next.run, anchor: 0, head: 0, reveal: true } };
     },
     historyBlock({ from, to }) {
       const { records, owners, state } = current;

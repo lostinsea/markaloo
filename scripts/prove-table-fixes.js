@@ -59,6 +59,8 @@ const splitJoinChecks = {
   join: /^Visual boundary Backspace presents the trusted split join$/,
   noReceipt: /^Visual boundary Backspace leaves an unproved start alone$/,
   selectionAndIME: /^Visual boundary Backspace preserves selection and IME routing$/,
+  listEnter: /^Visual Enter routes a trusted mapped list point to its source split$/,
+  listEnterGuard: /^Visual Enter keeps nonmapped, modified and synthetic list keys out of the source split$/,
 };
 const OWNED_DIALOGS = path.join(SRC, "owned-dialogs.js");
 const APP_DIALOGS = path.join(SRC, "app-dialogs.js");
@@ -6164,6 +6166,16 @@ const REVERTS = [
     to: "          const joined = null;",
     expect: [splitJoinChecks.join],
     mustPass: [splitJoinChecks.noReceipt, splitJoinChecks.selectionAndIME],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-MAPPED-LIST-ENTER", what: "route a trusted mapped list Enter back through the protected command",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: SPLIT_JOIN_INPUT_SUITE,
+    from: "        if (listHost && event.isTrusted && !event.shiftKey) splitMappedListText(listHost);\n" +
+      "        else run('enter', null, null, event.isTrusted && !event.shiftKey);",
+    to: "        run('enter', null, null, event.isTrusted && !event.shiftKey);",
+    expect: [splitJoinChecks.listEnter],
+    mustPass: [splitJoinChecks.listEnterGuard, splitJoinChecks.join],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
@@ -36451,7 +36463,7 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-CROSS-BLOCK-ARROWS,VISUAL-ARROW-NESTED-LIST-SPANS,VISUAL-ARROW-NESTED-LIST-ROW,VISUAL-ARROW-COLUMN,VISUAL-ARROW-WRAP-AFFINITY,VISUAL-ARROW-CODE-END," +
         "VISUAL-ARROW-DESTINATION-AFFINITY,VISUAL-ARROW-PREFERRED-COLUMN,VISUAL-ARROW-RTL-EDGE,VISUAL-ARROW-CODE-ENTRY-SCROLL," +
         "VISUAL-LIST-GAP-ADVANCED-FEEDBACK,VISUAL-NO-BULLET-INSERTION,VISUAL-NO-BULLET-TYPING,VISUAL-LIST-GAP-HISTORY,VISUAL-LIST-GAP-RECEIPT-PUNCTUATION,VISUAL-LIST-GAP-RECEIPT-FALLBACK,VISUAL-LIST-GAP-RECEIPT-SECTION,VISUAL-LIST-GAP-RECEIPT-LETTER,VISUAL-LIST-GAP-RECEIPT-ORDINARY," +
-        "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-ENTER-SPLIT-JOIN,VISUAL-BODY-LIST-RUN,VISUAL-LIST-CONVERSION-EOLS,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
+        "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-ENTER-SPLIT-JOIN,VISUAL-MAPPED-LIST-ENTER,VISUAL-BODY-LIST-RUN,VISUAL-LIST-CONVERSION-EOLS,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
         "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,EXIT-EXACT-DRAFT,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +
