@@ -665,6 +665,13 @@ flowchart LR
   that empty marker directly, without dummy text. Cancel restores the same gap
   and caret; insertion is one Undo step, leaving the remaining items and their
   numbering intact. Nested or otherwise unmapped lists remain source-only.
+- In an isolated flat body list, typing into the gap splits the list around
+  a plain paragraph without redrawing the document. Deleting the last
+  character restores the exact empty marker and the gap caret when the list
+  halves still match, including a draft started with `!`. Inserting a Table
+  or Mermaid elsewhere, then undoing and redoing that insertion, preserves
+  the draft's ability to return to its original marker. No placeholder text
+  is saved. Unproved Markdown seams continue to use the full source check.
 - In the Visual body, Enter at a paragraph boundary opens a temporary writing
   gap. Pressing Enter again writes two blank lines in one Undo step; following
   presses add one line each. Use Up and Down to move between the authored

@@ -7024,7 +7024,8 @@ function stageVisualMermaidParagraphRemoval(sequence, projection, splice, block,
   };
 }
 
-function stageVisualProseRange(sequence, projection, from, to, next, source, inlineCode, flatList, history = false) {
+function stageVisualProseRange(sequence, projection, from, to, next, source, inlineCode, flatList, history = false,
+  listGap = false) {
   const current = () => canPatchVisualProjection(sequence, projection, source) && (!flatList ||
     (visualSurface?.owner === sequence && !visualSurface.composing &&
       projection.tab === currentDocumentActionOwner() && !!projection.documentKey &&
@@ -7037,17 +7038,33 @@ function stageVisualProseRange(sequence, projection, from, to, next, source, inl
   const old = entries.map(block => block.body);
   const sameList = entries.length === 1 && entries[0].type === 'list' &&
     next.length === 1 && next[0].type === 'list' && ['UL', 'OL'].includes(old[0].tagName);
-  if (flatList && !sameList) return null;
+  const isSplit = listGap && listGap !== true;
+  const split = blocks => /^(?:list,)?paragraph,list$/.test(blocks.map(block => block.type).join(','));
+  if (isSplit ? entries.length !== 1 || entries[0].type !== 'list' || !split(next) :
+    listGap ? !split(entries) || next.length !== 1 || next[0].type !== 'list' :
+      flatList && !sameList) return null;
   const parent = old[0].parentElement;
   if (parent !== viewer && readingCollapsibleSections.get(parent?.previousElementSibling)?.section !== parent) return null;
   const focus = flatList && !history ? document.activeElement : null;
-  const mounted = () => (!focus || old[0].contains(focus) && document.activeElement === focus) &&
+  const mounted = () => (!focus || old.some(body => body.contains(focus)) && document.activeElement === focus) &&
+    (!isSplit || focus === listGap && listGap.parentElement === old[0]) &&
     viewer.contains(parent) && old.every((body, i) => (flatList || body.tagName === 'P') &&
       body.parentElement === parent && (!i || old[i - 1].nextSibling === body));
   const canonicalBody = body => {
     const undecorated = body.cloneNode(true);
     undecorated.removeAttribute('contenteditable');
-    if (flatList) {
+    if (flatList && body.tagName !== 'P') {
+      if (isSplit) {
+        const index = [...body.children].indexOf(listGap);
+        const gap = undecorated.children[index], marker = gap?.previousElementSibling;
+        if (!gap?.matches('p.wysiwyg-gap[contenteditable=true]') || gap.childNodes.length !== 1 ||
+            gap.firstChild.tagName !== 'BR' || !marker?.matches('li.wysiwyg-list-gap-item') || marker.textContent) {
+          return false;
+        }
+        gap.remove();
+        marker.classList.remove('wysiwyg-list-gap-item');
+        if (!marker.classList.length) marker.removeAttribute('class');
+      }
       for (const item of undecorated.children) {
         if (item.tagName !== 'LI') return false;
         if (item.getAttribute('contenteditable') === 'true') item.removeAttribute('contenteditable');
@@ -7096,7 +7113,7 @@ function stageVisualProseRange(sequence, projection, from, to, next, source, inl
     apply() {
       if (!current()) return null;
       beginProjectedViewerMutation();
-      if (!current() || !mounted() || flatList && !canonicalBody(old[0])) return null;
+      if (!current() || !mounted() || flatList && !old.every(canonicalBody)) return null;
       old[0].replaceWith(...bodies);
       for (const body of old.slice(1)) body.remove();
       bodies.forEach((body, i) => visualCanonical.set(body, canonical[i]));
@@ -7637,6 +7654,13 @@ function visualOpaqueRanges(source) {
     .sort((left, right) => left.from - right.from);
 }
 
+function visualContextInsertionSplice(before, candidate, at) {
+  const delta = candidate.length - before.length;
+  if (!Number.isInteger(at) || at < 0 || at > before.length || delta <= 0 ||
+      before.slice(0, at) !== candidate.slice(0, at) || before.slice(at) !== candidate.slice(at + delta)) return;
+  return { from: at, to: at, insert: candidate.slice(at, at + delta) };
+}
+
 function commitVisualSource(sequence, before, candidate, validation, splice, viewportMutation, historyCaret) {
   if (!mayMutateRendererDocument('visual-source-adopt') || !ownsVisualSource(sequence, before)) return false;
   if (candidate === before) return true;
@@ -7678,7 +7702,7 @@ function commitVisualSource(sequence, before, candidate, validation, splice, vie
       ? { ...anchor, type, to: to + candidate.length - before.length } : anchor;
     viewportMutation.before = readingViewport.capturePermit();
   }
-  const caret = historyCaret ?? visualSurface.captureHistoryCaret();
+  const caret = visualSurface.captureHistoryCaret(false, historyCaret);
   const target = splice && caret && caret.endFrom == null && currentVisualHeading(before, caret.from);
   const heading = target && target.from <= splice.from && splice.to <= target.to ? target : null;
   const headingViewport = !viewportMutation && heading?.body === document.activeElement
@@ -7688,6 +7712,7 @@ function commitVisualSource(sequence, before, candidate, validation, splice, vie
     visualSurface.captureHistoryBlock(splice);
   if (visualSurface.mayAdoptField?.() === false || !window.CustomTabs.adoptExactEditorContent(candidate)) return false;
   const delta = candidate.length - before.length;
+  visualSurface.rebaseListGapDrafts(splice, delta, candidate);
   visualHeadingEdit = heading ? { heading, source: candidate, sequence, delta, viewport: headingViewport } : null;
   commitProtection();
   cancelEditorDeferredWork();
@@ -7721,7 +7746,8 @@ function commitVisualListGap(sequence, exact, listGap, insertion) {
 }
 
 function renderVisualListGap(insertion) {
-  visualSurface.restoreHistoryCaret(insertion.candidate, { ...insertion.caret, reveal: true });
+  const caret = visualSurface.captureHistoryCaret(false, { ...insertion.caret, reveal: true });
+  visualSurface.restoreHistoryCaret(insertion.candidate, caret);
   renderVisualSource(insertion.candidate);
 }
 
@@ -18632,8 +18658,10 @@ async function updateTableCells() {
       session.submitting = true;
       const local = stage && visualSurface.replaceContextualBlock(sequence, session.exact,
         candidate, stage.range, stage.apply, undefined, viewportMutation);
+      const splice = insertion ? visualContextInsertionSplice(session.exact, candidate,
+        session.model.view.offsets[session.insertionOffset]) : undefined;
       if (local ? local.status !== 'changed' :
-          !commitVisualSource(sequence, session.exact, candidate, undefined, undefined, viewportMutation)) {
+          !commitVisualSource(sequence, session.exact, candidate, undefined, splice, viewportMutation)) {
         throw new Error('tableCells.commitFailed');
       }
       session.applied = true;
@@ -19510,8 +19538,10 @@ async function insertMermaidFromDialog() {
     const viewportMutation = anchor && { before: readingViewport.capturePermit(), after: null };
     const local = viewportMutation?.before && stage && visualSurface.replaceContextualBlock(visual.sequence, visual.exact,
       candidate, stage.range, stage.apply, stage.guard, viewportMutation);
+    const splice = mode === 'insert' ? visualContextInsertionSplice(visual.exact, candidate,
+      visual.range.kind === 'gap' ? visual.range.at : visual.range.to) : undefined;
     if (local ? local.status !== 'changed' :
-        !commitVisualSource(visual.sequence, visual.exact, candidate, undefined, undefined, viewportMutation)) {
+        !commitVisualSource(visual.sequence, visual.exact, candidate, undefined, splice, viewportMutation)) {
       showNotification('Could not apply the diagram without changing neighboring Markdown.', 4000);
       return;
     }

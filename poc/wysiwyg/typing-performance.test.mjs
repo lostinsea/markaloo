@@ -232,3 +232,126 @@ test('Visual Enter and immediate paragraph/list typing avoid whole-document vali
     assert.ok(large <= Math.max(8, 4 * control), `${name}: ${large.toFixed(2)} ms vs ${control.toFixed(2)} ms control`);
   }
 });
+
+function exerciseListGap(source, at, left, marker, right, eol, fullValidation) {
+  const raw = [left, marker, right].join(eol);
+  assert.equal(source.slice(at, at + raw.length), raw);
+  const edit = createSession(source, { fullValidation });
+  const list = edit.renderedBlocks().find(record => record.from === at);
+  assert.ok(list.node?.childCount === 3 && !list.node.child(1).textContent);
+  edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc,
+    list.position + 3 + list.node.firstChild.nodeSize)));
+  const work = {};
+  const lex = Lexer.lex;
+  let whole = 0;
+  Lexer.lex = function (text, ...args) {
+    if (text.length > 4096) whole++;
+    return lex.call(this, text, ...args);
+  };
+  const expected = text => source.slice(0, at) + [left, '', text, '', right].join(eol) + source.slice(at + raw.length);
+  const step = (name, action, after) => {
+    const start = performance.now(), previous = whole;
+    const result = action();
+    work[name] = { ms: performance.now() - start, wholeLexes: whole - previous, validation: edit.validation };
+    assert.equal(result?.status, 'changed', result?.reason);
+    assert.equal(edit.source, after);
+    return result;
+  };
+  const submitText = text => edit.submit(insertVisualText(edit.state.tr, text));
+  const del = (from, to) => edit.submit(edit.state.tr.delete(from, to));
+  try {
+    const inserted = step('first', () => edit.replaceEmptyListItem(at, 1, 'a'), expected('a'));
+    const { paragraphStart } = inserted;
+    assert.equal(paragraphStart, at + left.length + eol.length * 2);
+    assert.equal(edit.state.selection.$from.parentOffset, 1);
+    step('repeat', () => submitText('b'), expected('ab'));
+    step('backspace', () => del(edit.state.selection.from - 1, edit.state.selection.from), expected('a'));
+    step('repeat-again', () => submitText('c'), expected('ac'));
+    const position = edit.renderedBlocks().find(record => record.from === paragraphStart).position + 1;
+    edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, position)));
+    step('delete', () => del(position, position + 1), expected('c'));
+    if (fullValidation) {
+      const start = performance.now(), previous = whole;
+      assert.equal(edit.removeParagraphs(paragraphStart).status, 'rejected', 'whole proof refuses to merge the lists');
+      work.empty = { ms: performance.now() - start, wholeLexes: whole - previous, refused: true };
+      assert.equal(edit.source, expected('c'));
+    } else {
+      step('empty', () => edit.restoreEmptyListGap(inserted.listGap, paragraphStart), source);
+      assert.equal(edit.state.selection.$from.parentOffset, 0);
+      assert.equal(edit.state.selection.$from.index(2), 1);
+      assert.ok(edit.history('undo'));
+      assert.equal(edit.source, expected('c'));
+      assert.ok(edit.history('redo'));
+      assert.deepEqual(edit.save(), new TextEncoder().encode(source));
+    }
+  } finally {
+    Lexer.lex = lex;
+  }
+  return work;
+}
+
+test('NO_BULLET text restores the exact intermediate numbered marker and protected CRLF neighbors', () => {
+  const left = '7. Alpha', marker = '8.', right = '9. Beta', eol = '\r\n';
+  const prefix = '\uFEFF# Title\r\n\r\n';
+  const source = prefix + [left, marker, right].join(eol) +
+    '\r\n\r\n- Protected parent\r\n  - Nested **opaque**\r\n';
+  // An adjacent list is deliberately outside the bounded proof. A literal
+  // heading gives the numbered run an independent seam.
+  const bounded = source.replace('\r\n\r\n- Protected', '\r\n\r\n## Protected\r\n\r\n- Protected');
+  const work = exerciseListGap(bounded, prefix.length, left, marker, right, eol, false);
+  for (const [name, result] of Object.entries(work)) assert.equal(result.validation, 'local', name);
+  const unsafe = createSession(source);
+  const list = unsafe.renderedBlocks()[1];
+  unsafe.submit(unsafe.state.tr.setSelection(TextSelection.create(unsafe.state.doc,
+    list.position + 3 + list.node.firstChild.nodeSize)));
+  assert.equal(unsafe.replaceEmptyListItem(prefix.length, 1, 'a').listGap, undefined);
+  assert.equal(unsafe.validation, 'whole');
+});
+
+test('NO_BULLET restores its empty marker after erasing punctuation from the authored paragraph', () => {
+  const source = '# Title\r\n\r\n- Left\r\n-\r\n- Right\r\n';
+  const edit = createSession(source);
+  const list = edit.renderedBlocks()[1];
+  edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, list.position + 3 + list.node.firstChild.nodeSize)));
+  const { paragraphStart, listGap } = edit.replaceEmptyListItem(list.from, 1, 'a');
+  assert.ok(listGap);
+  assert.equal(edit.submit(insertVisualText(edit.state.tr, '!')).status, 'changed');
+  const paragraph = edit.renderedBlocks().find(record => record.from === paragraphStart);
+  assert.equal(edit.submit(edit.state.tr.delete(paragraph.position + 1, paragraph.position + 2)).status, 'changed');
+  assert.equal(edit.state.selection.$from.parent.textContent, '!');
+  assert.equal(edit.restoreEmptyListGap(listGap, paragraphStart).status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.equal(edit.source, source);
+});
+
+test('NO_BULLET hot edits on the pinned stress fixture do not lex the document', { skip: !fixture }, t => {
+  const bytes = readFileSync(fixture);
+  assert.equal(bytes.length, 526366);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),
+    'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
+  const source = decodeMarkdown(bytes);
+  const prose = 'Duplicate target: review this block without touching its identical neighbor.';
+  const at = source.indexOf(prose);
+  assert.ok(at > 0 && source.slice(at + prose.length).startsWith('\n\n'));
+  const left = `- ${prose.slice(0, 13)}`, right = `- ${prose.slice(13)}`;
+  const staged = source.slice(0, at) + [left, '-', right].join('\n') + source.slice(at + prose.length);
+  const run = full => exerciseListGap(staged, at, left, '-', right, '\n', full);
+  const samples = Array.from({ length: 7 }, (_, i) => {
+    if (i % 2) {
+      const local = run(false);
+      return { local, control: run(true) };
+    }
+    return { control: run(true), local: run(false) };
+  });
+  const median = times => times.toSorted((a, b) => a - b)[Math.floor(times.length / 2)];
+  const medians = {};
+  for (const name of Object.keys(samples[0].local)) {
+    const local = median(samples.map(sample => sample.local[name].ms));
+    const control = median(samples.map(sample => sample.control[name].ms));
+    medians[name] = { local, control };
+    assert.ok(samples.every(sample => sample.local[name].wholeLexes === 0 && sample.local[name].validation === 'local'), name);
+    assert.ok(samples.every(sample => sample.control[name].wholeLexes > 0), `${name} control did not lex the document`);
+    assert.ok(local <= 0.5 * control, `${name}: local ${local} ms vs whole ${control} ms`);
+  }
+  t.diagnostic(JSON.stringify(medians));
+});

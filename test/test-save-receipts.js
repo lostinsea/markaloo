@@ -1129,6 +1129,7 @@ function fullVisualFieldActor(failure) {
     },
   });
   context.visualSurface.captureHistoryCaret = () => null;
+  context.visualSurface.rebaseListGapDrafts = () => {};
   context.visualSurface.mayAdoptField = context.fieldDialog.mayAdopt;
   context.window.CustomTabs.adoptExactEditorContent = candidate => {
     transactions.push(["adopt", candidate]);
