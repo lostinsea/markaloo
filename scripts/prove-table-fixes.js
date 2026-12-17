@@ -6006,16 +6006,12 @@ const REVERTS = [
     from: "      if (item?.ending && literalList(original) && literalGapLine &&",
     to: "      if (false && item?.ending && literalList(original) && literalGapLine &&",
     expect: [/^NO_BULLET typing patches and restores its marker$/,
-      /^punctuation-first Backspace restores the exact NO_BULLET marker$/,
-      /^ordinary Table Apply Undo Redo Delete restores the exact NO_BULLET marker$/,
-      /^ordinary Mermaid Apply Undo Redo Delete restores the exact NO_BULLET marker$/,
-      /^ordinary Table before the draft moves the exact NO_BULLET receipt through history$/,
-      /^ordinary Mermaid before the draft moves the exact NO_BULLET receipt through history$/,
+      /^exclamation-mark Backspace restores the exact NO_BULLET marker$/,
+      /^letter Backspace restores the exact NO_BULLET marker$/],
+    mustPass: [/^question-mark Backspace restores the exact NO_BULLET marker$/,
+      /^ordinary prose between lists cannot restore an unauthored marker$/,
       /^independent drafts keep their receipts through exact Table and Mermaid history$/],
-    mustPass: [/^Table inserts at the exact bullet NO_BULLET gap$/,
-      /^Mermaid inserts at the exact numbered NO_BULLET gap$/,
-      /^a last empty item still exits to the ordinary boundary$/],
-    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 7,
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 3,
   },
   {
     id: "VISUAL-LIST-GAP-HISTORY", what: "discard the restored list Gap before Redo captures its caret",
@@ -6033,15 +6029,59 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
   },
   {
-    id: "VISUAL-LIST-GAP-RECEIPT-PUNCTUATION", what: "exclude a lone exclamation mark from the receipt-backed list split",
+    id: "VISUAL-LIST-GAP-RECEIPT-PUNCTUATION", what: "send exclamation-mark typing through whole-source validation",
     file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: "test:visual-list-gap",
     from: "      const literalGapLine = plainLine.test(line) || line === '!';",
     to: "      const literalGapLine = plainLine.test(line);",
-    expect: [/^punctuation-first Backspace restores the exact NO_BULLET marker$/],
+    expect: [/^exclamation-mark Backspace restores the exact NO_BULLET marker$/],
     mustPass: [/^NO_BULLET typing patches and restores its marker$/,
+      /^question-mark Backspace restores the exact NO_BULLET marker$/,
+      /^letter Backspace restores the exact NO_BULLET marker$/,
       /^ordinary Table Apply Undo Redo Delete restores the exact NO_BULLET marker$/,
       /^ordinary Mermaid Apply Undo Redo Delete restores the exact NO_BULLET marker$/],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-LIST-GAP-RECEIPT-FALLBACK", what: "discard the exact list Gap receipt after a successful general split",
+    file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: "test:visual-list-gap",
+    from: "            listGap.prefix + line + listGap.suffix) return { ...result, paragraphStart, listGap };",
+    to: "            listGap.prefix + line + listGap.suffix) return { ...result, paragraphStart };",
+    expect: [/^question-mark Backspace restores the exact NO_BULLET marker$/,
+      /^two fallback drafts in one list restore their exact markers$/,
+      /^independent drafts keep their receipts through exact Table and Mermaid history$/],
+    mustPass: [/^exclamation-mark Backspace restores the exact NO_BULLET marker$/,
+      /^letter Backspace restores the exact NO_BULLET marker$/,
+      /^ordinary prose between lists cannot restore an unauthored marker$/,
+      /^ordinary Table Apply Undo Redo Delete restores the exact NO_BULLET marker$/,
+      /^ordinary Mermaid Apply Undo Redo Delete restores the exact NO_BULLET marker$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 3,
+  },
+  {
+    id: "VISUAL-LIST-GAP-RECEIPT-SECTION", what: "restore a general split only when its receipt owns the whole section",
+    file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: "test:visual-list-gap",
+    from: "    const shared = children.length === 1 && first + count <= ownerEnd &&",
+    to: "    const shared = children.length === 1 && first === owner.first && first + count === ownerEnd &&",
+    expect: [/^two fallback drafts in one list restore their exact markers$/],
+    mustPass: [/^question-mark Backspace restores the exact NO_BULLET marker$/,
+      /^ordinary prose between lists cannot restore an unauthored marker$/,
+      /^independent drafts keep their receipts through exact Table and Mermaid history$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-LIST-GAP-RECEIPT-LETTER", what: "drop the local receipt for the single letter x",
+    file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: "test:visual-list-gap",
+    from: "        if (local) return { ...local, paragraphStart: at + prefix.length, listGap };",
+    to: "        if (local) return { ...local, paragraphStart: at + prefix.length, listGap: text === 'x' ? undefined : listGap };",
+    expect: [/^letter Backspace restores the exact NO_BULLET marker$/,
+      /^ordinary Table Apply Undo Redo Delete restores the exact NO_BULLET marker$/,
+      /^ordinary Mermaid Apply Undo Redo Delete restores the exact NO_BULLET marker$/,
+      /^ordinary Table before the draft moves the exact NO_BULLET receipt through history$/,
+      /^ordinary Mermaid before the draft moves the exact NO_BULLET receipt through history$/,
+      /^independent drafts keep their receipts through exact Table and Mermaid history$/],
+    mustPass: [/^question-mark Backspace restores the exact NO_BULLET marker$/,
+      /^exclamation-mark Backspace restores the exact NO_BULLET marker$/,
+      /^ordinary prose between lists cannot restore an unauthored marker$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 6,
   },
   {
     id: "VISUAL-LIST-GAP-RECEIPT-ORDINARY", what: "drop the unrelated receipt when ordinary Table and Mermaid insertion repaint",
@@ -6057,7 +6097,7 @@ const REVERTS = [
       /^ordinary Mermaid Apply Undo Redo Delete restores the exact NO_BULLET marker$/,
       /^ordinary Table before the draft moves the exact NO_BULLET receipt through history$/,
       /^ordinary Mermaid before the draft moves the exact NO_BULLET receipt through history$/],
-    mustPass: [/^punctuation-first Backspace restores the exact NO_BULLET marker$/,
+    mustPass: [/^question-mark Backspace restores the exact NO_BULLET marker$/,
       /^independent drafts keep their receipts through exact Table and Mermaid history$/],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 4,
    },
@@ -6078,11 +6118,13 @@ const REVERTS = [
     file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-list-gap",
     from: "        listGapDrafts = [...listGapDrafts, result.listGap];",
     to: "        listGapDrafts = [result.listGap];",
-    expect: [/^independent drafts keep their receipts through exact Table and Mermaid history$/],
-    mustPass: [/^NO_BULLET typing patches and restores its marker$/,
+    expect: [/^independent drafts keep their receipts through exact Table and Mermaid history$/,
+      /^two fallback drafts in one list restore their exact markers$/],
+    mustPass: [/^question-mark Backspace restores the exact NO_BULLET marker$/,
+      /^NO_BULLET typing patches and restores its marker$/,
       /^ordinary Table Apply Undo Redo Delete restores the exact NO_BULLET marker$/,
       /^ordinary Mermaid Apply Undo Redo Delete restores the exact NO_BULLET marker$/],
-    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
   },
   {
     id: "VISUAL-LIST-GAP-RECEIPT-INTERIOR", what: "restore the contextual insertion caret but discard the other live receipt",
@@ -36062,7 +36104,8 @@ function exactShutdownTailForMutation(r) {
   }
   if (["VISUAL-LIST-GAP-ADVANCED-FEEDBACK", "VISUAL-NO-BULLET-INSERTION",
     "VISUAL-LIST-GAP-HISTORY", "VISUAL-NO-BULLET-TYPING",
-    "VISUAL-LIST-GAP-RECEIPT-PUNCTUATION", "VISUAL-LIST-GAP-RECEIPT-ORDINARY",
+    "VISUAL-LIST-GAP-RECEIPT-PUNCTUATION", "VISUAL-LIST-GAP-RECEIPT-FALLBACK",
+    "VISUAL-LIST-GAP-RECEIPT-SECTION", "VISUAL-LIST-GAP-RECEIPT-LETTER", "VISUAL-LIST-GAP-RECEIPT-ORDINARY",
     "VISUAL-LIST-GAP-RECEIPT-REBASE", "VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS", "VISUAL-LIST-GAP-RECEIPT-INTERIOR"].includes(r.id) &&
       r.suite === "test:visual-list-gap") {
     return VISUAL_LIST_PROOF_ONLY_SHUTDOWN_TAIL;
@@ -36387,7 +36430,7 @@ function proveCompanionTranscriptRoles() {
         "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW," +
         "VISUAL-CROSS-BLOCK-ARROWS,VISUAL-ARROW-NESTED-LIST-SPANS,VISUAL-ARROW-NESTED-LIST-ROW,VISUAL-ARROW-COLUMN,VISUAL-ARROW-WRAP-AFFINITY,VISUAL-ARROW-CODE-END," +
         "VISUAL-ARROW-DESTINATION-AFFINITY,VISUAL-ARROW-PREFERRED-COLUMN,VISUAL-ARROW-RTL-EDGE,VISUAL-ARROW-CODE-ENTRY-SCROLL," +
-        "VISUAL-LIST-GAP-ADVANCED-FEEDBACK,VISUAL-NO-BULLET-INSERTION,VISUAL-NO-BULLET-TYPING,VISUAL-LIST-GAP-HISTORY,VISUAL-LIST-GAP-RECEIPT-PUNCTUATION,VISUAL-LIST-GAP-RECEIPT-ORDINARY," +
+        "VISUAL-LIST-GAP-ADVANCED-FEEDBACK,VISUAL-NO-BULLET-INSERTION,VISUAL-NO-BULLET-TYPING,VISUAL-LIST-GAP-HISTORY,VISUAL-LIST-GAP-RECEIPT-PUNCTUATION,VISUAL-LIST-GAP-RECEIPT-FALLBACK,VISUAL-LIST-GAP-RECEIPT-SECTION,VISUAL-LIST-GAP-RECEIPT-LETTER,VISUAL-LIST-GAP-RECEIPT-ORDINARY," +
         "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-BODY-LIST-RUN,VISUAL-LIST-CONVERSION-EOLS,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +

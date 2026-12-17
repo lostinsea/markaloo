@@ -324,6 +324,69 @@ test('NO_BULLET restores its empty marker after erasing punctuation from the aut
   assert.equal(edit.source, source);
 });
 
+for (const [text, line, validation] of [['?', '?', 'whole'], ['!', '!', 'local'], ['x', 'x', 'local'],
+  ['#', '\\#', 'whole']]) {
+  test(`NO_BULLET restores an exact draft started with ${text}`, () => {
+    const at = '# Title\r\n\r\n'.length;
+    const original = '7. Alpha\r\n8.\n9. Omega';
+    const prefix = '7. Alpha\r\n\r\n', suffix = '\n\n9. Omega';
+    const source = '# Title\r\n\r\n' + original + '\r\n\r\nAfter.\r\n';
+    const edit = createSession(source);
+    const list = edit.renderedBlocks().find(record => record.from === at);
+    assert.equal(list.node.childCount, 3);
+    assert.equal(list.node.child(1).textContent, '');
+    edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, list.position + 3 + list.node.firstChild.nodeSize)));
+    const result = edit.replaceEmptyListItem(at, 1, text);
+    assert.equal(result.status, 'changed', result.reason);
+    const expected = source.replace(original, prefix + line + suffix);
+    assert.equal(edit.source, expected);
+    assert.equal(edit.validation, validation);
+    assert.equal(result.paragraphStart, at + prefix.length);
+    assert.equal(edit.state.selection.$from.parent.textContent, text);
+    assert.equal(edit.state.selection.$from.parentOffset, 1);
+    assert.deepEqual(result.listGap, { at, index: 1, original, prefix, suffix });
+    assert.equal(edit.restoreEmptyListGap(result.listGap, result.paragraphStart)?.status, 'changed');
+    assert.deepEqual(edit.save(), new TextEncoder().encode(source));
+    assert.equal(edit.state.selection.$from.index(2), 1);
+    assert.equal(edit.state.selection.$from.parentOffset, 0);
+    assert.equal(edit.history('undo'), true);
+    assert.equal(edit.source, expected);
+    assert.equal(edit.history('redo'), true);
+    assert.equal(edit.source, source);
+  });
+}
+
+test('NO_BULLET restores two general splits in the same list without reopening', () => {
+  const leading = '# Title\n\n', trailing = '\n\nAfter.\n';
+  const left = '- Alpha', middle = '- Bravo', right = '- Omega';
+  const original = [left, '-', middle, '-', right].join('\n');
+  const firstDraft = [left, '', '?', '', middle, '-', right].join('\n');
+  const bothDrafts = [left, '', '?', '', middle, '', '?', '', right].join('\n');
+  const edit = createSession(leading + original + trailing);
+  const split = at => {
+    const list = edit.renderedBlocks().find(record => record.from === at);
+    assert.equal(list.node.child(1).textContent, '');
+    edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, list.position + 3 + list.node.firstChild.nodeSize)));
+    const result = edit.replaceEmptyListItem(at, 1, '?');
+    assert.equal(result.status, 'changed', result.reason);
+    assert.equal(edit.validation, 'whole');
+    assert.ok(result.listGap);
+    return result;
+  };
+  const first = split(leading.length);
+  assert.equal(edit.source, leading + firstDraft + trailing);
+  const second = split(leading.length + firstDraft.indexOf(middle));
+  assert.equal(edit.source, leading + bothDrafts + trailing);
+  assert.equal(edit.restoreEmptyListGap(first.listGap, first.paragraphStart), null, 'the first receipt cannot erase the second draft');
+  assert.equal(edit.restoreEmptyListGap(second.listGap, second.paragraphStart)?.status, 'changed');
+  assert.equal(edit.source, leading + firstDraft + trailing);
+  assert.equal(edit.state.selection.$from.index(1), 2);
+  assert.equal(edit.state.selection.$from.index(2), 1);
+  assert.equal(edit.state.selection.$from.parentOffset, 0);
+  assert.equal(edit.restoreEmptyListGap(first.listGap, first.paragraphStart)?.status, 'changed');
+  assert.equal(edit.source, leading + original + trailing);
+});
+
 test('NO_BULLET hot edits on the pinned stress fixture do not lex the document', { skip: !fixture }, t => {
   const bytes = readFileSync(fixture);
   assert.equal(bytes.length, 526366);

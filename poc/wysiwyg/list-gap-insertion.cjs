@@ -54,7 +54,21 @@ module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPa
       `gap.previousElementSibling === (${item(index, listAt)}) &&
       gap.nextElementSibling === (${item(index + 1, listAt)}) &&
       getComputedStyle(${item(index, listAt)}).visibility === 'hidden'`};
-  })()`, 3800);
+  })()`, 3800).catch(async error => {
+    const observed = await page(`(() => {
+      const gap = ${gap}, selection = getSelection(), list = ${body(listAt)};
+      return { gap: gap?.outerHTML, gapBefore: gap?.previousElementSibling?.outerHTML,
+        focused: document.activeElement?.outerHTML.slice(0, 150), focusedWindow: document.hasFocus(),
+        selected: selection.focusNode?.nodeName, offset: selection.focusOffset,
+        list: list?.outerHTML.slice(0, 300) };
+    })()`);
+    throw new Error(`${error.message}: ${q(observed)}`, { cause: error });
+  });
+  const typedCaret = (paragraphAt, text) => waitPage('native insertion left the caret after the glyph', `(() => {
+    const body = ${body(paragraphAt)}, selection = getSelection();
+    return body?.textContent === ${q(text)} && document.activeElement === body &&
+      selection.isCollapsed && selection.focusNode === body.firstChild && selection.focusOffset === 1;
+  })()`);
   const rightCaret = offset => waitPage('caret before the surviving next list item', `(() => {
     const item = (${body(offset)})?.firstElementChild, selection = getSelection();
     return item?.isContentEditable && document.activeElement === item && selection.isCollapsed &&
@@ -408,16 +422,18 @@ module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPa
     const rightA = '- Right A', rightB = '- Right B';
     const fence = `${eol}${eol}## Independent gap${eol}${eol}`;
     const originalA = [a, '-', rightA].join(eol), originalB = [b, '-', rightB].join(eol);
-    const draftA = [a, '', 'x', '', rightA].join(eol), draftB = [b, '', 'y', '', rightB].join(eol);
+    const draftA = [a, '', 'x', '', rightA].join(eol), draftB = [b, '', '?', '', rightB].join(eol);
     const both = (first, second) => splice(first + fence + second);
     await scenario('independent drafts keep their receipts through exact Table and Mermaid history',
       'typing-independent', both(originalA, originalB), async () => {
         await enterAt(at);
         await win.webContents.insertText('x');
         await assertSource('first split came from its own marker', both(draftA, originalB));
-        await enterAt(at + draftA.length + fence.length);
-        await win.webContents.insertText('y');
+        const draftBAt = at + draftA.length + fence.length;
+        await enterAt(draftBAt);
+        await win.webContents.insertText('?');
         await assertSource('both authored paragraphs are live', both(draftA, draftB));
+        await typedCaret(draftBAt + b.length + 2 * eol.length, '?');
         await eraseAt(at + a.length + 2 * eol.length);
         await assertSource('the first of two live receipts restores its own marker', both(originalA, draftB));
         for (const [kind, atom] of [['Table', table], ['Mermaid', mermaid]]) {
@@ -433,15 +449,20 @@ module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPa
           await assertSource(`Undo restored the second draft beside ${kind}`, both(insertedA, draftB));
           await key('Z', 'Control');
           await assertSource(`Undo ${kind} restored the first marker and second receipt`, both(originalA, draftB));
+          const restoredB = at + originalA.length + fence.length;
+          await eraseAt(restoredB + b.length + 2 * eol.length);
+          await assertSource(`the second marker still restores immediately after Undo ${kind}`, both(originalA, originalB));
+          await gapCaret(1, restoredB);
+          if (kind === 'Table') {
+            await key('Z', 'Control');
+            await assertSource('Undo the deletion reinstates the second draft for Mermaid', both(originalA, draftB));
+            await enterAt(at);
+          }
         }
-        const bAt = at + originalA.length + fence.length;
-        await eraseAt(bAt + b.length + 2 * eol.length);
-        await assertSource('the second marker still restores after contextual Undo', both(originalA, originalB));
-        await gapCaret(1, bAt);
       });
   };
   const runReceiptRestoration = async () => {
-    const left = '- Left', right = '- Right';
+    const left = '- Alpha', right = '- Omega';
     const paragraphOffset = left.length + 2 * eol.length;
     const raw = text => [left, '', text, '', right].join(eol);
     const marker = [left, '-', right].join(eol);
@@ -457,12 +478,52 @@ module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPa
       assert.deepEqual(fs.readFileSync(file), Buffer.from(input), 'editing did not Save');
       await save(expected, file);
     };
-    const initial = splice(marker);
-    await scenario('punctuation-first Backspace restores the exact NO_BULLET marker', 'receipt-punctuation',
-      initial, async file => {
-        await typeDraft('!', splice(raw('!')));
-        await eraseAt(at + paragraphOffset, 'Backspace', 1);
-        await assertRestored(initial, initial, file);
+    const middle = fixture ? source.indexOf(prose, source.indexOf('## Middle checkpoint')) : at;
+    if (fixture) assert.equal(middle, 355456, 'the scoped middle P seed has not moved');
+    const atMiddle = text => source.slice(0, middle) + text + source.slice(middle + prose.length);
+    const initial = atMiddle(marker);
+    if (fixture) assert.equal(createHash('sha256').update(initial).digest('hex'),
+      'd97cb4e6c493714a62a7c5905bfb447b15e628e1bbb3a3e0f5aed285109dae40');
+    for (const [label, text, validation] of [['question-mark', '?', 'whole'], ['exclamation-mark', '!', 'local'],
+      ['letter', 'x', 'local']]) {
+      await scenario(`${label} Backspace restores the exact NO_BULLET marker`, `receipt-${label}`,
+        initial, async file => {
+          await typeDraft(text, atMiddle(raw(text)), middle);
+          await typedCaret(middle + paragraphOffset, text);
+          const admitted = await page(`document.querySelector('#wysiwyg-surface [role="status"]').dataset.validation`);
+          if (fixture && text === '?') await screenshot('c06-middle-question-draft.png');
+          await eraseAt(middle + paragraphOffset, 'Backspace', 1);
+          await assertRestored(initial, initial, file, middle);
+          assert.equal(admitted, validation);
+          if (fixture && text === '?') await screenshot('c06-middle-marker-restored.png');
+        });
+    }
+    const ordinary = atMiddle(raw('x'));
+    await scenario('ordinary prose between lists cannot restore an unauthored marker', 'receipt-ordinary-prose',
+      ordinary, async file => {
+        await eraseAt(middle + paragraphOffset, 'Backspace', 1);
+        assert.equal(await exact(), ordinary);
+        assert.equal(await page(status), 'Erasing this text would change neighboring Markdown. Use Advanced to remove it.');
+        assert.equal(await page(`${gap} === null`), true);
+        assert.deepEqual(fs.readFileSync(file), Buffer.from(ordinary));
+      });
+    const center = '- Bravo';
+    const doubleMarker = atMiddle([left, '-', center, '-', right].join(eol));
+    const firstDraft = atMiddle([left, '', '?', '', center, '-', right].join(eol));
+    const bothDrafts = atMiddle([left, '', '?', '', center, '', '?', '', right].join(eol));
+    const secondAt = middle + left.length + 1 + 4 * eol.length;
+    await scenario('two fallback drafts in one list restore their exact markers', 'receipt-shared-list',
+      doubleMarker, async file => {
+        await typeDraft('?', firstDraft, middle);
+        await typedCaret(middle + paragraphOffset, '?');
+        await typeDraft('?', bothDrafts, secondAt);
+        const secondParagraph = secondAt + center.length + 2 * eol.length;
+        await typedCaret(secondParagraph, '?');
+        await eraseAt(secondParagraph, 'Backspace', 1);
+        await assertSource('the second Backspace restores only its own marker', firstDraft);
+        await gapCaret(1, secondAt);
+        await eraseAt(middle + paragraphOffset, 'Backspace', 1);
+        await assertRestored(doubleMarker, doubleMarker, file, middle);
       });
     const anchor = 'Ordinary probe.';
     for (const [kind, atom] of [['Table', table], ['Mermaid', mermaid]]) {

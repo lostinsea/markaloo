@@ -1040,21 +1040,35 @@ export function createSession(source, {
     return { ...admit({ ...update, validation: 'whole' }, { from, to, insert }, update.state, undefined, viewportMutation, base),
       ...(expected ? image ? { imageStart: record.from } : { paragraphStart: record.from } : {}) };
   }
+  function literalListGapBoundary(first, count) {
+    const { source, records } = current;
+    const { from } = records[first], { to } = records[first + count - 1];
+    if (fullValidation || !blankBounded(source, from, to, true) ||
+        records[first - 1]?.type === 'list' || records[first + count]?.type === 'list') return false;
+    const following = records[first + count];
+    return !following || following.from - to <= 4096 &&
+      /^(?:\r\n|\r(?!\n)|\n){2,}[^ \t\r\n]$/.test(source.slice(to, following.from + 1));
+  }
   function replaceLiteralListGap(first, count, raw, children, caret) {
     const base = current;
     const { source, records, owners, state } = base;
+    if (!literalListGapBoundary(first, count)) return null;
     const { from } = records[first], { to } = records[first + count - 1];
-    if (fullValidation || !blankBounded(source, from, to, true) ||
-        records[first - 1]?.type === 'list' || records[first + count]?.type === 'list') return null;
-    const following = records[first + count];
-    if (following && (following.from - to > 4096 ||
-        !/^(?:\r\n|\r(?!\n)|\n){2,}[^ \t\r\n]$/.test(source.slice(to, following.from + 1)))) return null;
 
     const parsed = scan(raw);
     if (parsed?.length !== children.length || parsed[0].from !== 0 || parsed.at(-1).to !== raw.length ||
         parsed.some((record, i) => !block(record.token)?.eq(children[i]))) return null;
-    const start = owners.findIndex(owner => owner?.first === first);
-    if (start < 0 || children.length === count ||
+    const start = owners.findIndex(owner => owner && owner.first <= first && first < owner.first + owner.count);
+    if (start < 0 || children.length === count) return null;
+    const owner = owners[start];
+    const ownerEnd = owner.first + owner.count;
+    // Several general splits can share one section. Restore only this receipt's
+    // children, leaving the other records and drafts in the section untouched.
+    const shared = children.length === 1 && first + count <= ownerEnd &&
+      owner.from === records[owner.first].from && owner.to === records[ownerEnd - 1].to &&
+      state.doc.child(start).childCount === owner.count;
+    const sectionCount = shared ? 1 : count;
+    if (!shared &&
         records.slice(first, first + count).some((record, i) => {
           const owner = owners[start + i];
           return owner?.count !== 1 || owner.first !== first + i || owner.from !== record.from || owner.to !== record.to;
@@ -1063,26 +1077,36 @@ export function createSession(source, {
     // Separate the new paragraph from its list halves so further keystrokes
     // can use the existing single-record text proof without re-lexing either list.
     const delta = raw.length - (to - from), added = children.length - count;
+    const sectionDelta = children.length - sectionCount;
     const moved = ({ from, to, ...record }, shift) => ({ ...record, from: from + shift, to: to + shift });
     const replacement = recordIndex(parsed).map(record => moved(record, from));
     const nextRecords = records.slice(0, first).concat(replacement,
       records.slice(first + count).map(record => moved(record, delta)));
     const nextOwners = owners.slice(0, start);
-    replacement.forEach((record, i) => {
+    if (shared) nextOwners[start] = { ...owner, to: owner.to + delta, count: owner.count + added };
+    else replacement.forEach((record, i) => {
       nextOwners[start + i] = { from: record.from, to: record.to, first: first + i, count: 1 };
     });
     const nextChildren = [];
+    let caretOffset = caret.offset;
     state.doc.forEach((section, _, i) => {
-      if (i === start) children.forEach((node, j) => nextChildren.push(nodes.section.create({ id: start + j }, node)));
+      if (i === start) {
+        if (shared) {
+          const previous = section.content.cutByIndex(0, first - owner.first);
+          const following = section.content.cutByIndex(first - owner.first + count, owner.count);
+          nextChildren.push(section.copy(previous.append(Fragment.fromArray(children)).append(following)));
+          caretOffset += previous.size;
+        } else children.forEach((node, j) => nextChildren.push(nodes.section.create({ id: start + j }, node)));
+      }
       if (i < start) nextChildren.push(section);
-      if (i < start + count) return;
-      const owner = owners[i];
-      if (owner) nextOwners[i + added] = { ...moved(owner, delta), first: owner.first + added };
-      nextChildren.push(owner ? nodes.section.create({ id: i + added }, section.content) : section);
+      if (i < start + sectionCount) return;
+      const followingOwner = owners[i];
+      if (followingOwner) nextOwners[i + sectionDelta] = { ...moved(followingOwner, delta), first: followingOwner.first + added };
+      nextChildren.push(followingOwner ? nodes.section.create({ id: i + sectionDelta }, section.content) : section);
     });
     const doc = nodes.doc.create(null, nextChildren);
     const selection = TextSelection.create(doc, nextChildren.slice(0, start + caret.index)
-      .reduce((pos, node) => pos + node.nodeSize, caret.offset));
+      .reduce((pos, node) => pos + node.nodeSize, caretOffset));
     const nextState = EditorState.create({ doc, selection });
     const splice = minimalSplice(from, source.slice(from, to), raw);
     const candidate = source.slice(0, splice.from) + splice.insert + source.slice(splice.to);
@@ -1671,14 +1695,17 @@ export function createSession(source, {
       const item = itemsAt?.[index];
       const children = left ? [left, paragraph, right] : [paragraph, right];
       const line = serializeBlock(paragraph);
+      const listGap = item?.ending ? {
+        at, index, original,
+        prefix: left ? original.slice(0, item.from) + itemsAt[index - 1].ending : '',
+        suffix: item.ending + original.slice(item.to),
+      } : null;
       // A lone exclamation mark is a paragraph, not a Markdown opener.
       // Keep the ordinary text grammar and the list seam proof unchanged.
       const literalGapLine = plainLine.test(line) || line === '!';
       if (item?.ending && literalList(original) && literalGapLine &&
           (!expandShortcodes || !line.includes(':') || expandShortcodes(line) === line)) {
-        const prefix = left ? original.slice(0, item.from) + itemsAt[index - 1].ending : '';
-        const suffix = item.ending + original.slice(item.to);
-        const listGap = { at, index, original, prefix, suffix };
+        const { prefix, suffix } = listGap;
         const replacement = prefix + line + suffix;
         const local = replacement.length <= 4096 && replaceLiteralListGap(first, 1, replacement, children,
           { index: Number(!!left), offset: 2 + text.length });
@@ -1693,7 +1720,12 @@ export function createSession(source, {
       transaction.setSelection(TextSelection.create(transaction.doc, position + 1 + text.length));
       const result = this.submit(transaction);
       if (result.status !== 'changed') return result;
-      return { ...result, paragraphStart: this.renderedBlocks().find(block => block.position === position).from };
+      const paragraphStart = this.renderedBlocks().find(block => block.position === position).from;
+      if (listGap && paragraphStart === at + listGap.prefix.length && current.records[first]?.from === at &&
+          literalListGapBoundary(first, children.length) &&
+          current.source.slice(at, current.records[first + children.length - 1].to) ===
+            listGap.prefix + line + listGap.suffix) return { ...result, paragraphStart, listGap };
+      return { ...result, paragraphStart };
     },
     restoreEmptyListGap(draft, at) {
       if (!draft || at !== draft.at + draft.prefix.length) return null;
