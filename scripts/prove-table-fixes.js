@@ -4180,6 +4180,19 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true,
   })),
   {
+    id: "VISUAL-LIST-TEXT-HOST",
+    what: "leave tight nested and task lists without source-backed text hosts",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-list-text",
+    from: "        if (block.kind === 'Unsupported list' && block.listText) bindListText(root, block);\n",
+    to: "",
+    expect: [/^nested and task list item text is caret editable with exact history$/],
+    mustPass: [/^flat list text keeps its ordinary edit and history path$/,
+      /^checkboxes, links and multiline item structure are not editable$/,
+      /^the saved list document reopens byte for byte with the same item mapping$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "VISUAL-HEADING-MARKS-SOURCE",
     what: "require the document lexer after a partial heading emphasis change",
     file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"),
@@ -36307,7 +36320,7 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-MOUNTED-INPUT-COLLABORATOR," +
         "VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
         "TABLE-POPUP-FULL-CELL-CODE,TABLE-POPUP-INLINE-CODE-STYLE,TABLE-POPUP-FULL-CODE-DIRECTION," +
-        "VISUAL-HEADING-MARKS-SOURCE,VISUAL-HEADING-MARKS-PROJECTION," +
+        "VISUAL-LIST-TEXT-HOST,VISUAL-HEADING-MARKS-SOURCE,VISUAL-HEADING-MARKS-PROJECTION," +
         "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +

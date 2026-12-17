@@ -59,6 +59,67 @@ test('typing into a repeated paragraph edits only the selected occurrence, with 
   assert.equal(session.source, fidelity.slice(0, from) + '😃' + fidelity.slice(from + 2));
 });
 
+test('list text edits keep duplicate nested rows, mixed EOLs, task markers and reference links exact', () => {
+  const source = '\ufeff# Heading\r\n\r\n- Parent one\r\n  - Same 😃\n- Parent two\r\n  - Same 😃\r\n\r\n' +
+    '* [x] Keep this task\r\n* [ ] Follow the [middle link][middle].\r\n\r\n[middle]: #heading\r\n';
+  const session = createSession(source);
+  const at = source.indexOf('- Parent one');
+  const to = source.lastIndexOf('😃');
+  assert.deepEqual(session.replaceListText(at, 3, 5, 7, '🙂'),
+    { status: 'changed', splice: { from: to, to: to + 2, insert: '🙂' } });
+  const nested = source.slice(0, to) + '🙂' + source.slice(to + 2);
+  assert.equal(session.source, nested);
+  const task = nested.indexOf('* [x]');
+  assert.equal(session.replaceListText(task, 1, 0, 6, 'Open').status, 'changed');
+  const edited = nested.replace('Follow the', 'Open the');
+  assert.deepEqual(Buffer.from(session.save()), Buffer.from(edited));
+  assert.equal(session.history('undo'), true);
+  assert.equal(session.source, nested);
+  assert.equal(session.history('redo'), true);
+  assert.equal(session.source, edited);
+});
+
+test('list text refuses structural, protected and stale edits without changing history', () => {
+  const source = '# Heading\n\n- Parent one\n  - Nested child\n\n* [x] Follow the [middle link][middle].\n\n[middle]: #heading\n';
+  const at = source.indexOf('- Parent'), task = source.indexOf('* [x]');
+  const session = createSession(source);
+  assert.equal(createSession(source).replaceListText(at, 1, 0, 1, 'X').status, 'changed');
+  assert.equal(createSession(source).replaceListText(task, 0, 0, 1, 'X').status, 'changed');
+  for (const args of [[at, 1, 0, 0, '- '], [at, 1, 0, 0, '\nAnother item'], [at, 1, 0, 12, ''],
+    [task, 0, 0, 6, '**Follow**'], [at + 1, 1, 0, 1, 'X']]) {
+    assert.equal(session.replaceListText(...args).status, 'rejected');
+    assert.equal(session.source, source);
+    assert.equal(session.canUndo, false);
+  }
+  const protectedList = createSession(source, { opaqueRanges: () => [{ from: at + 2, to: at + 8 }] });
+  assert.equal(protectedList.replaceListText(at, 1, 0, 1, 'X').status, 'rejected');
+  assert.equal(protectedList.source, source);
+});
+
+test('completing an HTML entity cannot replace the rendered list text or retire its caret host', () => {
+  const source = '- [x] Type &amp\n- [ ] Keep this sibling';
+  const session = createSession(source);
+  assert.equal(session.replaceListText(0, 0, 9, 9, '!').status, 'changed');
+  assert.equal(session.history('undo'), true);
+  assert.equal(session.replaceListText(0, 0, 9, 9, ';').status, 'rejected');
+  assert.equal(session.source, source);
+  assert.equal(session.canUndo, false);
+  assert.equal(session.canRedo, true);
+});
+
+test('a trailing space in the final task stays writable and can be followed by the next letter', () => {
+  const source = '- [x] First task\r\n- [ ] Last task\r\n\r\n## Next';
+  const session = createSession(source);
+  const end = 'Last task'.length;
+  assert.equal(session.replaceListText(0, 1, end, end, ' ').status, 'changed');
+  assert.equal(session.source, source.replace('Last task', 'Last task '));
+  assert.equal(session.replaceListText(0, 1, end + 1, end + 1, 'a').status, 'changed');
+  assert.equal(session.source, source.replace('Last task', 'Last task a'));
+  assert.equal(session.history('undo'), true);
+  assert.equal(session.replaceListText(0, 1, end, end + 1, '').status, 'changed');
+  assert.equal(session.source, source);
+});
+
 test('toolbar commands produce deterministic source splices and the requested rendering', async t => {
   const tail = `\r\n\r\n${neighbors}`;
   const cases = [

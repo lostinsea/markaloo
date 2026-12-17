@@ -188,14 +188,18 @@ test('the erased Mermaid paragraph reopens the exact reusable gap only after mat
     const original = { from: 32, to: 35, position: 26, kind: 'Image' };
     const binding = { block: original, position: 28 };
     const shifted = { ...original, from: 31, to: 34, position: 21 };
+    const list = { from: 40, to: 60, type: 'list', kind: 'Unsupported list', listText: {} };
+    const listBinding = { block: list, run: 0 };
+    const shiftedList = { ...list, from: 39, to: 59 };
     const old = { source: 'x' }, next = { source: '' };
     const gapSlot = { parent: {}, reference: {} };
     const calls = [];
     const selection = { isCollapsed: true, focusNode: caret, focusOffset: 0 };
     const document = { activeElement: change === 'not-focused' ? {} : element, getSelection: () => selection };
     const context = createContext({
-      owner: 1, mapping: old, session: { source: '', renderedBlocks: () => change === 'stale-binding' ? [] : [shifted] },
+      owner: 1, mapping: old, session: { source: '', renderedBlocks: () => change === 'stale-binding' ? [] : [shifted, shiftedList] },
       document, hosts: new Map([[element, removed]]), imageHosts: new Map([[image, binding]]),
+      listTextHosts: new Map([[{}, listBinding]]),
       gap: null, removed, splice: { from: 15, to: 16 }, cancelMouseDrag() {},
       callbacks: { stageMermaidParagraphRemoval: () => () => { calls.push('apply'); return { projection: next, gapSlot }; } },
       openGap(...args) {
@@ -215,6 +219,7 @@ test('the erased Mermaid paragraph reopens the exact reusable gap only after mat
     assert.equal(context.hosts.has(element), false);
     assert.equal(binding.block, shifted);
     assert.equal(binding.position, 23);
+    assert.equal(listBinding.block, shiftedList);
     assert.equal(context.mapping, next);
   }
 });

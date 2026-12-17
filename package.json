@@ -54,6 +54,7 @@
     "test:visual-full-cell-code": "electron poc/wysiwyg/markaloo-check.cjs --full-cell-code",
     "test:visual-empty-block-actions": "electron poc/wysiwyg/markaloo-check.cjs --empty-block-actions",
     "test:visual-heading-format": "electron poc/wysiwyg/markaloo-check.cjs --heading-format",
+    "test:visual-list-text": "electron poc/wysiwyg/markaloo-check.cjs --list-text",
     "test:visual-table-keys": "electron poc/wysiwyg/markaloo-check.cjs --table-cell-keys",
     "test:visual-list-controls": "electron poc/wysiwyg/markaloo-check.cjs --list-controls",
     "test:visual-blank-lines": "electron poc/wysiwyg/markaloo-check.cjs --blank-lines",

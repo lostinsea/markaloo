@@ -371,6 +371,7 @@ export function createSurface(viewer, callbacks) {
   });
 
   let session, owner, mapping, hosts = new Map(), active, gap, pendingCaret, contextTarget;
+  const listTextHosts = new Map();
   let verticalArrow;
   let historySession;
   let gapRevision = 0;
@@ -502,6 +503,11 @@ export function createSurface(viewer, callbacks) {
       callbacks.noteAttribute(element, 'contenteditable');
     }
     hosts.clear();
+    for (const [element, { original, spacing }] of listTextHosts) {
+      element.replaceWith(original);
+      spacing?.remove();
+    }
+    listTextHosts.clear();
     blockedImage = false;
     cancelMouseDrag();
     mapping = active = contextTarget = null;
@@ -576,6 +582,48 @@ export function createSurface(viewer, callbacks) {
     return addHost(code, block.position + 1, block.node, block, suffix);
   }
 
+  function bindListText(root, block) {
+    const pending = [];
+    function match(list, plan) {
+      if (list?.tagName !== (plan.ordered ? 'OL' : 'UL') ||
+          plan.ordered && list.start !== plan.start || list.children.length !== plan.items.length ||
+          [...list.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.data.trim())) return false;
+      return [...list.children].every((item, index) => {
+        if (item.tagName !== 'LI') return false;
+        const { checked, parts, nested } = plan.items[index];
+        const children = [...item.childNodes];
+        if (checked !== null) {
+          const box = children.shift();
+          if (!box?.matches?.('input[type=checkbox]:disabled') || box.checked !== checked) return false;
+          if (parts[0]?.run == null && children.shift()?.data !== ' ') return false;
+        }
+        for (const [i, part] of parts.entries()) {
+          const node = children.shift();
+          if (part.run == null) {
+            if (node?.tagName !== 'A' || !node.hasAttribute('href') ||
+                node.href !== URL.parse(part.href, node.baseURI)?.href || node.textContent !== part.label) return false;
+          } else {
+            // Marked paints an extra space after a checkbox, not part of the authored text.
+            const prefix = checked !== null && i === 0 ? ' ' : '';
+            if (node?.nodeType !== Node.TEXT_NODE || node.data !== prefix + (part.painted ?? part.text)) return false;
+            pending.push({ node, prefix, part });
+          }
+        }
+        return (!nested || match(children.shift(), nested)) &&
+          children.every(node => node.nodeType === Node.TEXT_NODE && !node.data.trim());
+      });
+    }
+    if (!match(root, block.listText)) return;
+    for (const { node, prefix, part } of pending) {
+      const element = document.createElement('span');
+      element.contentEditable = 'true';
+      element.textContent = part.text;
+      const spacing = prefix ? document.createTextNode(prefix) : null;
+      node.replaceWith(...(spacing ? [spacing, element] : [element]));
+      listTextHosts.set(element, { element, block, run: part.run, text: part.text, original: node, spacing });
+    }
+  }
+
   function addImageHost(image, block) {
     imageHosts.set(image, { block, originalTabIndex: image.getAttribute('tabindex') });
     image.tabIndex = 0;
@@ -599,7 +647,10 @@ export function createSurface(viewer, callbacks) {
         const image = images.length === 1 && images[0];
         if (image && !image.closest('a')) addImageHost(image, block);
       }
-      if (!block.node) continue;
+      if (!block.node) {
+        if (block.kind === 'Unsupported list' && block.listText) bindListText(root, block);
+        continue;
+      }
       const { node, position } = block;
       if ((node.type.name === 'paragraph' && root.tagName === 'P') ||
           (node.type.name === 'heading' && root.tagName === `H${node.attrs.level}`)) {
@@ -666,6 +717,15 @@ export function createSurface(viewer, callbacks) {
       cell.focus({ preventScroll: true });
       document.getSelection().setBaseAndExtent(...anchor, ...head);
       syncTableToolbar();
+    } else if (caret.listTextRun != null) {
+      const host = [...listTextHosts.values()].find(host => host.block.from === caret.from && host.run === caret.listTextRun);
+      const a = host && pointAt(host.element, caret.anchor), b = host && pointAt(host.element, caret.head);
+      if (a && b) {
+        host.element.focus({ preventScroll: true });
+        document.getSelection().setBaseAndExtent(...a, ...b);
+        if (caret.reveal) revealCaret(host.element);
+      }
+      return;
     } else if (caret.from != null) {
       const host = [...hosts.values()].find(host => host.block.from === caret.from && host.item === caret.item);
       const endHost = caret.endFrom == null ? host : [...hosts.values()].find(host =>
@@ -707,11 +767,37 @@ export function createSurface(viewer, callbacks) {
       lineCaret: gap.history ? { lines: gap.lines, stop: gapStop(document.getSelection()) ?? gap.stop } : null,
     };
     if (!viewer.contains(focus) && !toolbar.contains(focus)) return null;
+    const listCaret = listTextCaret();
+    if (listCaret) return listCaret;
     const points = selectionPoints();
     if (!points) return null;
     const { start, end, anchor, head } = points;
     return { from: start.block.from, item: start.item, anchor, head,
       ...(start === end ? {} : { endFrom: end.block.from, endItem: end.item }) };
+  }
+
+  function listTextCaret(expected) {
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = document.getSelection();
+    const host = listTextHosts.get(anchorNode?.parentElement);
+    if (!host || expected && host !== expected || anchorNode !== focusNode ||
+        host.element.childNodes.length !== 1 || anchorNode.data !== host.text) return null;
+    return { from: host.block.from, listTextRun: host.run, anchor: anchorOffset, head: focusOffset };
+  }
+
+  function submitListText(host, type, data) {
+    const caret = listTextCaret(host);
+    if (!caret || host.element !== document.activeElement) return;
+    let start = Math.min(caret.anchor, caret.head), end = Math.max(caret.anchor, caret.head);
+    const insert = type === 'insertText' ? data : '';
+    if (type !== 'insertText' && start === end) {
+      const segment = graphemes.segment(host.text).containing(type === 'deleteContentBackward' ? start - 1 : start);
+      if (!segment) return;
+      start = segment.index;
+      end = start + segment.segment.length;
+    }
+    const result = session.replaceListText(caret.from, host.run, start, end, insert);
+    const offset = start + insert.length;
+    presentResult(result, { ...caret, anchor: offset, head: offset, reveal: true });
   }
 
   function selectionPoints() {
@@ -1107,13 +1193,14 @@ export function createSurface(viewer, callbacks) {
 
   function bindingUpdates(blocks, from, to, delta, dropTarget = false) {
     const updates = [];
-    for (const binding of [...hosts.values(), ...imageHosts.values()]) {
+    for (const binding of [...hosts.values(), ...imageHosts.values(), ...listTextHosts.values()]) {
       const old = binding.block;
       if (dropTarget && old.from >= from && old.to <= to) continue;
       const following = old.from >= to;
       const replacement = blocks.get(old.from + (following ? delta : 0));
       if (!replacement || replacement.to !== old.to + (old.from === from || following ? delta : 0) ||
-          replacement.type !== old.type || replacement.kind !== old.kind) return null;
+          replacement.type !== old.type || replacement.kind !== old.kind ||
+          binding.run != null && !replacement.listText) return null;
       updates.push([binding, replacement]);
     }
     return updates;
@@ -1602,6 +1689,10 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     if (!current()) return;
+    if (listTextHosts.has(document.activeElement) || listTextCaret()) {
+      notify('Use Advanced to change the structure or formatting of this list.');
+      return;
+    }
     const tableSelection = selectedTableCell();
     const cellCommand = cellCommands.get(action);
     if (tableSelection && (cellCommand || cellInsertions.has(action) || stylePicker)) {
@@ -2223,6 +2314,13 @@ export function createSurface(viewer, callbacks) {
       else if (type === 'insertParagraph') extendGap();
       return;
     }
+    const listHost = listTextHosts.get(event.target);
+    if (listHost) {
+      if (type === 'insertText' && event.data || type === 'deleteContentBackward' || type === 'deleteContentForward') {
+        submitListText(listHost, type, event.data);
+      }
+      return;
+    }
     const points = selectionPoints();
     if (points && points.start !== points.end) {
       if (type === 'deleteContentBackward' || type === 'deleteContentForward') {
@@ -2290,7 +2388,7 @@ export function createSurface(viewer, callbacks) {
   viewer.addEventListener('input', event => {
     if (!session || shell.hidden) return;
     if (event.isComposing || /composition/i.test(event.inputType)) blockComposition();
-    const host = hostFor(event.target);
+    const host = hostFor(event.target) ?? listTextHosts.get(event.target);
     const targetCell = event.target.closest('td,th');
     const table = targetCell && targetCell.closest('table');
     const body = mapping?.blocks.find(entry => entry.from === host?.block.from ||
@@ -2310,6 +2408,7 @@ export function createSurface(viewer, callbacks) {
     const text = event.clipboardData?.getData('text/plain')?.replace(/\r\n?/g, '\n');
     if (!text) return;
     if (gap?.element === event.target && !text.includes('\n')) useGap(text);
+    else if (listTextHosts.has(event.target)) notify('Use Advanced to paste into this list.');
     else {
       const host = readSelection(hostFor(event.target));
       if (host && (!text.includes('\n') || host.node.type.spec.code)) submit(insertVisualText(session.state.tr, text));
@@ -2500,7 +2599,7 @@ export function createSurface(viewer, callbacks) {
     }
     selectImage(null);
     blockedImage = event.target.tagName === 'IMG';
-    const host = hostFor(event.target);
+    const host = hostFor(event.target) ?? listTextHosts.get(event.target);
     if (host) contextTarget = null;
     if (!document.getSelection().isCollapsed && event.detail === 1) return;
     if (host) {
