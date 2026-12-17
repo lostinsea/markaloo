@@ -6328,6 +6328,7 @@ async function loadVisualSurface() {
     restoreHeadingViewport: restoreVisualContextViewport,
     isViewportPermitCurrent: readingViewport.isPermitCurrent,
     stageProseRange: stageVisualProseRange,
+    stageHeadingMarks: stageVisualHeadingMarks,
     actionMessage: (action, reason) => visualActionFeedback(action, reason).message,
     formatTableCell: formatVisualTableCell,
     cellListState: MarkalooInlineFormatting.cellListState,
@@ -6605,6 +6606,41 @@ function patchVisualPlainText(sequence, projection, body, from, to, text, source
   // The local plain-line proof excludes reference definitions on either side of this edit.
   return { projection: admitVisualProjection(projection, entry, body, entry.type, source, true),
     permit: row ? edit.viewport?.after : null };
+}
+
+function stageVisualHeadingMarks(sequence, projection, old, next, source) {
+  const edit = visualHeadingEdit, entry = edit?.heading;
+  const mounted = () => canPatchVisualProjection(sequence, projection, source) &&
+    visualHeadingEdit === edit && viewer.contains(old);
+  if (!entry || edit.source !== source || edit.sequence !== sequence || entry.body !== old ||
+      entry.from !== next.from || entry.to + edit.delta !== next.to || !projection.blocks.includes(entry) ||
+      old.tagName !== `H${next.node.attrs.level}` || !mounted()) return null;
+  if (!tocEntries.some(row => row.header === old)) return null;
+  const raw = source.slice(next.from, next.to);
+  if (parseEmojis(raw) !== raw) return null;
+  const stage = document.createElement('template');
+  stage.innerHTML = sanitizeHtml(marked.parse(raw));
+  const body = stage.content.firstElementChild;
+  if (stage.content.children.length !== 1 || body?.tagName !== old.tagName || body.attributes.length ||
+      body.textContent !== old.textContent) return null;
+  body.dataset.blockHash = _blockHash(body.outerHTML);
+  const canonical = body.outerHTML;
+  return {
+    body,
+    apply() {
+      if (!mounted()) return null;
+      beginProjectedViewerMutation();
+      if (!mounted()) return null;
+      // The visible title is unchanged. Retain the heading, its ID, TOC
+      // target and collapse state; replace only the validated inline runs.
+      old.replaceChildren(...body.childNodes);
+      old.dataset.blockHash = body.dataset.blockHash;
+      visualCanonical.set(old, canonical);
+      visualHeadingEdit = null;
+      tocTracking.invalidate();
+      return admitVisualProjection(projection, entry, old, entry.type, source, true);
+    },
+  };
 }
 
 function patchVisualStyle(sequence, projection, previous, next, source, viewport) {

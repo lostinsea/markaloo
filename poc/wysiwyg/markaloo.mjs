@@ -1310,6 +1310,29 @@ export function createSurface(viewer, callbacks) {
     return true;
   }
 
+  function patchHeadingMarks(splice, host) {
+    const { from, to } = host.block, source = session.source;
+    if (!splice || splice.from < from || splice.to > to || !mapping || mapping.source === source) return false;
+    const delta = source.length - mapping.source.length;
+    const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
+    const next = blocks.get(from);
+    if (next?.type !== 'heading' || next.to !== to + delta || !next.node?.sameMarkup(host.node) ||
+        next.node.textContent !== host.text || !matchesProse(host.element, host.node)) return false;
+    const { anchor, head } = session.state.selection, position = next.position + 1;
+    const offsets = [anchor - position, head - position];
+    if (offsets.some(offset => offset < 0 || offset > next.node.content.size)) return false;
+    const updates = bindingUpdates(blocks, from, to, delta, true);
+    if (!updates) return false;
+    const stage = callbacks.stageHeadingMarks(owner, mapping, host.element, next, source);
+    if (!stage || !matchesProse(stage.body, next.node)) return false;
+    const projected = stage.apply();
+    if (!projected) return false;
+    mapping = projected;
+    rebaseBindings(updates);
+    Object.assign(host, { block: next, node: next.node, position });
+    return true;
+  }
+
   function patchImage(splice, { image, host, viewportMutation }, caret) {
     const { from, to } = host.block;
     const source = session.source;
@@ -1375,8 +1398,10 @@ export function createSurface(viewer, callbacks) {
         const { previous, viewport } = codeApply;
         if (!patchCode(result.splice, previous, caret, viewport)) redraw({ ...caret, reveal: true }, viewport);
       } else if (proseRange) {
-        if ((proseRange.flatList && session.validation !== 'local') ||
-            !patchProseRange(result.splice, proseRange)) redraw(caret);
+        const patched = proseRange.headingHost ?
+          session.validation === 'local' && patchHeadingMarks(result.splice, proseRange.headingHost) :
+          (!proseRange.flatList || session.validation === 'local') && patchProseRange(result.splice, proseRange);
+        if (!patched) redraw(caret);
       } else if (caret || session.validation !== 'local' || !result.splice || !patchPlainText(result.splice)) redraw(caret);
     }
     return result;
@@ -1721,7 +1746,11 @@ export function createSurface(viewer, callbacks) {
     }
     const style = action === 'paragraph' ? 'paragraph' : /^h[1-6]$/.test(action) ? 'heading' : null;
     const retainStyleAnchor = style && ['paragraph', 'heading'].includes(host.block.type);
-    const proseRange = !gap && host.block.type === 'paragraph' && projectsProse(action) ? host.block :
+    const { $from, $to, empty } = state.selection;
+    const headingMarks = !gap && host.block.type === 'heading' && (action === 'strong' || action === 'em') &&
+      !empty && ($from.parentOffset !== 0 || $to.parentOffset !== host.node.content.size);
+    const proseRange = headingMarks ? { headingHost: host } :
+      !gap && host.block.type === 'paragraph' && projectsProse(action) ? host.block :
       !gap && action === 'enter' && host.block.type === 'list' ? { ...host.block, flatList: true } : null;
     if (!commands.get(action)?.(state, tr => retainStyleAnchor ? submitStyle(tr, host, style, stylePicker) :
       submit(tr, undefined, proseRange, cellCommand))) {
