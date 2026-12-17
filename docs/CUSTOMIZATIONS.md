@@ -658,7 +658,10 @@ flowchart LR
 - The Visual list buttons show the current list type. Click it again to remove
   the marker, or click the other list type to switch. A caret targets one item;
   a range targets the adjacent items it actually touches in the same list.
-  The remaining ordered items keep their original numbers. The same rules
+  The remaining ordered items keep their original numbers. Body conversions
+  preserve the original line endings, including within a rejoined list;
+  only the selected markers and the separators needed to split or join runs
+  change. The same rules
   apply in a rendered table cell and in Edit Table; popup changes reach the
   document only through Update. In the document body, toggling off an empty
   middle item enters Gap without changing source. Table and Mermaid can replace
