@@ -53,6 +53,13 @@ const PROFILE_ENTRY_TEST = path.join(ROOT, "test", "test-profile-entry.js");
 const PROFILE_FIXTURE_SUITE = "profile-entry:closing-fixture";
 const MOUNTED_INPUT_TEST = path.join(ROOT, "poc", "wysiwyg", "mounted-insertion.test.mjs");
 const MOUNTED_INPUT_FIXTURE_SUITE = "visual:mounted-input-fixture";
+const SPLIT_JOIN_INPUT_TEST = path.join(ROOT, "test", "test-visual-split-join.js");
+const SPLIT_JOIN_INPUT_SUITE = "visual:split-join-input";
+const splitJoinChecks = {
+  join: /^Visual boundary Backspace presents the trusted split join$/,
+  noReceipt: /^Visual boundary Backspace leaves an unproved start alone$/,
+  selectionAndIME: /^Visual boundary Backspace preserves selection and IME routing$/,
+};
 const OWNED_DIALOGS = path.join(SRC, "owned-dialogs.js");
 const APP_DIALOGS = path.join(SRC, "app-dialogs.js");
 const POPUP_THEME = path.join(SRC, "popup-theme.js");
@@ -6149,6 +6156,15 @@ const REVERTS = [
     mustPass: [/^first paragraph Enter opens a non-list gap without editing source or history$/,
       /^Enter in a middle empty list item still protects both list halves$/],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 3,
+  },
+  {
+    id: "VISUAL-ENTER-SPLIT-JOIN", what: "ignore a trusted adjacent split at the start of backward deletion",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: SPLIT_JOIN_INPUT_SUITE,
+    from: "          const joined = session.joinSplit(splitReceipt);",
+    to: "          const joined = null;",
+    expect: [splitJoinChecks.join],
+    mustPass: [splitJoinChecks.noReceipt, splitJoinChecks.selectionAndIME],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
     id: "VISUAL-BODY-LIST-RUN", what: "refuse toolbar list conversion on a proved body list run",
@@ -35324,6 +35340,10 @@ function runSuite(suite) {
     const checks = Object.values(mountedInputFixtureChecks);
     return runNodeFixtureProofs(MOUNTED_INPUT_TEST, checks.map(check => check.source).join("|"), checks);
   }
+  if (suite === SPLIT_JOIN_INPUT_SUITE) {
+    const checks = Object.values(splitJoinChecks);
+    return runNodeFixtureProofs(SPLIT_JOIN_INPUT_TEST, checks.map(check => check.source).join("|"), checks);
+  }
   const virtual = VIRTUAL_SUITES[suite];
   const npmScript = virtual ? virtual.npmScript : suite || "test:tables";
   if (virtual?.environment.SEC08_OWNED_METADATA_FOCUSED_HARNESS === "1") {
@@ -36431,7 +36451,7 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-CROSS-BLOCK-ARROWS,VISUAL-ARROW-NESTED-LIST-SPANS,VISUAL-ARROW-NESTED-LIST-ROW,VISUAL-ARROW-COLUMN,VISUAL-ARROW-WRAP-AFFINITY,VISUAL-ARROW-CODE-END," +
         "VISUAL-ARROW-DESTINATION-AFFINITY,VISUAL-ARROW-PREFERRED-COLUMN,VISUAL-ARROW-RTL-EDGE,VISUAL-ARROW-CODE-ENTRY-SCROLL," +
         "VISUAL-LIST-GAP-ADVANCED-FEEDBACK,VISUAL-NO-BULLET-INSERTION,VISUAL-NO-BULLET-TYPING,VISUAL-LIST-GAP-HISTORY,VISUAL-LIST-GAP-RECEIPT-PUNCTUATION,VISUAL-LIST-GAP-RECEIPT-FALLBACK,VISUAL-LIST-GAP-RECEIPT-SECTION,VISUAL-LIST-GAP-RECEIPT-LETTER,VISUAL-LIST-GAP-RECEIPT-ORDINARY," +
-        "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-BODY-LIST-RUN,VISUAL-LIST-CONVERSION-EOLS,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
+        "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-ENTER-SPLIT-JOIN,VISUAL-BODY-LIST-RUN,VISUAL-LIST-CONVERSION-EOLS,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
         "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,EXIT-EXACT-DRAFT,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +
@@ -37112,7 +37132,7 @@ function proveSuiteNames() {
     ...new Set(
       REVERTS.filter((r) => {
         if (!r.suite) return false;
-        return r.suite !== PROFILE_FIXTURE_SUITE && r.suite !== MOUNTED_INPUT_FIXTURE_SUITE &&
+        return r.suite !== PROFILE_FIXTURE_SUITE && r.suite !== MOUNTED_INPUT_FIXTURE_SUITE && r.suite !== SPLIT_JOIN_INPUT_SUITE &&
           !declared.has(r.suite) && !VIRTUAL_SUITES[r.suite];
       }).map((r) => `${r.id} -> ${r.suite}`),
     ),

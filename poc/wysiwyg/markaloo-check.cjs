@@ -34,11 +34,12 @@ const historyStress = process.argv.find(arg => arg.startsWith('--history-stress=
 const listGapTiming = process.argv.find(arg => arg.startsWith('--list-gap-timing='));
 const headingFormat = process.argv.find(arg => /^--heading-format(?:-baseline|-stress)?$/.test(arg));
 const listText = process.argv.find(arg => /^--list-text(?:-stress)?$/.test(arg));
+const enterSplitJoin = process.argv.includes('--enter-split-join');
 const watchdog = setTimeout(() => {
   try { seeded?.watchdog(); }
   finally { console.error('Visual POC watchdog expired'); app.exit(2); }
 }, listText === '--list-text-stress' ? 1500000 :
-  seededInvocation || historyStress || listGapTiming || headingFormat ? 270000 : nativeImageOpen ? 130000 : 100000);
+  seededInvocation || historyStress || listGapTiming || headingFormat || enterSplitJoin ? 270000 : nativeImageOpen ? 130000 : 100000);
 try {
   if (seededInvocation) {
     console.log(`Evidence: ${evidence}`);
@@ -7560,6 +7561,10 @@ app.whenReady().then(async () => {
   await waitPage('renderer startup', '!!window.CustomTabs && !!document.querySelector("#openFile")');
   if (!seeded) console.log(`Evidence: ${evidence}`);
   console.log(`Runtime: Electron ${process.versions.electron}; Chromium ${process.versions.chrome}; ${os.release()}`);
+  if (enterSplitJoin) return tableCheckResult(...await require('./enter-split-join.cjs')({
+    win, evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut, exact, save, screenshot,
+    fixture: process.env.MARKALOO_VISUAL_MANUAL_STRESS,
+  }));
   if (headingFormat) {
     const results = await require('./heading-format.cjs')({
       win, evidence, action, open, page, frame, waitPage, pointer, click, shortcut, exact, save, screenshot,
