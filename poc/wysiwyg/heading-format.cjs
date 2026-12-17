@@ -4,6 +4,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const q = JSON.stringify;
 const fixtureHash = 'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300';
 const baselineCommit = 'e9afaf0a7f092cc1ee4e1337678a0437705c508c';
@@ -219,8 +220,10 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
   }
   assert.ok(fixture, 'Set MARKALOO_VISUAL_MANUAL_STRESS to the canonical fixture');
   const isBaseline = mode === '--heading-format-baseline';
+  const c07 = process.env.MARKALOO_C07_CONTEXT &&
+    JSON.parse(fs.readFileSync(process.env.MARKALOO_C07_CONTEXT, 'utf8'));
   if (isBaseline) assertBaselineBlobs();
-  else assert.ok(baseline, 'Set MARKALOO_HEADING_BASELINE to the pinned control report');
+  else assert.ok(c07 || baseline, 'Set MARKALOO_HEADING_BASELINE to the pinned control report');
   const bytes = fs.readFileSync(fixture);
   assert.equal(bytes.length, 526366);
   assert.equal(sha256(bytes), fixtureHash);
@@ -232,6 +235,34 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
     ['file-icon.png', 'markaloo-file.png']]) {
     fs.copyFileSync(path.join(__dirname, '../../assets', asset), path.join(evidence, name));
   }
+  const config = () => page(`({
+    width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
+    zoom: zoomLevel, visualScale: visualViewport.scale,
+    dark: document.body.classList.contains('dark-mode'),
+    scheme: document.body.getAttribute('data-theme'),
+    themeMode: localStorage.getItem('themeMode'),
+    visible: document.visibilityState
+  })`);
+  let observedConfig;
+  let display;
+  if (c07) {
+    assert.equal(isBaseline, c07.arm === 'before');
+    assert.equal(process.platform, 'win32');
+    assert.equal(process.execPath.toLowerCase(), c07.executable.toLowerCase());
+    assert.equal(win.webContents.getURL(), pathToFileURL(path.join(c07.root, 'src', 'index.html')).href);
+    win.unmaximize();
+    win.setContentSize(c07.config.width, c07.config.height);
+    win.webContents.setZoomFactor(1);
+    win.focus();
+    await waitPage('C07 viewport and theme', `innerWidth === ${c07.config.width} && innerHeight === ${c07.config.height} &&
+      localStorage.getItem('themeMode') === ${q(c07.config.themeMode)}`);
+    observedConfig = await config();
+    assert.deepEqual(observedConfig, c07.config, 'pinned viewport, DPI, zoom and theme');
+    const { app, screen } = require('electron');
+    const { bounds, scaleFactor } = screen.getDisplayMatching(win.getBounds());
+    display = { width: bounds.width, height: bounds.height, scaleFactor,
+      gpuCompositing: app.getGPUFeatureStatus().gpu_compositing };
+  }
   await page(`(async () => {
     const { Lexer } = await import('marked');
     for (const [key, proto] of [['source', Lexer.prototype], ['preview', marked.Lexer.prototype]]) {
@@ -241,11 +272,14 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
         if (!probe || text.length < 500000) return lex.call(this, text, ...args);
         const start = performance.now();
         try { return lex.call(this, text, ...args); }
-        finally { probe[key] = (probe[key] ?? 0) + performance.now() - start; }
+        finally {
+          probe[key] = (probe[key] ?? 0) + performance.now() - start;
+          if (${!!c07}) probe[key + 'Calls'] = (probe[key + 'Calls'] ?? 0) + 1;
+        }
       };
     }
   })()`);
-  const prior = isBaseline ? null : JSON.parse(fs.readFileSync(baseline, 'utf8'));
+  const prior = isBaseline || c07 ? null : JSON.parse(fs.readFileSync(baseline, 'utf8'));
   const runtime = { electron: process.versions.electron, chromium: process.versions.chrome, windows: os.release() };
   if (prior) {
     assert.equal(prior.mode, '--heading-format-baseline');
@@ -255,6 +289,8 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
   }
   const inputs = {};
   const samples = {};
+  const warmups = {};
+  const cases = {};
   const failures = [];
   for (let level = 1; level <= 6; level++) {
     const native = level === 1 ? `# ${title}` : level === 2 ? '## Beginning checkpoint' : seed;
@@ -280,22 +316,49 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
       const formatted = selection(at, tag, text, anchor, head,
         `${text.slice(0, start)}<${mark}>${word}</${mark}>${text.slice(end)}`);
       const rows = samples[label] = [];
+      if (c07) {
+        cases[label] = { at, anchor, head, word };
+        assert.deepEqual(cases[label], c07.cases[label], `${label} case identity`);
+        assert.equal(inputs[tag], c07.inputs[tag], `${label} draft hash`);
+      }
       for (let rep = 0; rep < 6; rep++) {
         await input(at, anchor, head);
         await frame();
         assert.equal(await page(plain), true, `${label} selection precondition`);
         await page(`(() => {
           const button = document.querySelector(${q(action(mark))});
+          window.headingFormatResult = null;
+          ${c07 ? `const expected = ${q(expected)};` : ''}
+          let afterClick;
           button.addEventListener('click', event => {
+            const start = performance.now();
             const generation = renderGeneration, old = ${body(at)};
             const probe = window.headingFormatProbe = {};
-            const start = performance.now();
+            const eligible = () => (${ready}) && (${formatted}) ${c07 ?
+              '&& document.hasFocus() && window.CustomTabs.snapshotExactEditorContent() === expected' : ''};
             window.headingFormatResult = new Promise((resolve, reject) => {
+              ${c07 ? `if (!event.isTrusted || !document.hasFocus() || !(${plain})) {
+                window.headingFormatProbe = null;
+                reject(new Error('C07 click did not preserve the pinned selection'));
+                return;
+              }` : ''}
               const inspect = () => {
-                if ((${ready}) && (${formatted})) {
-                  window.headingFormatProbe = null;
-                  resolve({ ...probe, ms: performance.now() - start, renders: renderGeneration - generation,
-                    retained: old === (${body(at)}), trusted: event.isTrusted });
+                if (eligible()) {
+                  const ms = performance.now() - start;
+                  const finish = nextRafMs => {
+                    window.headingFormatProbe = null;
+                    resolve({ ...probe, ms, renders: renderGeneration - generation,
+                      retained: old === (${body(at)}), trusted: event.isTrusted,
+                      ${c07 ? `nextRafMs, rep: ${rep}` : ''} });
+                  };
+                  ${c07 ? `requestAnimationFrame(() => {
+                    const nextRafMs = performance.now() - start;
+                    if (eligible()) finish(nextRafMs);
+                    else {
+                      window.headingFormatProbe = null;
+                      reject(new Error('C07 readiness was lost by the next RAF'));
+                    }
+                  });` : 'finish();'}
                 } else if (performance.now() - start > 10000) {
                   window.headingFormatProbe = null;
                   const live = ${body(at)}, sel = getSelection();
@@ -306,16 +369,22 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
                   })));
                 } else requestAnimationFrame(inspect);
               };
-              queueMicrotask(inspect);
+              ${c07 ? 'afterClick = inspect;' : 'queueMicrotask(inspect);'}
             });
           }, { capture: true, once: true });
+          ${c07 ? `// The trusted capture microtask can run before the product's target listener.
+          button.addEventListener('click', () => {
+            if (afterClick) queueMicrotask(afterClick);
+          }, { once: true });` : ''}
         })()`);
         await pointer(action(mark), { scroll: false });
         const row = await page('headingFormatResult');
-        assert.equal(row.trusted, true, 'a real Electron mouse click reached the toolbar');
+        assert.equal(row?.trusted, true, 'a fresh trusted Electron mouse click reached the toolbar');
         assert.equal(await exact(), expected);
         assert.equal(fs.readFileSync(file, 'utf8'), draft, 'format is not Save');
+        if (c07) assert.deepEqual(await config(), observedConfig, `${label} run ${rep}: viewport, DPI and theme`);
         if (rep) rows.push(row);
+        else if (c07) warmups[label] = row;
         if (prior && level === 6 && mark === 'em' && rep === 5) await screenshot('heading-format-h6-italic.png');
         await click(action('undo'));
         await waitPage(`${label} Undo ready`, `(${ready}) && (${plain})`, 24000);
@@ -339,7 +408,7 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
             row.source !== undefined || row.preview !== undefined)) {
           failures.push(`${label}: ${ms.toFixed(1)} ms (limit ${limit.toFixed(1)}), retained and no large parse required`);
         }
-      } else if (!baselineSamples(rows)) {
+      } else if (isBaseline && !baselineSamples(rows)) {
         failures.push(`${label}: expected both whole-document lexers and a redraw on the baseline`);
       }
     }
@@ -347,6 +416,13 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
   assert.deepEqual(failures, [], 'every heading/mark must clear the structural and timing checks for its arm');
   const report = { mode, baselineCommit, fixtureHash, inputs, runtime, samples, medians: Object.fromEntries(Object.entries(samples)
     .map(([label, rows]) => [label, median(rows.map(row => row.ms))])) };
+  if (c07) Object.assign(report, {
+    arm: c07.arm, runId: c07.runId, manifestSha256: c07.manifestSha256,
+    identity: c07.identity, config: observedConfig, display, cases, warmups,
+    sampleCount: 5, warmupCount: 1, packaged: require('electron').app.isPackaged,
+    nextRafMedians: Object.fromEntries(Object.entries(samples)
+      .map(([label, rows]) => [label, median(rows.map(row => row.nextRafMs))])),
+  });
   fs.writeFileSync(output ?? path.join(evidence, 'heading-format.json'), JSON.stringify(report, null, 2));
   return null;
 };

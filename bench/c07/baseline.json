@@ -1,0 +1,70 @@
+{
+  "arms": {
+    "before": {
+      "commit": "e9afaf0a7f092cc1ee4e1337678a0437705c508c",
+      "tree": "c57c794722ff728bcaab90a94aebcd93b042c3b0",
+      "archiveSha256": "201f7585b596154a4c44a15260ed60f45dcd27e385b4140f8e06fbd60e16b051",
+      "packageSha256": "cb1ef5f9917dfd72a0c4f4807f0cc2642909ec99f8f42f8c3915017ff134eea2"
+    },
+    "issue7": {
+      "commit": "35a11130e8748d94d103563619383324fb3c23c8",
+      "tree": "a6ec0fc5241041bdefdf3f29a20d81c3604c5fb2",
+      "archiveSha256": "715373b453404fae66b663ef7705983a22a62db66e7cd1de5de031371cbabab4",
+      "packageSha256": "24f744510b2e967b6a94e203e3007a916be0b8e5a13faa5ac7989d868f6944e5"
+    },
+    "composed": {
+      "commit": "d617fa9c219a78b0d4486728b63e04afb99ea70c",
+      "tree": "2c868e8e36dffebd9008c06179bad66ac594a203",
+      "archiveSha256": "bc49ef428ccb4b90f55cdbefd09f7bf1762fa8c451a29b55ef2584725827826c",
+      "packageSha256": "5f2a3ca48b298ceed73f4626ef5bbdb6d24b74e714ae52715ea1cd81e0afe056"
+    }
+  },
+  "fixture": {
+    "bytes": 526366,
+    "sha256": "ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300"
+  },
+  "inputs": {
+    "H1": "ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300",
+    "H2": "ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300",
+    "H3": "ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300",
+    "H4": "e64bfe2af6b3f2608923682adf97b7071d0552fda241711745822718372b1ae9",
+    "H5": "498c4888c6b879ff9618ad9947d96d94583ffe5145921ac982501324cb072699",
+    "H6": "5123cc5261b65822199d51b7e4eeda72d5f47a214b53429e8a61cd720a2b2243"
+  },
+  "cases": {
+    "H1-strong": { "at": 0, "anchor": 9, "head": 15, "word": "Visual" },
+    "H1-em": { "at": 0, "anchor": 15, "head": 9, "word": "Visual" },
+    "H2-strong": { "at": 523, "anchor": 10, "head": 20, "word": "checkpoint" },
+    "H2-em": { "at": 523, "anchor": 20, "head": 10, "word": "checkpoint" },
+    "H3-strong": { "at": 202544, "anchor": 10, "head": 15, "word": "notes" },
+    "H3-em": { "at": 202544, "anchor": 15, "head": 10, "word": "notes" },
+    "H4-strong": { "at": 202544, "anchor": 9, "head": 14, "word": "notes" },
+    "H4-em": { "at": 202544, "anchor": 14, "head": 9, "word": "notes" },
+    "H5-strong": { "at": 202544, "anchor": 8, "head": 13, "word": "notes" },
+    "H5-em": { "at": 202544, "anchor": 13, "head": 8, "word": "notes" },
+    "H6-strong": { "at": 202544, "anchor": 7, "head": 12, "word": "notes" },
+    "H6-em": { "at": 202544, "anchor": 12, "head": 7, "word": "notes" }
+  },
+  "lockSha256": "7a6230a711dfc22e3d25e593639d76db5526f9a7a62e8670c84f0770ef6fed2b",
+  "visualLockSha256": "5affc6911615ce77e74a0c75d1ca38b603df810635b7d95b1c6cbed74163fd31",
+  "dependencySha256": "0902649fc8336050a657e19104477d71f646b8f750b0733c5515b6ff21411021",
+  "vendoredSha256": "256519ef1ffc39ccd669d906850469a8a67bd730d24759a12da60a2733e8a099",
+  "nodeSha256": "58e74bf02fc5bbacc41dcb8bef089961cd5bddd37830b87784e4fc624d145d1f",
+  "electronZipSha256": "c2ef9a5f65472c34d14bd3e67b7d14e66b0c01f124aba45263d6a4232160e13a",
+  "checkSha256": "02302c01d4507aca53e6b29c20bdb04397c89e57718e567467e9d5884d38f91c",
+  "driverSha256": "e3115bb858e91a0e414c75b01d90b119e3dd48b4d2cd3114f0373f0b23217b61",
+  "replaySha256": "e93d03b35cbae78506e282393c7316aecf4149930dc6186431ef9d3e5f4ded13",
+  "verifierSha256": "e70fa018590e1255e31604352763fa830bb57afb0a5a99e02008196fb8b966d2",
+  "assets": {
+    "logo.png": "dc9000006510aa46fd5dddeb6eed1cf1103a6c188db780131493e0c76823f989",
+    "app-icon.png": "dc9000006510aa46fd5dddeb6eed1cf1103a6c188db780131493e0c76823f989",
+    "file-icon.png": "7d0f051cffe8442f9270826282426e0fb4e882a31f17cd4f10f147cee96bdd1d"
+  },
+  "runtime": { "electron": "43.4.1", "chromium": "150.0.7871.224" },
+  "config": {
+    "width": 1280, "height": 900, "dpr": 1, "zoom": 100, "visualScale": 1,
+    "dark": false, "scheme": null, "themeMode": "desktop", "visible": "visible"
+  },
+  "maxDomRatio": 0.04,
+  "maxRafRatio": 0.06
+}
