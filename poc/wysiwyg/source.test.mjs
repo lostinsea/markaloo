@@ -79,6 +79,32 @@ test('list text edits keep duplicate nested rows, mixed EOLs, task markers and r
   assert.equal(session.source, edited);
 });
 
+test('all three nested arrow targets retain their exact source coordinates after reopening', () => {
+  const source = '\ufeffPlain before\r\n\r\n- Outer parent\n  - Nested child\r\n    - Deeper child\n\nAfter nested';
+  const at = source.indexOf('- Outer parent');
+  const targets = ['Outer parent', 'Nested child', 'Deeper child'];
+  const listRuns = session => {
+    let item = session.renderedBlocks().find(block => block.from === at).listText.items[0];
+    return targets.map(() => {
+      const { run, from, text } = item.parts[0];
+      item = item.nested?.items[0];
+      return [run, at + from, text];
+    });
+  };
+  const before = targets.map((text, run) => [run, source.indexOf(text), text]);
+  assert.deepEqual(listRuns(createSession(source)), before);
+  for (const [run, from, text] of before) {
+    const session = createSession(source);
+    const end = from + text.length;
+    assert.deepEqual(session.replaceListText(at, run, text.length, text.length, 'X'),
+      { status: 'changed', splice: { from: end, to: end, insert: 'X' } });
+    const saved = session.save();
+    assert.deepEqual(Buffer.from(saved), Buffer.from(source.slice(0, end) + 'X' + source.slice(end)));
+    assert.deepEqual(listRuns(createSession(decodeMarkdown(saved))), before.map(([id, start, label]) =>
+      [id, start + Number(id > run), id === run ? label + 'X' : label]));
+  }
+});
+
 test('list text refuses structural, protected and stale edits without changing history', () => {
   const source = '# Heading\n\n- Parent one\n  - Nested child\n\n* [x] Follow the [middle link][middle].\n\n[middle]: #heading\n';
   const at = source.indexOf('- Parent'), task = source.indexOf('* [x]');

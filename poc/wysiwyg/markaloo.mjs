@@ -520,7 +520,7 @@ export function createSurface(viewer, callbacks) {
     const a = pointAt(host.element, anchor), b = pointAt(endHost.element, head);
     if (!a || !b) return false;
     verticalArrow = null;
-    active = host;
+    active = host.node ? host : null;
     selectImage(null);
     blockedImage = false;
     contextTarget = null;
@@ -858,22 +858,34 @@ export function createSurface(viewer, callbacks) {
     return host;
   }
 
-  function nextArrowHost(origin, step) {
+  function nextArrowHost(origin, step, listRow) {
     const after = step > 0 ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING;
     let next;
-    for (const candidate of hosts.values()) {
-      const el = candidate.element;
-      if (el === origin || !(origin.compareDocumentPosition(el) & after) ||
-          next && !(el.compareDocumentPosition(next.element) & after) ||
-          !viewer.contains(el) || el.textContent !== candidate.text || !el.checkVisibility({ visibilityProperty: true })) continue;
-      next = candidate;
+    let row;
+    // List text runs have source coordinates, not ProseMirror positions.
+    for (const bindings of [hosts, listTextHosts]) {
+      for (const candidate of bindings.values()) {
+        const el = candidate.element;
+        if (el === origin || !(origin.compareDocumentPosition(el) & after) ||
+            next && !(el.compareDocumentPosition(next.element) & after) ||
+            !viewer.contains(el) || el.textContent !== candidate.text || !el.checkVisibility({ visibilityProperty: true })) continue;
+        // A protected inline link can split one painted list row into two writable runs.
+        let nextRow;
+        if (listRow && bindings === listTextHosts && el.parentElement === origin.parentElement) {
+          nextRow = arrowRow(arrowLayout(candidate).fragments(), listRow, step);
+          if (!nextRow) continue;
+        }
+        next = candidate;
+        row = nextRow;
+      }
     }
-    return next;
+    return next && { host: next, row };
   }
 
   function arrowLayout(host) {
     const { element, text } = host;
-    const length = host.node.content.size;
+    const length = host.node?.content.size ?? text.length;
+    const code = host.node?.type.spec.code;
     const rtl = getComputedStyle(element).direction === 'rtl';
     const range = document.createRange();
     const rect = (start, end = start) => {
@@ -890,7 +902,7 @@ export function createSurface(viewer, callbacks) {
     };
     const wrap = offset => {
       if (offset <= 0 || offset >= length ||
-          (host.node.type.spec.code && text.slice(offset - 1, offset + 1).includes('\n'))) return null;
+          (code && text.slice(offset - 1, offset + 1).includes('\n'))) return null;
       const before = rect(offset - 1, offset), after = rect(offset, offset + 1);
       return before.height && after.height && !sameArrowRow(before, after) ? { before, after } : null;
     };
@@ -917,7 +929,7 @@ export function createSurface(viewer, callbacks) {
     };
     // Don't require horizontal navigation to visit the unpainted point after
     // a terminal code newline before it can leave the host.
-    const last = host.node.type.spec.code && text[length - 1] === '\n' && !rect(length).height &&
+    const last = code && text[length - 1] === '\n' && !rect(length).height &&
       (length === text.length || !rect(length, length + 1).height) ? length - 1 : length;
     const startOn = target => {
       // A failed hit test (for example a clipped code line) still must land
@@ -978,7 +990,8 @@ export function createSurface(viewer, callbacks) {
     const selection = document.getSelection();
     const origin = document.activeElement;
     if (event.target !== origin || selection.rangeCount !== 1 || !selection.isCollapsed) return false;
-    const host = hosts.get(origin);
+    const listHost = listTextHosts.get(origin);
+    const host = hosts.get(origin) ?? (listHost && listTextCaret(listHost) ? listHost : null);
     const fromGap = origin === gap?.element && !origin.textContent && hasGapCaret(selection);
     if (!fromGap && (!host || !origin.contains(selection.focusNode) || host.text !== origin.textContent)) return false;
     const step = vertical ? (event.key === 'ArrowDown' ? 1 : -1) :
@@ -994,7 +1007,7 @@ export function createSurface(viewer, callbacks) {
     const layout = host && arrowLayout(host);
     const offset = host ? Math.min(layout.length, domTextOffset(origin, selection.focusNode, selection.focusOffset)) : 0;
     if (!vertical && host && (step > 0 ? offset < layout.last : offset !== 0)) return false;
-    let x, upper, row, split, retained;
+    let x, upper, row, split, retained, listRow;
     const pre = origin.closest('pre');
     const arrowScrollLeft = pre?.scrollLeft;
     if (vertical) {
@@ -1010,13 +1023,14 @@ export function createSurface(viewer, callbacks) {
         }
       }
       const currentRow = layout ? layout.row(offset, upper, split) : origin.getBoundingClientRect();
+      if (listHost) listRow = currentRow;
       x = retained ? previous.x : currentRow.left;
       row = layout && arrowRow(layout.fragments(), currentRow, step);
-      if (!retained && !row && host?.node.type.spec.code && !layout.rect(offset).height &&
+      if (!retained && !row && host?.node?.type.spec.code && !layout.rect(offset).height &&
           currentRow.left === currentRow.right) x = null;
     }
-    const next = !row && nextArrowHost(origin, step);
-    if (!row && !next) {
+    const handoff = !row && nextArrowHost(origin, step, listRow);
+    if (!row && !handoff) {
       if (split && !retained) selectArrowPoint(selection, layout, offset, upper);
       return false;
     }
@@ -1038,6 +1052,7 @@ export function createSurface(viewer, callbacks) {
       }
       landedUpper = placeArrowRow(selection, layout, row, codeX);
     } else {
+      const { host: next, row: entryRow } = handoff;
       destination = arrowLayout(next);
       const edge = step > 0 ? 0 : destination.last;
       if (!place(next, edge) || document.activeElement !== next.element) {
@@ -1045,8 +1060,8 @@ export function createSurface(viewer, callbacks) {
         return false;
       }
       if (vertical && x !== null && destination.length) {
-        row = arrowRow(destination.fragments(), destination.row(edge), 0);
-        landedUpper = placeArrowRow(selection, destination, row, x, edge);
+        row = entryRow ?? arrowRow(destination.fragments(), destination.row(edge), 0);
+        landedUpper = placeArrowRow(selection, destination, row, x, entryRow ? undefined : edge);
       } else revealCaret(next.element, next.element);
       // On entry, the viewport column is relative to the revealed scrollport,
       // not the scroll position the fence retained from an earlier visit.

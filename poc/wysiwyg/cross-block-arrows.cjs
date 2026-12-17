@@ -257,10 +257,13 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
   const rtlStart = '\u05d0\u05d1\u05d2 ABC';
   const aboveScroll = 'Prose above a sideways scrolling fence has a wide enough column.';
   const scrollFence = `\`\`\`\nx\n${'y'.repeat(400)}\n\`\`\``;
-  const nested = '- Outer parent\n  - Nested child\n    - Deeper child';
+  const nested = '- Outer **parent**\n  - Nested child\n    - Deeper child';
+  const task = '- [ ] Follow the [middle link][middle] and follow this next section carefully.';
+  const linkBefore = 'Before linked task', linkAfter = 'After linked task';
   const control = `# Arrow controls\n\n- First item\n-\n- Last item\n\nPlain after list\n\n${nested}\n\n` +
     `After nested\n\n${prose}\n\n\`\`\`js\n${code}\n\`\`\`\n\nAfter code\n\n${shortWrap}\n\n\`\`\`\n${wideCode}\n\`\`\`\n\n` +
-    `${mixed}\n\n${mixedNext}\n\n${rtlStart}\n\n${aboveScroll}\n\n${scrollFence}\n`;
+    `${mixed}\n\n${mixedNext}\n\n${rtlStart}\n\n${aboveScroll}\n\n${scrollFence}\n\n` +
+    `${linkBefore}\n\n${task}\n\n${linkAfter}\n\n[middle]: #arrow-controls\n`;
   const controls = path.join(evidence, 'cross-block-controls.md');
   fs.writeFileSync(controls, control);
   await open(controls, 'Arrow controls');
@@ -528,7 +531,169 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
     await unchanged(control);
     await screenshot('arrows-scrolled-code-column.png');
   });
+  await scenario('Visual vertical arrows use different rows across writable runs beside a protected link', async () => {
+    const taskFrom = control.indexOf(task), item = `${at(taskFrom)}.firstElementChild`;
+    const spans = `window.arrowTest.listSpans(${at(taskFrom)})`;
+    const leading = `${spans}[0]`, trailing = `${spans}[1]`;
+    const taskRows = (span) => call('rows', span);
+    const focusRun = async span => {
+      await call('focus', `${span},3,3`);
+      await frame();
+    };
+    const checkSharedRow = async () => {
+      const structure = await page(`(() => {
+        const link = ${item}.querySelector('a');
+        return [link.textContent, link.isContentEditable, ${spans}.length];
+      })()`);
+      assert.deepEqual(structure, ['middle link', false, 2]);
+      const left = await taskRows(leading), right = await taskRows(trailing);
+      assert.equal(left[0].top, right[0].top, 'the protected link splits one painted row');
+      return right;
+    };
+    assert.equal((await checkSharedRow()).length, 1, 'the trailing run ends on that same row');
+    await focusRun(leading);
+    await key('Down');
+    await caret('Down does not move sideways through a link', control.indexOf(linkAfter));
+    await focusRun(trailing);
+    await key('Up');
+    await caret('Up does not move sideways through a link', control.indexOf(linkBefore));
+
+    await call('limitWidth', item);
+    try {
+      const rows = await checkSharedRow();
+      assert.ok(rows.length > 1, 'the trailing run also paints a lower row');
+      await focusRun(leading);
+      await key('Down');
+      const observed = await call('caret', '');
+      observations.push({ label: 'Down enters the trailing run on its next row', ...observed });
+      assert.ok(observed.focus && observed.owns && observed.collapsed && observed.map?.from === taskFrom &&
+        observed.map.listTextRun === 1 && await call('lineStart', trailing) === rows[1].start, q(observed));
+    } finally {
+      await call('restore', item);
+    }
+    await unchanged(control);
+  });
   assert.deepEqual(fs.readFileSync(controls), Buffer.from(control));
+
+  await scenario('Visual End and Down reach exact nested list text runs and preserve Save authority', async () => {
+    await close(controls);
+    const before = 'Plain before', after = 'After nested';
+    const names = ['Outer parent', 'Nested child', 'Deeper child'];
+    const seed = `${before}\n\n- ${names[0]}\n  - ${names[1]}\n    - ${names[2]}\n\n${after}`;
+    const seedAt = fixture ? source.indexOf(repeated, source.indexOf('## Middle checkpoint')) : source.length + 1;
+    if (fixture) assert.equal(seedAt, 355456, 'P seed replaces the Middle checkpoint duplicate only');
+    const seeded = fixture ? source.slice(0, seedAt) + seed + source.slice(seedAt + repeated.length) :
+      `${source}\n${seed}\n`;
+    const seededBytes = Buffer.from(seeded);
+    if (fixture) assert.equal(createHash('sha256').update(seededBytes).digest('hex'),
+      '2946589c5471c2eb7551b70f7aed999838c559428c8d54dcea1759af6170b14d');
+    const seededFile = path.join(evidence, 'cross-block-list-spans.md');
+    fs.writeFileSync(seededFile, seededBytes);
+    await open(seededFile, heading);
+    await ready();
+    const listFrom = seedAt + before.length + 2;
+    const afterFrom = seedAt + seed.lastIndexOf(after);
+    const spans = `window.arrowTest.listSpans(${at(listFrom)})`;
+    const texts = () => page(`${spans}.map(el => el.textContent)`);
+    assert.deepEqual(await texts(), names, 'all three source-backed spans are mounted before key input');
+    const runCaret = async (label, run, head, text = names[run]) => {
+      const observed = await call('caret', '');
+      observations.push({ label, ...observed });
+      assert.deepEqual({ ...observed, map: observed.map && {
+        from: observed.map.from, listTextRun: observed.map.listTextRun,
+        anchor: observed.map.anchor, head: observed.map.head,
+      } }, {
+        active: text, focus: true, owns: true, collapsed: true,
+        map: { from: listFrom, listTextRun: run, anchor: head, head },
+      });
+    };
+    const start = async () => {
+      await focus(seedAt, 3);
+      await key('End');
+      await caret('End stays at the end of Plain before', seedAt, before.length);
+    };
+    await start();
+    const x = await call('x', at(seedAt));
+    const positions = await call('nearestListOffsets', `${spans},${x}`);
+    const [afterHead] = await call('nearestListOffsets', `[${at(afterFrom)}],${x}`);
+    assert.ok(positions[0] > 0 && positions[0] < names[0].length, 'P starts within the first list row');
+    for (const [run, head] of positions.entries()) {
+      await key('Down');
+      await runCaret(`Down ${run + 1} reaches ${names[run]}`, run, head);
+    }
+    await key('Down');
+    await caret('Down after all three runs recovers the prose column', afterFrom, afterHead);
+    for (const [run, head] of [...positions.entries()].reverse()) {
+      await key('Up');
+      await runCaret(`Up returns to ${names[run]}`, run, head);
+    }
+    await key('Up');
+    await caret('Up returns to the original prose column', seedAt, before.length);
+    await unchanged(seeded);
+
+    await focus(seedAt, 0);
+    for (const [run] of names.entries()) {
+      await key('Down');
+      await runCaret(`Far-left column clamps to run ${run} start`, run, 0);
+    }
+    const origin = at(seedAt);
+    await call('indent', origin);
+    try {
+      await start();
+      const right = await call('x', origin);
+      assert.deepEqual(await call('nearestListOffsets', `${spans},${right}`), names.map(text => text.length));
+      for (const [run, text] of names.entries()) {
+        await key('Down');
+        await runCaret(`Far-right column clamps to run ${run} end`, run, text.length);
+      }
+    } finally {
+      await call('restore', origin);
+    }
+    await unchanged(seeded);
+
+    await start();
+    await key('Down');
+    await runCaret('End/Down owns the insertion target', 0, positions[0]);
+    const insertAt = listFrom + 2 + positions[0];
+    const edited = seeded.slice(0, insertAt) + 'X' + seeded.slice(insertAt);
+    const editedName = names[0].slice(0, positions[0]) + 'X' + names[0].slice(positions[0]);
+    const started = Date.now();
+    await win.webContents.insertText('X');
+    await ready();
+    assert.equal(await exact(), edited);
+    await runCaret('X advances the mapped run offset', 0, positions[0] + 1, editedName);
+    assert.deepEqual(fs.readFileSync(seededFile), seededBytes);
+    await key('Z', 'Control');
+    await ready();
+    await unchanged(seeded);
+    await runCaret('Undo restores the mapped run offset', 0, positions[0]);
+    await key('Y', 'Control');
+    await ready();
+    assert.equal(await exact(), edited);
+    await runCaret('Redo restores the edited run offset', 0, positions[0] + 1, editedName);
+    const saveStarted = Date.now();
+    await save(edited, seededFile);
+    const saved = fs.readFileSync(seededFile);
+    const saveMs = Date.now() - saveStarted;
+    await close(seededFile);
+    const reopenStarted = Date.now();
+    await open(seededFile, heading);
+    await ready();
+    const reopenMs = Date.now() - reopenStarted;
+    await unchanged(edited);
+    assert.deepEqual(await texts(), [editedName, ...names.slice(1)]);
+    await start();
+    const reopenedX = await call('x', at(seedAt));
+    const reopenedPositions = await call('nearestListOffsets', `${spans},${reopenedX}`);
+    for (const [run, head] of reopenedPositions.entries()) {
+      await key('Down');
+      await runCaret(`Reopened source map reaches run ${run}`, run, head, run ? names[run] : editedName);
+    }
+    assert.deepEqual(fs.readFileSync(seededFile), saved);
+    console.log(`C04 saved ${saved.length} bytes SHA256 ${createHash('sha256').update(saved).digest('hex')}; ` +
+      `UTF-16 insertion ${insertAt}; edit/history/save/reopen ${Date.now() - started}ms, Save ${saveMs}ms, reopen ${reopenMs}ms`);
+    await screenshot('arrows-nested-list-reopened.png');
+  });
   fs.writeFileSync(path.join(evidence, 'cross-block-caret.json'), JSON.stringify(observations, null, 2));
   return results;
 };
@@ -568,6 +733,17 @@ function installArrowWitnesses() {
       if (!root) throw new Error('Missing rendered source block ' + from);
       return code ? root.querySelector('code') : item === null ? root : root.children[item];
     },
+    listSpans(root) {
+      return [...root.querySelectorAll('li > span[contenteditable=true]')];
+    },
+    nearestListOffsets(spans, x) {
+      return spans.map(el => {
+        const bounds = rect(el, 0, el.textContent.length);
+        const offsets = Array.from({ length: el.textContent.length + 1 }, (_, i) => rect(el, i));
+        if (offsets.some(point => !point.height || point.top !== bounds.top)) throw new Error('Expected one painted list row');
+        return offsets.reduce((a, b, i) => Math.abs(b.left - x) < Math.abs(offsets[a].left - x) ? i : a, 0);
+      });
+    },
     focus(el, offset, end) {
       if (!el.isContentEditable) throw new Error('Unbound writing host: ' + el.textContent.slice(0, 30));
       el.scrollIntoView({ block: 'center', behavior: 'instant' });
@@ -594,6 +770,9 @@ function installArrowWitnesses() {
     },
     indent(el) {
       customize(el, { marginLeft: '120px' });
+    },
+    limitWidth(el) {
+      customize(el, { maxWidth: '38ch' });
     },
     restore(el) {
       const original = style.get(el);
