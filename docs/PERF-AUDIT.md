@@ -5263,3 +5263,8 @@ a redraw per sample. Point `MARKALOO_HEADING_BASELINE` at that report and
 run `--heading-format-stress` on the candidate. Both modes write their
 raw samples and medians to `MARKALOO_HEADING_TIMINGS`, or to the printed
 evidence directory when that variable is unset.
+
+C07 pins the actual parent, issue-7 and composed source archives and adds a
+same-guest receipt with separate DOM/caret and next-RAF measurements. Use the
+[C07 replay](../bench/c07/README.md) for the exact fixture, build inputs and
+per-cell acceptance limits.

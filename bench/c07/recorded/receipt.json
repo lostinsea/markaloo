@@ -1,0 +1,71 @@
+{
+    "guest":  {
+                  "video":  {
+                                "adapters":  [
+                                                 "Microsoft Remote Display Adapter",
+                                                 "Radeon RX 590 Series"
+                                             ],
+                                "virtualGpu":  true,
+                                "width":  3440,
+                                "height":  1440,
+                                "refreshHz":  100
+                            },
+                  "cpu":  "AMD Ryzen 9 3900X 12-Core Processor",
+                  "computer":  "E547E221-BF3A-4",
+                  "os":  "10.0.26100.0",
+                  "epoch":  "464c3358-5863-4766-b8f5-83b348057a08",
+                  "sandboxId":  "c05f36c0-ee9f-4e7f-96d9-611ed8ec868a",
+                  "networkAdapters":  0,
+                  "logicalProcessors":  24,
+                  "ubr":  10253
+              },
+    "manifestSha256":  "8d335a6d3f734b01fdfc61d8ca2315c460e2ff60144e856c73497d989016e928",
+    "runId":  "987f257286424170b3c71cf0555cee8c",
+    "arms":  {
+                 "before":  {
+                                "exitCode":  0,
+                                "video":  {
+                                              "adapters":  [
+                                                               "Microsoft Remote Display Adapter",
+                                                               "Radeon RX 590 Series"
+                                                           ],
+                                              "virtualGpu":  true,
+                                              "width":  3440,
+                                              "height":  1440,
+                                              "refreshHz":  100
+                                          },
+                                "vendoredSha256":  "256519ef1ffc39ccd669d906850469a8a67bd730d24759a12da60a2733e8a099",
+                                "reportSha256":  "34052ff68bca558a7a8a0f4d2e689d32fa0b6d1ff47999e9b4511db47b9afea9"
+                            },
+                 "composed":  {
+                                  "exitCode":  0,
+                                  "video":  {
+                                                "adapters":  [
+                                                                 "Microsoft Remote Display Adapter",
+                                                                 "Radeon RX 590 Series"
+                                                             ],
+                                                "virtualGpu":  true,
+                                                "width":  3440,
+                                                "height":  1440,
+                                                "refreshHz":  100
+                                            },
+                                  "vendoredSha256":  "256519ef1ffc39ccd669d906850469a8a67bd730d24759a12da60a2733e8a099",
+                                  "reportSha256":  "86ec3b41f2fe7f99570860def90f681bbb2ffd0ca6e8fcbe3ff3e152732ddce8"
+                              },
+                 "issue7":  {
+                                "exitCode":  0,
+                                "video":  {
+                                              "adapters":  [
+                                                               "Microsoft Remote Display Adapter",
+                                                               "Radeon RX 590 Series"
+                                                           ],
+                                              "virtualGpu":  true,
+                                              "width":  3440,
+                                              "height":  1440,
+                                              "refreshHz":  100
+                                          },
+                                "vendoredSha256":  "256519ef1ffc39ccd669d906850469a8a67bd730d24759a12da60a2733e8a099",
+                                "reportSha256":  "bdec9344a7c916ff3c800ee1531ed22eb88673362d55cb381c663db860b7da36"
+                            }
+             }
+}
