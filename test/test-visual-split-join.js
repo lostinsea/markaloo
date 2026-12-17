@@ -57,3 +57,31 @@ test("Visual boundary Backspace preserves selection and IME routing", () => {
   assert.deepEqual(backspace({ receipt: {}, composing: true }), ["preventDefault"]);
   assert.deepEqual(backspace({ receipt: {}, trusted: false }), ["preventDefault"]);
 });
+
+function listEnter({ trusted = true, shiftKey = false, mapped = true } = {}) {
+  const start = surface.indexOf("  viewer.addEventListener('keydown'");
+  const end = surface.indexOf("  viewer.addEventListener('click'", start);
+  assert.ok(start >= 0 && end > start, "the shipping viewer key guard must be present");
+  const element = { closest: () => false }, calls = [];
+  let handler;
+  vm.runInNewContext(surface.slice(start, end), {
+    viewer: { addEventListener(type, fn) { assert.equal(type, "keydown"); handler = fn; } },
+    shell: { hidden: false }, session: {}, current: () => true, composing: false, verticalArrow: null,
+    imageHosts: new Map(), gap: null, interactive: "a", moveArrow: () => false,
+    submitTableInput: () => false, listTextHosts: mapped ? new Map([[element, { element }]]) : new Map(),
+    splitMappedListText: host => { assert.equal(host.element, element); calls.push("mapped split"); },
+    run: name => calls.push(name),
+  });
+  handler({ key: "Enter", target: element, isTrusted: trusted, shiftKey, preventDefault: () => calls.push("preventDefault") });
+  return calls;
+}
+
+test("Visual Enter routes a trusted mapped list point to its source split", () => {
+  assert.deepEqual(listEnter(), ["preventDefault", "mapped split"]);
+});
+
+test("Visual Enter keeps nonmapped, modified and synthetic list keys out of the source split", () => {
+  for (const options of [{ mapped: false }, { shiftKey: true }, { trusted: false }]) {
+    assert.deepEqual(listEnter(options), ["preventDefault", "enter"]);
+  }
+});

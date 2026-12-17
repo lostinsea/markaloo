@@ -35,10 +35,11 @@ const listGapTiming = process.argv.find(arg => arg.startsWith('--list-gap-timing
 const headingFormat = process.argv.find(arg => /^--heading-format(?:-baseline|-stress)?$/.test(arg));
 const listText = process.argv.find(arg => /^--list-text(?:-stress)?$/.test(arg));
 const enterSplitJoin = process.argv.includes('--enter-split-join');
+const listEnter = process.argv.find(arg => /^--list-enter(?:-smoke)?$/.test(arg));
 const watchdog = setTimeout(() => {
   try { seeded?.watchdog(); }
   finally { console.error('Visual POC watchdog expired'); app.exit(2); }
-}, listText === '--list-text-stress' ? 1500000 :
+}, listText === '--list-text-stress' || listEnter ? 1500000 :
   seededInvocation || historyStress || listGapTiming || headingFormat || enterSplitJoin ? 270000 : nativeImageOpen ? 130000 : 100000);
 try {
   if (seededInvocation) {
@@ -7564,6 +7565,10 @@ app.whenReady().then(async () => {
   if (enterSplitJoin) return tableCheckResult(...await require('./enter-split-join.cjs')({
     win, evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut, exact, save, screenshot,
     fixture: process.env.MARKALOO_VISUAL_MANUAL_STRESS,
+  }));
+  if (listEnter) return tableCheckResult(...await require('./list-enter.cjs')({
+    evidence, action, open, page, frame, wait, waitPage, click, shortcut, exact, save, screenshot,
+    smoke: listEnter === '--list-enter-smoke', fixture: process.env.MARKALOO_VISUAL_MANUAL_STRESS,
   }));
   if (headingFormat) {
     const results = await require('./heading-format.cjs')({

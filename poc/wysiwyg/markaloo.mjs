@@ -504,7 +504,8 @@ export function createSurface(viewer, callbacks) {
     }
     hosts.clear();
     for (const [element, { original, spacing }] of listTextHosts) {
-      element.replaceWith(original);
+      if (original) element.replaceWith(original);
+      else element.remove();
       spacing?.remove();
     }
     listTextHosts.clear();
@@ -595,7 +596,7 @@ export function createSurface(viewer, callbacks) {
         if (checked !== null) {
           const box = children.shift();
           if (!box?.matches?.('input[type=checkbox]:disabled') || box.checked !== checked) return false;
-          if (parts[0]?.run == null && children.shift()?.data !== ' ') return false;
+          if ((parts[0]?.run == null || parts[0]?.beforeLink) && children.shift()?.data !== ' ') return false;
         }
         for (const [i, part] of parts.entries()) {
           const node = children.shift();
@@ -604,9 +605,20 @@ export function createSurface(viewer, callbacks) {
                 node.href !== URL.parse(part.href, node.baseURI)?.href || node.textContent !== part.label) return false;
           } else {
             // Marked paints an extra space after a checkbox, not part of the authored text.
-            const prefix = checked !== null && i === 0 ? ' ' : '';
-            if (node?.nodeType !== Node.TEXT_NODE || node.data !== prefix + (part.painted ?? part.text)) return false;
-            pending.push({ node, prefix, part });
+            const prefix = checked !== null && i === 0 && !part.beforeLink ? ' ' : '';
+            const painted = prefix + (part.painted ?? part.text);
+            if (!painted) {
+              if (node) children.unshift(node);
+              // A link-leading row can receive the split caret before the
+              // link without making the link or its label editable.
+              if (!part.beforeLink || pendingCaret?.from === block.from && pendingCaret.listTextRun === part.run &&
+                  ownsListTextCaret(pendingCaret)) {
+                pending.push({ item, before: node ?? null, part });
+              }
+            } else {
+              if (node?.nodeType !== Node.TEXT_NODE || node.data !== painted) return false;
+              pending.push({ node, prefix, part });
+            }
           }
         }
         return (!nested || match(children.shift(), nested)) &&
@@ -614,12 +626,13 @@ export function createSurface(viewer, callbacks) {
       });
     }
     if (!match(root, block.listText)) return;
-    for (const { node, prefix, part } of pending) {
+    for (const { node, prefix, part, item, before } of pending) {
       const element = document.createElement('span');
       element.contentEditable = 'true';
-      element.textContent = part.text;
+      element.append(document.createTextNode(part.text));
       const spacing = prefix ? document.createTextNode(prefix) : null;
-      node.replaceWith(...(spacing ? [spacing, element] : [element]));
+      if (node) node.replaceWith(...(spacing ? [spacing, element] : [element]));
+      else item.insertBefore(element, before);
       listTextHosts.set(element, { element, block, run: part.run, text: part.text, original: node, spacing });
     }
   }
@@ -684,6 +697,11 @@ export function createSurface(viewer, callbacks) {
   let listGapDrafts = [], listGapDraftSource;
   let splitReceipt;
 
+  function ownsListTextCaret(caret) {
+    const focus = document.activeElement;
+    return !caret.retired && (focus === document.body || focus === caret.focus);
+  }
+
   function restoreCaret(caret) {
     if (!caret || caret.retired || caret.owner !== owner || caret.source !== session.source) return;
     if (caret.historyMetadataOnly) return;
@@ -719,6 +737,7 @@ export function createSurface(viewer, callbacks) {
       document.getSelection().setBaseAndExtent(...anchor, ...head);
       syncTableToolbar();
     } else if (caret.listTextRun != null) {
+      if (!ownsListTextCaret(caret)) return;
       const host = [...listTextHosts.values()].find(host => host.block.from === caret.from && host.run === caret.listTextRun);
       const a = host && pointAt(host.element, caret.anchor), b = host && pointAt(host.element, caret.head);
       if (a && b) {
@@ -779,10 +798,22 @@ export function createSurface(viewer, callbacks) {
 
   function listTextCaret(expected) {
     const { anchorNode, anchorOffset, focusNode, focusOffset } = document.getSelection();
-    const host = listTextHosts.get(anchorNode?.parentElement);
+    const host = listTextHosts.get(anchorNode) ?? listTextHosts.get(anchorNode?.parentElement);
     if (!host || expected && host !== expected || anchorNode !== focusNode ||
-        host.element.childNodes.length !== 1 || anchorNode.data !== host.text) return null;
+        host.element.childNodes.length !== 1 || (anchorNode === host.element ?
+          host.text !== '' || anchorOffset !== 0 || focusOffset !== 0 : anchorNode.data !== host.text)) return null;
     return { from: host.block.from, listTextRun: host.run, anchor: anchorOffset, head: focusOffset };
+  }
+
+  function splitMappedListText(host) {
+    const caret = listTextCaret(host);
+    if (!caret || host.element !== document.activeElement || caret.anchor !== caret.head ||
+        caret.head !== host.text.length && graphemes.segment(host.text).containing(caret.head)?.index !== caret.head) {
+      notify('Use Advanced to edit across protected Markdown.');
+      return;
+    }
+    const result = session.splitListText(caret.from, host.run, caret.head);
+    presentResult(result, result.caret);
   }
 
   function submitListText(host, type, data) {
@@ -1142,6 +1173,11 @@ export function createSurface(viewer, callbacks) {
         if (insertingImage && callbacks.isViewportPermitCurrent(permit)) restoreCaret(pending);
         restoreImageViewport(sequence, source, caret, viewportMutation.anchor, permit);
       }, viewportMutation?.after, !!viewportMutation?.image);
+      if (render) render.finally(stopWatching);
+      else stopWatching();
+    } else if (caret.listTextRun != null) {
+      const stopWatching = watchCaretNavigation(() => { pending.retired = true; }, true);
+      const render = callbacks.render(source);
       if (render) render.finally(stopWatching);
       else stopWatching();
     } else callbacks.render(source);
@@ -2335,7 +2371,8 @@ export function createSurface(viewer, callbacks) {
     }
     const listHost = listTextHosts.get(event.target);
     if (listHost) {
-      if (type === 'insertText' && event.data || type === 'deleteContentBackward' || type === 'deleteContentForward') {
+      if (type === 'insertParagraph') splitMappedListText(listHost);
+      else if (type === 'insertText' && event.data || type === 'deleteContentBackward' || type === 'deleteContentForward') {
         submitListText(listHost, type, event.data);
       }
       return;
@@ -2591,8 +2628,11 @@ export function createSurface(viewer, callbacks) {
         if (!event.shiftKey) extendGap();
         return;
       }
-      if (!submitTableInput(event.shiftKey ? 'insertLineBreak' : 'insertParagraph') &&
-          event.target !== gap?.element) run('enter', null, null, event.isTrusted && !event.shiftKey);
+      if (!submitTableInput(event.shiftKey ? 'insertLineBreak' : 'insertParagraph') && event.target !== gap?.element) {
+        const listHost = listTextHosts.get(event.target);
+        if (listHost && event.isTrusted && !event.shiftKey) splitMappedListText(listHost);
+        else run('enter', null, null, event.isTrusted && !event.shiftKey);
+      }
     } else if (event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey) {
       if (event.target === gap?.element) {
         event.preventDefault();

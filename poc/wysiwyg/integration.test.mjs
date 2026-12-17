@@ -110,6 +110,69 @@ test('Enter at the start of a list item can rejoin it to the empty left item', (
   assert.equal(edit.state.selection.$cursor.parent.textContent, 'AlphaBeta');
 });
 
+test('mapped list Enter splits exact bytes without adopting descendants or normalizing custom ordinals', () => {
+  const source = '\uFEFF7) AlphaBeta\r\n   - Child\n8) Next\r40) Custom\n';
+  const expected = '\uFEFF7) Alpha\r\n   - Child\n8) Beta\n9) Next\r40) Custom\n';
+  const edit = createSession(source);
+  const block = edit.renderedBlocks()[0];
+  const part = block.listText.items[0].parts[0];
+  const result = edit.splitListText(block.from, part.run, 5);
+  assert.equal(result.status, 'changed');
+  assert.deepEqual(Buffer.from(edit.save()), Buffer.from(expected));
+  assert.deepEqual(result.caret, { from: block.from, listTextRun: 2, anchor: 0, head: 0, reveal: true });
+  assert.equal(edit.history('undo'), true);
+  assert.equal(edit.source, source);
+  assert.equal(edit.history('redo'), true);
+  assert.equal(edit.source, expected);
+});
+
+test('mapped list Enter admits an empty task continuation that can still be typed into after reopening', () => {
+  const edit = createSession('- [X] Alpha\r\n- [ ] Next');
+  const result = edit.splitListText(0, 0, 5);
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.source, '- [X] Alpha\r\n- [ ] &#x20;\r\n- [ ] Next');
+  const reopened = createSession(edit.source);
+  const continuation = reopened.renderedBlocks()[0].listText.items[1];
+  assert.equal(continuation.checked, false);
+  assert.equal(reopened.replaceListText(0, continuation.parts[0].run, 0, 0, 'Beta').status, 'changed');
+  assert.equal(reopened.source, '- [X] Alpha\r\n- [ ] Beta\r\n- [ ] Next');
+});
+
+test('mapped task Enter distinguishes one moved space from an empty task', () => {
+  const edit = createSession('- [x] Alpha\n- [ ] Next \n- [ ] Other');
+  const result = edit.splitListText(0, 1, 4);
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.source, '- [x] Alpha\n- [ ] Next\n- [ ] &#32;\n- [ ] Other');
+  const reopened = createSession(edit.source);
+  const item = reopened.renderedBlocks()[0].listText.items[2];
+  assert.equal(item.checked, false);
+  assert.equal(item.parts[0].text, ' ');
+});
+
+test('mapped list Enter cannot repurpose an unmapped child or reinterpret an inline token', () => {
+  for (const [source, offset] of [
+    ['- Parent with a continuation\n  on a second physical line.\n  - Unsupported child.', 4],
+    ['-  Parent\n   - Unsupported child.', 4],
+    ['- Parent - item\n  - Child', 7],
+  ]) {
+    const edit = createSession(source);
+    const result = edit.splitListText(0, 0, offset);
+    assert.equal(result.status, 'rejected');
+    assert.equal(edit.source, source);
+    assert.equal(edit.canUndo, false);
+  }
+});
+
+test('mapped task Enter cannot activate a literal shortcode at the seam', () => {
+  const source = '- [ ] :bogus:star:\n- [ ] Neighbor';
+  const edit = createSession(source, { expandShortcodes: emoji.parseEmojis });
+  assert.equal(emoji.parseEmojis(source), source);
+  assert.notEqual(emoji.parseEmojis(':star:'), ':star:');
+  assert.equal(edit.splitListText(0, 0, 6).status, 'rejected');
+  assert.equal(edit.source, source);
+  assert.equal(edit.canUndo, false);
+});
+
 test('a heading IME repair cannot reclaim focus after newer in-viewer navigation', async t => {
   const module = readFileSync(new URL('./markaloo.mjs', import.meta.url), 'utf8');
   const functions = ['watchCaretNavigation', 'finishComposition', 'restoreCaret'].map(name => {
