@@ -671,13 +671,13 @@ flowchart LR
   source-verified text runs without making their list structure editable.
   Links, checkbox state and markers stay outside the caret host. A list
   with ambiguous or multiline items remains source-only.
-- In an isolated flat body list, typing into the gap splits the list around
-  a plain paragraph without redrawing the document. Deleting the last
-  character restores the exact empty marker and the gap caret when the list
-  halves still match, including a draft started with `!`. Inserting a Table
-  or Mermaid elsewhere, then undoing and redoing that insertion, preserves
-  the draft's ability to return to its original marker. No placeholder text
-  is saved. Unproved Markdown seams continue to use the full source check.
+- In an isolated flat body list, the local typing path splits the list around
+  a plain paragraph without redrawing the document. A split accepted by the
+  full source check (for example, when typing `?`) also keeps the exact marker
+  receipt if the split preserves both list seams. Deleting the last character
+  restores the marker and gap caret when the list halves still match. Table
+  and Mermaid insertion elsewhere, Undo, and Redo preserve that receipt.
+  No placeholder text is saved.
 - In the Visual body, Enter at a paragraph boundary opens a temporary writing
   gap. Pressing Enter again writes two blank lines in one Undo step; following
   presses add one line each. Use Up and Down to move between the authored

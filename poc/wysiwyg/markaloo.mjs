@@ -1644,7 +1644,7 @@ export function createSurface(viewer, callbacks) {
         listGapDrafts = [...listGapDrafts, result.listGap];
         listGapDraftSource = edit.source;
         status.dataset.validation = edit.validation;
-        if (patchProseRange(result.splice, { from: result.from, to: result.to, flatList: true,
+        if (result.from != null && patchProseRange(result.splice, { from: result.from, to: result.to, flatList: true,
           listGap: target.element })) return;
       } else {
         const blocks = edit.renderedBlocks();
