@@ -73,7 +73,7 @@ function mainFunction(name) {
 // reviewed slice so changing its identifier contract requires a fixture audit,
 // even if no current scenario reaches the new branch.
 const closingSliceDigests = {
-  consumer: "6bd2c6d8a458d411145de133093987fb1ba90c39f54681bb3efb6500bea4e9d4",
+  consumer: "72f1e4173a5ff4ddeffec318eba1d27d7116eba38bb62ca26aea4d4942a5dca3",
   thaw: "3102dcae95acff93a7c473d2a4037ad4f0219efafc769f3ca7bfcdc7456ecdb1",
   declineIntent: "5daa8ec1c913d786cd7ab523efb93c5bd8a2a847d4b7c2dca94c7dd994ad67ca",
   requestShutdown: "08ee645455f793080fa58b0cb075838e52d2ec941a32ae06d4b121b230cc52c4",
@@ -122,7 +122,7 @@ const closingBindings = `
   shutdownCommitIngressOwnerId shutdownCommitRefusedCount shutdownCommitSeq shutdownCommitTimeoutCount
   shutdownContinuationEpoch shutdownDocumentSession shutdownOwnerWindow shutdownPendingContinuationCount
   shutdownRank shutdownRequestSeq staleShutdownCommitTimeoutCount startupContext startupDocuments
-  updaterContinuationEpoch updaterQuitBoundary wc win`;
+  updaterContinuationEpoch updaterQuitBoundary wc win writeConsole`;
 const updaterBindings = `
   QUIT_APPROVAL_COMMIT activeUpdaterInstallAttempt cancelDocumentReplacementConsents downloadedUpdatePath
   getAutoUpdater ipcMain isExistingRegularFile isPortable isUpdaterSender lastUpdaterInstallAttemptState
@@ -286,6 +286,7 @@ function main() {
       if (!trace.unsavedText) { shutdownApproved = true; continuation(); }
     },
     console,
+    writeConsole(method, ...args) { sandbox.console[method](...args); },
   };
   vm.createContext(sandbox);
   vm.runInContext(config.thawSource, sandbox);
@@ -787,6 +788,7 @@ test("freeing a native delivery ticket drains a retained startup request", t => 
   const sandbox = {
     app, fs, path, crypto: require("node:crypto"), startupContext: context,
     log() {}, console: { error() {} },
+    writeConsole(method, ...args) { sandbox.console[method](...args); },
     isMarkdownFile: file => path.extname(file) === ".md",
     mainWindow: {
       isDestroyed: () => false, isMinimized: () => false, focus() {},
@@ -848,6 +850,7 @@ function expiryFixture(t) {
   const sandbox = {
     app, fs, path, crypto: require("node:crypto"), startupContext: context, console,
     log() {}, isMarkdownFile: file => path.extname(file) === ".md",
+    writeConsole(method, ...args) { sandbox.console[method](...args); },
     mainWindow: {
       isDestroyed: () => false, isMinimized: () => false, focus() {}, webContents: target,
     },
@@ -971,6 +974,7 @@ function closingAuthorityFixture(t, phase, options = {}) {
     app, fs, path, startupContext: context,
     console: options.controlWarnings
       ? { error(...args) { warningErrors.push(args); } } : console,
+    writeConsole(method, ...args) { sandbox.console[method](...args); },
     dialog: { showMessageBox(...args) {
       nativeWarnings.push(args);
       if (options.controlWarnings) {

@@ -148,6 +148,9 @@ println!("{answer}");
 ### Windows Folia settings import
 
 - Normal profiles use Markaloo/Markaloo-dev. An explicit relocation stays selected.
+- A disconnected stdout or stderr pipe does not interrupt Main's file-open
+  handoff. Only console `EPIPE` errors are ignored;
+  development console output and opt-in file logging keep their existing gates.
 - Only packaged Windows startup imports the default Folia profile, before Main
   opens storage. Development, macOS and Linux do not import production Folia data.
 - The copy includes window/update settings, document-session files and LevelDB

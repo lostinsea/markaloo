@@ -5,7 +5,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const crypto = require("node:crypto");
-const { EventEmitter } = require("node:events");
+const { EventEmitter, errorMonitor } = require("node:events");
+const { Console } = require("node:console");
+const { Writable } = require("node:stream");
 const { test } = require("node:test");
 
 const MAIN = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8")
@@ -48,6 +50,29 @@ const closeSource = MAIN.slice(closeStart, closeEnd);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const file = name => path.resolve(name + ".md");
 const id = index => index.toString(16).padStart(64, "0");
+
+function consoleFixture() {
+  const stdout = new EventEmitter();
+  const stderr = new EventEmitter();
+  const diagnosticLines = [];
+  const diagnostic = Object.assign(new EventEmitter(), {
+    write(line) { diagnosticLines.push(line); },
+  });
+  const writes = [];
+  function write(stream, args) {
+    writes.push({ stream, args, error: stream.writeError });
+    if (stream.writeError) throw stream.writeError;
+  }
+  function install(sandbox) {
+    sandbox.errorMonitor = errorMonitor;
+    sandbox.process = { stdout, stderr, env: { MARKALOO_DIAGNOSTIC_LOG: "1" } };
+    sandbox.fs.createWriteStream = () => diagnostic;
+    sandbox.console.log = (...args) => write(stdout, args);
+    sandbox.console.error = (...args) => write(stderr, args);
+    vm.runInContext(between(MAIN, "// LOGGING", "// APPLICATION STATE"), sandbox);
+  }
+  return { stdout, stderr, diagnostic, diagnosticLines, writes, install };
+}
 
 function laneFixture(options = {}) {
   let now = 0;
@@ -114,6 +139,7 @@ function laneFixture(options = {}) {
     approvalRendererState: "ready", approvalRendererGeneration: 1,
     approvalRendererPageSession: "owned-page", shutdownCommitIngressBlocked: false,
     console: { error(...args) { errors.push(args); } }, log() {},
+    writeConsole(method, ...args) { sandbox.console[method](...args); },
     startupContext: context || {
       drain() { drains++; },
       setConsumer(callback, pending) { consume = callback; hasPending = pending; },
@@ -173,6 +199,7 @@ function laneFixture(options = {}) {
     },
   };
   vm.createContext(sandbox);
+  options.consoleFixture?.install(sandbox);
   vm.runInContext([
     laneSource, mainFunction("documentOwnerKey"), mainFunction("sameDocumentOwner"),
     mainFunction("captureFileOpenDelivery"), mainFunction("safeSendFileOpen"),
@@ -298,6 +325,73 @@ function laneFixture(options = {}) {
     },
   };
 }
+
+test("startup drain still admits a second-instance file after both console pipes break", async () => {
+  const output = consoleFixture();
+  const f = laneFixture({ actualContext: true, consoleFixture: output, args: [process.execPath] });
+  const error = Object.assign(new Error("broken pipe"), { code: "EPIPE" });
+  assert.throws(() => new EventEmitter().emit("error", error), { code: "EPIPE" });
+  for (const stream of [output.stdout, output.stderr]) {
+    assert.doesNotThrow(() => stream.emit("error", error));
+    stream.writeError = error;
+  }
+  output.diagnostic.emit("error", Object.assign(new Error("diagnostic access denied"), { code: "EACCES" }));
+  const target = file("after-broken-pipes");
+  f.sandbox.app.emit("second-instance", {}, [process.execPath, target], path.dirname(target));
+  f.flush();
+  assert(output.writes.some(entry => entry.stream === output.stderr && entry.error === error));
+  assert(output.writes.some(entry => entry.stream === output.stdout && entry.error === error &&
+    entry.args[0] === "handleFileArgument called with argv:" && entry.args[1][1] === target));
+  assert(output.diagnosticLines.some(line => line.includes("File extension: .md")));
+  assert.equal(f.offer().filePath, target);
+  assert(f.accept(), "The forwarded open goes through native-ticket acceptance");
+  assert.deepEqual(f.reads.map(read => read.filePath), [target]);
+  await f.read();
+  assert(f.report(f.adopt(f.active())), "The renderer settles the forwarded open");
+  assert.equal(f.sandbox.startupContext.hasPendingRequests(), false);
+  f.failSend("external-file-open-request");
+  const undelivered = file("after-broken-pipes-and-ticket-failure");
+  f.sandbox.app.emit("second-instance", {}, [process.execPath, undelivered], path.dirname(undelivered));
+  f.flush();
+  const retained = f.state.pending.values().next().value;
+  assert(output.writes.some(entry => entry.stream === output.stderr && entry.error === error &&
+    entry.args[0] === "Native document ticket delivery failed:"));
+  assert.equal(retained.filePath, undelivered);
+  assert.equal(retained.state, "held", "A ticket send failure is retained, not stranded by logging");
+  assert.equal(retained.reason, "ticket-delivery-unavailable");
+});
+
+test("startup drain keeps healthy console output and does not suppress other console errors", async () => {
+  const output = consoleFixture();
+  const f = laneFixture({ actualContext: true, consoleFixture: output, args: [process.execPath] });
+  const target = file("with-working-console");
+  f.sandbox.app.emit("second-instance", {}, [process.execPath, target], path.dirname(target));
+  f.flush();
+  assert(output.writes.some(entry => entry.stream === output.stdout && !entry.error &&
+    entry.args[0] === "Extracted file path:" && entry.args[1] === target));
+  assert.equal(f.offer().filePath, target);
+  assert(f.accept(), "The working-console open still needs native-ticket acceptance");
+  assert.deepEqual(f.reads.map(read => read.filePath), [target]);
+  await f.read();
+  assert(f.report(f.adopt(f.active())), "The renderer settles the working-console open");
+  assert.equal(f.sandbox.startupContext.hasPendingRequests(), false);
+  const error = Object.assign(new Error("device failure"), { code: "EIO" });
+  for (const stream of [output.stdout, output.stderr]) {
+    assert.throws(() => stream.emit("error", error), candidate => candidate === error);
+    stream.writeError = error;
+  }
+  assert.throws(() => f.sandbox.log("control"), candidate => candidate === error);
+  assert.throws(() => output.diagnostic.emit("error", error), candidate => candidate === error);
+
+  const nativeErrors = [];
+  const exhausted = Object.assign(new Error("disk full"), { code: "ENOSPC" });
+  const redirect = new Writable({ write(_chunk, _encoding, done) { done(exhausted); } });
+  redirect.on(errorMonitor, failure => nativeErrors.push(failure));
+  f.sandbox.protectBrokenConsolePipe(redirect);
+  new Console({ stdout: redirect }).log("failed redirected console write");
+  await tick();
+  assert.deepEqual(nativeErrors, [exhausted], "The real Console callback still sees non-EPIPE errors");
+});
 
 for (const flags of [[], ["--remote-debugging-port=9222"]]) {
   test("load completion settles the initial no-document activation: " + JSON.stringify(flags), () => {

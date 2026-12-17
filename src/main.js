@@ -17,6 +17,7 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const crypto = require("crypto");
+const { errorMonitor } = require("node:events");
 const { createSaveReceipts, exactSaveBody } = require("./save-receipts");
 const { pathToFileURL, fileURLToPath } = require("url");
 const { OwnedDialogs, SCHEMES: DIALOG_SCHEMES, ownerRendererAvailable } = require("./owned-dialogs");
@@ -499,6 +500,31 @@ function getAutoUpdater() {
 // ============================================
 // LOGGING
 // ============================================
+function ignoreBrokenConsolePipe(error) {
+  if (error?.code !== "EPIPE") throw error;
+}
+
+function protectBrokenConsolePipe(stream) {
+  // Do not register an error listener until needed: Console checks for one
+  // when deciding whether to install its own handler for a failed write.
+  stream.on(errorMonitor, (error) => {
+    if (error?.code === "EPIPE" && stream.listenerCount("error") === 0) {
+      stream.once("error", ignoreBrokenConsolePipe);
+    }
+  });
+}
+
+protectBrokenConsolePipe(process.stdout);
+protectBrokenConsolePipe(process.stderr);
+
+function writeConsole(method, ...args) {
+  try {
+    console[method](...args);
+  } catch (error) {
+    ignoreBrokenConsolePipe(error);
+  }
+}
+
 const logFilePath = path.join(app.getPath("userData"), "debug.log");
 // Gate opening the sink, not just writes: even an empty file leaks that logging
 // was enabled and opening an existing log must require the same explicit opt-in.
@@ -508,14 +534,14 @@ const logStream = diagnosticLoggingEnabled
   : null;
 if (logStream) {
   logStream.on("error", (err) => {
-    console.error("Diagnostic file logging failed:", err);
+    writeConsole("error", "Diagnostic file logging failed:", err);
   });
 }
 
 function log(...args) {
   // Only log in development mode to improve performance
   if (!app.isPackaged) {
-    console.log(...args);
+    writeConsole("log", ...args);
   }
 
   if (!logStream || logStream.destroyed) return;
@@ -2499,7 +2525,7 @@ function notifyRetainedStartupDocument(record, reason, deliberateRetry = false) 
     : `A pending file could not finish opening (${reason}): ` +
       `${safeFileLabel(path.basename(record.filePath))}. ` +
       "It is still retained. Use File > Retry retained opens after resolving the problem.";
-  console.error("Markaloo startup open retained:", reason, record.requestId);
+  writeConsole("error", "Markaloo startup open retained:", reason, record.requestId);
   if (!record.mainNoticeQueued) {
     queueStartupWarning("document",
       "Some files could not finish opening. They are still retained. " +
@@ -2514,7 +2540,7 @@ function notifyRetainedStartupDocument(record, reason, deliberateRetry = false) 
       mainWindow.webContents.send("show-error", message);
       record.noticeSent = true;
     } catch (error) {
-      console.error("Retained startup open notice could not be delivered:", error);
+      writeConsole("error", "Retained startup open notice could not be delivered:", error);
     }
   }
 }
@@ -2588,7 +2614,7 @@ function pumpStartupDocuments() {
         });
       } catch (error) {
         retainStartupDocument(active, "idle-probe-send-failed", true);
-        console.error("Startup idle probe failed:", error);
+        writeConsole("error", "Startup idle probe failed:", error);
       }
       scheduleNativeDocumentDeadline();
     }
@@ -2805,7 +2831,7 @@ function deliverNativeDocumentIntent(target, filePath, provenance = "native-open
     } catch (error) {
       nativeDocumentOpenTickets.delete(ticket);
       scheduleNativeDocumentDeadline();
-      console.error("Native document ticket delivery failed:", error);
+      writeConsole("error", "Native document ticket delivery failed:", error);
       return false;
     }
   }
@@ -11126,7 +11152,7 @@ async function showNextStartupWarning() {
       message, buttons: ["OK"], defaultId: 0, cancelId: 0, noLink: true,
     });
   } catch (error) {
-    console.error("Markaloo could not display its startup warning:", error);
+    writeConsole("error", "Markaloo could not display its startup warning:", error);
   } finally {
     startupWarnings.active = null;
     void showNextStartupWarning();
@@ -11195,7 +11221,7 @@ startupContext.setErrorHandler(message => {
     try {
       mainWindow.webContents.send("show-error", message);
     } catch (error) {
-      console.error("Startup notice could not reach the document renderer:", error);
+      writeConsole("error", "Startup notice could not reach the document renderer:", error);
     }
   }
   return true;
