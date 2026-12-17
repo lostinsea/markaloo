@@ -5974,6 +5974,19 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
+    id: "VISUAL-LIST-GAP-ADVANCED-FEEDBACK",
+    what: "give the old static-block warning for a source-backed nested list",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-list-gap",
+    from: "      notify('Use Advanced to change the structure or formatting of this list.');",
+    to: "      notifyAction(action, 'insertNonEditable');",
+    expect: [/^Table and Mermaid refuse static nested list positions and multi-item selections$/],
+    mustPass: [/^Table inserts at the exact bullet NO_BULLET gap$/,
+      /^Mermaid inserts at the exact numbered NO_BULLET gap$/,
+      /^a last empty item still exits to the ordinary boundary$/,
+      /^independent drafts keep their receipts through exact Table and Mermaid history$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "VISUAL-NO-BULLET-INSERTION", what: "exclude source-backed interior list gaps from contextual insertion",
     file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-list-gap",
     from: "    if (!gap || !viewer.contains(gap.element) || !gap.element.isContentEditable ||",
@@ -36047,7 +36060,8 @@ function exactShutdownTailForMutation(r) {
       r.suite === "test:visual-list-controls") {
     return VISUAL_LIST_PROOF_ONLY_SHUTDOWN_TAIL;
   }
-  if (["VISUAL-NO-BULLET-INSERTION", "VISUAL-LIST-GAP-HISTORY", "VISUAL-NO-BULLET-TYPING",
+  if (["VISUAL-LIST-GAP-ADVANCED-FEEDBACK", "VISUAL-NO-BULLET-INSERTION",
+    "VISUAL-LIST-GAP-HISTORY", "VISUAL-NO-BULLET-TYPING",
     "VISUAL-LIST-GAP-RECEIPT-PUNCTUATION", "VISUAL-LIST-GAP-RECEIPT-ORDINARY",
     "VISUAL-LIST-GAP-RECEIPT-REBASE", "VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS", "VISUAL-LIST-GAP-RECEIPT-INTERIOR"].includes(r.id) &&
       r.suite === "test:visual-list-gap") {
@@ -36373,7 +36387,7 @@ function proveCompanionTranscriptRoles() {
         "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW," +
         "VISUAL-CROSS-BLOCK-ARROWS,VISUAL-ARROW-NESTED-LIST-SPANS,VISUAL-ARROW-NESTED-LIST-ROW,VISUAL-ARROW-COLUMN,VISUAL-ARROW-WRAP-AFFINITY,VISUAL-ARROW-CODE-END," +
         "VISUAL-ARROW-DESTINATION-AFFINITY,VISUAL-ARROW-PREFERRED-COLUMN,VISUAL-ARROW-RTL-EDGE,VISUAL-ARROW-CODE-ENTRY-SCROLL," +
-        "VISUAL-NO-BULLET-INSERTION,VISUAL-NO-BULLET-TYPING,VISUAL-LIST-GAP-HISTORY,VISUAL-LIST-GAP-RECEIPT-PUNCTUATION,VISUAL-LIST-GAP-RECEIPT-ORDINARY," +
+        "VISUAL-LIST-GAP-ADVANCED-FEEDBACK,VISUAL-NO-BULLET-INSERTION,VISUAL-NO-BULLET-TYPING,VISUAL-LIST-GAP-HISTORY,VISUAL-LIST-GAP-RECEIPT-PUNCTUATION,VISUAL-LIST-GAP-RECEIPT-ORDINARY," +
         "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-BODY-LIST-RUN,VISUAL-LIST-CONVERSION-EOLS,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +

@@ -615,7 +615,8 @@ module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPa
         })()`);
         await pointer(action(kind), { scroll: false });
         assert.equal(await page(closed), true);
-        assert.match(await page(status), /This block is not editable/);
+        assert.equal(await page(status), 'Use Advanced to change the structure or formatting of this list.',
+          `${kind} must direct nested-list changes to Advanced`);
         await focus(item(0), 0);
         assert.equal(await page(`(() => {
           const a = ${item(0)}, b = ${item(1)}, selection = getSelection();
