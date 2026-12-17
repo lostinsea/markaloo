@@ -5,8 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const q = JSON.stringify;
 
-module.exports = async ({ evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut,
-  exact, save, screenshot, fixture }) => {
+module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut,
+  exact, save, screenshot, timing, fixture }) => {
   const heading = 'Markaloo Visual Stress Document';
   const prose = 'Duplicate target: review this block without touching its identical neighbor.';
   const nested = '- Protected parent\n  - Protected nested item';
@@ -26,7 +26,7 @@ module.exports = async ({ evidence, action, open, page, frame, wait, waitPage, p
   assert.ok(at > 0 && source.slice(at + prose.length).startsWith(eol + eol));
   const splice = text => source.slice(0, at) + text + source.slice(at + prose.length);
   const body = offset => `visualRendered.blocks.find(block => block.from === ${offset})?.body`;
-  const item = index => `(${body(at)}).querySelectorAll(':scope > li')[${index}]`;
+  const item = (index, listAt = at) => `(${body(listAt)}).querySelectorAll(':scope > li')[${index}]`;
   const gap = `viewer.querySelector('p.wysiwyg-gap')`;
   const status = `document.querySelector('#wysiwyg-surface [role="status"]').textContent`;
   const closed = "!tableCellDialog.open && !mermaidTemplateOverlay.classList.contains('visible')";
@@ -46,13 +46,14 @@ module.exports = async ({ evidence, action, open, page, frame, wait, waitPage, p
     })()`);
     await frame();
   };
-  const gapCaret = (index = null) => waitPage('collapsed caret in the exact NO_BULLET slot', `(() => {
+  const gapCaret = (index = null, listAt = at) => waitPage('collapsed caret in the exact NO_BULLET slot', `(() => {
     const gap = ${gap}, selection = getSelection();
     return gap?.isContentEditable && !gap.textContent && gap.childNodes.length === 1 &&
       document.activeElement === gap && selection.isCollapsed && selection.focusNode === gap &&
       selection.focusOffset === 0 && ${index == null ? `!gap.closest('ul,ol')` :
-      `gap.previousElementSibling === (${item(index)}) && gap.nextElementSibling === (${item(index + 1)}) &&
-      getComputedStyle(${item(index)}).visibility === 'hidden'`};
+      `gap.previousElementSibling === (${item(index, listAt)}) &&
+      gap.nextElementSibling === (${item(index + 1, listAt)}) &&
+      getComputedStyle(${item(index, listAt)}).visibility === 'hidden'`};
   })()`, 3800);
   const rightCaret = offset => waitPage('caret before the surviving next list item', `(() => {
     const item = (${body(offset)})?.firstElementChild, selection = getSelection();
@@ -69,7 +70,17 @@ module.exports = async ({ evidence, action, open, page, frame, wait, waitPage, p
     if (await page('hasUnsavedChanges')) await save(await exact(), file);
     if (await page('isEditMode')) await click(action('done'));
     await waitPage('the owned tab is safe to close', '!isEditMode && !hasUnsavedChanges && !pendingSaves.size');
-    await pointer('.tab.active .tab-close');
+    const close = '.tab.active .tab-close';
+    await page(`document.querySelector(${q(close)}).scrollIntoView({ block: 'center', behavior: 'instant' })`);
+    await waitPage('the owned tab close button is reachable', `(() => {
+      if (currentFilePath !== ${q(file)}) return false;
+      const el = document.querySelector(${q(close)});
+      if (!el) return false;
+      const rect = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(Math.round(rect.left + rect.width / 2),
+        Math.round(rect.top + rect.height / 2)));
+    })()`);
+    await pointer(close, { scroll: false });
     await waitPage('the owned tab was closed', `currentFilePath !== ${q(file)} &&
       ![...document.querySelectorAll('.tab')].some(tab => tab.title === ${q(file)})`);
   };
@@ -127,6 +138,236 @@ module.exports = async ({ evidence, action, open, page, frame, wait, waitPage, p
     await gapCaret(index);
     assert.equal(await exact(), beforeGap, 'second Enter is a virtual gap, not a source rewrite');
   };
+  const runTyping = async () => {
+    if (timing) assert.ok(fixture, 'timing requires the exact stress fixture');
+    const control = process.env.MARKALOO_GAP_TIMING_CONTROL;
+    const samples = {};
+    const split = 13, left = `- ${prose.slice(0, split)}`, right = `- ${prose.slice(split)}`;
+    const marker = splice([left, '-', right].join(eol));
+    const textAt = at + left.length + 2 * eol.length;
+    const textSource = text => splice([left, '', text, '', right].join(eol));
+    const textCaret = (text, offset) => `(() => {
+      const el = document.activeElement, caret = getSelection();
+      return el === (${body(textAt)}) && el.matches('p[contenteditable=true]') &&
+        el.textContent === ${q(text)} && caret.isCollapsed && caret.focusNode === el.firstChild &&
+        caret.focusOffset === ${offset};
+    })()`;
+    const emptyCaret = `(() => {
+      const el = document.activeElement, caret = getSelection();
+      return el.matches('p.wysiwyg-gap[contenteditable=true]') && !el.textContent &&
+        caret.isCollapsed && caret.focusNode === el && caret.focusOffset === 0;
+    })()`;
+    const measure = async (name, type, invoke, caret, expected) => {
+      await page(`(() => {
+        window.gapTiming = null;
+        let observer;
+        window.stopGapTiming = () => {
+          window.removeEventListener('beforeinput', listen, true);
+          observer?.disconnect();
+        };
+        const listen = event => {
+          window.removeEventListener('beforeinput', listen, true);
+          const start = performance.now(), generation = renderGeneration;
+          if (!event.isTrusted || event.inputType !== ${q(type)}) {
+            window.gapTiming = { error: event.inputType };
+            return;
+          }
+          observer = new MutationObserver(check);
+          function check() {
+            if (!event.defaultPrevented || !(${caret})) return;
+            observer.disconnect();
+            const dom = performance.now() - start;
+            requestAnimationFrame(() => {
+              window.gapTiming = { dom, raf: performance.now() - start,
+                renders: renderGeneration - generation,
+                validation: document.querySelector('#wysiwyg-surface [role="status"]').dataset.validation };
+            });
+          }
+          observer.observe(viewer, { subtree: true, childList: true, characterData: true, attributes: true });
+          observer.observe(document.querySelector('#wysiwyg-surface [role="status"]'),
+            { subtree: true, childList: true, characterData: true });
+          queueMicrotask(check);
+        };
+        window.addEventListener('beforeinput', listen, true);
+      })()`);
+      try {
+        await invoke();
+        await waitPage(`${name} trusted event reached its DOM and caret`, 'window.gapTiming', 6000);
+        const observation = await page('window.gapTiming');
+        assert.equal(observation.error, undefined);
+        assert.equal(await exact(), expected);
+        (samples[name] ??= []).push(observation);
+        if (!control) {
+          assert.equal(observation.renders, 0, `${name} requested a whole-document render`);
+          assert.equal(observation.validation, 'local', `${name} did not admit a local source change`);
+        }
+      } finally {
+        await page('window.stopGapTiming()');
+      }
+    };
+    const count = timing ? 7 : 1;
+    for (let i = 0; i < count; i++) {
+      await scenario(timing ? `NO_BULLET input sample ${i + 1}` : 'NO_BULLET typing patches and restores its marker',
+        `typing-${i}`, source, async file => {
+        await focus(body(at), 0);
+        await pointer(action('bullet'), { scroll: false });
+        await assertSource('staged a writable bullet', splice(`- ${prose}`));
+        await focus(item(0), split);
+        await key('Enter');
+        await assertSource('staged both list neighbors', splice([left, right].join(eol)));
+        await enter(prose.slice(0, split).length, marker, 1);
+        if (timing && i === 0 && !control) {
+          const cdp = win.webContents.debugger;
+          cdp.attach('1.3');
+          try {
+            const history = await page('[undoHistory.length, redoHistory.length]');
+            await cdp.sendCommand('Input.imeSetComposition', { text: '\u4eee', selectionStart: 1, selectionEnd: 1 });
+            await waitPage('native composition armed at the list gap', 'visualSurface.composing');
+            await win.webContents.insertText('R');
+            assert.equal(await exact(), marker);
+            assert.deepEqual(await page('[undoHistory.length, redoHistory.length]'), history);
+            await cdp.sendCommand('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+            await frame();
+            if (await page('visualSurface.composing')) await key('Tab');
+            await waitPage('native composition canceled without adopting source', '!visualSurface.composing');
+            if (!await page(emptyCaret)) {
+              await focus(item(1), 0);
+              await key('Enter');
+            }
+            await gapCaret(1);
+            assert.equal(await exact(), marker);
+            assert.deepEqual(await page('[undoHistory.length, redoHistory.length]'), history);
+          } finally {
+            cdp.detach();
+          }
+        }
+        if (timing && !control) {
+          assert.ok(await page(`(() => {
+            const nested = [...viewer.querySelectorAll('li li')].find(li => li.textContent.includes('Nested observation'));
+            const table = viewer.querySelector('table');
+            window.gapTimingNeighbors = [nested, table];
+            return !!nested && !nested.isContentEditable && !!table;
+          })()`), 'the mounted opaque and Table controls must exist');
+        }
+        await measure('first', 'insertText', () => win.webContents.insertText('a'), textCaret('a', 1), textSource('a'));
+        await measure('repeat', 'insertText', () => win.webContents.insertText('b'), textCaret('ab', 2), textSource('ab'));
+        await measure('backspace', 'deleteContentBackward', () => shortcut('Backspace'), textCaret('a', 1), textSource('a'));
+        await measure('repeat-again', 'insertText', () => win.webContents.insertText('c'), textCaret('ac', 2), textSource('ac'));
+        await focus(body(textAt), 0);
+        await measure('delete', 'deleteContentForward', () => shortcut('Delete'), textCaret('c', 0), textSource('c'));
+        if (control) {
+          await measure('empty-refused', 'deleteContentForward', () => shortcut('Delete'),
+            `${status}.includes('Erasing this text would change neighboring Markdown')`, textSource('c'));
+        } else {
+          await measure('empty', 'deleteContentForward', () => shortcut('Delete'), emptyCaret, marker);
+        }
+        if (timing && !control) {
+          assert.ok(await page('window.gapTimingNeighbors.every(node => viewer.contains(node))'),
+            'the unrelated opaque and Table nodes must survive the edits');
+        }
+        if (!timing || i !== 0 || control) return;
+        await gapCaret(1);
+        for (const kind of ['Table', 'Mermaid']) {
+          await choose(kind, at + left.length + eol.length);
+          await cancel(kind);
+          await gapCaret(1);
+        }
+        if (timing) await screenshot('issue6-returned-no-bullet.png');
+        await key('Z', 'Control');
+        await assertSource('Undo restored the text at the same seam', textSource('c'));
+        assert.ok(await page(textCaret('c', 0)));
+        await key('Y', 'Control');
+        await assertSource('Redo restored the marker', marker);
+        await gapCaret(1);
+        await measure('type-again', 'insertText', () => win.webContents.insertText('d'), textCaret('d', 1), textSource('d'));
+        await key('Z', 'Control');
+        await assertSource('Undo the first character restores the virtual gap', marker);
+        await gapCaret(1);
+        await key('Y', 'Control');
+        await assertSource('Redo the first character restores the draft', textSource('d'));
+        assert.ok(await page(textCaret('d', 1)));
+        await measure('empty-again', 'deleteContentBackward', () => shortcut('Backspace'), emptyCaret, marker);
+        await gapCaret(1);
+        await win.webContents.insertText('e');
+        await assertSource('the restored gap still types at the same seam', textSource('e'));
+        const headingAt = source.indexOf(`# ${heading}`), following = source.indexOf('Start in Reading.');
+        assert.ok(following > headingAt && following < at);
+        const earlier = `N${eol}${eol}`;
+        const shift = text => text.slice(0, following) + earlier + text.slice(following);
+        const typeEarlier = async () => {
+          await focus(body(headingAt), heading.length);
+          await key('Enter');
+          await gapCaret();
+          await win.webContents.insertText('N');
+          await assertSource('an unrelated gap insertion rebases but does not discard the list draft', shift(textSource('e')));
+        };
+        await typeEarlier();
+        await key('Z', 'Control');
+        await assertSource('Undo removes only the unrelated insertion', textSource('e'));
+        await focus(body(textAt), 0);
+        await key('Delete');
+        await assertSource('Undo preserved the original gap receipt', marker);
+        await gapCaret(1);
+        await key('Z', 'Control');
+        await assertSource('Undo restores the unshifted list draft', textSource('e'));
+        await typeEarlier();
+        await focus(body(textAt + earlier.length), 0);
+        await key('Delete');
+        const saved = shift(marker);
+        await assertSource('the shifted paragraph restores its own exact marker', saved);
+        await gapCaret(1, at + earlier.length);
+        await save(saved, file);
+        await closeFile(file);
+        await open(file, heading);
+        await assertSource('reopen preserved the marker and all surrounding source', saved);
+      });
+    }
+    if (timing && !control) {
+      const marker = splice(`-${eol}- Right`);
+      const draft = splice(`x${eol}${eol}- Right`);
+      const preceding = `N${eol}${eol}`;
+      const shift = exact => exact.slice(0, at) + preceding + exact.slice(at);
+      await scenario('an insertion at the first-item draft offset moves its return marker', 'typing-first-item', marker, async () => {
+        // Put a writable block immediately before the list at the fixture seam.
+        const previousAt = await page(`visualRendered.blocks.findLast(block => block.to <= ${at})?.from`);
+        const previous = await page(`(${body(previousAt)})?.textContent`);
+        assert.ok(previous);
+        await focus(item(0), 0);
+        await key('Enter');
+        await gapCaret(0);
+        await win.webContents.insertText('x');
+        await assertSource('the first item became an exact paragraph', draft);
+        await focus(body(previousAt), previous.length);
+        await key('Enter');
+        await gapCaret();
+        await win.webContents.insertText('N');
+        await assertSource('the preceding paragraph occupies the old draft offset', shift(draft));
+        await focus(body(at + preceding.length), 0);
+        await key('Delete');
+        await assertSource('the relocated first marker owns its original list', shift(marker));
+        await gapCaret(0, at + preceding.length);
+      });
+      await runIndependentReceipts();
+    }
+    const median = values => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)];
+    const medians = Object.fromEntries(Object.entries(samples).map(([name, values]) => [name,
+      { dom: median(values.map(value => value.dom)), raf: median(values.map(value => value.raf)) }]));
+    const summary = { samples, medians };
+    fs.writeFileSync(path.join(evidence, 'gap-timing.json'), q(summary));
+    console.log(`NO_BULLET timing: ${q(medians)}`);
+    const baseline = process.env.MARKALOO_GAP_TIMING_BASELINE;
+    if (timing && baseline && !control) {
+      const before = JSON.parse(fs.readFileSync(baseline, 'utf8'));
+      for (const [name, { dom, raf }] of Object.entries(medians)) {
+        if (['empty', 'type-again', 'empty-again'].includes(name)) continue;
+        assert.equal(samples[name].length, count);
+        assert.ok(before.samples[name]?.length >= 5 && before.samples[name].every(value => value.renders > 0),
+          `${name} needs an observed whole-render control`);
+        assert.ok(dom <= 0.5 * before.medians[name].dom && raf <= 0.5 * before.medians[name].raf,
+          `${name} must reach DOM/caret and the first frame in at most half the baseline time`);
+      }
+    }
+  };
   const table = ['| Header 1 |', '| --- |'].join(eol);
   const code = 'flowchart LR\n  Issue5Gap --> Inserted';
   const mermaid = ['```mermaid', ...code.split('\n'), '```'].join(eol);
@@ -141,6 +382,127 @@ module.exports = async ({ evidence, action, open, page, frame, wait, waitPage, p
       await click('#mermaidTemplateInsertBtn');
     }
   };
+  const enterAt = async listAt => {
+    await focus(item(1, listAt), 0);
+    await key('Enter');
+    await gapCaret(1, listAt);
+  };
+  const eraseAt = async (paragraphAt, deletion = 'Delete', offset = 0) => {
+    await focus(body(paragraphAt), offset);
+    await page(`(() => {
+      window.gapDeletion = null;
+      const probe = new AbortController(), target = ${body(paragraphAt)};
+      window.stopGapDeletion = () => probe.abort();
+      viewer.addEventListener('beforeinput', event => {
+        window.gapDeletion = [event.isTrusted, event.inputType, event.target === target];
+      }, { once: true, capture: true, signal: probe.signal });
+    })()`);
+    try {
+      await key(deletion);
+      assert.deepEqual(await page('window.gapDeletion'),
+        [true, deletion === 'Delete' ? 'deleteContentForward' : 'deleteContentBackward', true]);
+    } finally { await page('window.stopGapDeletion()'); }
+  };
+  const runIndependentReceipts = async () => {
+    const a = '- Left A', b = '- Left B';
+    const rightA = '- Right A', rightB = '- Right B';
+    const fence = `${eol}${eol}## Independent gap${eol}${eol}`;
+    const originalA = [a, '-', rightA].join(eol), originalB = [b, '-', rightB].join(eol);
+    const draftA = [a, '', 'x', '', rightA].join(eol), draftB = [b, '', 'y', '', rightB].join(eol);
+    const both = (first, second) => splice(first + fence + second);
+    await scenario('independent drafts keep their receipts through exact Table and Mermaid history',
+      'typing-independent', both(originalA, originalB), async () => {
+        await enterAt(at);
+        await win.webContents.insertText('x');
+        await assertSource('first split came from its own marker', both(draftA, originalB));
+        await enterAt(at + draftA.length + fence.length);
+        await win.webContents.insertText('y');
+        await assertSource('both authored paragraphs are live', both(draftA, draftB));
+        await eraseAt(at + a.length + 2 * eol.length);
+        await assertSource('the first of two live receipts restores its own marker', both(originalA, draftB));
+        for (const [kind, atom] of [['Table', table], ['Mermaid', mermaid]]) {
+          const insertedA = [a, '', atom, '', rightA].join(eol);
+          await gapCaret(1);
+          await choose(kind, at + a.length + eol.length, true);
+          await insert(kind);
+          await assertSource(`${kind} replaced just the first marker`, both(insertedA, draftB));
+          const bAt = at + insertedA.length + fence.length;
+          await eraseAt(bAt + b.length + 2 * eol.length);
+          await assertSource(`${kind} kept the second receipt live after rendering`, both(insertedA, originalB));
+          await key('Z', 'Control');
+          await assertSource(`Undo restored the second draft beside ${kind}`, both(insertedA, draftB));
+          await key('Z', 'Control');
+          await assertSource(`Undo ${kind} restored the first marker and second receipt`, both(originalA, draftB));
+        }
+        const bAt = at + originalA.length + fence.length;
+        await eraseAt(bAt + b.length + 2 * eol.length);
+        await assertSource('the second marker still restores after contextual Undo', both(originalA, originalB));
+        await gapCaret(1, bAt);
+      });
+  };
+  const runReceiptRestoration = async () => {
+    const left = '- Left', right = '- Right';
+    const paragraphOffset = left.length + 2 * eol.length;
+    const raw = text => [left, '', text, '', right].join(eol);
+    const marker = [left, '-', right].join(eol);
+    const typeDraft = async (text, expected, listAt = at) => {
+      await enterAt(listAt);
+      await win.webContents.insertText(text);
+      await assertSource('native text created the exact paragraph', expected);
+    };
+    const assertRestored = async (expected, input, file, listAt = at) => {
+      assert.equal(await exact(), expected, 'trusted deletion must restore the exact marker, not leave draft text');
+      await ready();
+      await gapCaret(1, listAt);
+      assert.deepEqual(fs.readFileSync(file), Buffer.from(input), 'editing did not Save');
+      await save(expected, file);
+    };
+    const initial = splice(marker);
+    await scenario('punctuation-first Backspace restores the exact NO_BULLET marker', 'receipt-punctuation',
+      initial, async file => {
+        await typeDraft('!', splice(raw('!')));
+        await eraseAt(at + paragraphOffset, 'Backspace', 1);
+        await assertRestored(initial, initial, file);
+      });
+    const anchor = 'Ordinary probe.';
+    for (const [kind, atom] of [['Table', table], ['Mermaid', mermaid]]) {
+      const afterAnchor = eol.repeat(kind === 'Table' ? 2 : 4) + atom;
+      for (const before of [false, true]) {
+        const withAnchor = (subject, suffix = '') => splice((before ?
+          [anchor + suffix, '', subject] : [subject, '', anchor + suffix]).join(eol));
+        const input = withAnchor(marker);
+        const draft = withAnchor(raw('x'));
+        const anchorAt = before ? at : at + raw('x').length + 2 * eol.length;
+        const listAt = before ? at + anchor.length + 2 * eol.length : at;
+        const relocated = listAt + (before ? afterAnchor.length : 0);
+        const applied = withAnchor(raw('x'), afterAnchor);
+        const name = before ? `ordinary ${kind} before the draft moves the exact NO_BULLET receipt through history` :
+          `ordinary ${kind} Apply Undo Redo Delete restores the exact NO_BULLET marker`;
+        await scenario(name, `receipt-ordinary-${kind.toLowerCase()}${before ? '-before' : ''}`, input, async file => {
+          await typeDraft('x', draft, listAt);
+          await focus(body(anchorAt), anchor.length);
+          await key('Enter');
+          await gapCaret();
+          await choose(kind, null, true, false);
+          await insert(kind);
+          await assertSource('Apply inserted only the exact unrelated ordinary atom', applied);
+          await waitPage('the ordinary atom is mounted and the dialog closed',
+            `(${closed}) && ${body(anchorAt + anchor.length + afterAnchor.length - atom.length)}?.matches(${
+              q(kind === 'Table' ? 'table' : 'pre.mermaid')})`);
+          await key('Z', 'Control');
+          await assertSource('Undo removes only the unrelated ordinary atom', draft);
+          await key('Y', 'Control');
+          await assertSource('Redo restores only the unrelated ordinary atom', applied);
+          await eraseAt(relocated + paragraphOffset);
+          await assertRestored(withAnchor(marker, afterAnchor), input, file, relocated);
+        });
+      }
+    }
+  };
+  if (timing) {
+    await runTyping();
+    return results;
+  }
   for (const kind of ['Table', 'Mermaid']) {
     const ordered = kind === 'Mermaid', tag = kind.toLowerCase();
     const first = ordered ? (fixture ? 1 : 7) : null;
@@ -266,5 +628,8 @@ module.exports = async ({ evidence, action, open, page, frame, wait, waitPage, p
         assert.equal(await exact(), splice(`- Alpha${eol}- Beta`));
       }
     });
+  await runReceiptRestoration();
+  await runIndependentReceipts();
+  if (!fixture) await runTyping();
   return results;
 };

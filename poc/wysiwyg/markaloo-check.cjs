@@ -31,10 +31,11 @@ process.env.MARKALOO_WYSIWYG_POC = '1';
 const seededInvocation = process.argv.some(arg => arg.startsWith('--seed'));
 let seeded;
 const historyStress = process.argv.find(arg => arg.startsWith('--history-stress='))?.slice('--history-stress='.length);
+const listGapTiming = process.argv.find(arg => arg.startsWith('--list-gap-timing='));
 const watchdog = setTimeout(() => {
   try { seeded?.watchdog(); }
   finally { console.error('Visual POC watchdog expired'); app.exit(2); }
-}, seededInvocation || historyStress ? 270000 : nativeImageOpen ? 130000 : 100000);
+}, seededInvocation || historyStress || listGapTiming ? 270000 : nativeImageOpen ? 130000 : 100000);
 try {
   if (seededInvocation) {
     console.log(`Evidence: ${evidence}`);
@@ -7567,10 +7568,12 @@ app.whenReady().then(async () => {
     fixture: blankLines === '--blank-lines' ? null : blankLines.slice('--blank-lines='.length),
   }));
   const listGapInsertion = process.argv.find(arg => arg.startsWith('--list-gap-insertion='));
-  if (listGapInsertion || process.argv.includes('--list-gap-insertion')) {
+  if (listGapTiming || listGapInsertion || process.argv.includes('--list-gap-insertion')) {
     return tableCheckResult(...await require('./list-gap-insertion.cjs')({
-      evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut, exact, save, screenshot,
-      fixture: listGapInsertion?.slice('--list-gap-insertion='.length) || process.env.MARKALOO_LIST_GAP_FIXTURE,
+      win, evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut, exact, save, screenshot,
+      timing: !!listGapTiming,
+      fixture: listGapTiming?.slice('--list-gap-timing='.length) ||
+        listGapInsertion?.slice('--list-gap-insertion='.length) || process.env.MARKALOO_LIST_GAP_FIXTURE,
     }));
   }
   const crossBlockArrows = process.argv.find(arg => arg.startsWith('--cross-block-arrows='));

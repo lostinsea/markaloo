@@ -363,6 +363,9 @@ function minimalSplice(from, original, replacement) {
 const plainLine = /^(?:&#32;)*[A-Za-z0-9][A-Za-z0-9 ,'.:;?()/-]*(?:&#32;)*$/;
 const blankBefore = /(?:\r\n|\r(?!\n)|\n){2}$/;
 const blankAfter = /^(?:\r\n|\r(?!\n)|\n){2}/;
+const flatListLine = /^(?:[-+*]|\d{1,9}[.)])(?: [A-Za-z0-9][A-Za-z0-9 ,.!?:;'-]*(?:&#32;)*)?$/;
+const literalList = raw => raw.length <= 4096 &&
+  raw.split(/\r\n?|\n/).every(line => !line.endsWith(' ') && flatListLine.test(line));
 
 function blankBounded(source, from, to, allowTerminalEol = false) {
   const bom = Number(source.charCodeAt(0) === 0xfeff);
@@ -411,9 +414,7 @@ function validateLocalList(current, { from, to, first, count }, changed, origina
       !/^(?:\r\n|\r(?!\n)|\n){2,}[^ \t\r\n]$/.test(source.slice(to, following.from + 1)))) return null;
   // Flat literal item lines cannot extend a neighboring block or introduce
   // a reference, fence, or task. Keep rich and noncanonical lists on the full proof.
-  const flat = raw => raw.length <= 4096 && raw.split(/\r\n?|\n/).every(line =>
-    !line.endsWith(' ') && /^(?:[-+*]|\d{1,9}[.)])(?: [A-Za-z0-9][A-Za-z0-9 ,.!?:;'-]*(?:&#32;)*)?$/.test(line));
-  if (!flat(original) || !flat(replacement)) return null;
+  if (!literalList(original) || !literalList(replacement)) return null;
   const local = scan(replacement);
   if (local?.length !== 1 || local[0].from !== 0 || local[0].to !== replacement.length ||
       !block(local[0].token)?.eq(changed.firstChild)) return null;
@@ -831,6 +832,56 @@ export function createSession(source, {
     if (expected && !image && !update.owners[first]) return reject('This paragraph cannot be edited safely here.');
     return { ...admit({ ...update, validation: 'whole' }, { from, to, insert }, update.state, undefined, viewportMutation, base),
       ...(expected ? image ? { imageStart: record.from } : { paragraphStart: record.from } : {}) };
+  }
+  function replaceLiteralListGap(first, count, raw, children, caret) {
+    const base = current;
+    const { source, records, owners, state } = base;
+    const { from } = records[first], { to } = records[first + count - 1];
+    if (fullValidation || !blankBounded(source, from, to, true) ||
+        records[first - 1]?.type === 'list' || records[first + count]?.type === 'list') return null;
+    const following = records[first + count];
+    if (following && (following.from - to > 4096 ||
+        !/^(?:\r\n|\r(?!\n)|\n){2,}[^ \t\r\n]$/.test(source.slice(to, following.from + 1)))) return null;
+
+    const parsed = scan(raw);
+    if (parsed?.length !== children.length || parsed[0].from !== 0 || parsed.at(-1).to !== raw.length ||
+        parsed.some((record, i) => !block(record.token)?.eq(children[i]))) return null;
+    const start = owners.findIndex(owner => owner?.first === first);
+    if (start < 0 || children.length === count ||
+        records.slice(first, first + count).some((record, i) => {
+          const owner = owners[start + i];
+          return owner?.count !== 1 || owner.first !== first + i || owner.from !== record.from || owner.to !== record.to;
+        })) return null;
+
+    // Separate the new paragraph from its list halves so further keystrokes
+    // can use the existing single-record text proof without re-lexing either list.
+    const delta = raw.length - (to - from), added = children.length - count;
+    const moved = ({ from, to, ...record }, shift) => ({ ...record, from: from + shift, to: to + shift });
+    const replacement = recordIndex(parsed).map(record => moved(record, from));
+    const nextRecords = records.slice(0, first).concat(replacement,
+      records.slice(first + count).map(record => moved(record, delta)));
+    const nextOwners = owners.slice(0, start);
+    replacement.forEach((record, i) => {
+      nextOwners[start + i] = { from: record.from, to: record.to, first: first + i, count: 1 };
+    });
+    const nextChildren = [];
+    state.doc.forEach((section, _, i) => {
+      if (i === start) children.forEach((node, j) => nextChildren.push(nodes.section.create({ id: start + j }, node)));
+      if (i < start) nextChildren.push(section);
+      if (i < start + count) return;
+      const owner = owners[i];
+      if (owner) nextOwners[i + added] = { ...moved(owner, delta), first: owner.first + added };
+      nextChildren.push(owner ? nodes.section.create({ id: i + added }, section.content) : section);
+    });
+    const doc = nodes.doc.create(null, nextChildren);
+    const selection = TextSelection.create(doc, nextChildren.slice(0, start + caret.index)
+      .reduce((pos, node) => pos + node.nodeSize, caret.offset));
+    const nextState = EditorState.create({ doc, selection });
+    const splice = minimalSplice(from, source.slice(from, to), raw);
+    const candidate = source.slice(0, splice.from) + splice.insert + source.slice(splice.to);
+    const result = admit({ source: candidate, records: nextRecords, owners: nextOwners, validation: 'local' },
+      splice, nextState, undefined, undefined, base);
+    return { ...result, from, to, replacement };
   }
   function insertAtLiteralOrdinaryGap(first, at, before, raw, after, paragraph) {
     const base = current;
@@ -1380,13 +1431,49 @@ export function createSession(source, {
       const attrs = list.type === nodes.ordered_list ? { order: list.attrs.order + index + 1 } : list.attrs;
       const right = list.type.create(attrs, items.slice(index + 1));
       const paragraph = nodes.paragraph.create(null, schema.text(text));
+      const first = current.records.findIndex(record => record.from === at), ending = current.source
+        .slice(at, selected.to).match(eols)?.[0];
+      const original = current.source.slice(at, selected.to);
+      const children = left ? [left, paragraph, right] : [paragraph, right];
+      const line = serializeBlock(paragraph);
+      // A lone exclamation mark is a paragraph, not a Markdown opener.
+      // Keep the ordinary text grammar and the list seam proof unchanged.
+      const literalGapLine = plainLine.test(line) || line === '!';
+      if (ending && literalList(original) && literalGapLine &&
+          (!expandShortcodes || !line.includes(':') || expandShortcodes(line) === line) &&
+          original === serializeBlock(list).replace(/\n/g, ending)) {
+        const halves = [left, right].map(part => part ? serializeBlock(part).replace(/\n/g, ending) : '');
+        const prefix = left ? halves[0] + ending.repeat(2) : '', suffix = ending.repeat(2) + halves[1];
+        const listGap = { at, index, original, prefix, suffix };
+        const replacement = prefix + line + suffix;
+        const local = replacement.length <= 4096 && replaceLiteralListGap(first, 1, replacement, children,
+          { index: Number(!!left), offset: 2 + text.length });
+        if (local) return { ...local, paragraphStart: at + prefix.length, listGap };
+      }
       const position = selected.position + (left?.nodeSize ?? 0);
       const transaction = current.state.tr.replaceWith(selected.position, selected.position + list.nodeSize,
-        left ? [left, paragraph, right] : [paragraph, right]);
+        children);
       transaction.setSelection(TextSelection.create(transaction.doc, position + 1 + text.length));
       const result = this.submit(transaction);
       if (result.status !== 'changed') return result;
       return { ...result, paragraphStart: this.renderedBlocks().find(block => block.position === position).from };
+    },
+    restoreEmptyListGap(draft, at) {
+      if (!draft || at !== draft.at + draft.prefix.length) return null;
+      const { source, records } = current;
+      const first = records.findIndex(record => record.from === draft.at);
+      const count = draft.index ? 3 : 2;
+      const paragraph = records[first + count - 2], last = records[first + count - 1];
+      if (first < 0 || paragraph?.from !== at || paragraph.type !== 'paragraph' || last?.type !== 'list' ||
+          source.slice(draft.at, at) !== draft.prefix ||
+          source.slice(paragraph.to, last.to) !== draft.suffix) return null;
+      const parsed = scan(draft.original);
+      const list = parsed?.length === 1 && block(parsed[0].token);
+      if (!list || list.type !== nodes.ordered_list && list.type !== nodes.bullet_list ||
+          list.child(draft.index).textContent) return null;
+      let offset = 4;
+      for (let i = 0; i < draft.index; i++) offset += list.child(i).nodeSize;
+      return replaceLiteralListGap(first, count, draft.original, [list], { index: 0, offset });
     },
     sectionRange(index) {
       if (!current.records || !current.state.doc.maybeChild(index)) return null;

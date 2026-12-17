@@ -630,8 +630,11 @@ export function createSurface(viewer, callbacks) {
     restoreCaret(caret);
   }
 
+  let listGapDrafts = [], listGapDraftSource;
+
   function restoreCaret(caret) {
     if (!caret || caret.retired || caret.owner !== owner || caret.source !== session.source) return;
+    if (caret.listGapDraftOnly) return;
     if (!document.hasFocus() || document.activeElement !== document.body &&
         document.activeElement !== caret.focus && !viewer.contains(document.activeElement)) return;
     if (caret.imageAt != null) {
@@ -1242,7 +1245,7 @@ export function createSurface(viewer, callbacks) {
     return true;
   }
 
-  function patchProseRange(splice, { from, to, inlineCode = false, flatList = false }, history = false) {
+  function patchProseRange(splice, { from, to, inlineCode = false, flatList = false, listGap = false }, history = false) {
     if (!splice || splice.from < from || splice.to > to || !mapping || mapping.source === session.source) return false;
     const delta = session.source.length - mapping.source.length;
     const blocks = session.renderedBlocks();
@@ -1251,7 +1254,8 @@ export function createSurface(viewer, callbacks) {
         next.some(block => !block.node || !['paragraph', 'list'].includes(block.type))) return false;
     const updates = bindingUpdates(new Map(blocks.map(block => [block.from, block])), from, to, delta, true);
     if (!updates) return false;
-    const stage = callbacks.stageProseRange(owner, mapping, from, to, next, session.source, inlineCode, flatList, history);
+    const stage = callbacks.stageProseRange(owner, mapping, from, to, next, session.source, inlineCode, flatList, history,
+      listGap);
     if (!stage) return false;
 
     const pending = [];
@@ -1283,6 +1287,7 @@ export function createSurface(viewer, callbacks) {
     const projected = stage.apply();
     if (!projected) return false;
     mapping = projected;
+    if (listGap !== false) clearGap();
     for (const [element, host] of hosts) if (host.block.from >= from && host.block.to <= to) hosts.delete(element);
     rebaseBindings(updates);
     for (const host of pending) {
@@ -1501,20 +1506,34 @@ export function createSurface(viewer, callbacks) {
     const target = gap, projection = mapping, edit = session, sequence = owner;
     const stop = target.lines && gapStop(document.getSelection());
     if (target.lines && stop == null) return;
+    const inHistory = target.listGapHistory;
+    if (target.interior) target.listGapTyping = target.listGapHistory = true;
     const result = target.interior ? edit.replaceEmptyListItem(target.at, target.interior.item, text) :
       edit.insertParagraph(target.lines?.[stop] ?? target.at, text, !!target.lines || target.reuseGap);
     if (session !== edit || owner !== sequence) return;
     if (result.status === 'changed') {
-      const blocks = edit.renderedBlocks();
-      const block = blocks.find(block => block.from === result.paragraphStart);
-      const { state } = edit;
-      edit.submit(state.tr.setSelection(TextSelection.create(state.doc, block.position + 1 + text.length)));
       notify('');
-      if (patchGapParagraph(target, projection, edit, sequence, result.splice, block, blocks, text)) return;
+      if (result.listGap) {
+        listGapDrafts = [...listGapDrafts, result.listGap];
+        listGapDraftSource = edit.source;
+        status.dataset.validation = edit.validation;
+        if (patchProseRange(result.splice, { from: result.from, to: result.to, flatList: true,
+          listGap: target.element })) return;
+      } else {
+        const blocks = edit.renderedBlocks();
+        const block = blocks.find(block => block.from === result.paragraphStart);
+        const { state } = edit;
+        edit.submit(state.tr.setSelection(TextSelection.create(state.doc, block.position + 1 + text.length)));
+        if (patchGapParagraph(target, projection, edit, sequence, result.splice, block, blocks, text)) return;
+      }
       if (session !== edit || owner !== sequence) return;
       clearGap();
       redraw();
-    } else notify(result.reason);
+    } else {
+      target.listGapTyping = false;
+      target.listGapHistory = inHistory;
+      notify(result.reason);
+    }
   }
 
   function exitList(host) {
@@ -2215,6 +2234,20 @@ export function createSurface(viewer, callbacks) {
       }
       if (host.node.type.name === 'paragraph' && host.block.type === 'paragraph' &&
           from === host.position && to === host.position + host.node.content.size) {
+        const draft = listGapDrafts.find(draft => host.block.from === draft.at + draft.prefix.length);
+        const restored = session.restoreEmptyListGap(draft, host.block.from);
+        if (restored) {
+          if (restored.status === 'changed') {
+            listGapDrafts = listGapDrafts.filter(entry => entry !== draft);
+            status.dataset.validation = session.validation;
+            notify('');
+            const caret = { gapAt: draft.at, gapItem: draft.index, listGapHistory: true };
+            if (patchProseRange(restored.splice, { from: restored.from, to: restored.to, flatList: true, listGap: true })) {
+              openGap(draft.at, active, false, true, null, null, true);
+            } else redraw(caret);
+          } else notify(restored.reason);
+          return;
+        }
         const result = session.removeParagraphs(host.block.from);
         if (result.status === 'changed' && /^[A-Za-z]$/.test(host.text) && reopenMermaidGap(result.splice, host)) {
           status.dataset.validation = session.validation;
@@ -2541,7 +2574,12 @@ export function createSurface(viewer, callbacks) {
       contextTarget = null;
       return { ...result, projected: true };
     },
-    captureHistoryCaret(replaying = false) {
+    captureHistoryCaret(replaying = false, explicitCaret = null) {
+      // The return receipt belongs to the draft, even when history has no
+      // caret to restore (for example, typing in an unrelated virtual gap).
+      const withDraft = caret => listGapDrafts.length
+        ? { ...(caret ?? { listGapDraftOnly: true }), listGapDrafts } : caret;
+      if (explicitCaret) return withDraft(explicitCaret);
       const table = selectedTableCell();
       const cell = table?.cell;
       if (cell && (cell === document.activeElement || toolbar.contains(document.activeElement))) {
@@ -2553,22 +2591,31 @@ export function createSurface(viewer, callbacks) {
           }
           return { path, offset };
         };
-        if (entry) return {
+        if (entry) return withDraft({
           from: entry.from, cell: { row: cell.parentElement.rowIndex, column: cell.cellIndex },
           anchor: point(table.selection.anchorNode, table.selection.anchorOffset),
           head: point(table.selection.focusNode, table.selection.focusOffset),
-        };
+        });
       }
       const caret = (fieldDialog.dialog.open || fieldDialog.applying) && fieldHistoryCaret ||
         (activeImage && { imageAt: imageHosts.get(activeImage).block.from }) || captureCaret();
       // An interior gap has a real source-backed empty item on the old side of the edit.
-      if (caret?.gapItem != null) return replaying && caret.listGapHistory ? caret :
-        { from: caret.gapAt, item: caret.gapItem, anchor: 0, head: 0 };
+      if (caret?.gapItem != null) return withDraft((replaying || gap?.listGapTyping) && caret.listGapHistory ? caret :
+        { from: caret.gapAt, item: caret.gapItem, anchor: 0, head: 0 });
       // Only an authored gap (or its immediate before-image) belongs in source history.
-      return caret?.from != null || caret?.imageAt != null || caret?.lineCaret ? caret : null;
+      return withDraft(caret?.from != null || caret?.imageAt != null || caret?.lineCaret ? caret : null);
     },
     restoreHistoryCaret(source, caret) {
+      listGapDrafts = caret?.listGapDrafts ?? [];
+      listGapDraftSource = source;
       pendingCaret = caret && { ...caret, owner, source, focus: document.activeElement };
+    },
+    rebaseListGapDrafts(splice, delta, source) {
+      if (!splice || !listGapDrafts.length) return;
+      listGapDraftSource = source;
+      if (delta) listGapDrafts = listGapDrafts.map(draft => splice.to <= draft.at &&
+        (draft.prefix || splice.from < draft.at || /[\r\n]/.test(splice.insert))
+        ? { ...draft, at: draft.at + delta } : draft);
     },
     get owner() { return owner; },
     get composing() { return composing; },
@@ -2591,6 +2638,12 @@ export function createSurface(viewer, callbacks) {
       shell.hidden = false;
       viewer.tabIndex = -1;
       if (owner !== nextOwner || session?.source !== source) {
+        // A whole repaint may build a new session for an accepted edit or
+        // history stop. Keep its receipts even when focus is outside Visual.
+        if (owner !== nextOwner || listGapDraftSource !== source) {
+          listGapDrafts = [];
+          listGapDraftSource = undefined;
+        }
         owner = nextOwner;
         historySession = Symbol();
         composing = repairNeeded = false;
@@ -2647,6 +2700,8 @@ export function createSurface(viewer, callbacks) {
       notify('');
       viewer.removeAttribute('tabindex');
       session = owner = pendingCaret = compositionFinish = compositionCaret = null;
+      listGapDrafts = [];
+      listGapDraftSource = undefined;
       composing = repairNeeded = false;
       checkRecoveryFocus = false;
     },
