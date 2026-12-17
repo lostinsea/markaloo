@@ -655,6 +655,14 @@ flowchart LR
 - Bulleted and numbered lists in the cell grid reserve space for their native
   markers inside the cell. Wrapped lines align with the item text, not the
   marker. This does not change the accepted cell source or how it is saved.
+- The Visual list buttons show the current list type. Click it again to remove
+  the marker, or click the other list type to switch. A caret targets one item;
+  a range targets the adjacent items it actually touches in the same list.
+  The remaining ordered items keep their original numbers. The same rules
+  apply in a rendered table cell and in Edit Table; popup changes reach the
+  document only through Update. In the document body, toggling off an empty
+  middle item enters Gap without writing source until text is entered. Nested
+  or otherwise unmapped list structures remain source-only.
 - In the Visual grid, **Code** can wrap part or all of one editable cell's
   text as inline code, including text inside a surrounding bold or italic mark.
   It does not cross cell boundaries or convert

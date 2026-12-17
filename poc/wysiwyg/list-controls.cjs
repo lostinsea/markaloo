@@ -1,0 +1,345 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const q = JSON.stringify;
+
+module.exports = async function listControls({ win, evidence, action, open, page, frame, wait, waitPage,
+  assertExact, pointer, click, shortcut, exact, save, screenshot, fixture }) {
+  const heading = fixture ? 'Markaloo Visual Stress Document' : 'List controls';
+  const first = fixture ? 'Duplicate row 001, field 01, review state pending' : 'One';
+  const rangeSource = '<ol start="7"><li>First</li><li>One<br>Two</li><li>Three</li><li>Fourth</li></ol>';
+  const cellSource = fixture ? first : rangeSource;
+  const leadingBullet = '<ul><li>Keep</li></ul><ol><li>One</li></ol>';
+  let original = `\uFEFF# ${heading}\r\n\r\n| A | B |\r\n| --- | --- |\r\n| ${cellSource} | ${leadingBullet} |\r\n`;
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  let fixtureHash;
+  if (fixture) {
+    const bytes = fs.readFileSync(fixture);
+    fixtureHash = 'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300';
+    assert.equal(bytes.length, 526366);
+    assert.equal(hash(bytes), fixtureHash);
+    original = bytes.toString('utf8');
+    for (const asset of ['markaloo-file.png', 'markaloo-icon.png', 'markaloo-logo.png']) {
+      fs.copyFileSync(path.join(path.dirname(fixture), asset), path.join(evidence, asset), fs.constants.COPYFILE_EXCL);
+    }
+    const pristine = path.join(evidence, 'list-controls-pristine.md');
+    fs.copyFileSync(fixture, pristine, fs.constants.COPYFILE_EXCL);
+    await open(pristine, heading);
+    await assertExact('opened the byte-pinned 526366-byte input before staging flat body cases', original);
+    await page(`(() => {
+      const li = [...viewer.querySelectorAll('li li')].find(item =>
+        item.firstChild?.nodeType === Node.TEXT_NODE && item.firstChild.data.trim() === 'Nested observation');
+      if (!li || !li.querySelector('li') || li.closest('[contenteditable=true]')) throw new Error('Unproved nested list fixture');
+      li.scrollIntoView({block:'center', behavior:'instant'});
+      getSelection().collapse(li.firstChild, 3);
+    })()`);
+    await frame();
+    await pointer(action('ordered'));
+    await assertExact('an unmapped nested child and its indentation remain byte-exact', original);
+  }
+  const eol = original.match(/\r?\n/)[0], gap = eol + eol;
+  const ordered = ['7. Alpha', '8. Beta', '9. Gamma', '10. Omega'].join(eol);
+  const bullet = ['- Cedar', '- Birch', '- Pine', '- Willow'].join(eol);
+  const emptyList = ['- Empty left', '-', '- Empty right'].join(eol);
+  const staged = [ordered, '# Break between list cases', bullet, '# Empty marker case', emptyList, '# After list controls'].join(gap);
+  const seam = original.indexOf(gap) + gap.length;
+  assert.ok(seam > gap.length && original.includes(`| ${cellSource} |`));
+  const seeded = original.slice(0, seam) + staged + gap + original.slice(seam);
+  const withCell = (source, value, before = cellSource) => {
+    const slot = `| ${before} |`;
+    // The pinned fixture repeats the row in a second table; only the first table is selected.
+    assert.equal(source.split(slot).length - 1, fixture && before.startsWith('Duplicate row ') ? 2 : 1);
+    return source.replace(slot, `| ${value} |`);
+  };
+  const mainCell = row => `#viewer table:first-of-type tbody tr:nth-child(${row}) td:first-child`;
+  const popupCell = row => `#tableCellGrid tbody tr:nth-child(${row}) [contenteditable=true]`;
+  const popup = name => `[data-table-cell-format="${name}"]`;
+  const ready = () => waitPage('the native Visual projection owns the exact draft',
+    'visualRendered?.source===window.CustomTabs.snapshotExactEditorContent() && !readingRenderCompletion');
+  const pressState = (selector, pressed) => waitPage(`enabled ${selector} has aria-pressed=${pressed}`,
+    `(() => { const el = document.querySelector(${q(selector)}); return !el.disabled && el.ariaPressed === ${q(String(pressed))}; })()`, 3500);
+  const setRange = async (a, offset, b = a, end = offset) => {
+    await page(`(() => {
+      const point = (query, offset) => {
+        const root = document.querySelector(query);
+        const node = document.createTreeWalker(root, NodeFilter.SHOW_TEXT).nextNode();
+        if (!node || node.length < offset) throw new Error('Unproved list endpoint: ' + query);
+        return [node, offset];
+      };
+      const start = point(${q(a)},${offset}), end = point(${q(b)},${end});
+      const element = start[0].parentElement;
+      element.scrollIntoView({block:'center', behavior:'instant'});
+      (element.closest('[contenteditable=true]') ?? viewer).focus({preventScroll:true});
+      getSelection().setBaseAndExtent(...start, ...end);
+    })()`);
+    await frame();
+  };
+  const cellImage = async (target, name) => {
+    await ready();
+    const visible = `(() => {
+      const cell = document.querySelector(${q(target)});
+      if (!cell) return false;
+      const rect = cell.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && [rect.top + 6, rect.bottom - 6].every(y =>
+        cell.contains(document.elementFromPoint(rect.left + 12, y)));
+    })()`;
+    await page(`document.querySelector(${q(target)}).scrollIntoView({block:'center', inline:'nearest', behavior:'instant'})`);
+    await frame();
+    await waitPage('the photographed target cell is visible', visible, 3500);
+    await screenshot(name);
+  };
+  const results = [];
+  const scenario = async (name, source, task) => {
+    await waitPage('safe reset outside the prior popup', '!tableCellDialog.open && !pendingSaves.size');
+    const file = path.join(evidence, `list-controls-${results.length}.md`);
+    fs.writeFileSync(file, source);
+    await open(file, heading);
+    await ready();
+    assert.equal(await exact(), source);
+    try {
+      await task(file);
+      console.log(`PASS ${name}`);
+      results.push(true);
+    } catch (error) {
+      console.log(`FAIL ${name}  -> ${error.stack}`);
+      results.push(false);
+      if (await page('tableCellDialog.open')) await pointer('#tableCellCancel');
+    }
+    if (await page('hasUnsavedChanges')) {
+      assert.equal(await page('currentFilePath'), file);
+      await save(await exact(), file);
+    }
+    if (await page('isEditMode')) await click(action('done'));
+    await waitPage('the disposable scenario can be safely retired', '!isEditMode && !hasUnsavedChanges && !pendingSaves.size');
+    await pointer('.tab.active .tab-close');
+    await waitPage('the disposable scenario tab retired', `currentFilePath!==${q(file)}`);
+  };
+  const readExact = (label, source) => wait(label, async () => await exact() === source, 4500);
+  const restore = async (before, after) => {
+    await pointer(action('undo'));
+    await readExact('document Undo', before);
+    await ready();
+    await pointer(action('redo'));
+    await readExact('document Redo', after);
+    await ready();
+  };
+  const finish = async (file, expected) => {
+    await save(expected, file);
+    await click(action('done'));
+    await waitPage('Edit closes', '!isEditMode');
+    await pointer('.tab.active .tab-close');
+    await waitPage('saved tab actually closes', `currentFilePath!==${q(file)} &&
+      ![...document.querySelectorAll('.tab')].some(tab=>tab.title===${q(file)})`);
+    await open(file, heading);
+    await ready();
+    assert.equal(await exact(), expected);
+  };
+  await scenario('body list buttons isolate a run and keep surviving ordinals', seeded, async file => {
+    await setRange('#viewer ol[start="7"] > li:nth-child(2)[contenteditable=true]', 2);
+    await pressState(action('ordered'), true);
+    await pointer(action('ordered'));
+    const plain = seeded.replace(ordered, ['7. Alpha', 'Beta', '9. Gamma' + eol + '10. Omega'].join(gap));
+    await readExact('ordered middle item is plain', plain);
+    await ready();
+    await waitPage('caret in plain Beta and surviving ordered list starts at 9', `getSelection().isCollapsed &&
+      getSelection().anchorNode?.textContent === 'Beta' && getSelection().anchorOffset === 2 &&
+      [...viewer.querySelectorAll('ol')].some(list => list.start === 9 && list.firstElementChild.textContent === 'Gamma')`);
+    if (fixture) await screenshot('list-controls-main-body-plain.png');
+    await restore(seeded, plain);
+    const from = '#viewer ul:nth-of-type(1) > li:nth-child(2)[contenteditable=true]';
+    const to = '#viewer ul:nth-of-type(1) > li:nth-child(3)[contenteditable=true]';
+    await setRange(to, 3, from, 1);
+    await waitPage('backward range covers the staged list', `getSelection().anchorNode?.textContent === 'Pine' &&
+      getSelection().focusNode?.textContent === 'Birch'`);
+    await pressState(action('bullet'), true);
+    await pointer(action('ordered'));
+    const converted = plain.replace(bullet, ['- Cedar', '1. Birch' + eol + '2. Pine', '- Willow'].join(gap));
+    await readExact('adjacent backward selection converts only Birch and Pine', converted);
+    await ready();
+    await waitPage('body backward selection survives conversion', `getSelection().anchorNode?.textContent === 'Pine' &&
+      getSelection().anchorOffset === 3 && getSelection().focusNode?.textContent === 'Birch' && getSelection().focusOffset === 1`);
+    await pressState(action('ordered'), true);
+    if (fixture) await screenshot('list-controls-main-body-converted.png');
+    await pointer(action('bullet'));
+    await readExact('switching back rejoins the original bullets without Undo', plain);
+    await ready();
+    await waitPage('body backward selection survives joining', `getSelection().anchorNode?.textContent === 'Pine' &&
+      getSelection().anchorOffset === 3 && getSelection().focusNode?.textContent === 'Birch' && getSelection().focusOffset === 1`);
+    await restore(converted, plain);
+    await page(`(() => {
+      const entry = [...viewer.querySelectorAll('li[contenteditable=true]')].find(li =>
+        !li.textContent && li.previousElementSibling?.textContent === 'Empty left');
+      if (!entry || entry.nextElementSibling?.textContent !== 'Empty right') throw new Error('Empty list setup failed');
+      entry.scrollIntoView({block:'center', behavior:'instant'});
+      entry.focus(); getSelection().collapse(entry, 0);
+    })()`);
+    await frame();
+    await pressState(action('bullet'), true);
+    await pointer(action('bullet'));
+    await waitPage('empty middle marker enters Gap', 'document.activeElement?.matches(".wysiwyg-gap")');
+    assert.equal(await exact(), plain);
+    if (fixture) await finish(file, plain);
+  });
+
+  const context = async mainTarget => {
+    const point = await page(`(() => {
+      const cell = document.querySelector(${q(mainTarget)});
+      cell.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
+      const rect = cell.getBoundingClientRect();
+      const x = Math.round(rect.left + 12), y = Math.round(rect.top + 10);
+      if (!cell.contains(document.elementFromPoint(x, y))) throw new Error('Unreachable table cell');
+      return {x, y};
+    })()`);
+    win.focus();
+    win.webContents.sendInputEvent({ ...point, type:'mouseDown', button:'left', clickCount:1 });
+    win.webContents.sendInputEvent({ ...point, type:'mouseUp', button:'left', clickCount:1 });
+    await frame();
+    await waitPage('Edit Table is enabled at the selected cell', `(() => {
+      const button = document.querySelector(${q(action('Table'))});
+      return !button.disabled && button.ariaLabel === 'Edit Table';
+    })()`, 3500);
+    await pointer(action('Table'), {scroll:false});
+    try {
+      await waitPage('real owned popup draft', 'tableCellDialog.matches(":modal") && tableCellSession?.selection.visual && tableCellSession.selection.isCurrent()', 3000);
+    } catch (error) {
+      throw new Error(await page(`JSON.stringify({error:tableCellError.textContent, open:tableCellDialog.open,
+        selection:tableCellSession?.selection.visual, current:tableCellSession?.selection.isCurrent(), toast:notificationMessage.textContent,
+        status:document.querySelector('#wysiwyg-surface [role="status"]')?.textContent})`), {cause:error});
+    }
+  };
+  const rangeFixture = fixture ? withCell(original, rangeSource, first.replace('001', '002')) : original;
+  for (const [inPopup, hasRange] of (fixture ? [[false, false], [true, false], [false, true], [true, true]] :
+    [[false, true], [true, true]])) {
+    const surface = inPopup ? 'popup' : 'main Visual cell';
+    const row = fixture && hasRange ? 2 : 1;
+    const mainTarget = mainCell(row);
+    const initial = hasRange ? rangeFixture : original;
+    const before = hasRange ? rangeSource : cellSource;
+    const name = fixture && hasRange ? 'list buttons commit a backward range in the second row' :
+      'list buttons switch and remove the selected item';
+    await scenario(`${surface} ${name}`, initial, async file => {
+      if (inPopup) await context(mainTarget);
+      const target = inPopup ? popupCell(row) : mainTarget;
+      const buttons = inPopup ? [popup('bullet'), popup('number')] : [action('bullet'), action('ordered')];
+      const draft = () => inPopup ? page(`tableCellInputs.get(document.querySelector(${q(target)})).engine.readSource()`) : exact();
+      const read = value => inPopup ? value : withCell(initial, value, before);
+      const expect = async (label, value) => {
+        try { await wait(label, async () => await draft() === read(value), 4500); }
+        catch (error) {
+          const detail = await page(`JSON.stringify({error:tableCellError.textContent, toast:notificationMessage.textContent,
+            html:document.querySelector(${q(target)})?.innerHTML, focused:document.activeElement?.outerHTML.slice(0,200),
+            selection:[getSelection().anchorNode?.textContent,getSelection().anchorOffset,getSelection().focusOffset]})`);
+          throw new Error(label + ': ' + detail, { cause: error });
+        }
+      };
+      const commit = async (value, undoValue = before) => {
+        const expected = withCell(initial, value, before);
+        if (inPopup) {
+          assert.equal(await exact(), initial, 'popup transforms are draft-only before Update');
+          await pointer('#tableCellUpdate');
+          await readExact('Update settles the exact cell edit', expected);
+          await ready();
+        }
+        if (inPopup || hasRange) await restore(withCell(initial, undoValue, before), expected);
+        await finish(file, expected);
+      };
+      if (hasRange) {
+        await setRange(`${target} li:nth-child(3)`, 3, `${target} li:nth-child(2)`, 1);
+        await pressState(buttons[1], true);
+        await pointer(buttons[0]);
+        const converted = '<ol start="7"><li>First</li></ol><ul><li>One<br>Two</li><li>Three</li></ul><ol start="10"><li>Fourth</li></ol>';
+        await expect('backward middle range converts without restarting its suffix', converted);
+        await waitPage('backward cell selection is preserved across BR', `getSelection().anchorNode?.textContent === 'Three' &&
+          getSelection().anchorOffset === 3 && getSelection().focusNode?.textContent === 'One' && getSelection().focusOffset === 1`);
+        await pressState(buttons[0], true);
+        if (fixture) await cellImage(target, `list-controls-${inPopup ? 'popup' : 'main-cell'}-range.png`);
+        await pointer(buttons[1]);
+        const numberedAgain = '<ol start="7"><li>First</li></ol><ol start="8"><li>One<br>Two</li><li>Three</li></ol><ol start="10"><li>Fourth</li></ol>';
+        await expect('direct switch back restores the original numbers 8 and 9', numberedAgain);
+        await waitPage('backward range survives switching back', `getSelection().anchorNode?.textContent === 'Three' &&
+          getSelection().anchorOffset === 3 && getSelection().focusNode?.textContent === 'One' && getSelection().focusOffset === 1`);
+        await pointer(buttons[0]);
+        await expect('direct switch to bullets again', converted);
+        await pointer(buttons[0]);
+        const plain = '<ol start="7"><li>First</li></ol>One<br>Two<br>Three<ol start="10"><li>Fourth</li></ol>';
+        await expect('same-type middle range unwraps with line breaks', plain);
+        await setRange(`${target} ol:first-of-type li`, 2, `${target} ol:last-of-type li`, 2);
+        await pointer(buttons[0]);
+        await waitPage('cross-list refusal is visible', inPopup ? '!!tableCellError.textContent' :
+          `!!document.querySelector('#wysiwyg-surface [role="status"]').textContent`);
+        assert.equal(await draft(), read(plain));
+        if (inPopup) {
+          await shortcut('Z', 'ctrl');
+          await expect('native Undo restores the converted range', converted);
+          await shortcut('Y', 'ctrl');
+          await expect('native Redo restores the unwrapped range', plain);
+        } else {
+          await restore(withCell(initial, converted, before), withCell(initial, plain, before));
+          await pointer(action('undo'));
+          await readExact('undo range unwrap before committing', withCell(initial, converted, before));
+          await ready();
+        }
+        if (inPopup) await commit(plain);
+        else await commit(converted, numberedAgain);
+        await waitPage('the reopened target retains the suffix ordinal',
+          `document.querySelector(${q(`${mainTarget} ol[start="10"] > li`)})?.textContent === 'Fourth'`);
+        if (!fixture && !inPopup) {
+          const beforeBoundary = await exact();
+          await setRange('#viewer table:first-of-type tbody tr:first-child td:nth-child(2) ul > li', 2);
+          await pressState(buttons[0], true);
+          await pointer(buttons[1]);
+          const positive = '<ol><li>Keep</li></ol><ol><li>One</li></ol>';
+          await readExact('conversion before an independent list starting at one still succeeds',
+            withCell(beforeBoundary, positive, leadingBullet));
+          await pointer(action('undo'));
+          await readExact('Undo restores the untouched neighboring cell', beforeBoundary);
+        }
+        return;
+      }
+      await setRange(target, 0, target, first.length);
+      await pointer(buttons[0]);
+      const bulleted = `<ul><li>${first}</li></ul>`, numbered = `<ol><li>${first}</li></ol>`;
+      await expect('plain cell becomes bullet', bulleted);
+      await setRange(`${target} ul > li`, 3);
+      await pressState(buttons[0], true);
+      await pointer(buttons[1]);
+      await expect('bullet becomes numbered', numbered);
+      await pressState(buttons[1], true);
+      assert.equal(await page('getSelection().anchorOffset'), 3);
+      await cellImage(target, `list-controls-${inPopup ? 'popup' : 'main-cell'}-ordered.png`);
+      await pointer(buttons[0]);
+      await expect('numbered becomes bullet', bulleted);
+      await pressState(buttons[0], true);
+      await pointer(buttons[0]);
+      await expect('active bullet removes its marker', first);
+      assert.equal(await page('getSelection().anchorOffset'), 3);
+      const undo = inPopup ? () => shortcut('Z', 'ctrl') : () => pointer(action('undo'));
+      const redo = inPopup ? () => shortcut('Y', 'ctrl') : () => pointer(action('redo'));
+      await undo();
+      await expect('Undo restores bullet', bulleted);
+      await redo();
+      await expect('Redo restores plain text', first);
+      await setRange(target, 0, target, first.length);
+      await pointer(buttons[1]);
+      await expect('plain cell becomes numbered', numbered);
+      await pointer(buttons[1]);
+      await expect('active numbered removes its marker', first);
+      await cellImage(target, `list-controls-${inPopup ? 'popup' : 'main-cell'}-plain.png`);
+      await setRange(target, 0, target, first.length);
+      await pointer(buttons[0]);
+      await expect('re-apply a list for Save/reopen', bulleted);
+      await commit(bulleted);
+      assert.equal(await page(`document.querySelector(${q(`${mainTarget} ul > li`)})?.textContent`), first);
+      if (inPopup) {
+        await context(mainTarget);
+        assert.equal(await draft(), bulleted);
+        await cellImage(target, 'list-controls-popup-reopened.png');
+        await pointer('#tableCellCancel');
+      }
+    });
+  }
+  if (fixture) assert.equal(hash(fs.readFileSync(fixture)), fixtureHash);
+  return results;
+};

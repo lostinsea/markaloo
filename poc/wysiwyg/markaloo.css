@@ -63,6 +63,10 @@ body.dark-mode #wysiwyg-surface { color-scheme: dark; }
   color: color-mix(in srgb, var(--danger-fg) 55%, var(--text-primary));
 }
 #wysiwyg-surface .wysiwyg-toolbar :is(button, select):hover:not(:disabled) { background: var(--accent-tint); }
+#wysiwyg-surface .wysiwyg-toolbar button[aria-pressed="true"] {
+  background: var(--accent-tint);
+  box-shadow: inset 0 0 0 1px var(--primary-color);
+}
 #wysiwyg-surface .wysiwyg-toolbar :is(button, select):focus-visible { outline: 2px solid currentColor; }
 #wysiwyg-surface .wysiwyg-toolbar :is(button, select):disabled {
   color: var(--text-secondary);

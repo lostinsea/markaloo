@@ -244,6 +244,9 @@ const R319_MERMAID_SCOPE_TAIL = Object.freeze([
 const TOOLBAR_PROOF_ONLY_SHUTDOWN_TAIL = Object.freeze([
   "Shutdown approval renderer unusable: webContents destroyed",
 ]);
+const VISUAL_LIST_PROOF_ONLY_SHUTDOWN_TAIL = Object.freeze([
+  "Shutdown approval renderer unusable: webContents destroyed",
+]);
 const VIRTUAL_SUITES = Object.freeze({
   "test:reading-landmarks-mermaid": Object.freeze({
     npmScript: "test:reading-landmarks",
@@ -5768,6 +5771,25 @@ const REVERTS = [
     mustPass: [/^cell hit resolution accepts text descendants and unused owned cell space$/,
       /^trusted pointer selection accepts the owned text$/],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-BODY-LIST-RUN", what: "refuse toolbar list conversion on a proved body list run",
+    file: path.join(ROOT, "poc", "wysiwyg", "commands.mjs"), suite: "test:visual-list-controls",
+    from: "      return changeListItems(state, dispatch, type);",
+    to: "      return false;",
+    expect: [/^body list buttons isolate a run and keep surviving ordinals$/],
+    mustPass: [/^main Visual cell list buttons switch and remove the selected item$/,
+      /^popup list buttons switch and remove the selected item$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-CELL-LIST-RUN", what: "bypass the shared list-run planner in both Visual cell editors",
+    file: path.join(ROOT, "src", "inline-formatting.js"), suite: "test:visual-list-controls",
+    from: "        const changed = changeCellList(shape, start, end, tag, frameEdge, sourceSlice);",
+    to: "        const changed = null;",
+    expect: [/^(?:main Visual cell|popup) list buttons switch and remove the selected item$/],
+    mustPass: [/^body list buttons isolate a run and keep surviving ordinals$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
   },
   {
     id: "TABLE-CELL-LIST-GUTTER", what: "paint native list markers outside the popup cell border",
@@ -35180,7 +35202,8 @@ function suiteTranscriptHealth(
       isExactShutdownTail(trailing, CLEAN_PASSING_SHUTDOWN_TAIL);
     const requiresStrictExactTail =
       exactShutdownTail === R319_MERMAID_SCOPE_TAIL ||
-      exactShutdownTail === TOOLBAR_PROOF_ONLY_SHUTDOWN_TAIL;
+      exactShutdownTail === TOOLBAR_PROOF_ONLY_SHUTDOWN_TAIL ||
+      exactShutdownTail === VISUAL_LIST_PROOF_ONLY_SHUTDOWN_TAIL;
     const tailAccepted = requiresStrictExactTail
       ? isExactShutdownTail(trailing, exactShutdownTail)
       : isLegitimateShutdownTeardown(trailing) ||
@@ -35685,6 +35708,9 @@ function exactShutdownTailForMutation(r) {
   // reordered or added line, and every fatal marker remain health failures.
   if (r.id === "R454" && r.suite === "test:popups") return R454_POPUP_POLICY_WIRING_TAIL;
   if (r.id === "R319") return R319_MERMAID_SCOPE_TAIL;
+  if (["VISUAL-BODY-LIST-RUN", "VISUAL-CELL-LIST-RUN"].includes(r.id) && r.suite === "test:visual-list-controls") {
+    return VISUAL_LIST_PROOF_ONLY_SHUTDOWN_TAIL;
+  }
   if (["R741", "R742", "R749", "R750", "R751", "R752"].includes(r.id) &&
       r.suite === "test:theme") {
     return TOOLBAR_PROOF_ONLY_SHUTDOWN_TAIL;
@@ -35998,7 +36024,7 @@ function proveCompanionTranscriptRoles() {
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +
-        "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
+        "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW,VISUAL-BODY-LIST-RUN,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
         "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,EXIT-EXACT-DRAFT,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +
