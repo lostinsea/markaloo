@@ -2106,6 +2106,12 @@ share the tab's document history and explicit Save. Unsupported content is
 locked rather than serialized. See the [POC README](../poc/wysiwyg/README.md)
 for the run procedure and the scope deliberately outside this experiment.
 
+Unmodified arrows can cross verified Visual writing blocks without editing
+intervening tables, diagrams, or protected nested lists. Vertical movement keeps
+the preferred column through a short row. When entering a horizontally scrolled
+code fence, it anchors that column after revealing the first destination row,
+so the fence's previous scroll position cannot shift the next move.
+
 Changed image and fenced-code fields stay outside the Markdown draft until
 Apply succeeds. While the field editor still owns its document, apply or cancel
 the field changes before saving again, switching modes or tabs, or closing.

@@ -5773,6 +5773,134 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
+    id: "VISUAL-CROSS-BLOCK-ARROWS", what: "disable the handoff between verified Visual writing hosts",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
+    from: "    const next = !row && nextArrowHost(origin, step);",
+    to: "    const next = null;",
+    expect: [/^Visual arrows cross paragraphs and headings in both directions$/,
+      /^Visual arrows preserve the vertical column across writing hosts$/,
+      /^Visual arrows skip Table and Mermaid atoms without editing them$/,
+      /^Visual Down preserves the destination soft-wrap affinity$/,
+      /^Visual Up enters the final wrapped row before moving to its neighbor$/,
+      /^Visual arrows keep the preferred column through a short block$/,
+      /^Visual arrows use the RTL glyph edge at a soft-wrap handoff$/,
+      /^Visual arrows keep exact insertion, Undo, Redo, Save and reopen authority$/,
+      /^Visual arrows reach list items, empty items and temporary plain gaps$/,
+      /^Visual arrows travel around a protected nested list in both directions$/,
+      /^Visual Down leaves the last wrapped row in one press$/,
+      /^Visual Up respects both caret positions at the first soft wrap$/,
+      /^Visual arrows leave blank code edge rows without losing the caret$/,
+      /^Visual arrows leave an interior gap past the hidden list item$/,
+      /^Visual horizontal arrows traverse a multi-line gap before leaving$/,
+      /^Visual wrap navigation uses the Hebrew glyph edge in an LTR paragraph$/,
+      /^Visual horizontal arrows preserve native travel at a bidi endpoint$/,
+      /^Visual arrow handoff back to prose keeps the original viewport column$/,
+      /^Visual two Downs recover the prose column on a previously scrolled code row$/],
+    mustPass: [/^Visual arrows preserve intra-host motion, modifiers and selection$/,
+      /^Visual arrows keep native wrapped prose and multiline code movement$/,
+      /^Visual Down from the other side of a soft wrap stays native$/,
+      /^Visual arrows keep the preferred column through a short wrap row$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 19,
+  },
+  {
+    id: "VISUAL-ARROW-COLUMN", what: "land at the block edge regardless of the departing column",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
+    from: "      if (vertical && x !== null && destination.length) {",
+    to: "      if (false) {",
+    expect: [/^Visual arrows cross paragraphs and headings in both directions$/,
+      /^Visual arrows preserve the vertical column across writing hosts$/,
+      /^Visual arrows skip Table and Mermaid atoms without editing them$/,
+      /^Visual Down preserves the destination soft-wrap affinity$/,
+      /^Visual Up enters the final wrapped row before moving to its neighbor$/,
+      /^Visual arrows keep the preferred column through a short block$/,
+      /^Visual arrows use the RTL glyph edge at a soft-wrap handoff$/,
+      /^Visual arrows travel around a protected nested list in both directions$/,
+      /^Visual wrap navigation uses the Hebrew glyph edge in an LTR paragraph$/,
+      /^Visual arrow handoff back to prose keeps the original viewport column$/,
+      /^Visual two Downs recover the prose column on a previously scrolled code row$/],
+    mustPass: [/^Visual arrows preserve intra-host motion, modifiers and selection$/,
+      /^Visual arrows keep native wrapped prose and multiline code movement$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 11,
+  },
+  {
+    id: "VISUAL-ARROW-WRAP-AFFINITY", what: "misread the downstream side of a departing wrap as the row above",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
+    from: "          upper = domTextOffset(origin, selection.focusNode, selection.focusOffset) !== offset;",
+    to: "          upper = step > 0 || domTextOffset(origin, selection.focusNode, selection.focusOffset) !== offset;",
+    expect: [/^Visual Down leaves the last wrapped row in one press$/,
+      /^Visual wrap navigation uses the Hebrew glyph edge in an LTR paragraph$/],
+    mustPass: [/^Visual Down from the other side of a soft wrap stays native$/,
+      /^Visual Up respects both caret positions at the first soft wrap$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "VISUAL-ARROW-CODE-END", what: "land at the unpainted point after a terminal code newline",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
+    from: "    const last = host.node.type.spec.code && text[length - 1] === '\\n' && !rect(length).height &&\n" +
+      "      (length === text.length || !rect(length, length + 1).height) ? length - 1 : length;",
+    to: "    const last = length;",
+    expect: [/^Visual arrows leave blank code edge rows without losing the caret$/],
+    mustPass: [/^Visual arrows keep native wrapped prose and multiline code movement$/,
+      /^Visual Down leaves the last wrapped row in one press$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-ARROW-DESTINATION-AFFINITY", what: "collapse a row end onto the next row's start at the shared offset",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
+    from: "        selectArrowPoint(selection, layout, offset, upper);",
+    to: "        selectArrowPoint(selection, layout, offset);",
+    expect: [/^Visual Down preserves the destination soft-wrap affinity$/],
+    mustPass: [/^Visual Up enters the final wrapped row before moving to its neighbor$/,
+      /^Visual arrows use the RTL glyph edge at a soft-wrap handoff$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-ARROW-PREFERRED-COLUMN", what: "use the last clamped caret's x instead of the sequence's original column",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
+    from: "      x = retained ? previous.x : currentRow.left;",
+    to: "      x = currentRow.left;",
+    expect: [/^Visual arrows cross paragraphs and headings in both directions$/,
+      /^Visual arrows keep the preferred column through a short block$/,
+      /^Visual arrows keep the preferred column through a short wrap row$/,
+      /^Visual arrow handoff back to prose keeps the original viewport column$/],
+    mustPass: [/^Visual arrows preserve the vertical column across writing hosts$/,
+      /^Visual Down preserves the destination soft-wrap affinity$/,
+      /^Visual two Downs recover the prose column on a previously scrolled code row$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 4,
+  },
+  {
+    id: "VISUAL-ARROW-RTL-EDGE", what: "always use the LTR side of the glyph nearest a soft wrap",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
+    from: "      const x = wrapGlyphEdge(glyph, glyphOtherEdge(offset, upper), upper, rtl);",
+    to: "      const x = upper ? glyph.right : glyph.left;",
+    expect: [/^Visual arrows use the RTL glyph edge at a soft-wrap handoff$/,
+      /^Visual wrap navigation uses the Hebrew glyph edge in an LTR paragraph$/],
+    mustPass: [/^Visual Down preserves the destination soft-wrap affinity$/,
+      /^Visual arrows keep the preferred column through a short wrap row$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "VISUAL-ARROW-CODE-ENTRY-SCROLL", what: "anchor the code column before revealing the entry row",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
+    from: "      if (vertical && x !== null && destination.length) {\n" +
+      "        row = arrowRow(destination.fragments(), destination.row(edge), 0);\n" +
+      "        landedUpper = placeArrowRow(selection, destination, row, x, edge);\n" +
+      "      } else revealCaret(next.element, next.element);\n" +
+      "      // On entry, the viewport column is relative to the revealed scrollport,\n" +
+      "      // not the scroll position the fence retained from an earlier visit.\n" +
+      "      targetScrollLeft = destination.element.closest('pre')?.scrollLeft;",
+    to: "      targetScrollLeft = destination.element.closest('pre')?.scrollLeft;\n" +
+      "      if (vertical && x !== null && destination.length) {\n" +
+      "        row = arrowRow(destination.fragments(), destination.row(edge), 0);\n" +
+      "        landedUpper = placeArrowRow(selection, destination, row, x, edge);\n" +
+      "      } else revealCaret(next.element, next.element);",
+    expect: [/^Visual two Downs recover the prose column on a previously scrolled code row$/],
+    mustPass: [/^Visual arrow handoff back to prose keeps the original viewport column$/,
+      /^Visual arrows keep the code column when a short row scrolls$/,
+      /^Visual Down preserves the destination soft-wrap affinity$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "VISUAL-REPEATED-BLANK-LINES", what: "swallow Enter in an ordinary mounted gap",
     file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-blank-lines",
     from: "        if (!event.shiftKey) extendGap();",
@@ -36039,7 +36167,10 @@ function proveCompanionTranscriptRoles() {
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +
-        "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW,VISUAL-REPEATED-BLANK-LINES,VISUAL-BODY-LIST-RUN,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
+        "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW," +
+        "VISUAL-CROSS-BLOCK-ARROWS,VISUAL-ARROW-COLUMN,VISUAL-ARROW-WRAP-AFFINITY,VISUAL-ARROW-CODE-END," +
+        "VISUAL-ARROW-DESTINATION-AFFINITY,VISUAL-ARROW-PREFERRED-COLUMN,VISUAL-ARROW-RTL-EDGE,VISUAL-ARROW-CODE-ENTRY-SCROLL," +
+        "VISUAL-REPEATED-BLANK-LINES,VISUAL-BODY-LIST-RUN,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
         "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,EXIT-EXACT-DRAFT,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +
