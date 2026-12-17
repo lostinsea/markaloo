@@ -7561,6 +7561,11 @@ app.whenReady().then(async () => {
     win, evidence, action, open, page, frame, wait, waitPage, assertExact, pointer, click, shortcut, exact, save, screenshot,
     fixture: listControls === '--list-controls' ? null : listControls.slice('--list-controls='.length),
   }));
+  const blankLines = process.argv.find(arg => /^--blank-lines(?:=|$)/.test(arg));
+  if (blankLines) return tableCheckResult(...await require('./blank-lines.cjs')({
+    win, evidence, action, open, page, frame, wait, waitPage, assertExact, pointer, click, shortcut, exact, save, screenshot,
+    fixture: blankLines === '--blank-lines' ? null : blankLines.slice('--blank-lines='.length),
+  }));
   const feedback = process.argv.find(arg => arg.startsWith('--manual-feedback='));
   const partialSelection = process.argv.find(arg => /^--partial-selection(?:=|$)/.test(arg));
   const singleProse = process.argv.find(arg => arg.startsWith('--single-prose='));

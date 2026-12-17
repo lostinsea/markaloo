@@ -426,6 +426,19 @@ export function createSurface(viewer, callbacks) {
     return selection.rangeCount === 1 && selection.isCollapsed && gap.element.contains(selection.focusNode);
   }
 
+  function gapStop(selection) {
+    if (!hasGapCaret(selection)) return null;
+    const { element } = gap;
+    const offset = selection.focusNode === element ? selection.focusOffset :
+      [...element.childNodes].indexOf(selection.focusNode);
+    return Math.max(0, Math.min(offset, element.childNodes.length - 1));
+  }
+
+  function placeGapCaret(stop) {
+    gap.stop = stop;
+    document.getSelection().collapse(gap.element, stop);
+  }
+
   function contextualGap(action) {
     if (!gap || gap.interior || !viewer.contains(gap.element) || !gap.element.isContentEditable ||
         gap.element.textContent || !document.hasFocus()) return null;
@@ -433,11 +446,13 @@ export function createSurface(viewer, callbacks) {
     if (focus === gap.element ? !hasGapCaret(selection) :
         focus !== gap.toolbarButton || focus.dataset.action !== action ||
         (selection.rangeCount && !hasGapCaret(selection))) return null;
-    const { at, reuseGap } = gap;
+    const { at: boundary, reuseGap, lines, history } = gap;
+    const stop = gapStop(selection) ?? gap.stop;
+    const at = lines?.[stop] ?? boundary;
     const revision = gapRevision, projection = mapping;
     return { kind: 'gap', at, restoreGap: () => {
       if (!current() || composing || gap || gapRevision !== revision || mapping !== projection) return false;
-      openGap(at, null, reuseGap, true);
+      openGap(boundary, null, reuseGap, true, null, history ? { lines, stop } : null);
       return true;
     } };
   }
@@ -615,7 +630,9 @@ export function createSurface(viewer, callbacks) {
     } else if (caret.gapAt != null) {
       const interior = caret.gapItem == null ? null : [...hosts.values()].find(host =>
         host.block.from === caret.gapAt && host.item === caret.gapItem);
-      if (caret.gapItem == null || interior) openGap(caret.gapAt, interior, caret.reuseGap, caret.preventGapScroll);
+      if (caret.gapItem == null || interior) {
+        openGap(caret.gapAt, interior, caret.reuseGap, caret.preventGapScroll, null, caret.lineCaret);
+      }
     } else if (caret.cell) {
       const { row, column } = caret.cell;
       const cell = mapping.blocks.find(block => block.from === caret.from && block.type === 'table')
@@ -667,7 +684,10 @@ export function createSurface(viewer, callbacks) {
   function captureCaret() {
     if (!current()) return null;
     const focus = document.activeElement;
-    if (gap?.element === focus) return { gapAt: gap.at, gapItem: gap.interior?.item, reuseGap: gap.reuseGap };
+    if (gap?.element === focus) return {
+      gapAt: gap.at, gapItem: gap.interior?.item, reuseGap: gap.reuseGap,
+      lineCaret: gap.history ? { lines: gap.lines, stop: gapStop(document.getSelection()) ?? gap.stop } : null,
+    };
     if (!viewer.contains(focus) && !toolbar.contains(focus)) return null;
     const points = selectionPoints();
     if (!points) return null;
@@ -1145,7 +1165,7 @@ export function createSurface(viewer, callbacks) {
     return wrapper && viewer.contains(wrapper) ? wrapper : root;
   }
 
-  function openGap(at, interior = null, reuseGap = false, preventScroll = false, slot = null) {
+  function openGap(at, interior = null, reuseGap = false, preventScroll = false, slot = null, lineCaret = null) {
     if (!current() || composing) return;
     const projection = mapping;
     const next = projection.blocks.find(entry => entry.from >= at);
@@ -1156,7 +1176,7 @@ export function createSurface(viewer, callbacks) {
     element.contentEditable = 'true';
     element.className = 'wysiwyg-gap';
     element.ariaLabel = 'New paragraph';
-    element.append(document.createElement('br'));
+    for (let i = 0; i < (lineCaret?.lines?.length ?? 1); i++) element.append(document.createElement('br'));
     const hadItemClass = interior?.element.hasAttribute('class');
     if (interior) {
       interior.element.after(element);
@@ -1170,11 +1190,33 @@ export function createSurface(viewer, callbacks) {
     callbacks.expandAncestors(element);
     selectImage(null);
     blockedImage = false;
-    gap = { at, element, interior, hadItemClass, reuseGap };
+    const stop = lineCaret?.stop ?? 0;
+    gap = { at, element, interior, hadItemClass, reuseGap, lines: lineCaret?.lines, stop, history: !!lineCaret };
     gapRevision++;
     active = contextTarget = null;
     element.focus({ preventScroll });
-    document.getSelection().collapse(element, 0);
+    document.getSelection().collapse(element, stop);
+  }
+
+  function extendGap() {
+    const target = gap, stop = gapStop(document.getSelection());
+    // A gap over a middle list item still owns that marker, not a root separator.
+    if (stop == null || target.interior) return;
+    const wasInHistory = target.history;
+    target.history = true;
+    const result = session.insertBlankLines(target.at, target.lines ? 1 : 2, target.reuseGap);
+    if (result.status !== 'changed') {
+      target.history = wasInHistory;
+      notify(result.reason);
+      return;
+    }
+    const tail = target.lines?.at(-1);
+    const added = tail === result.lines[0] ? [target.at + result.splice.insert.length] : result.lines;
+    const lines = [...(target.lines ?? []), ...added];
+    presentResult(result, {
+      gapAt: target.at + result.splice.insert.length, reuseGap: target.reuseGap,
+      lineCaret: { lines, stop: stop + 1 },
+    });
   }
 
   function patchGapParagraph(target, projection, edit, sequence, splice, block, blocks, text) {
@@ -1234,8 +1276,10 @@ export function createSurface(viewer, callbacks) {
 
   function useGap(text) {
     const target = gap, projection = mapping, edit = session, sequence = owner;
+    const stop = target.lines && gapStop(document.getSelection());
+    if (target.lines && stop == null) return;
     const result = target.interior ? edit.replaceEmptyListItem(target.at, target.interior.item, text) :
-      edit.insertParagraph(target.at, text, target.reuseGap);
+      edit.insertParagraph(target.lines?.[stop] ?? target.at, text, !!target.lines || target.reuseGap);
     if (session !== edit || owner !== sequence) return;
     if (result.status === 'changed') {
       const blocks = edit.renderedBlocks();
@@ -1284,7 +1328,7 @@ export function createSurface(viewer, callbacks) {
     if (['advanced', 'done', 'save', 'undo', 'redo'].includes(action)) {
       if (action === 'undo' || action === 'redo') {
         if (fieldDialog.hasChangedDraft()) return;
-        clearGap();
+        if (!gap?.history) clearGap();
       }
       callbacks[action]();
       return;
@@ -1601,17 +1645,17 @@ export function createSurface(viewer, callbacks) {
       mapping === projection && callbacks.isFieldOwnerCurrent(documentOwner) && current();
   }
 
-  function imageGapRestore(opened, openedGapRevision, at, reuse, restoreGap) {
+  function imageGapRestore(opened, openedGapRevision, caret) {
     return (canRestore, latest) => {
       const ownsGap = () => latest() && gapRevision === openedGapRevision && session === opened.session &&
         callbacks.isFieldOwnerCurrent(opened.documentOwner);
       return generation => {
         if (!canRestore() || !ownsGap()) return false;
-        if (restoreGap) {
-          if (generation == null) openGap(at, null, reuse);
+        if (caret) {
+          if (generation == null) openGap(caret.gapAt, null, caret.reuseGap, false, null, caret.lineCaret);
           // The old binding is about to retire; only this repaint may restore the gap.
-          else pendingCaret = { owner, source: opened.source, focus: document.activeElement, gapAt: at,
-            reuseGap: reuse, repaintGeneration: generation, ownsGap };
+          else pendingCaret = { ...caret, owner, source: opened.source, focus: document.activeElement,
+            repaintGeneration: generation, ownsGap };
         }
         return true;
       };
@@ -1630,9 +1674,11 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     const placement = gap ?? (contextTarget || points?.start.block);
-    const at = gap?.at ?? (placement ? nextBoundary(placement.to) : session.renderedBlocks()[0]?.from ?? session.source.length);
-    const reuse = !!gap?.reuseGap;
-    const restoreGap = !!gap;
+    const gapCaret = gap && { gapAt: gap.at, reuseGap: gap.reuseGap,
+      lineCaret: gap.history ? { lines: gap.lines, stop: gapStop(document.getSelection()) ?? gap.stop } : null };
+    const at = gapCaret?.lineCaret?.lines?.[gapCaret.lineCaret.stop] ?? gapCaret?.gapAt ??
+      (placement ? nextBoundary(placement.to) : session.renderedBlocks()[0]?.from ?? session.source.length);
+    const reuse = !!(gap?.lines || gap?.reuseGap);
     const openedGapRevision = gapRevision;
     const gapOwner = { session, source: session.source, documentOwner: callbacks.captureFieldOwner() };
     const opened = { ...gapOwner, owner, mapping };
@@ -1657,7 +1703,7 @@ export function createSurface(viewer, callbacks) {
         ? { gapAt: host.block.from, reuseGap: true }
         : { imageAt: result.imageStart, expandImage: !target && viewportMutation.anchor?.revealImage });
       presentResult(result, caret || undefined, undefined, undefined, { image, host, viewportMutation });
-    }, !!target, target ? null : imageGapRestore(gapOwner, openedGapRevision, at, reuse, restoreGap), stillCurrent);
+    }, !!target, target ? null : imageGapRestore(gapOwner, openedGapRevision, gapCaret), stillCurrent);
   }
 
   function openCodeLanguage(points, existing = null, target = null) {
@@ -1902,6 +1948,7 @@ export function createSurface(viewer, callbacks) {
     }
     if (gap?.element === event.target) {
       if (type === 'insertText' && event.data) useGap(event.data);
+      else if (type === 'insertParagraph') extendGap();
       return;
     }
     const points = selectionPoints();
@@ -2100,6 +2147,16 @@ export function createSurface(viewer, callbacks) {
       run('Image');
       return;
     }
+    if (gap?.lines && event.target === gap.element && !event.ctrlKey && !event.altKey && !event.metaKey &&
+        !event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      const stop = gapStop(document.getSelection());
+      const next = stop == null ? -1 : stop + (event.key === 'ArrowUp' ? -1 : 1);
+      if (next >= 0 && next < gap.lines.length) {
+        event.preventDefault();
+        placeGapCaret(next);
+        return;
+      }
+    }
     const command = !event.altKey && (event.ctrlKey || event.metaKey) && {
       b: 'strong', i: 'em', u: 'underline', s: 'save', z: event.shiftKey ? 'redo' : 'undo', y: 'redo',
     }[event.key.toLowerCase()];
@@ -2111,6 +2168,10 @@ export function createSurface(viewer, callbacks) {
     } else if (event.key === 'Enter' && !event.ctrlKey && !event.altKey && !event.metaKey) {
       if (event.target.closest(interactive)) return;
       event.preventDefault();
+      if (event.target === gap?.element) {
+        if (!event.shiftKey) extendGap();
+        return;
+      }
       if (!submitTableInput(event.shiftKey ? 'insertLineBreak' : 'insertParagraph') &&
           event.target !== gap?.element) run('enter');
     } else if (event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey) {
@@ -2272,8 +2333,8 @@ export function createSurface(viewer, callbacks) {
         (activeImage && { imageAt: imageHosts.get(activeImage).block.from }) || captureCaret();
       // An interior gap has a real source-backed empty item on the old side of the edit.
       if (caret?.gapItem != null) return { from: caret.gapAt, item: caret.gapItem, anchor: 0, head: 0 };
-      // Ordinary gaps have no source host and would move the next pointer target on blur.
-      return caret?.from != null || caret?.imageAt != null ? caret : null;
+      // Only an authored gap (or its immediate before-image) belongs in source history.
+      return caret?.from != null || caret?.imageAt != null || caret?.lineCaret ? caret : null;
     },
     restoreHistoryCaret(source, caret) {
       pendingCaret = caret && { ...caret, owner, source, focus: document.activeElement };
