@@ -978,8 +978,8 @@ const UI_STRINGS = {
   'tableCells.formatBold': 'Bold selected cell text',
   'tableCells.formatItalic': 'Italicize selected cell text',
   'tableCells.formatCode': 'Format selected cell text as inline code',
-  'tableCells.formatBullet': 'Create a bulleted list from selected cell text',
-  'tableCells.formatNumber': 'Create a numbered list from selected cell text',
+  'tableCells.formatBullet': 'Toggle bulleted list',
+  'tableCells.formatNumber': 'Toggle numbered list',
   'tableCells.moveActions': 'Move',
   'tableCells.moveUp': 'Move row up',
   'tableCells.moveDown': 'Move row down',
@@ -6330,6 +6330,7 @@ async function loadVisualSurface() {
     stageProseRange: stageVisualProseRange,
     actionMessage: (action, reason) => visualActionFeedback(action, reason).message,
     formatTableCell: formatVisualTableCell,
+    cellListState: MarkalooInlineFormatting.cellListState,
     stageHistoryTable: stageVisualHistoryTable,
     keepsSpecialBlocks: keepsVisualCodeSpecialBlocks,
     noteAttribute: noteReadingAttribute,
@@ -7283,7 +7284,7 @@ function formatVisualTableCell(sequence, exact, cell, selection, command, input)
   const refuse = reason => ({ reason: input ? i18n('tableCells.cellType') : visualActionFeedback(command, reason).message });
   if (!ownsVisualSource(sequence, exact)) return refuse('stale');
   if (!cell) return refuse('cellSelection');
-  if (!input && selection.collapsed) return refuse('cellSelection');
+  if (!input && selection.collapsed && !MarkalooInlineFormatting.cellListCommand(command)) return refuse('cellSelection');
   if (!cell.contains(selection.startContainer) || !cell.contains(selection.endContainer)) return refuse('multiCell');
   const table = cell.closest('table');
   const projection = visualRendered;
@@ -7308,11 +7309,12 @@ function formatVisualTableCell(sequence, exact, cell, selection, command, input)
   if (!sourceCell) return refuse('projection');
   const from = model.view.offsets[sourceCell.start], to = model.view.offsets[sourceCell.end];
   const raw = rawTable.slice(from, to);
-  let refusal = 'projection';
+  let refusal = 'projection', listSelection;
   const formatted = MarkalooInlineFormatting.formatVisualCellSelection({
     cell, range: selection, text: sourceCell.text, raw, command, input, marked, links: projection.tableLinks,
     transform: parseEmojis, sanitize: sanitizeTableHtml,
     onRefusal: input ? undefined : reason => { refusal = reason; },
+    onSelection: receipt => { listSelection = receipt; },
   });
   const text = input ? formatted?.source : formatted;
   if (text == null || text === raw) return refuse(refusal);
@@ -7341,7 +7343,9 @@ function formatVisualTableCell(sequence, exact, cell, selection, command, input)
     return refuse(local?.reasonCode ?? (local ? 'projection' : 'stale'));
   }
   finishVisualContextUpdate('Table', sequence, candidate, anchor, viewportMutation, false, local, stage);
-  return { projected: local.projected === true, caret: input ? formatted.caret : undefined };
+  return { projected: local.projected === true, caret: input ? formatted.caret : undefined,
+    selection: listSelection && local.projected && viewer.contains(cell) ?
+      MarkalooInlineFormatting.restoreCellListSelection(cell, listSelection) : null };
 }
 
 async function stageVisualMermaid(visual, candidate, isDialogCurrent) {
@@ -17884,15 +17888,16 @@ function selectedTableCellFormat(onRefusal) {
     return null;
   }
   const selection = document.getSelection();
-  if (selection?.rangeCount !== 1 || selection.isCollapsed) {
-    if (onRefusal) onRefusal(tableCellInputs.get(document.activeElement)?.literal ? 'fencedDraft' : 'cellSelection');
+  const literal = tableCellInputs.get(document.activeElement)?.literal;
+  if (selection?.rangeCount !== 1 || selection.isCollapsed && literal) {
+    if (onRefusal) onRefusal(literal ? 'fencedDraft' : 'cellSelection');
     return null;
   }
   const range = selection.getRangeAt(0), { commonAncestorContainer: node } = range;
   const input = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('[data-table-cell]');
   const cell = input && tableCellInputs.get(input);
   if (cell?.rowState.editable && !cell.literal && cell.input === input &&
-      tableCellGrid.contains(input) && session.rows.includes(cell.rowState)) return { session, cell };
+      tableCellGrid.contains(input) && session.rows.includes(cell.rowState)) return { session, cell, range };
   if (onRefusal) {
     const cellAt = endpoint => (endpoint.nodeType === Node.ELEMENT_NODE ? endpoint :
       endpoint.parentElement)?.closest('[data-table-cell]');
@@ -17915,11 +17920,15 @@ function selectedTableCellFormat(onRefusal) {
 function refreshTableCellFormatting() {
   let refusal;
   const report = tableCellSession?.selection.visual && tableCellDialog.open ? reason => { refusal = reason; } : undefined;
-  const enabled = !!selectedTableCellFormat(report);
+  const target = selectedTableCellFormat(report);
+  const state = target && MarkalooInlineFormatting.cellListState(target.cell.input, target.range);
   for (const button of tableCellFormatButtons) {
-    const message = refusal ? visualActionFeedback(button.dataset.tableCellFormat, refusal).message : null;
+    const command = button.dataset.tableCellFormat, list = MarkalooInlineFormatting.cellListCommand(command);
+    const reason = refusal || (target?.range.collapsed && !(list && state) ? 'cellSelection' : null);
+    const message = reason ? visualActionFeedback(command, reason).message : null;
     const title = message ?? button.ariaLabel;
-    button.disabled = !enabled;
+    button.disabled = !target || !!reason;
+    if (list && button.ariaPressed !== String(state === command)) button.ariaPressed = String(state === command);
     if (button.title !== title) button.title = title;
     if (button.ariaDescription !== message) button.ariaDescription = message;
   }
@@ -17941,6 +17950,7 @@ function formatTableCellDraft(command) {
       return;
     }
     session.sizing?.refresh();
+    refreshTableCellFormatting();
   } catch (error) {
     showTableCellError(error);
   }

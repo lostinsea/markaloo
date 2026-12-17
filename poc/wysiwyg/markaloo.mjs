@@ -1,6 +1,6 @@
 import { TextSelection } from 'prosemirror-state';
 import { codeLanguageCommand, commands, insertVisualText, multilineConversionRefused, removeEmptyListTail } from './commands.mjs';
-import { createSession } from './source.mjs';
+import { createSession, schema } from './source.mjs';
 export { applyMermaid, mermaidTarget } from './contextual.mjs';
 export { createOpaqueGuard } from './opaque-guard.mjs';
 
@@ -717,7 +717,8 @@ export function createSurface(viewer, callbacks) {
     const { start, end, anchor, head } = points;
     const range = project && !gap && start.block.type === 'paragraph' && end.block.type === 'paragraph' ?
       { from: Math.min(start.block.from, end.block.from), to: Math.max(start.block.to, end.block.to) } : null;
-    const result = session.submitRange(start.position + anchor, end.position + head, command);
+    const listType = action === 'bullet' ? schema.nodes.bullet_list : action === 'number' ? schema.nodes.ordered_list : null;
+    const result = session.submitRange(start.position + anchor, end.position + head, command, undefined, listType);
     return presentResult(action ? formatResult(result, action) : result, undefined, undefined, range);
   }
 
@@ -1309,7 +1310,11 @@ export function createSurface(viewer, callbacks) {
       const result = callbacks.formatTableCell(owner, session.source, cell, range, cellCommand);
       if (result.reason) notify(result.reason);
       else {
-        if (result.projected && start != null && end != null && viewer.contains(cell)) {
+        if (result.selection) {
+          const { first, last } = result.selection;
+          const [a, b] = forward ? [first, last] : [last, first];
+          selection.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
+        } else if (result.projected && start != null && end != null && viewer.contains(cell)) {
           // A selection that now starts inside a list must not include the line
           // break between preceding cell text and the newly created list.
           const a = pointAt(cell, start, true, countBreaks), b = pointAt(cell, end, false, countBreaks);
@@ -1363,7 +1368,8 @@ export function createSurface(viewer, callbacks) {
         !points && viewer.contains(selection.focusNode) ? 'proseProtected' : 'selection');
       return;
     }
-    if (points && points.start !== points.end) {
+    if (points && (points.start !== points.end || ['bullet', 'ordered'].includes(action) &&
+        points.start.item !== null && points.start.node.content.size)) {
       const command = commands.get(action);
       if (command && action !== 'enter') {
         if (submitRange(points, command, projectsProse(action), cellCommand)?.status === 'unchanged' &&
@@ -1417,7 +1423,8 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     const { state } = session;
-    if (action === 'enter' && exitList(host)) return;
+    if ((action === 'enter' || action === 'bullet' && host.block.node?.type === schema.nodes.bullet_list ||
+        action === 'ordered' && host.block.node?.type === schema.nodes.ordered_list) && exitList(host)) return;
     if (action === 'enter' && host.block.type !== 'list' && !host.node.type.spec.code && state.selection.empty) {
       if (!state.selection.$from.parentOffset) { openGap(host.block.from); return; }
       if (state.selection.$from.parentOffset === host.node.content.size) {
@@ -1472,6 +1479,9 @@ export function createSurface(viewer, callbacks) {
     }
     if (!cell) return 'multiCell';
     if (cell.querySelector('pre')) return 'fencedCell';
+    if (action === 'bullet' || action === 'ordered') {
+      return range.collapsed && !callbacks.cellListState(cell, range) ? 'cellSelection' : '';
+    }
     if (range.collapsed || (action === 'code' && !range.toString().trim())) {
       return 'cellSelection';
     }
@@ -1534,7 +1544,16 @@ export function createSurface(viewer, callbacks) {
 
   function syncTableToolbar() {
     const selected = selectedTableCell();
+    const points = !selected && current() ? selectionPoints() : null;
+    const listType = points && points.start.item !== null && points.start.block.from === points.end.block.from ?
+      points.start.block.node.type : null;
+    const cellType = selected && callbacks.cellListState(selected.cell, selected.range);
     for (const [action, { element, label }] of tableControls) {
+      if (action === 'bullet' || action === 'ordered') {
+        const pressed = String(action === 'bullet' ? cellType === 'bullet' || listType === schema.nodes.bullet_list :
+          cellType === 'number' || listType === schema.nodes.ordered_list);
+        if (element.ariaPressed !== pressed) element.ariaPressed = pressed;
+      }
       const reason = selected && tableActionReason(action, selected);
       const message = reason && callbacks.actionMessage(cellCommands.get(action) ?? action, reason);
       const name = selected && action === 'code' ? 'Inline Code' :

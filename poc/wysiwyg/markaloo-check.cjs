@@ -7556,6 +7556,11 @@ app.whenReady().then(async () => {
   await waitPage('renderer startup', '!!window.CustomTabs && !!document.querySelector("#openFile")');
   if (!seeded) console.log(`Evidence: ${evidence}`);
   console.log(`Runtime: Electron ${process.versions.electron}; Chromium ${process.versions.chrome}; ${os.release()}`);
+  const listControls = process.argv.find(arg => /^--list-controls(?:=|$)/.test(arg));
+  if (listControls) return tableCheckResult(...await require('./list-controls.cjs')({
+    win, evidence, action, open, page, frame, wait, waitPage, assertExact, pointer, click, shortcut, exact, save, screenshot,
+    fixture: listControls === '--list-controls' ? null : listControls.slice('--list-controls='.length),
+  }));
   const feedback = process.argv.find(arg => arg.startsWith('--manual-feedback='));
   const partialSelection = process.argv.find(arg => /^--partial-selection(?:=|$)/.test(arg));
   const singleProse = process.argv.find(arg => arg.startsWith('--single-prose='));

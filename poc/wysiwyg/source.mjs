@@ -671,7 +671,7 @@ function exactReplacement(source, records, owner, before, changed, rendered, end
   return { text: source.slice(from, start) + interior + source.slice(end, to) };
 }
 
-function rewrite(current, owner, before, changed, fullValidation, expandShortcodes, partialList) {
+function rewrite(current, owner, before, changed, fullValidation, expandShortcodes, partialList, unwrapList) {
   const { source, records } = current;
   const { from, to, first, count } = owner;
   const original = source.slice(from, to);
@@ -700,7 +700,7 @@ function rewrite(current, owner, before, changed, fullValidation, expandShortcod
   const exact = exactReplacement(source, records, owner, before, changed, rendered, ending,
     current.state.selection, partialList);
   if (!exact) return null;
-  const { text: replacement, leading = 0, trailing = 0 } = exact;
+  let { text: replacement, leading = 0, trailing = 0 } = exact;
   if (!replacement.isWellFormed() || (!replacement && records.length !== count)) return null;
   let splice = minimalSplice(from, original, replacement);
   let candidate = source.slice(0, splice.from) + splice.insert + source.slice(splice.to);
@@ -709,6 +709,24 @@ function rewrite(current, owner, before, changed, fullValidation, expandShortcod
     validateLocalList(current, owner, changed, original, replacement));
   let validated = local ? { records: local, count } :
     validateWhole(current, owner, changed, candidate, replacement, delta, leading, trailing);
+  if (!validated && unwrapList) {
+    const previous = records[first - 1], following = records[first + count];
+    const seam = (oldBlock, newBlock, gap) =>
+      (oldBlock.type === nodes.ordered_list || oldBlock.type === nodes.bullet_list) &&
+      newBlock.type === nodes.paragraph && /^(?:\r\n|\r|\n)$/.test(gap) ? gap : '';
+    const left = previous ? seam(before.firstChild, changed.firstChild, source.slice(previous.to, from)) : '';
+    const right = following ? seam(before.lastChild, changed.lastChild, source.slice(to, following.from)) : '';
+    if (!left && !right) return null;
+    // A marker can interrupt prose where the unwrapped paragraph cannot.
+    replacement = left + replacement + right;
+    leading += left.length;
+    trailing += right.length;
+    delta += left.length + right.length;
+    splice = minimalSplice(from, original, replacement);
+    candidate = source.slice(0, splice.from) + splice.insert + source.slice(splice.to);
+    validated = validateWhole(current, owner, changed, candidate, replacement, delta, leading, trailing);
+    if (!validated) return null;
+  }
   if (!validated) {
     const oldList = before.lastChild, newList = changed.lastChild;
     const following = records[first + count];
@@ -936,7 +954,7 @@ export function createSession(source, {
       return reject('Edit inside one writable section.', 'proseProtected');
     }
     const update = rewrite(base, owner, tr.before.child(i), changed, fullValidation, expandShortcodes,
-      tr.getMeta('partialList'));
+      tr.getMeta('partialList'), tr.getMeta('unwrapList'));
     if (update?.shortcode) return rejectShortcode();
     if (!update) return reject('This Markdown change is ambiguous. Use Advanced in Markaloo.');
     const { splice, ...snapshot } = update;
@@ -1316,11 +1334,24 @@ export function createSession(source, {
       if (tr.before !== current.state.doc) return reject('This edit belongs to a stale view.', 'stale');
       return submitEdit(current, tr, keepsSpecialBlocks, viewportMutation);
     },
-    submitRange(anchor, head, command, keepsSpecialBlocks) {
+    submitRange(anchor, head, command, keepsSpecialBlocks, listType) {
       const { doc } = current.state;
       const a = doc.resolve(anchor), b = doc.resolve(head);
       if (!a.parent.isTextblock || !b.parent.isTextblock) return reject('Select writable text.', 'selection');
-      const first = Math.min(a.index(0), b.index(0)), last = Math.max(a.index(0), b.index(0));
+      let first = Math.min(a.index(0), b.index(0)), last = Math.max(a.index(0), b.index(0));
+      if (listType && first === last && a.depth === 4 && b.depth === 4 && a.before(2) === b.before(2) &&
+          a.node(2).type !== listType) {
+        // Reopening assigns each Markdown block its own section. Own the
+        // adjacent compatible runs before allowing the command to merge them.
+        const from = anchor <= head ? a : b, to = anchor <= head ? b : a;
+        const itemCount = a.node(2).childCount;
+        if (to.index(2) === itemCount - 1 && (from.index(2) === to.index(2) || to.parentOffset) &&
+            a.index(1) === a.node(1).childCount - 1 && current.owners[last + 1] &&
+            doc.child(last + 1).firstChild.type === listType) last++;
+        if (!from.index(2) && (from.index(2) === to.index(2) || from.parentOffset < from.parent.content.size ||
+            !from.parent.content.size) && !a.index(1) && current.owners[first - 1] &&
+            doc.child(first - 1).lastChild.type === listType) first--;
+      }
       if (first === last) {
         this.submit(current.state.tr.setSelection(TextSelection.create(doc, anchor, head)));
         let result;

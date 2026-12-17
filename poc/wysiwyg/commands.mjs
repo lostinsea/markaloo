@@ -1,5 +1,5 @@
 import { newlineInCode, setBlockType, splitBlock, toggleMark } from 'prosemirror-commands';
-import { liftListItem, splitListItem, wrapInList } from 'prosemirror-schema-list';
+import { splitListItem, wrapInList } from 'prosemirror-schema-list';
 import { TextSelection } from 'prosemirror-state';
 import { partialListRange, schema } from './source.mjs';
 
@@ -24,6 +24,76 @@ export function multilineConversionRefused(name, state) {
   });
 }
 
+function changeListItems(state, dispatch, type) {
+  const { $from, $to, $anchor, $head } = state.selection;
+  if ($from.depth !== 4 || $to.depth !== 4 || $from.before(2) !== $to.before(2)) return false;
+  const list = $from.node(2);
+  if (list.type !== nodes.bullet_list && list.type !== nodes.ordered_list) return false;
+  let first = $from.index(2), last = $to.index(2);
+  if (first < last) {
+    if ($from.parent.content.size && $from.parentOffset === $from.parent.content.size) first++;
+    if (!$to.parentOffset) last--;
+  }
+  if (first > last) return false;
+  const items = [];
+  list.forEach(item => items.push(item));
+  const selected = items.slice(first, last + 1);
+  const unwrap = list.type === type;
+  if (unwrap && selected.some(item => !item.firstChild.content.size)) return false;
+  const left = first ? list.type.create(list.attrs, items.slice(0, first)) : null;
+  const right = last + 1 < items.length ? list.type.create(list.type === nodes.ordered_list ?
+    { order: list.attrs.order + last + 1 } : list.attrs, items.slice(last + 1)) : null;
+  let begin = $from.before(2), end = $from.after(2), prefixSize = 0;
+  let middle = selected.map(item => item.firstChild);
+  if (!unwrap) {
+    const section = $from.node(1), index = $from.index(1);
+    const previous = !left && index > 0 && section.child(index - 1);
+    const following = !right && section.maybeChild(index + 1);
+    const before = previous?.type === type ? previous : null;
+    const after = following?.type === type ? following : null;
+    let attrs = null;
+    if (type === nodes.ordered_list) {
+      const leftOrder = before && before.attrs.order + before.childCount;
+      const rightOrder = after && after.attrs.order - selected.length;
+      if ((before && after && leftOrder !== rightOrder) || (after && rightOrder < 0)) return false;
+      const order = leftOrder ?? rightOrder ?? 1;
+      if (order + selected.length - 1 > 999999999) return false;
+      attrs = { order: before?.attrs.order ?? order };
+    }
+    // Markdown merges adjacent same-marker runs. Keep their bodies and use
+    // their existing number sequence when a conversion joins them again.
+    const joined = [];
+    if (before) {
+      before.forEach(item => joined.push(item));
+      begin -= before.nodeSize;
+      prefixSize = before.content.size;
+    }
+    joined.push(...selected);
+    if (after) {
+      after.forEach(item => joined.push(item));
+      end += after.nodeSize;
+    }
+    middle = [type.create(attrs, joined)];
+  }
+  if (!dispatch) return true;
+  const positions = [];
+  let position = begin + (left?.nodeSize ?? 0) + prefixSize + (unwrap ? 1 : 3);
+  for (const item of selected) {
+    positions.push(position);
+    position += unwrap ? item.firstChild.nodeSize : item.nodeSize;
+  }
+  const rebase = point => {
+    const index = point.index(2);
+    if (index < first) return positions[0];
+    if (index > last) return positions.at(-1) + selected.at(-1).firstChild.content.size;
+    return positions[index - first] + point.parentOffset;
+  };
+  const tr = state.tr.replaceWith(begin, end, [left, ...middle, right].filter(Boolean));
+  if (unwrap) tr.setMeta('unwrapList', true);
+  dispatch(tr.setSelection(TextSelection.create(tr.doc, rebase($anchor), rebase($head))));
+  return true;
+}
+
 function list(type) {
   return (state, dispatch) => {
     const { $from, $to, $anchor, $head } = state.selection;
@@ -45,15 +115,8 @@ function list(type) {
       }
       return true;
     }
-    if ($from.depth >= 3) {
-      const depth = $from.depth - 2;
-      const list = $from.node(depth);
-      if (list.type === type) return liftListItem(nodes.list_item)(state, dispatch);
-      if (list.type === nodes.bullet_list || list.type === nodes.ordered_list) {
-        if (state.selection.to >= $from.after(depth)) return false;
-        if (dispatch) dispatch(state.tr.setNodeMarkup($from.before(depth), type));
-        return true;
-      }
+    if ($from.depth === 4 || $to.depth === 4) {
+      return changeListItems(state, dispatch, type);
     }
     const range = $from.blockRange($to);
     if (range?.parent.type === nodes.section && range.endIndex - range.startIndex > 1) {

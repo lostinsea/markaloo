@@ -3,7 +3,7 @@ import test from 'node:test';
 import { TextSelection } from 'prosemirror-state';
 import { commands, removeEmptyListTail } from './commands.mjs';
 import { fidelity, neighbors } from './fixtures.mjs';
-import { createSession, decodeMarkdown } from './source.mjs';
+import { createSession, decodeMarkdown, schema } from './source.mjs';
 
 function select(session, from, to = from) {
   const { state } = session;
@@ -123,13 +123,80 @@ test('existing inline underline HTML is opaque and survives typing and Undo besi
   assert.deepEqual(Buffer.from(session.save()), Buffer.from(source));
 });
 
-test('flat list type conversion only replaces the active list markers', () => {
-  const session = createSession('- Alpha\r\n- beta\r\n\r\n# Untouched');
-  select(session, 5);
+test('switching a reopened fragment back rejoins adjacent compatible ordered lists without renumbering', () => {
+  const tail = '\r\n\r\n# Untouched';
+  for (const [suffix, expected] of [['9. Omega', '7. Alpha\r\n8. Beta\r\n9. Omega'], ['11. Omega', null]]) {
+    const source = '\uFEFF7. Alpha\r\n\r\n- Beta\r\n\r\n' + suffix + tail;
+    const session = createSession(source);
+    const betaOffset = session.state.doc.firstChild.nodeSize + 6;
+    select(session, betaOffset);
+    assert.equal(session.state.selection.$cursor?.parent.textContent, 'Beta');
+    const result = session.submitRange(betaOffset, betaOffset, commands.get('ordered'), undefined, schema.nodes.ordered_list);
+    assert.equal(result.status, expected ? 'changed' : 'unchanged');
+    assert.equal(session.source, expected ? '\uFEFF' + expected + tail : source);
+    assert.equal(session.state.selection.$cursor?.parent.textContent, 'Beta');
+    assert.equal(session.state.selection.$cursor?.parentOffset, 2);
+    assert.equal(session.canUndo, Boolean(expected));
+  }
+});
+
+test('removing the first list marker does not merge its text into preceding prose', () => {
+  for (const eol of ['\n', '\r\n', '\r']) {
+    const source = ['Intro', '- Alpha', '- Beta'].join(eol);
+    const session = createSession(source);
+    select(session, session.state.doc.firstChild.nodeSize + 6);
+    assert.equal(session.state.selection.$cursor?.parent.textContent, 'Alpha');
+    assert.equal(command(session, 'bullet').status, 'changed');
+    assert.equal(session.source, ['Intro', 'Alpha', '- Beta'].join(eol + eol));
+    assert.equal(session.state.selection.$cursor?.parentOffset, 2);
+    assert.equal(session.history('undo'), true);
+    assert.equal(session.source, source);
+  }
+});
+
+test('body list buttons split only the selected run and preserve ordered continuation', () => {
+  const tail = '\r\n\r\n# Untouched';
+  for (const [source, action, expected] of [
+    ['- Alpha\r\n- Beta\r\n- Omega', 'bullet', '- Alpha\r\n\r\nBeta\r\n\r\n- Omega'],
+    ['- Alpha\r\n- Beta\r\n- Omega', 'ordered', '- Alpha\r\n\r\n1. Beta\r\n\r\n- Omega'],
+    ['7. Alpha\r\n8. Beta\r\n9. Omega', 'ordered', '7. Alpha\r\n\r\nBeta\r\n\r\n9. Omega'],
+    ['7. Alpha\r\n8. Beta\r\n9. Omega', 'bullet', '7. Alpha\r\n\r\n- Beta\r\n\r\n9. Omega'],
+  ]) {
+    const session = createSession('\uFEFF' + source + tail);
+    select(session, 4 + session.state.doc.firstChild.firstChild.firstChild.nodeSize + 2);
+    assert.equal(session.state.selection.$cursor?.parent.textContent, 'Beta');
+    assert.equal(command(session, action).status, 'changed', action);
+    assert.equal(session.source, '\uFEFF' + expected + tail);
+    assert.equal(session.state.selection.$cursor?.parent.textContent, 'Beta');
+    assert.equal(session.state.selection.$cursor?.parentOffset, 2);
+    assert.equal(session.history('undo'), true);
+    assert.equal(session.source, '\uFEFF' + source + tail);
+    assert.equal(session.history('redo'), true);
+    assert.equal(session.source, '\uFEFF' + expected + tail);
+  }
+});
+
+test('body list conversion preserves a backward run and excludes the untouched endpoint item', () => {
+  const session = createSession('- A\n- Beta\n- Gamma\n- Delta');
+  const start = [], list = session.state.doc.firstChild.firstChild;
+  list.forEach((item, offset) => start.push(4 + offset));
+  session.submit(session.state.tr.setSelection(TextSelection.create(session.state.doc, start[3], start[1] + 1)));
   assert.equal(command(session, 'ordered').status, 'changed');
-  assert.equal(session.source, '1. Alpha\r\n2. beta\r\n\r\n# Untouched');
-  assert.equal(command(session, 'bullet').status, 'changed');
-  assert.equal(session.source, '- Alpha\r\n- beta\r\n\r\n# Untouched');
+  assert.equal(session.source, '- A\n\n1. Beta\n2. Gamma\n\n- Delta');
+  const { $anchor, $head } = session.state.selection;
+  assert.deepEqual([$anchor.parent.textContent, $anchor.parentOffset], ['Gamma', 5]);
+  assert.deepEqual([$head.parent.textContent, $head.parentOffset], ['Beta', 1]);
+});
+
+test('body list conversion refuses a cross-structure selection and leaves protected nested source intact', () => {
+  const original = '- A\n- B\n\nPlain\n\n- Parent\n  - Child\n    - Grandchild\n- Neighbor\n';
+  const session = createSession(original);
+  const [list, plain] = session.renderedBlocks();
+  const a = list.position + 3, b = plain.position + 2;
+  const result = session.submitRange(a, b, commands.get('ordered'));
+  assert.notEqual(result.status, 'changed');
+  assert.equal(session.source, original);
+  assert.equal(session.sectionRange(2)?.kind, 'Unsupported list');
 });
 
 test('Enter appends a new writable item to bullet and numbered lists', async t => {
