@@ -967,6 +967,18 @@ export function decodeMarkdown(bytes) {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
+const splitReceipts = new WeakMap();
+
+function splitPoint(snapshot, $cursor) {
+  if (!$cursor || $cursor.parent.type !== nodes.paragraph) return null;
+  const list = $cursor.depth === 4 && isList($cursor.node(2));
+  if (!list && $cursor.depth !== 2) return null;
+  const owner = snapshot.owners[$cursor.index(0)];
+  const record = owner && snapshot.records[owner.first + $cursor.index(1)];
+  if (record?.type !== (list ? 'list' : 'paragraph')) return null;
+  return { from: record.from, item: list ? $cursor.index(2) : null, offset: $cursor.parentOffset };
+}
+
 export function createSession(source, {
   fullValidation = false, acceptChange, opaqueRanges, expandShortcodes, keepsSpecialBlocks,
 } = {}) {
@@ -1758,6 +1770,62 @@ export function createSession(source, {
       if (composing || tr.getMeta('composition') != null) return reject('IME is deferred in this prototype.', 'composing');
       if (tr.before !== current.state.doc) return reject('This edit belongs to a stale view.', 'stale');
       return submitEdit(current, tr, keepsSpecialBlocks, viewportMutation);
+    },
+    submitSplit(tr) {
+      const base = current, { $cursor: before } = base.state.selection;
+      const { $cursor: after } = tr.selection;
+      const left = splitPoint(base, before);
+      const result = this.submit(tr);
+      if (result.status !== 'changed' || !left || !after?.parent.content.size || after.parentOffset ||
+          before.depth !== after.depth || before.index(0) !== after.index(0)) return result;
+      const right = splitPoint(current, after);
+      if (!right) return result;
+      const depth = left.item == null ? 1 : 2;
+      const oldParent = before.node(depth), newParent = after.node(depth);
+      const index = before.index(depth);
+      if (left.item != null && (left.from !== right.from || before.index(1) !== after.index(1)) ||
+          newParent.type !== oldParent.type || newParent.childCount !== oldParent.childCount + 1 ||
+          after.index(depth) !== index + 1) return result;
+      const preceding = newParent.child(index);
+      const first = left.item == null ? preceding : preceding.firstChild;
+      if (first.type !== nodes.paragraph || first.content.size !== left.offset ||
+          !first.content.append(after.parent.content).eq(before.parent.content)) return result;
+      for (let i = 0; i < oldParent.childCount; i++) {
+        if (i !== index && !oldParent.child(i).eq(newParent.child(i + Number(i > index)))) return result;
+      }
+
+      // Only a pure split can be reversed byte-for-byte, including ordered
+      // continuation markers and the original spelling of mixed line endings.
+      const { from, to, insert } = result.splice;
+      const receipt = Object.freeze({ source: current.source });
+      splitReceipts.set(receipt, { left, right, inverse: { from, to: from + insert.length,
+        insert: base.source.slice(from, to) } });
+      return { ...result, splitReceipt: receipt };
+    },
+    joinSplit(receipt) {
+      const split = splitReceipts.get(receipt);
+      if (!split || receipt.source !== current.source) return null;
+      const point = splitPoint(current, current.state.selection.$cursor);
+      if (point?.offset !== 0 || point.from !== split.right.from || point.item !== split.right.item) return null;
+      const base = current;
+      const { left, inverse } = split;
+      const { from, to, insert } = inverse;
+      const candidate = base.source.slice(0, from) + insert + base.source.slice(to);
+      const update = open(candidate, opaqueRanges);
+      let position;
+      update.state.doc.forEach((section, offset, i) => {
+        if (update.owners[i]?.from !== left.from) return;
+        position = offset + 2;
+        if (left.item != null) {
+          position += 2;
+          for (let j = 0; j < left.item; j++) position += section.firstChild.child(j).nodeSize;
+        }
+      });
+      if (position == null) return reject('This split can no longer be joined safely. Use Advanced.');
+      const caret = TextSelection.create(update.state.doc, position + left.offset);
+      const state = EditorState.create({ doc: update.state.doc, selection: caret });
+      const result = admit({ ...update, validation: 'whole' }, inverse, state, undefined, undefined, base);
+      return { ...result, caret: { from: left.from, item: left.item, anchor: left.offset, head: left.offset, reveal: true } };
     },
     submitRange(anchor, head, command, keepsSpecialBlocks, listType) {
       const { doc } = current.state;

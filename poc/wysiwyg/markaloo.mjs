@@ -682,10 +682,11 @@ export function createSurface(viewer, callbacks) {
   }
 
   let listGapDrafts = [], listGapDraftSource;
+  let splitReceipt;
 
   function restoreCaret(caret) {
     if (!caret || caret.retired || caret.owner !== owner || caret.source !== session.source) return;
-    if (caret.listGapDraftOnly) return;
+    if (caret.historyMetadataOnly) return;
     if (!document.hasFocus() || document.activeElement !== document.body &&
         document.activeElement !== caret.focus && !viewer.contains(document.activeElement)) return;
     if (caret.imageAt != null) {
@@ -1153,8 +1154,9 @@ export function createSurface(viewer, callbacks) {
     callbacks.restoreImageViewport(sequence, source, anchor, permit, image, gapElement);
   }
 
-  function submit(tr, caret, proseRange, action) {
-    const result = session.submit(tr, composing);
+  function submit(tr, caret, proseRange, action, trustedSplit = false) {
+    const result = trustedSplit ? session.submitSplit(tr) : session.submit(tr, composing);
+    if (result.splitReceipt) splitReceipt = result.splitReceipt;
     return presentResult(action ? formatResult(result, action) : result, caret, undefined, proseRange);
   }
 
@@ -1692,7 +1694,7 @@ export function createSurface(viewer, callbacks) {
     return true;
   }
 
-  function run(action, inputHost = null, stylePicker = null) {
+  function run(action, inputHost = null, stylePicker = null, trustedEnter = false) {
     if (composing || shell.hidden) return;
     if (['advanced', 'done', 'save', 'undo', 'redo'].includes(action)) {
       if (action === 'undo' || action === 'redo') {
@@ -1858,8 +1860,10 @@ export function createSurface(viewer, callbacks) {
     const proseRange = headingMarks ? { headingHost: host } :
       !gap && host.block.type === 'paragraph' && projectsProse(action) ? host.block :
       !gap && action === 'enter' && host.block.type === 'list' ? { ...host.block, flatList: true } : null;
+    const trustedSplit = trustedEnter && !gap && empty && document.getSelection().isCollapsed &&
+      host.element === document.activeElement && (host.block.type === 'paragraph' || host.block.type === 'list');
     if (!commands.get(action)?.(state, tr => retainStyleAnchor ? submitStyle(tr, host, style, stylePicker) :
-      submit(tr, undefined, proseRange, cellCommand))) {
+      submit(tr, undefined, proseRange, cellCommand, trustedSplit))) {
       if (multilineConversionRefused(action, state)) notify('Use Advanced to convert multiline code without losing line breaks.');
       else if (cellCommand) notifyAction(cellCommand, 'selection');
       else notify('This command does not apply to the current selection.');
@@ -2361,13 +2365,22 @@ export function createSurface(viewer, callbacks) {
     const range = host.block.type === 'list' ? { ...host.block, flatList: true } : null;
     if (type === 'insertText' && event.data) {
       submit(insertVisualText(state.tr, event.data), undefined, range);
-    } else if (type === 'insertParagraph' || type === 'insertLineBreak') run('enter', host);
-    else if (type === 'deleteContentBackward' || type === 'deleteContentForward') {
+    } else if (type === 'insertParagraph' || type === 'insertLineBreak') {
+      run('enter', host, null, type === 'insertParagraph');
+    } else if (type === 'deleteContentBackward' || type === 'deleteContentForward') {
       const { selection } = state;
       let from = selection.from, to = selection.to;
       if (selection.empty) {
         const offset = selection.from - host.position;
         const backward = type === 'deleteContentBackward';
+        if (backward && offset === 0 && event.target === host.element && host.element === document.activeElement &&
+            document.getSelection().isCollapsed) {
+          const joined = session.joinSplit(splitReceipt);
+          if (joined) {
+            presentResult(joined, joined.caret);
+            return;
+          }
+        }
         const text = host.node.textContent;
         const segment = graphemes.segment(text).containing(backward ? offset - 1 : offset);
         if (!segment) return;
@@ -2579,7 +2592,7 @@ export function createSurface(viewer, callbacks) {
         return;
       }
       if (!submitTableInput(event.shiftKey ? 'insertLineBreak' : 'insertParagraph') &&
-          event.target !== gap?.element) run('enter');
+          event.target !== gap?.element) run('enter', null, null, event.isTrusted && !event.shiftKey);
     } else if (event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey) {
       if (event.target === gap?.element) {
         event.preventDefault();
@@ -2720,8 +2733,8 @@ export function createSurface(viewer, callbacks) {
     captureHistoryCaret(replaying = false, explicitCaret = null) {
       // The return receipt belongs to the draft, even when history has no
       // caret to restore (for example, typing in an unrelated virtual gap).
-      const withDraft = caret => listGapDrafts.length
-        ? { ...(caret ?? { listGapDraftOnly: true }), listGapDrafts } : caret;
+      const withDraft = caret => listGapDrafts.length || splitReceipt
+        ? { ...(caret ?? { historyMetadataOnly: true }), listGapDrafts, splitReceipt } : caret;
       if (explicitCaret) return withDraft(explicitCaret);
       const table = selectedTableCell();
       const cell = table?.cell;
@@ -2751,6 +2764,7 @@ export function createSurface(viewer, callbacks) {
     restoreHistoryCaret(source, caret) {
       listGapDrafts = caret?.listGapDrafts ?? [];
       listGapDraftSource = source;
+      splitReceipt = caret?.splitReceipt;
       pendingCaret = caret && { ...caret, owner, source, focus: document.activeElement };
     },
     rebaseListGapDrafts(splice, delta, source) {
@@ -2787,6 +2801,7 @@ export function createSurface(viewer, callbacks) {
           listGapDrafts = [];
           listGapDraftSource = undefined;
         }
+        if (owner !== nextOwner || splitReceipt?.source !== source) splitReceipt = undefined;
         owner = nextOwner;
         historySession = Symbol();
         composing = repairNeeded = false;
@@ -2795,8 +2810,13 @@ export function createSurface(viewer, callbacks) {
           keepsSpecialBlocks: callbacks.keepsSpecialBlocks,
           opaqueRanges: callbacks.opaqueRanges,
           expandShortcodes: callbacks.expandShortcodes,
-          acceptChange: (before, after, validation, splice, viewportMutation) =>
-            fieldDialog.mayAdopt() && callbacks.commit(nextOwner, before, after, validation, splice, viewportMutation),
+          acceptChange: (before, after, validation, splice, viewportMutation) => {
+            if (!fieldDialog.mayAdopt() || !callbacks.commit(nextOwner, before, after, validation, splice, viewportMutation)) {
+              return false;
+            }
+            splitReceipt = undefined;
+            return true;
+          },
         });
         notify('');
       }
@@ -2845,6 +2865,7 @@ export function createSurface(viewer, callbacks) {
       session = owner = pendingCaret = compositionFinish = compositionCaret = null;
       listGapDrafts = [];
       listGapDraftSource = undefined;
+      splitReceipt = undefined;
       composing = repairNeeded = false;
       checkRecoveryFocus = false;
     },

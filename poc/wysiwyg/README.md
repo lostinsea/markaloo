@@ -67,7 +67,11 @@ ordinary history render.
 Click between rendered blocks to place a new-paragraph caret. At the start
 or end of editable prose, Enter opens that boundary. Choose **Text** in the
 style picker to add prose after an active code block. In a flat list, Enter
-in a nonempty item splits the item; Enter or Backspace on an empty item exits
+in a nonempty item splits the item. Backspace at the start of the nonempty
+second half of a trusted Enter split joins it to the first half, in
+ordinary prose and flat lists, with the caret at the join point. The split
+must still be the current source revision (Undo can restore it); pre-existing
+boundaries do not join. Enter or Backspace on an empty list item still exits
 to a paragraph caret. At an interior item, typing separates the lists while
 keeping the existing numbers to the right. Moving a caret alone never adds
 source bytes. In tight nested and task lists with one source line per item,
@@ -76,6 +80,11 @@ text beside a link or checkbox. Indentation, markers, links, and checkboxes
 are not editable through those runs. Use Advanced for structure, formatting,
 and lists with unsupported markup or continuation lines. Raw HTML and CSS
 also keep the normal renderer's output and can be changed only in Advanced.
+
+Run `electron poc/wysiwyg/markaloo-check.cjs --enter-split-join` in an offline
+Windows Sandbox with `MARKALOO_VISUAL_MANUAL_STRESS` set to the pinned stress
+fixture path (with its three sibling images). The probe opens disposable
+copies and checks trusted input, exact source, join caret and Save/reopen.
 Drag across writable paragraphs to apply Bold, Italic, heading styles, or a
 flat list in one Undo step. Bulleted and numbered lists use only the selected
 text when a drag starts or ends inside a paragraph, leaving unselected text

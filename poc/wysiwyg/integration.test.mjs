@@ -9,6 +9,107 @@ import { applyMermaid, mermaidTarget } from './contextual.mjs';
 import { createOpaqueGuard } from './opaque-guard.mjs';
 import emoji from '../../src/emoji-parser.js';
 
+function selectSplitText(session, block, offset, item = null, head = offset) {
+  const { position, node } = block;
+  let start = position + 1;
+  if (item != null) {
+    start += 2;
+    for (let i = 0; i < item; i++) start += node.child(i).nodeSize;
+  }
+  session.submit(session.state.tr.setSelection(TextSelection.create(session.state.doc, start + offset, start + head)));
+}
+
+test('trusted Enter splits can be joined byte-for-byte at the recorded right-hand start', async t => {
+  for (const { name, source, split, item } of [
+    { name: 'paragraph', source: '\uFEFFAlphaBeta\r\n\r\nNext\n',
+      split: '\uFEFFAlpha\r\n\r\nBeta\r\n\r\nNext\n', item: null },
+    { name: 'bullet with continuation', source: '- Above\r\n- AlphaBeta\n- Below\r\n',
+      split: '- Above\r\n- Alpha\n- Beta\n- Below\r\n', item: 1 },
+    { name: 'ordered markers with mixed endings', source: '7. Above\r\n8. AlphaBeta\r9. Below\n',
+      split: '7. Above\r\n8. Alpha\r9. Beta\r10. Below\n', item: 1 },
+  ]) await t.test(name, () => {
+    const edit = createSession(source);
+    selectSplitText(edit, edit.renderedBlocks()[0], 5, item);
+    let result;
+    assert.ok(commands.get('enter')(edit.state, tr => { result = edit.submitSplit(tr); }));
+    assert.equal(result.status, 'changed');
+    assert.equal(edit.source, split);
+    assert.ok(result.splitReceipt);
+
+    // A real renderer repaint can reopen the split into separate sections.
+    const rebound = createSession(split);
+    const right = rebound.renderedBlocks()[item == null ? 1 : 0];
+    const rightItem = item == null ? null : item + 1;
+    selectSplitText(rebound, right, 2, rightItem, 0);
+    assert.equal(rebound.joinSplit(result.splitReceipt), null, 'a backward selection starting at zero is not a join');
+    selectSplitText(rebound, right, 0, rightItem);
+    assert.equal(rebound.joinSplit({ source: split }), null, 'identical source is not proof of Enter');
+    const joined = rebound.joinSplit(result.splitReceipt);
+    assert.equal(joined?.status, 'changed');
+    assert.deepEqual(Buffer.from(rebound.save()), Buffer.from(source));
+    assert.equal(rebound.state.selection.$cursor?.parentOffset, 5);
+    assert.equal(rebound.state.selection.$cursor.parent.textContent, 'AlphaBeta');
+    assert.equal(rebound.history('undo'), true);
+    assert.equal(rebound.source, split);
+    assert.equal(rebound.state.selection.$cursor?.parentOffset, 0);
+    assert.equal(rebound.history('redo'), true);
+    assert.equal(rebound.source, source);
+    assert.equal(rebound.state.selection.$cursor?.parentOffset, 5);
+  });
+});
+
+test('an Enter receipt does not authorize an unrelated, protected, unmapped, or stale start', () => {
+  const source = 'AlphaBeta\n\nFirst neighbor\n\n## Heading\n\nAfter heading\n\n' +
+    '| A |\n| - |\n| B |\n\nAfter table\n\n```mermaid\ngraph TD\n```\n\nAfter Mermaid\n\n- outer\n  - nested\n';
+  const edit = createSession(source);
+  selectSplitText(edit, edit.renderedBlocks()[0], 5);
+  let result;
+  assert.ok(commands.get('enter')(edit.state, tr => { result = edit.submitSplit(tr); }));
+  assert.equal(result.status, 'changed');
+  const { splitReceipt } = result;
+  assert.ok(splitReceipt);
+  for (const text of ['Alpha', 'First neighbor', 'After heading', 'After table', 'After Mermaid']) {
+    const block = edit.renderedBlocks().find(block => block.node?.textContent === text);
+    assert.ok(block, text);
+    selectSplitText(edit, block, 0);
+    assert.equal(edit.joinSplit(splitReceipt), null, text);
+  }
+  assert.deepEqual(edit.renderedBlocks().filter(block => !block.node).map(block => block.kind),
+    ['Table', 'Mermaid', 'Unsupported list']);
+  const split = edit.source;
+  const stale = createSession(split.replace('First neighbor', 'Other neighbor'));
+  selectSplitText(stale, stale.renderedBlocks()[1], 0);
+  assert.equal(stale.joinSplit(splitReceipt), null);
+  assert.equal(edit.source, split);
+});
+
+test('Enter at the list tail leaves empty-item exit behavior intact', () => {
+  const edit = createSession('- Alpha\n');
+  selectSplitText(edit, edit.renderedBlocks()[0], 5, 0);
+  let result;
+  assert.ok(commands.get('enter')(edit.state, tr => { result = edit.submitSplit(tr); }));
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.source, '- Alpha\n-\n');
+  assert.equal(result.splitReceipt, undefined);
+  assert.equal(edit.joinSplit(result.splitReceipt), null);
+});
+
+test('Enter at the start of a list item can rejoin it to the empty left item', () => {
+  const source = '7. Above\r\n8. AlphaBeta\r9. Below\n';
+  const edit = createSession(source);
+  selectSplitText(edit, edit.renderedBlocks()[0], 0, 1);
+  let result;
+  assert.ok(commands.get('enter')(edit.state, tr => { result = edit.submitSplit(tr); }));
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.source, '7. Above\r\n8.\r9. AlphaBeta\r10. Below\n');
+  assert.equal(edit.state.selection.$cursor?.parentOffset, 0);
+  assert.equal(edit.state.selection.$cursor.parent.textContent, 'AlphaBeta');
+  assert.equal(edit.joinSplit(result.splitReceipt)?.status, 'changed');
+  assert.equal(edit.source, source);
+  assert.equal(edit.state.selection.$cursor?.parentOffset, 0);
+  assert.equal(edit.state.selection.$cursor.parent.textContent, 'AlphaBeta');
+});
+
 test('a heading IME repair cannot reclaim focus after newer in-viewer navigation', async t => {
   const module = readFileSync(new URL('./markaloo.mjs', import.meta.url), 'utf8');
   const functions = ['watchCaretNavigation', 'finishComposition', 'restoreCaret'].map(name => {
