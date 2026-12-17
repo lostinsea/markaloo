@@ -51,6 +51,12 @@ const MAIN = path.join(SRC, "main.js");
 const PROFILE_STARTUP = path.join(SRC, "profile-startup.js");
 const PROFILE_ENTRY_TEST = path.join(ROOT, "test", "test-profile-entry.js");
 const PROFILE_FIXTURE_SUITE = "profile-entry:closing-fixture";
+const STARTUP_CONSOLE_TEST = path.join(ROOT, "test", "test-startup-document-receipts.js");
+const STARTUP_CONSOLE_SUITE = "profile-entry:startup-console";
+const startupConsoleChecks = [
+  /^startup drain still admits a second-instance file after both console pipes break$/,
+  /^startup drain keeps healthy console output and does not suppress other console errors$/,
+];
 const MOUNTED_INPUT_TEST = path.join(ROOT, "poc", "wysiwyg", "mounted-insertion.test.mjs");
 const MOUNTED_INPUT_FIXTURE_SUITE = "visual:mounted-input-fixture";
 const SPLIT_JOIN_INPUT_TEST = path.join(ROOT, "test", "test-visual-split-join.js");
@@ -4516,6 +4522,17 @@ const REVERTS = [
       .filter(([name]) => !fails.includes(name)).map(([, check]) => check),
     requireMustPassAssertions: true, requireExactFailures: true,
   })),
+  {
+    id: "STARTUP-CONSOLE-EPIPE",
+    what: "allow a disconnected console pipe to interrupt startup file admission",
+    file: MAIN,
+    suite: STARTUP_CONSOLE_SUITE,
+    from: 'function ignoreBrokenConsolePipe(error) {\n  if (error?.code !== "EPIPE") throw error;\n}',
+    to: "function ignoreBrokenConsolePipe(error) {\n  throw error;\n}",
+    expect: [startupConsoleChecks[0]],
+    mustPass: [startupConsoleChecks[1]],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
   {
     id: "VISUAL-LIST-TEXT-HOST",
     what: "leave tight nested and task lists without source-backed text hosts",
@@ -29750,7 +29767,7 @@ const REVERTS = [
           id: "R723",
           what: "mute an opted-in diagnostic file failure despite the live native error sentinel",
           file: MAIN,
-          from: '    console.error("Diagnostic file logging failed:", err);',
+          from: '    writeConsole("error", "Diagnostic file logging failed:", err);',
           to: "    void err;",
           suite: "test:profile",
           expect: [
@@ -35745,6 +35762,10 @@ function runSuite(suite) {
   if (suite === PROFILE_FIXTURE_SUITE) {
     return runNodeFixtureProofs(PROFILE_ENTRY_TEST, "^profile fixture ", Object.values(profileFixtureChecks));
   }
+  if (suite === STARTUP_CONSOLE_SUITE) {
+    return runNodeFixtureProofs(STARTUP_CONSOLE_TEST,
+      startupConsoleChecks.map(check => check.source).join("|"), startupConsoleChecks);
+  }
   if (suite === MOUNTED_INPUT_FIXTURE_SUITE) {
     const checks = Object.values(mountedInputFixtureChecks);
     return runNodeFixtureProofs(MOUNTED_INPUT_TEST, checks.map(check => check.source).join("|"), checks);
@@ -37554,6 +37575,7 @@ function proveSuiteNames() {
       REVERTS.filter((r) => {
         if (!r.suite) return false;
         return r.suite !== PROFILE_FIXTURE_SUITE && r.suite !== MOUNTED_INPUT_FIXTURE_SUITE && r.suite !== SPLIT_JOIN_INPUT_SUITE &&
+          r.suite !== STARTUP_CONSOLE_SUITE &&
           !declared.has(r.suite) && !VIRTUAL_SUITES[r.suite];
       }).map((r) => `${r.id} -> ${r.suite}`),
     ),

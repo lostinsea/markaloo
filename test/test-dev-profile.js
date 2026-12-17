@@ -22,6 +22,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const vm = require("vm");
+const { EventEmitter, errorMonitor } = require("node:events");
 
 const src = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
 const profileSrc = fs.readFileSync(path.join(__dirname, "..", "src", "profile-startup.js"), "utf8");
@@ -308,7 +309,7 @@ function checkDevToolsOptIn() {
 checkDevToolsOptIn();
 
 async function checkDiagnosticLogging() {
-  const starts = [...src.matchAll(/^const logFilePath = /gm)];
+  const starts = [...src.matchAll(/^\/\/ LOGGING\r?$/gm)];
   const ends = [...src.matchAll(/^\/\/ APPLICATION STATE\r?$/gm)];
   const located =
     starts.length === 1 &&
@@ -338,8 +339,12 @@ async function checkDiagnosticLogging() {
       code + "\n({ log, logStream });",
       {
         app: { isPackaged: packaged, getPath: () => profile },
-        path,
-        process: { env },
+        path, errorMonitor,
+        process: {
+          env,
+          stdout: new EventEmitter(),
+          stderr: new EventEmitter(),
+        },
         fs: {
           createWriteStream(...args) {
             observed.opens++;
