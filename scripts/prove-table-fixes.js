@@ -4180,6 +4180,34 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true,
   })),
   {
+    id: "VISUAL-HEADING-MARKS-SOURCE",
+    what: "require the document lexer after a partial heading emphasis change",
+    file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"),
+    suite: "test:visual-heading-format",
+    from: "    validateLocalHeadingMarks(current, owner, before, changed, original, replacement) ||\n",
+    to: "",
+    expect: [/^nested heading marks use a local source proof$/,
+      /^nested heading marks retain the mounted heading and TOC target$/],
+    mustPass: [/^nested heading marks preserve exact source, selection, Undo\/Redo and Save\/reopen$/,
+      /^paragraph formatting and later heading ownership remain usable$/,
+      /^active heading composition blocks both marks without changing draft or history$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "VISUAL-HEADING-MARKS-PROJECTION",
+    what: "redraw after an accepted partial heading emphasis splice",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
+    suite: "test:visual-heading-format",
+    from: "    const stage = callbacks.stageHeadingMarks(owner, mapping, host.element, next, source);",
+    to: "    const stage = null;",
+    expect: [/^nested heading marks retain the mounted heading and TOC target$/],
+    mustPass: [/^nested heading marks use a local source proof$/,
+      /^nested heading marks preserve exact source, selection, Undo\/Redo and Save\/reopen$/,
+      /^paragraph formatting and later heading ownership remain usable$/,
+      /^active heading composition blocks both marks without changing draft or history$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "R1680",
     what: "redraw after an accepted Visual paragraph insertion in a reusable gap",
     file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
@@ -36279,6 +36307,7 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-MOUNTED-INPUT-COLLABORATOR," +
         "VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
         "TABLE-POPUP-FULL-CELL-CODE,TABLE-POPUP-INLINE-CODE-STYLE,TABLE-POPUP-FULL-CODE-DIRECTION," +
+        "VISUAL-HEADING-MARKS-SOURCE,VISUAL-HEADING-MARKS-PROJECTION," +
         "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +

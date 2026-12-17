@@ -402,6 +402,29 @@ function validateLocal(current, owner, changed, original, replacement) {
   return rebaseSingleRecord(records, first, replacement.length - original.length, nextType);
 }
 
+function validateLocalHeadingMarks(current, { from, to, first, count }, before, changed, original, replacement) {
+  const { source, records, state: { selection } } = current;
+  const old = before.firstChild, next = changed.firstChild;
+  if (count !== 1 || records[first].type !== 'heading' || changed.childCount !== 1 ||
+      old?.type !== nodes.heading || !old.sameMarkup(next) || old.textContent !== next.textContent ||
+      selection.empty || !selection.$from.sameParent(selection.$to) || selection.$from.parent !== old ||
+      selection.$from.parentOffset === 0 && selection.$to.parentOffset === old.content.size ||
+      !blankBounded(source, from, to, true)) return null;
+  const marker = '#'.repeat(old.attrs.level) + ' ';
+  if (!original.startsWith(marker) || !replacement.startsWith(marker)) return null;
+  const prior = original.slice(marker.length), edited = replacement.slice(marker.length);
+  // Only an isolated ATX line whose raw spelling differs in emphasis
+  // delimiters can bypass the document lexer. The local parse must still
+  // prove how those delimiters nest, including removal and conflicts.
+  const emphasisLine = /^[A-Za-z0-9*_][A-Za-z0-9 *_.,:;?/-]*$/;
+  if (!emphasisLine.test(prior) || !emphasisLine.test(edited) ||
+      prior.replace(/[*_]/g, '') !== edited.replace(/[*_]/g, '')) return null;
+  const local = scan(replacement);
+  if (local?.length !== 1 || local[0].from !== 0 || local[0].to !== replacement.length ||
+      !block(local[0].token)?.eq(next)) return null;
+  return rebaseSingleRecord(records, first, replacement.length - original.length);
+}
+
 function validateLocalList(current, { from, to, first, count }, changed, original, replacement) {
   const { source, records } = current;
   const following = records[first + 1];
@@ -707,6 +730,7 @@ function rewrite(current, owner, before, changed, fullValidation, expandShortcod
   let candidate = source.slice(0, splice.from) + splice.insert + source.slice(splice.to);
   let delta = replacement.length - original.length;
   const local = !fullValidation && (validateLocal(current, owner, changed, original, replacement) ||
+    validateLocalHeadingMarks(current, owner, before, changed, original, replacement) ||
     validateLocalList(current, owner, changed, original, replacement));
   let validated = local ? { records: local, count } :
     validateWhole(current, owner, changed, candidate, replacement, delta, leading, trailing);

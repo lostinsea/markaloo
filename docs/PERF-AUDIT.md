@@ -5202,3 +5202,64 @@ was `37f09277bc828710e31be22bd26c45b757a4e584baad43cae8684c661ca3fff0`.
 
 Evidence: Sandbox run `20261212-175758`, `r1624-relabel-evidence` and
 `r1624-seeded-rerun`.
+
+### Visual: partial Bold/Italic in ATX headings
+
+The issue-6 base (`e9afaf0a7f092cc1ee4e1337678a0437705c508c`) used both
+whole-document lexers and entered the full Visual renderer once per heading
+format. The source lexer accounted for about 15 ms and the preview lexer
+about 40 ms; those calls alone do not account for the roughly one-second
+click-to-ready interval. The change skips both whole-document paths for a
+proved partial mark change in an isolated ATX heading. The source session
+checks the exact marker and reparses the replacement against the intended
+model. The renderer stages the new inline runs and retains the heading
+element, TOC target and section state. Noncanonical or ambiguous source and
+stale or unmatchable projections retain the existing fallback or refusal.
+
+The Windows Sandbox benchmark uses a real Electron toolbar click, timestamped
+in the capture handler, and ends when the exact projection, formatted DOM,
+focus and directional selection all agree. It takes five samples after one
+warm-up per level and mark. H1-H3 use the untouched 526,366-byte input
+(`ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300`).
+That input has no H4-H6; for each of those levels it uses a disposable
+526,366-byte derivative changing only one heading marker and compensating
+for it with the same number of ASCII bytes from that heading's title.
+Each candidate median must be at most half its matching control, with the
+same mounted heading and neither whole lexer nor redraw in any kept sample.
+These are DOM/caret-ready timings, not display-presentation measurements.
+
+On Windows 10.0.26100 with Electron 43.4.1 / Chromium 150.0.7871.224,
+the final pair measured the following milliseconds (median [min-max]):
+
+| Heading | Bold: base -> candidate | Italic: base -> candidate |
+|---|---|---|
+| H1 | 914.9 [912.7-1014.4] -> 28.1 [19.4-29.0] | 898.1 [879.1-923.3] -> 28.6 [18.1-29.0] |
+| H2 | 890.1 [885.8-915.1] -> 28.0 [17.7-28.8] | 921.3 [867.0-949.8] -> 28.7 [17.4-29.4] |
+| H3 | 866.2 [862.5-898.4] -> 28.0 [18.5-28.8] | 872.0 [869.7-901.9] -> 21.0 [18.0-29.4] |
+| H4 | 884.5 [876.8-902.9] -> 27.6 [18.3-27.9] | 898.4 [875.2-1094.1] -> 27.7 [17.5-28.8] |
+| H5 | 868.8 [860.5-875.3] -> 28.5 [17.7-29.5] | 887.3 [867.3-899.9] -> 28.4 [17.8-29.1] |
+| H6 | 883.7 [866.9-912.6] -> 26.9 [19.0-28.6] | 868.4 [858.7-891.6] -> 28.0 [20.5-28.0] |
+
+Both targeted reverts failed their expected assertions while the behavior
+controls kept passing. Removing the downstream binding rebase separately
+left the first heading mounted but failed the next heading's no-redraw
+check. Native Visual selfcheck, heading typing, composition, partial
+selection and exact-fixture history passed, as did source/history with
+source stress enabled. The ordinary `--table-main` drag precondition failed
+on both revisions; that scenario is not qualified. One earlier baseline
+attempt timed out at H4 and produced no eligible report. The H6 original
+was viewed and shows the selected italic word. Chromium preedit verifies
+the toolbar guard, not physical IME or display latency.
+
+Evidence: Sandbox run `20261216-225845`, `issue7-baseline-r3.json`,
+`issue7-candidate-r3.json`, and `issue7-heading-format-h6-italic.png`.
+
+Run the small native controls with `npm run test:visual-heading-format`.
+With the canonical file in `MARKALOO_VISUAL_MANUAL_STRESS`, run
+`electron poc/wysiwyg/markaloo-check.cjs --heading-format-baseline` on the
+pinned base using the same test driver. It checks the baseline source,
+controller and renderer Git blobs and requires both document lexers and
+a redraw per sample. Point `MARKALOO_HEADING_BASELINE` at that report and
+run `--heading-format-stress` on the candidate. Both modes write their
+raw samples and medians to `MARKALOO_HEADING_TIMINGS`, or to the printed
+evidence directory when that variable is unset.

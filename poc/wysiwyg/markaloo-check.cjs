@@ -32,10 +32,11 @@ const seededInvocation = process.argv.some(arg => arg.startsWith('--seed'));
 let seeded;
 const historyStress = process.argv.find(arg => arg.startsWith('--history-stress='))?.slice('--history-stress='.length);
 const listGapTiming = process.argv.find(arg => arg.startsWith('--list-gap-timing='));
+const headingFormat = process.argv.find(arg => /^--heading-format(?:-baseline|-stress)?$/.test(arg));
 const watchdog = setTimeout(() => {
   try { seeded?.watchdog(); }
   finally { console.error('Visual POC watchdog expired'); app.exit(2); }
-}, seededInvocation || historyStress || listGapTiming ? 270000 : nativeImageOpen ? 130000 : 100000);
+}, seededInvocation || historyStress || listGapTiming || headingFormat ? 270000 : nativeImageOpen ? 130000 : 100000);
 try {
   if (seededInvocation) {
     console.log(`Evidence: ${evidence}`);
@@ -7557,6 +7558,16 @@ app.whenReady().then(async () => {
   await waitPage('renderer startup', '!!window.CustomTabs && !!document.querySelector("#openFile")');
   if (!seeded) console.log(`Evidence: ${evidence}`);
   console.log(`Runtime: Electron ${process.versions.electron}; Chromium ${process.versions.chrome}; ${os.release()}`);
+  if (headingFormat) {
+    const results = await require('./heading-format.cjs')({
+      win, evidence, action, open, page, frame, waitPage, pointer, click, shortcut, exact, save, screenshot,
+      mode: headingFormat,
+      fixture: process.env.MARKALOO_VISUAL_MANUAL_STRESS,
+      baseline: process.env.MARKALOO_HEADING_BASELINE,
+      output: process.env.MARKALOO_HEADING_TIMINGS,
+    });
+    return results && tableCheckResult(...results);
+  }
   const listControls = process.argv.find(arg => /^--list-controls(?:=|$)/.test(arg));
   if (listControls) return tableCheckResult(...await require('./list-controls.cjs')({
     win, evidence, action, open, page, frame, wait, waitPage, assertExact, pointer, click, shortcut, exact, save, screenshot,

@@ -326,6 +326,50 @@ test('mixed delimiters preserve a contained intraword mark and unrelated italic 
   assert.ok(createSession(session.source).state.doc.eq(session.state.doc));
 });
 
+test('isolated partial heading marks agree with the whole proof at each ATX level', () => {
+  for (let level = 1; level <= 6; level++) {
+    const marker = '#'.repeat(level);
+    const source = `\ufeff${marker} Alpha beta gamma\r\n\r\n# Later\r\n`;
+    for (const [name, delimiter] of [['strong', '**'], ['em', '*']]) {
+      const local = createSession(source), whole = createSession(source, { fullValidation: true });
+      for (const session of [local, whole]) {
+        select(session, 12, 8);
+        assert.equal(command(session, name).status, 'changed');
+        assert.equal(session.source, source.replace('beta', `${delimiter}beta${delimiter}`));
+        assert.deepEqual([session.state.selection.anchor, session.state.selection.head], [12, 8]);
+        assert.equal(session.renderedBlocks()[1].from, session.source.indexOf('# Later'));
+        assert.ok(createSession(session.source).state.doc.eq(session.state.doc));
+      }
+      assert.equal(local.validation, 'local');
+      assert.equal(whole.validation, 'whole');
+      assert.ok(local.state.doc.eq(whole.state.doc));
+    }
+  }
+});
+
+test('heading emphasis respects mixed delimiters and leaves inline code on the whole proof', () => {
+  const source = '#### *Use APIv2* and *outside*\r\n\r\n# Later';
+  const nested = createSession(source);
+  select(nested, 6, 9);
+  assert.equal(command(nested, 'strong').status, 'changed');
+  assert.equal(nested.validation, 'local');
+  assert.equal(nested.source, '#### _Use **API**v2_ and *outside*\r\n\r\n# Later');
+  select(nested, 3, 5);
+  const before = nested.state, edited = nested.source;
+  assert.equal(command(nested, 'em').status, 'rejected');
+  assert.equal(nested.source, edited);
+  assert.equal(nested.state, before);
+  select(nested, 6, 9);
+  assert.equal(command(nested, 'strong').status, 'changed');
+  assert.equal(nested.source, source);
+
+  const code = createSession('###### Alpha beta and `code`\r\n\r\n# Later');
+  select(code, 8, 12);
+  assert.equal(command(code, 'em').status, 'changed');
+  assert.equal(code.validation, 'whole');
+  assert.equal(code.source, '###### Alpha *beta* and `code`\r\n\r\n# Later');
+});
+
 test('IME-tagged transactions and stale views cannot commit; exact undo and redo restore both models', () => {
   const source = 'Alpha beta\r\n\r\n<style>body{color:red}</style>';
   const session = createSession(source);
