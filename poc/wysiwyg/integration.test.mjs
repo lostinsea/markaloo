@@ -1238,6 +1238,30 @@ test('typing after exiting a middle list item makes an exact split with no renum
   assert.equal(session.source, source);
 });
 
+test('a list Gap addresses its lexer-owned marker after a lazy continuation', () => {
+  const source = '\uFEFF- Prefix\r\ncontinuation\r\n- Alpha\r\n-\r\n- Beta\n\n<div>Keep</div>\n';
+  const session = createSession(source);
+  const gap = session.emptyListGap(1, 2);
+  assert.equal(gap?.from, source.indexOf('-\r\n'));
+  const atom = '```mermaid\nflowchart LR\nA --> B\n```';
+  const expected = source.replace('\r\n-\r\n', `\r\n\r\n${atom.replace(/\n/g, '\r\n')}\r\n\r\n`);
+  assert.equal(gap.plan('Mermaid', atom)?.candidate, expected);
+  assert.equal(gap.plan('Mermaid', `${atom}\n\nExtra paragraph`), null);
+  assert.equal(session.emptyListGap(1, 1), null);
+  assert.equal(session.source, source, 'planning has no source or history effect');
+  assert.equal(session.canUndo, false);
+});
+
+test('a first list Gap separates the atom from a preceding list on a single newline', () => {
+  const source = '1. Previous\n-\n- Next';
+  const session = createSession(source);
+  const from = source.indexOf('-\n');
+  const gap = session.emptyListGap(from, 0);
+  const atom = '| Header |\n| --- |';
+  assert.deepEqual(gap?.plan('Table', atom)?.splice, { from, to: from + 1, insert: `\n${atom}\n` });
+  assert.equal(gap.plan('Table', atom)?.candidate, `1. Previous\n\n${atom}\n\n- Next`);
+});
+
 test('exiting a sole empty list removes only its marker, then permits prose before the next block', () => {
   for (const marker of ['-', '7.']) {
     const source = `\uFEFF# Keep\r\n\r\n${marker}\r\n\r\n<p>Locked</p>\n`;

@@ -7566,6 +7566,13 @@ app.whenReady().then(async () => {
     win, evidence, action, open, page, frame, wait, waitPage, assertExact, pointer, click, shortcut, exact, save, screenshot,
     fixture: blankLines === '--blank-lines' ? null : blankLines.slice('--blank-lines='.length),
   }));
+  const listGapInsertion = process.argv.find(arg => arg.startsWith('--list-gap-insertion='));
+  if (listGapInsertion || process.argv.includes('--list-gap-insertion')) {
+    return tableCheckResult(...await require('./list-gap-insertion.cjs')({
+      evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut, exact, save, screenshot,
+      fixture: listGapInsertion?.slice('--list-gap-insertion='.length) || process.env.MARKALOO_LIST_GAP_FIXTURE,
+    }));
+  }
   const crossBlockArrows = process.argv.find(arg => arg.startsWith('--cross-block-arrows='));
   if (crossBlockArrows || process.argv.includes('--cross-block-arrows')) {
     return tableCheckResult(...await require('./cross-block-arrows.cjs')({

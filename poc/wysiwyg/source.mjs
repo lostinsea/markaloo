@@ -1317,6 +1317,53 @@ export function createSession(source, {
       return replaceAtBoundary(first, selected.length, at, selected.at(-1).to, '', null,
         'Erasing this text would change neighboring Markdown. Use Advanced to remove it.');
     },
+    emptyListGap(at, index) {
+      const { source, records } = current;
+      const first = records?.findIndex(record => record.from === at) ?? -1;
+      const record = records?.[first];
+      const selected = this.renderedBlocks().find(block => block.from === at);
+      if (!record || selected?.type !== 'list' || !selected.node || !Number.isInteger(index) || index < 0 ||
+          index >= selected.node.childCount - 1 || selected.node.child(index).textContent) return null;
+      const raw = source.slice(at, record.to);
+      const ending = raw.match(eols)?.[0];
+      const items = readBlock(record)?.token.items;
+      const marker = /^(-|\d+\.)\n$/.exec(items?.[index]?.raw)?.[1];
+      if (!ending || !marker || items.length !== selected.node.childCount) return null;
+      // Lexer item spans include lazy continuation lines and use normalized LF.
+      const before = items.slice(0, index).map(item => item.raw).join('').replace(/\n/g, ending);
+      if (!raw.startsWith(before + marker + ending)) return null;
+      const from = at + before.length, to = from + marker.length;
+      const left = before.slice(0, -ending.length);
+      const right = source.slice(to + ending.length, record.to);
+      const seam = index ? ending : first ? source.slice(records[first - 1].to, at) : '';
+      const seamEndings = seam.match(eols) ?? [];
+      const prefix = seamEndings.length === 1 ? seamEndings[0] : '';
+      const plan = (kind, markdown) => {
+        if (current.records !== records || current.source !== source || !markdown) return null;
+        const atom = markdown.replace(eols, ending);
+        const insert = prefix + atom + ending;
+        const candidate = source.slice(0, from) + insert + source.slice(to);
+        const next = scan(candidate);
+        const extra = index ? 2 : 1;
+        const delta = insert.length - (to - from);
+        const atomAt = from + prefix.length, atomEnd = atomAt + atom.length;
+        const rightAt = atomEnd + 2 * ending.length;
+        const changed = next?.[first + extra - 1], following = next?.[first + extra];
+        const listPart = (part, position, spelling, order) => part?.from === position &&
+          part.token.type === 'list' && part.token.ordered === (order != null) &&
+          (order == null || part.token.start === order) &&
+          candidate.slice(part.from, part.to) === spelling;
+        const order = selected.node.attrs.order;
+        if (next?.length !== records.length + extra ||
+            !sameRecords(records, next, 0, 0, first, 0) ||
+            !sameRecords(records, next, first + 1, first + extra + 1, records.length - first - 1, delta) ||
+            (index && !listPart(next[first], at, left, order)) ||
+            !listPart(following, rightAt, right, order == null ? null : order + index + 1) ||
+            changed?.from !== atomAt || changed.to !== atomEnd || label(changed) !== kind) return null;
+        return { candidate, splice: { from, to, insert }, caret: { from: rightAt, item: 0, anchor: 0, head: 0 } };
+      };
+      return { from, plan };
+    },
     replaceEmptyListItem(at, index, text) {
       const selected = this.renderedBlocks().find(record => record.from === at);
       const list = selected?.node;
