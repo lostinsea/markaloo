@@ -70,9 +70,12 @@ style picker to add prose after an active code block. In a flat list, Enter
 in a nonempty item splits the item; Enter or Backspace on an empty item exits
 to a paragraph caret. At an interior item, typing separates the lists while
 keeping the existing numbers to the right. Moving a caret alone never adds
-source bytes. Nested, loose, and task lists still use the normal renderer;
-their source is not writable in Visual. Raw HTML and CSS also keep the
-normal renderer's output and can be changed only in Advanced.
+source bytes. In tight nested and task lists with one source line per item,
+Visual also allows typing and Backspace in verified plain-text runs, including
+text beside a link or checkbox. Indentation, markers, links, and checkboxes
+are not editable through those runs. Use Advanced for structure, formatting,
+and lists with unsupported markup or continuation lines. Raw HTML and CSS
+also keep the normal renderer's output and can be changed only in Advanced.
 Drag across writable paragraphs to apply Bold, Italic, heading styles, or a
 flat list in one Undo step. Bulleted and numbered lists use only the selected
 text when a drag starts or ends inside a paragraph, leaving unselected text
@@ -107,6 +110,7 @@ node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --rendered-accepta
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --rendered-context
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --table-main
 npm run test:visual-full-cell-code
+npm run test:visual-list-text
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --table-cell-edges
 ```
 
@@ -116,6 +120,12 @@ beside it. The check verifies the fixture hash and edits a disposable copy.
 Run `npm run test:visual-empty-block-actions` in the Sandbox for the empty
 paragraph Table and Mermaid checks. To run them on the original stress fixture,
 first set `$env:MARKALOO_VISUAL_MANUAL_STRESS = 'C:\path\to\wysiwyg-stress.md'`.
+
+With the same stress path set, run `markaloo-check.cjs --list-text-stress` with
+Electron. It checks every source item under “Lists and links” in the pinned
+fixture using a native mouse click, Backspace, Undo/Redo, one typed character,
+and one combined Save/reopen. The per-item source offsets and verdicts are
+written to `list-text-matrix.json` in the printed evidence directory.
 
 For the manual feedback checks, run the same entry point separately with
 `--manual-feedback=toolbar`, `notes`, `toc`, `space`, `selection`, and

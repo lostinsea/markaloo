@@ -40,6 +40,7 @@ const shipping = [
 const gapSurface = between(surface, '  function patchGapParagraph(', '  function exitList(');
 const inputSurface = [
   ['function pointAt(', 'export function createSurface('],
+  ['  function listTextCaret(', '  function selectionPoints('],
   ['  function submit(tr,', '  function restoreStyleCaret('],
   ['  function bindingUpdates(', '  function patchPlainText('],
   ['  function patchProseRange(', '  function patchImage('],
@@ -280,7 +281,7 @@ test('trusted list Enter and printable input project only the list and place the
     session.submit(session.state.tr.setSelection(TextSelection.create(session.state.doc, position + 2)));
     const hosts = new Map([[focused, { element: focused, block, node, position, item: 0 }]]);
     const scope = vm.createContext({
-      session, commands, insertVisualText, hosts, imageHosts: new Map(), mapping: f.projection, owner: 12,
+      session, commands, insertVisualText, hosts, imageHosts: new Map(), listTextHosts: new Map(), mapping: f.projection, owner: 12,
       gap: null, active: hosts.get(focused), blockedImage: false, composing: false, tableInput: null,
       contextTarget: null, dragStart: null, shell: { hidden: false }, status: { dataset: {} },
       scroller: { scrollTop: 0, scrollLeft: 0 }, Node: f.context.Node, NodeFilter: { SHOW_TEXT: 4 },
@@ -567,7 +568,7 @@ for (const scenario of ['accept', 'owner refusal', 'focus lost during flush', 'o
     let scope;
     scope = vm.createContext({
       TextSelection, gap: target, mapping: f.projection, session, owner: 12, composing: false,
-      shell: { hidden: false }, viewer: f.viewer, hosts: new Map(), imageHosts: new Map(),
+      shell: { hidden: false }, viewer: f.viewer, hosts: new Map(), imageHosts: new Map(), listTextHosts: new Map(),
       document: { activeElement: f.gap, hasFocus: () => focused,
         getSelection: () => ({ isCollapsed: true, anchorNode: f.gap, anchorOffset: 0 }) },
       bindingUpdates: () => [], notify: () => {}, rebaseBindings: () => {},
@@ -656,7 +657,8 @@ test('retyping in the exact gap reopened by mounted Mermaid Delete does not redr
   const scope = vm.createContext({
     TextSelection, gap: null, gapRevision: 0, mapping: f.projection, session, owner: 12, composing: false,
     shell: { hidden: false }, viewer: f.viewer, hosts: new Map([[letter, removed]]),
-    imageHosts: new Map([[image, imageBinding]]), document, blockedImage: false, active: null, contextTarget: null,
+    imageHosts: new Map([[image, imageBinding]]), listTextHosts: new Map(), document,
+    blockedImage: false, active: null, contextTarget: null,
     cancelMouseDrag() {}, selectImage() {}, notify() {}, redraw: () => { redraws++; },
     addHost: body => body, place: (body, offset) => { placement = { body, offset }; },
     callbacks: {

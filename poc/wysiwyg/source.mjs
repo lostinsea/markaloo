@@ -45,7 +45,76 @@ const entity = /&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/gi;
 const invalidText = /[\u0000-\u0009\u000b-\u001f\u007f]/;
 const eols = /\r\n?|\n/g;
 const blockGap = '\n\n';
-const recordIndex = records => records?.map(({ from, to, token }) => ({ from, to, type: token.type }));
+const recordIndex = records => records?.map(({ from, to, token, listText }) =>
+  ({ from, to, type: token.type, ...(listText && { listText }) }));
+
+function listLineEnd(source, end) {
+  while (source[end] === ' ') end++;
+  return end;
+}
+
+// Prose-only islands for tight nested/task lists. Align one exact physical
+// line per lexer item; continuations, rich inline markup and loose items
+// remain opaque rather than being flattened into the writable list schema.
+function listTextPlan(token, raw) {
+  if (token.type !== 'list' || !token.items.some(item => item.task || item.tokens.some(t => t.type === 'list'))) return null;
+  const lines = raw.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g);
+  let run = 0;
+  function walk(list) {
+    if (list.loose) return null;
+    const items = [];
+    for (const item of list.items) {
+      const line = lines.next().value;
+      const marker = /^ *(?:[-+*]|\d{1,9}[.)]) /.exec(line?.[0] ?? '');
+      if (!marker) return null;
+      let from = marker[0].length;
+      const tokens = item.tokens.slice();
+      const box = item.task ? tokens.shift() : null;
+      if (item.task) {
+        if (box?.type !== 'checkbox' || !line[0].startsWith(box.raw, from)) return null;
+        from += box.raw.length;
+      }
+      const [body, child, extra] = tokens;
+      const lineText = line[0].replace(/(?:\r\n?|\n)$/, '');
+      if (body?.type !== 'text' || extra || child && child.type !== 'list' ||
+          !lineText.startsWith(body.text, from) || /[^ ]/.test(lineText.slice(from + body.text.length))) return null;
+      const parts = [];
+      for (const part of body.tokens ?? []) {
+        if (part.type === 'text' && part.raw === part.text && part.text.trim() && !part.text.match(entity)) {
+          parts.push({ run: run++, from: line.index + from, text: part.text });
+        } else if (part.type === 'link' && part.tokens.length === 1 &&
+            part.tokens[0].type === 'text' && part.tokens[0].raw === part.text) {
+          parts.push({ raw: part.raw, href: part.href, title: part.title, label: part.text });
+        } else return null;
+        if (!line[0].startsWith(part.raw, from)) return null;
+        from += part.raw.length;
+      }
+      const tail = lineText.slice(from);
+      if (!parts.length || /[^ ]/.test(tail) || tail && parts.at(-1).run == null) return null;
+      if (tail) {
+        // Marked trims spaces from the final item. Keep the exact authored
+        // suffix available at the caret so typing the next word can continue.
+        const last = parts.at(-1);
+        last.painted = last.text;
+        last.text += tail;
+      }
+      const nested = child ? walk(child) : null;
+      if (child && !nested) return null;
+      items.push({ checked: box?.checked ?? null, parts, nested });
+    }
+    return { ordered: list.ordered, start: list.start, items };
+  }
+  const plan = walk(token);
+  return plan && !lines.next().value?.[0] ? plan : null;
+}
+
+function listTextRun(plan, run) {
+  for (const { parts, nested } of plan.items) {
+    const part = parts.find(part => part.run === run) ?? (nested && listTextRun(nested, run));
+    if (part) return part;
+  }
+  return null;
+}
 
 // Marked sees LF. Only CRLF changes offset width; all positions still refer to
 // the original, including a BOM and gaps between lexer-owned blocks.
@@ -70,7 +139,9 @@ function scan(source) {
     cursor += token.raw.length;
     if (token.type !== 'space') {
       const raw = token.raw.replace(/\n+$/, '');
-      records.push({ from: at(start), to: at(start + raw.length), raw, token });
+      const from = at(start), to = at(start + raw.length);
+      records.push({ from, to, raw, token,
+        listText: token.type === 'list' ? listTextPlan(token, source.slice(from, listLineEnd(source, to))) : null });
     }
   }
   return cursor === text.length ? records : null;
@@ -305,8 +376,7 @@ function opaque(name, raw) {
   return nodes.opaque.create({ label: name, excerpt: raw.length > 240 ? `${raw.slice(0, 240)}...` : raw });
 }
 
-function open(source, opaqueRanges) {
-  const records = scan(source);
+function open(source, opaqueRanges, records = scan(source)) {
   const protectedSource = opaqueRanges?.(source) ?? [];
   const owners = [];
   let children;
@@ -972,7 +1042,7 @@ export function createSession(source, {
     const candidate = source.slice(0, at) + insert + source.slice(at);
     const nextRecords = records.slice(0, first), nextOwners = [], children = [];
     for (let i = 0; i < records.length; i++) {
-      const { from, to, type } = records[i];
+      const { from, to } = records[i];
       const owner = owners[i], section = doc.child(i);
       if (owner && (owner.first !== i || owner.count !== 1 || owner.from !== from || owner.to !== to ||
           section.type !== nodes.section || section.attrs.id !== i)) return null;
@@ -982,7 +1052,7 @@ export function createSession(source, {
         children.push(nodes.section.create({ id: first }, paragraph));
       }
       const ordinal = children.length;
-      if (i >= first) nextRecords.push({ from: from + shift, to: to + shift, type });
+      if (i >= first) nextRecords.push({ ...records[i], from: from + shift, to: to + shift });
       if (owner) nextOwners[ordinal] = i < first ? owner :
         { from: from + shift, to: to + shift, first: ordinal, count: 1 };
       children.push(owner && ordinal !== i ? nodes.section.create({ id: ordinal }, section.content) : section);
@@ -1062,6 +1132,36 @@ export function createSession(source, {
         }
       });
       return blocks;
+    },
+    replaceListText(at, run, start, end, insert) {
+      const base = current, { records, source } = base;
+      const first = records?.findIndex(record => record.from === at);
+      const record = records?.[first];
+      const part = record?.listText && listTextRun(record.listText, run);
+      const ambiguous = () => reject('This list edit would change protected Markdown. Use Advanced.');
+      if (!part || this.renderedBlocks().find(block => block.from === at)?.kind !== 'Unsupported list' ||
+          !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || end > part.text.length ||
+          source.slice(at + part.from, at + part.from + part.text.length) !== part.text ||
+          /[\r\n]/.test(insert) || invalidText.test(insert)) return ambiguous();
+      const text = part.text.slice(0, start) + insert + part.text.slice(end);
+      if (text === part.text) return { status: 'unchanged' };
+      if (!text.isWellFormed() || !text.trim() || expandShortcodes && expandShortcodes(text) !== text) return ambiguous();
+      const from = at + part.from + start, to = at + part.from + end;
+      const candidate = source.slice(0, from) + insert + source.slice(to);
+      const delta = insert.length - (to - from);
+      const parsed = scan(candidate);
+      if (parsed?.length !== records.length || !sameRecords(records, parsed, 0, 0, first, 0) ||
+          !sameRecords(records, parsed, first + 1, first + 1, records.length - first - 1, delta) ||
+          parsed[first].from !== at || !parsed[first].listText ||
+          listLineEnd(candidate, parsed[first].to) !== listLineEnd(source, record.to) + delta) return ambiguous();
+      // Only the chosen text run may change interpretation. This also proves
+      // nesting, checkbox state, link resolution and every sibling after lexing.
+      const signature = (plan, edited) => JSON.stringify(plan, (key, value) =>
+        key === 'from' || key === 'painted' ? undefined : edited && value === part ? { ...part, text } : value);
+      if (signature(parsed[first].listText, false) !== signature(record.listText, true)) return ambiguous();
+      const update = open(candidate, opaqueRanges, parsed);
+      if (update.state.doc.child(first).attrs.label !== 'Unsupported list') return ambiguous();
+      return admit({ ...update, validation: 'whole' }, { from, to, insert }, update.state, undefined, undefined, base);
     },
     historyBlock({ from, to }) {
       const { records, owners, state } = current;

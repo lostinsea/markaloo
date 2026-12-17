@@ -33,10 +33,12 @@ let seeded;
 const historyStress = process.argv.find(arg => arg.startsWith('--history-stress='))?.slice('--history-stress='.length);
 const listGapTiming = process.argv.find(arg => arg.startsWith('--list-gap-timing='));
 const headingFormat = process.argv.find(arg => /^--heading-format(?:-baseline|-stress)?$/.test(arg));
+const listText = process.argv.find(arg => /^--list-text(?:-stress)?$/.test(arg));
 const watchdog = setTimeout(() => {
   try { seeded?.watchdog(); }
   finally { console.error('Visual POC watchdog expired'); app.exit(2); }
-}, seededInvocation || historyStress || listGapTiming || headingFormat ? 270000 : nativeImageOpen ? 130000 : 100000);
+}, listText === '--list-text-stress' ? 1500000 :
+  seededInvocation || historyStress || listGapTiming || headingFormat ? 270000 : nativeImageOpen ? 130000 : 100000);
 try {
   if (seededInvocation) {
     console.log(`Evidence: ${evidence}`);
@@ -7568,6 +7570,10 @@ app.whenReady().then(async () => {
     });
     return results && tableCheckResult(...results);
   }
+  if (listText) return tableCheckResult(...await require('./list-text.cjs')({
+    win, evidence, action, open, page, frame, waitPage, pointerAt, click, shortcut, exact, save, screenshot,
+    stress: listText === '--list-text-stress', fixture: process.env.MARKALOO_VISUAL_MANUAL_STRESS,
+  }));
   const listControls = process.argv.find(arg => /^--list-controls(?:=|$)/.test(arg));
   if (listControls) return tableCheckResult(...await require('./list-controls.cjs')({
     win, evidence, action, open, page, frame, wait, waitPage, assertExact, pointer, click, shortcut, exact, save, screenshot,

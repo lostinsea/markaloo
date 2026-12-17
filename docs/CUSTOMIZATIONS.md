@@ -664,7 +664,10 @@ flowchart LR
   middle item enters Gap without changing source. Table and Mermaid can replace
   that empty marker directly, without dummy text. Cancel restores the same gap
   and caret; insertion is one Undo step, leaving the remaining items and their
-  numbering intact. Nested or otherwise unmapped lists remain source-only.
+  numbering intact. Tight nested and task items can expose individual
+  source-verified text runs without making their list structure editable.
+  Links, checkbox state and markers stay outside the caret host. A list
+  with ambiguous or multiline items remains source-only.
 - In an isolated flat body list, typing into the gap splits the list around
   a plain paragraph without redrawing the document. Deleting the last
   character restores the exact empty marker and the gap caret when the list
