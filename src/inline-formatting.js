@@ -1476,7 +1476,7 @@ window.MarkalooInlineFormatting = (() => {
     return first && last ? { first, last } : null;
   }
 
-  function changeCellList(shape, start, end, tag, frameEdge, sourceSlice) {
+  function changeCellList(shape, start, end, tag, frameEdge, sourceSlice, offsets) {
     const list = shape.top.children.find(group => isCellList(group.copy) && group.start <= start && end <= group.end);
     if (!list) return null;
     const items = list.children;
@@ -1508,18 +1508,33 @@ window.MarkalooInlineFormatting = (() => {
       sources.push(`<${kind}${attribute}>` + sourceSlice(parts[from].from, parts[to - 1].to) + `</${kind}>`);
       for (let i = from; i < to; i++) wrapper.append(items[i].copy);
     };
-    const inline = node => node && !isCellList(node) && node.nodeName !== 'BR';
     wrap(original, order, 0, first, true);
+    const edgeEscapes = [], unwrappedBodies = [];
     if (unwrap) {
-      if (!first && inline(list.copy.previousSibling)) br();
+      // The outer list tags may have been inserted in the middle of a
+      // line. Only the boundary between list items represents a break.
+      const joinsText = !first && list.copy.previousSibling?.nodeType === Node.TEXT_NODE ||
+        last === items.length - 1 && list.copy.nextSibling?.nodeType === Node.TEXT_NODE;
       for (let i = first; i <= last; i++) {
         if (i > first) br();
         const body = [...items[i].copy.childNodes];
+        const raw = sourceSlice(parts[i].bodyFrom, parts[i].bodyTo);
         starts.push(body[0]);
         result.push(...body);
-        sources.push(sourceSlice(parts[i].bodyFrom, parts[i].bodyTo));
+        // A Markdown token formed at one seam may end at the opposite edge
+        // of the unwrapped text; either literal edge can break that token.
+        for (const edge of [i === first && 'start', i === last && 'end']) {
+          if (!joinsText || !edge) continue;
+          const before = edge === 'start';
+          const char = raw[before ? 0 : raw.length - 1];
+          const text = body.at(before ? 0 : -1);
+          if (text?.nodeType === Node.TEXT_NODE && /^[!-~]$/.test(char) && text.data.at(before ? 0 : -1) === char) {
+            edgeEscapes.push({ index: sources.length, before, entity: `&#${char.charCodeAt(0)};` });
+          }
+        }
+        unwrappedBodies.push({ index: sources.length, item: items[i], part: parts[i] });
+        sources.push(raw);
       }
-      if (last === items.length - 1 && inline(list.copy.nextSibling)) br();
     } else {
       let start = 1;
       if (tag === 'ol') {
@@ -1548,9 +1563,92 @@ window.MarkalooInlineFormatting = (() => {
         updated.point(node, 0);
       return base + Math.max(0, Math.min(point, item.innerEnd) - item.innerStart);
     };
-    return { from, to, source: sources.join(''), selection: {
+    const spell = edges => {
+      const alternate = [...sources];
+      for (const { index, before, entity } of edges) {
+        alternate[index] = before ? entity + alternate[index].slice(1) : alternate[index].slice(0, -1) + entity;
+      }
+      return alternate.join('');
+    };
+    const variants = [[], ...edgeEscapes.map(edge => [edge])];
+    if (edgeEscapes.length === 2) {
+      // A one-byte item already has the same escape at both edges.
+      const [left, right] = edgeEscapes;
+      if (left.index !== right.index || sources[left.index].length > 1) variants.push(edgeEscapes);
+    }
+    const spellings = variants.map(spell);
+    function closingParentheses(variant) {
+      const sourceStarts = [], positions = new Set();
+      let next = offsets[from];
+      for (const source of sources) {
+        sourceStarts.push(next);
+        next += source.length;
+      }
+      const shifts = new Map(variants[variant].map(({ index, before, entity }) =>
+        [sourceStarts[index] + (before ? 0 : sources[index].length - 1), entity.length - 1]));
+      const collect = (frame, body) => {
+        for (const child of frame.children) {
+          const tagName = child.copy.tagName;
+          if (inlineTags.has(tagName) && tagName !== 'A' && tagName !== 'CODE') collect(child, body);
+          for (const unit of child.units || []) {
+            if (unit.raw !== ')' || unit.atomic || unit.sourceStart < body.part.bodyFrom ||
+                unit.sourceEnd > body.part.bodyTo) continue;
+            const at = sourceStarts[body.index] + offsets[unit.sourceStart] - offsets[body.part.bodyFrom];
+            if (shifts.has(at)) continue;
+            let shifted = at;
+            for (const [edge, delta] of shifts) if (edge < at) shifted += delta;
+            positions.add(shifted);
+          }
+        }
+      };
+      for (const body of unwrappedBodies) collect(body.item, body);
+      return positions;
+    }
+    return { from, to, spellings, closingParentheses: unwrap ? closingParentheses : null, selection: {
       start: translate(first, start), end: translate(last, end),
     } };
+  }
+
+  function escapeCellListLinkClosers(value, eligible, marked, links, transform, matches) {
+    const entity = '&#41;';
+    // Escaping a Marked link's closing parenthesis can expose another one.
+    // Only respell proven literal text in selected items and bound reparses.
+    for (let retries = 8; retries > 0 && eligible.size; retries--) {
+      const { text, offsets } = visualCellSource(value);
+      const { expanded, sourceOffset } = expandCellText(text, transform);
+      const lexer = new marked.Lexer({ ...marked.defaults, tokenizer: null });
+      lexer.tokens.links = links;
+      let at = 0;
+      const edits = new Set();
+      for (const token of lexer.inlineTokens(expanded)) {
+        at += token.raw.length;
+        if ((token.type === 'link' || token.type === 'image') && /^!?\[/.test(token.raw) && token.raw.endsWith(')')) {
+          const end = offsets[sourceOffset(at - 1)];
+          if (!eligible.has(end)) continue;
+          edits.add(end);
+          // Only bare destinations can absorb adjacent closers after the
+          // first becomes an entity. Leave punctuation after a title intact.
+          if (token.title === null && token.href && token.raw.endsWith(token.href + ')')) {
+            for (let adjacent = end + 1; eligible.has(adjacent); adjacent++) edits.add(adjacent);
+          }
+        }
+      }
+      if (!edits.size) break;
+      const pieces = [], remaining = new Set();
+      let cursor = 0, delta = 0;
+      for (const position of eligible) {
+        if (!edits.has(position)) {
+          remaining.add(position + delta);
+          continue;
+        }
+        pieces.push(value.slice(cursor, position), entity);
+        cursor = position + 1;
+        delta += entity.length - 1;
+      }
+      value = pieces.join('') + value.slice(cursor);
+      if (matches(value)) return value;
+      eligible = remaining;
+    }
   }
 
   /**
@@ -1661,11 +1759,22 @@ window.MarkalooInlineFormatting = (() => {
         return false;
       };
       if (list) {
-        const changed = changeCellList(shape, start, end, tag, frameEdge, sourceSlice);
+        const changed = changeCellList(shape, start, end, tag, frameEdge, sourceSlice, offsets);
         if (changed) {
-          const next = candidate(changed.from, changed.to, changed.source);
-          if (!Number.isInteger(changed.selection.start) || !Number.isInteger(changed.selection.end) ||
-              !matches(next, changed.selection)) return refuse('projection');
+          if (!Number.isInteger(changed.selection.start) || !Number.isInteger(changed.selection.end)) {
+            return refuse('projection');
+          }
+          let next = changed.spellings.map(source => candidate(changed.from, changed.to, source))
+            .find(value => matches(value, changed.selection));
+          if (next === undefined && changed.closingParentheses) {
+            for (const [variant, source] of changed.spellings.entries()) {
+              const joined = candidate(changed.from, changed.to, source);
+              next = escapeCellListLinkClosers(joined, changed.closingParentheses(variant), marked, links, transform,
+                value => matches(value, changed.selection));
+              if (next !== undefined) break;
+            }
+          }
+          if (next === undefined) return refuse('projection');
           onSelection?.(changed.selection);
           return next;
         }
