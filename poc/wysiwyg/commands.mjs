@@ -44,9 +44,11 @@ function changeListItems(state, dispatch, type) {
   const right = last + 1 < items.length ? list.type.create(list.type === nodes.ordered_list ?
     { order: list.attrs.order + last + 1 } : list.attrs, items.slice(last + 1)) : null;
   let begin = $from.before(2), end = $from.after(2), prefixSize = 0;
+  const index = $from.index(1);
+  let order = null;
   let middle = selected.map(item => item.firstChild);
   if (!unwrap) {
-    const section = $from.node(1), index = $from.index(1);
+    const section = $from.node(1);
     const previous = !left && index > 0 && section.child(index - 1);
     const following = !right && section.maybeChild(index + 1);
     const before = previous?.type === type ? previous : null;
@@ -56,7 +58,7 @@ function changeListItems(state, dispatch, type) {
       const leftOrder = before && before.attrs.order + before.childCount;
       const rightOrder = after && after.attrs.order - selected.length;
       if ((before && after && leftOrder !== rightOrder) || (after && rightOrder < 0)) return false;
-      const order = leftOrder ?? rightOrder ?? 1;
+      order = leftOrder ?? rightOrder ?? 1;
       if (order + selected.length - 1 > 999999999) return false;
       attrs = { order: before?.attrs.order ?? order };
     }
@@ -88,8 +90,9 @@ function changeListItems(state, dispatch, type) {
     if (index > last) return positions.at(-1) + selected.at(-1).firstChild.content.size;
     return positions[index - first] + point.parentOffset;
   };
-  const tr = state.tr.replaceWith(begin, end, [left, ...middle, right].filter(Boolean));
-  if (unwrap) tr.setMeta('unwrapList', true);
+  const tr = state.tr.replaceWith(begin, end, [left, ...middle, right].filter(Boolean))
+    .setMeta('listConversion', { index, first, last, order, unwrap,
+      joinLeft: begin < $from.before(2), joinRight: end > $from.after(2) });
   dispatch(tr.setSelection(TextSelection.create(tr.doc, rebase($anchor), rebase($head))));
   return true;
 }

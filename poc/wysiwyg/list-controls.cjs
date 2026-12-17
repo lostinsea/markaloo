@@ -29,15 +29,19 @@ module.exports = async function listControls({ win, evidence, action, open, page
     await open(pristine, heading);
     await assertExact('opened the byte-pinned 526366-byte input before staging flat body cases', original);
     await page(`(() => {
-      const li = [...viewer.querySelectorAll('li li')].find(item =>
-        item.firstChild?.nodeType === Node.TEXT_NODE && item.firstChild.data.trim() === 'Nested observation');
-      if (!li || !li.querySelector('li') || li.closest('[contenteditable=true]')) throw new Error('Unproved nested list fixture');
+      const li = [...viewer.querySelectorAll('li li')].find(item => item.querySelector('li') &&
+        item.firstChild?.textContent.trim() === 'Nested observation');
+      if (!li || li.closest('[contenteditable=true]')) throw new Error('Unproved nested list structure');
+      const child = li.firstChild;
+      const text = child.nodeType === Node.TEXT_NODE ? child : child.firstChild;
+      if (text?.nodeType !== Node.TEXT_NODE) throw new Error('Unproved nested list text');
       li.scrollIntoView({block:'center', behavior:'instant'});
-      getSelection().collapse(li.firstChild, 3);
+      if (child.isContentEditable) child.focus({preventScroll:true});
+      getSelection().collapse(text, 3);
     })()`);
     await frame();
-    await pointer(action('ordered'));
-    await assertExact('an unmapped nested child and its indentation remain byte-exact', original);
+    if (!await page(`document.querySelector(${q(action('ordered'))}).disabled`)) await pointer(action('ordered'));
+    await assertExact('a nested child and its protected list structure remain byte-exact', original);
   }
   const eol = original.match(/\r?\n/)[0], gap = eol + eol;
   const ordered = ['7. Alpha', '8. Beta', '9. Gamma', '10. Omega'].join(eol);
@@ -136,6 +140,100 @@ module.exports = async function listControls({ win, evidence, action, open, page
     await ready();
     assert.equal(await exact(), expected);
   };
+  const left = '- C02 left A\r\n- C02 left B';
+  const right = '3. C02 right A\n4. C02 right B';
+  const mixed = original.slice(0, seam) + left + '\r\n\n' + right + gap + original.slice(seam);
+  await scenario('body list conversion preserves mixed line endings through Save and reopen', mixed, async file => {
+    const before = fs.readFileSync(file);
+    const start = Buffer.byteLength(original.slice(0, seam));
+    const second = start + left.indexOf('- C02 left B');
+    const end = start + left.length;
+    const edits = [
+      [start, start + 1, '1.'],
+      [second, second + 1, '2.'],
+      [end + 2, end + 3, ''],
+    ];
+    const preserved = [];
+    let offset = 0, savedOffset = 0;
+    const chunks = [];
+    for (const [from, to, insert] of [...edits, [before.length, before.length, '']]) {
+      const exact = before.subarray(offset, from);
+      preserved.push({ before: [offset, from], saved: [savedOffset, savedOffset + exact.length] });
+      chunks.push(exact, Buffer.from(insert));
+      offset = to;
+      savedOffset += exact.length + insert.length;
+    }
+    const expected = Buffer.concat(chunks).toString('utf8');
+    const bulletA = '#viewer ul > li:nth-child(1)[contenteditable=true]';
+    const bulletB = '#viewer ul > li:nth-child(2)[contenteditable=true]';
+    const orderedA = '#viewer ol > li:nth-child(1)[contenteditable=true]';
+    const orderedB = '#viewer ol > li:nth-child(2)[contenteditable=true]';
+    const range = `getSelection().anchorNode?.textContent === 'C02 left B' &&
+      getSelection().focusNode?.textContent === 'C02 left A'`;
+    const orderedDOM = `(() => {
+      const first = document.querySelector(${q(orderedA)});
+      return first?.textContent === 'C02 left A' && first.parentElement.start === 1 &&
+        JSON.stringify([...first.parentElement.children].map(li => [li.textContent, li.isContentEditable])) ===
+        JSON.stringify([['C02 left A',true],['C02 left B',true],['C02 right A',true],['C02 right B',true]]);
+    })()`;
+    await setRange(bulletB, 3, bulletA, 2);
+    await waitPage('the backward range covers only the mixed case left list', range);
+    await pressState(action('bullet'), true);
+    await pointer(action('ordered'));
+    await readExact('mixed conversion preserves the right LF and every byte outside the marker/seam edits', expected);
+    await ready();
+    await waitPage('mixed conversion retains the target range and projected ordered siblings', `${range} && ${orderedDOM}`);
+    if (fixture) await screenshot('c02-mixed-ordered.png');
+    await restore(mixed, expected);
+    await finish(file, expected);
+    await waitPage('saved mixed list reopened as four writable ordered items', orderedDOM);
+    const saved = fs.readFileSync(file);
+    assert.deepEqual(saved, Buffer.concat(chunks));
+    for (const entry of preserved) {
+      assert.deepEqual(saved.subarray(...entry.saved), before.subarray(...entry.before));
+    }
+    if (fixture) {
+      await setRange(orderedA, 2);
+      await screenshot('c02-mixed-reopened.png');
+      fs.writeFileSync(path.join(evidence, 'c02-mixed-byte-report.json'), JSON.stringify({
+        fixture: { bytes: Buffer.byteLength(original), sha256: fixtureHash },
+        before: { bytes: before.length, sha256: hash(before) },
+        saved: { bytes: saved.length, sha256: hash(saved) },
+        edits, preserved,
+      }, null, 2));
+    }
+    await setRange(orderedA, 2);
+    await pressState(action('ordered'), true);
+    await pointer(action('ordered'));
+    const plain = expected.replace('1. C02 left A\r\n', 'C02 left A\r\n\r\n');
+    await readExact('remove the left marker without normalizing the remaining list', plain);
+    await ready();
+    await waitPage('the left item became a paragraph and the ordered remainder starts at two', `(() => {
+      const p = getSelection().anchorNode?.parentElement;
+      return p?.tagName === 'P' && p.textContent === 'C02 left A' &&
+        p.nextElementSibling?.start === 2;
+    })()`);
+    if (fixture) await screenshot('c02-mixed-plain.png');
+    await restore(expected, plain);
+    await pointer(action('undo'));
+    await readExact('return to the reopened numbered document', expected);
+    await ready();
+    await setRange(orderedA, 2, orderedB, 3);
+    await pointer(action('bullet'));
+    const bullets = original.slice(0, seam) + left + '\r\n\r\n' + right + gap + original.slice(seam);
+    await readExact('switch the left range back to bullets and keep the right list exact', bullets);
+    await ready();
+    await waitPage('the left bulleted range is separate from the surviving ordered neighbors',
+      `document.querySelector(${q(bulletA)})?.textContent === 'C02 left A' &&
+       document.querySelector(${q(bulletB)})?.textContent === 'C02 left B' &&
+       [...viewer.querySelectorAll('ol')].some(list => list.start === 3 && list.firstElementChild.textContent === 'C02 right A')`);
+    if (fixture) await screenshot('c02-mixed-bullets.png');
+    await restore(expected, bullets);
+    await pointer(action('undo'));
+    await readExact('leave the saved document clean', expected);
+    await waitPage('the saved document has no pending change', '!hasUnsavedChanges && !pendingSaves.size');
+  });
+
   await scenario('body list buttons isolate a run and keep surviving ordinals', seeded, async file => {
     await setRange('#viewer ol[start="7"] > li:nth-child(2)[contenteditable=true]', 2);
     await pressState(action('ordered'), true);
@@ -176,10 +274,18 @@ module.exports = async function listControls({ win, evidence, action, open, page
       entry.focus(); getSelection().collapse(entry, 0);
     })()`);
     await frame();
+    const beforeGap = await page(`({
+      dirty: hasUnsavedChanges, undo: document.querySelector(${q(action('undo'))}).disabled,
+      redo: document.querySelector(${q(action('redo'))}).disabled
+    })`);
     await pressState(action('bullet'), true);
     await pointer(action('bullet'));
     await waitPage('empty middle marker enters Gap', 'document.activeElement?.matches(".wysiwyg-gap")');
     assert.equal(await exact(), plain);
+    assert.deepEqual(await page(`({
+      dirty: hasUnsavedChanges, undo: document.querySelector(${q(action('undo'))}).disabled,
+      redo: document.querySelector(${q(action('redo'))}).disabled
+    })`), beforeGap);
     if (fixture) await finish(file, plain);
   });
 

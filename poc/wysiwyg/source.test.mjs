@@ -227,6 +227,106 @@ test('switching a reopened fragment back rejoins adjacent compatible ordered lis
   }
 });
 
+test('body list marker changes keep mixed adjacent lists and reopened history byte-exact', () => {
+  const prefix = '\uFEFF# Résumé\r\n\r\n* Parent\n  * Child\r\n\r\n';
+  const suffix = '\r\n# Adjacent heading\n\nKeep *these* bytes.\r\n';
+  const bullet = '- Left A\r\n- Left B';
+  const right = '3. Right A\n4. Right B';
+  const original = prefix + bullet + '\r\n \t\n' + right + suffix;
+  const ordered = prefix + '1. Left A\r\n2. Left B\r\n' + right + suffix;
+  const plain = prefix + 'Left A\r\n\r\n2. Left B\r\n' + right + suffix;
+  const split = prefix + '- Left A\r\n- Left B\r\n\r\n' + right + suffix;
+  const joinsOnLeft = prefix + '1. Right A\r2. Right B\r\n \n' + bullet + suffix;
+  const joinedOnLeft = prefix + '1. Right A\r2. Right B\r\n3. Left A\r\n4. Left B' + suffix;
+  const convert = (source, name, start, end = start) => {
+    const session = createSession(source);
+    const blocks = session.renderedBlocks();
+    assert.ok(blocks.some(block => block.kind === 'Unsupported list' && block.listText));
+    const point = label => {
+      for (const { node, position } of blocks) {
+        let found;
+        if (node?.type !== schema.nodes.bullet_list && node?.type !== schema.nodes.ordered_list) continue;
+        node.forEach((item, offset) => {
+          if (item.textContent === label) found = position + offset + 4;
+        });
+        if (found != null) return found;
+      }
+      assert.fail(`Missing writable item: ${label}`);
+    };
+    const anchor = point(start), head = point(end);
+    const type = name === 'ordered' ? schema.nodes.ordered_list : schema.nodes.bullet_list;
+    assert.equal(session.submitRange(anchor, head, commands.get(name), undefined, type).status, 'changed');
+    return session;
+  };
+  for (const [source, action, start, end, expected] of [
+    [original, 'ordered', 'Left B', 'Left A', ordered],
+    [ordered, 'ordered', 'Left A', 'Left A', plain],
+    [ordered, 'bullet', 'Left A', 'Left B', split],
+    [joinsOnLeft, 'ordered', 'Left A', 'Left B', joinedOnLeft],
+  ]) {
+    const session = convert(source, action, start, end);
+    assert.deepEqual(Buffer.from(session.save()), Buffer.from(expected));
+    assert.equal(session.state.selection.$anchor.parent.textContent, start);
+    assert.equal(session.state.selection.$head.parent.textContent, end);
+    assert.equal(session.history('undo'), true);
+    assert.deepEqual(Buffer.from(session.save()), Buffer.from(source));
+    assert.equal(session.history('redo'), true);
+    const reopened = createSession(decodeMarkdown(session.save()));
+    assert.deepEqual(Buffer.from(reopened.save()), Buffer.from(expected));
+    assert.ok(reopened.renderedBlocks().some(block => block.kind === 'writable' &&
+      block.node.textContent.includes('Right A')));
+  }
+});
+
+test('a reopened mixed list supports Enter and an exact zero-width gap, but not a mixed-ending paragraph unwrap', () => {
+  const source = '1. Left\r\n2.\n3. Right\r\n4. Tail';
+  const session = createSession(source);
+  const before = Buffer.from(source);
+  const gap = session.emptyListGap(0, 1);
+  assert.equal(gap?.from, source.indexOf('2.'));
+  assert.deepEqual(Buffer.from(session.save()), before);
+  assert.equal(session.canUndo, false);
+  const table = '| Head |\n| --- |\n| Cell |';
+  const proposed = gap.plan('Table', table);
+  assert.equal(proposed?.candidate, '1. Left\r\n\r\n' + table + '\n\n3. Right\r\n4. Tail');
+  assert.equal(session.replaceEmptyListItem(0, 1, 'Plain').status, 'changed');
+  assert.equal(session.source, '1. Left\r\n\r\nPlain\n\n3. Right\r\n4. Tail');
+  assert.equal(session.history('undo'), true);
+  assert.deepEqual(Buffer.from(session.save()), before);
+  select(session, 4 + 'Left'.length);
+  assert.equal(command(session, 'enter').status, 'changed');
+  assert.equal(session.source, '1. Left\r\n2.\r\n3.\n4. Right\r\n5. Tail');
+
+  const continuation = createSession('1. Alpha\r\ncontinuation\n2. Beta\r\n3. Gamma');
+  select(continuation, 6);
+  assert.equal(command(continuation, 'enter').status, 'changed');
+  assert.equal(continuation.source, '1. Al\r\n2. pha\r\ncontinuation\n3. Beta\r\n4. Gamma');
+
+  const lazy = '- First\r\nsecond\nthird\n- Last';
+  const multiline = createSession(lazy);
+  select(multiline, 4);
+  assert.equal(command(multiline, 'bullet').status, 'rejected');
+  assert.deepEqual(Buffer.from(multiline.save()), Buffer.from(lazy));
+});
+
+test('list removal adds only the separator needed by the affected seam', () => {
+  const original = 'Before\r\n- First\r\n- Second\n- Third\n1. Right\n2. Last';
+  const session = createSession(original);
+  const list = session.renderedBlocks()[1];
+  select(session, list.position + 3, list.position + list.node.nodeSize - 3);
+  assert.equal(command(session, 'bullet').status, 'changed');
+  assert.equal(session.source, 'Before\r\n\r\nFirst\r\n\r\nSecond\n\nThird\n1. Right\n2. Last');
+
+  const marker = createSession('- First\r\n- Second\n-\r\nAfter');
+  const tail = marker.renderedBlocks()[0];
+  select(marker, tail.position + tail.node.nodeSize - 3);
+  assert.equal(marker.state.selection.$cursor?.parent.textContent, '');
+  let result;
+  assert.equal(removeEmptyListTail(marker.state, tr => { result = marker.submit(tr); }), true);
+  assert.equal(result.status, 'changed');
+  assert.equal(marker.source, '- First\r\n- Second\n\r\nAfter');
+});
+
 test('removing the first list marker does not merge its text into preceding prose', () => {
   for (const eol of ['\n', '\r\n', '\r']) {
     const source = ['Intro', '- Alpha', '- Beta'].join(eol);

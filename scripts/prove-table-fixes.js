@@ -5990,8 +5990,8 @@ const REVERTS = [
   {
     id: "VISUAL-NO-BULLET-TYPING", what: "send the exact NO_BULLET input transaction through whole-source validation",
     file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: "test:visual-list-gap",
-    from: "      if (ending && literalList(original) && literalGapLine &&",
-    to: "      if (false && ending && literalList(original) && literalGapLine &&",
+    from: "      if (item?.ending && literalList(original) && literalGapLine &&",
+    to: "      if (false && item?.ending && literalList(original) && literalGapLine &&",
     expect: [/^NO_BULLET typing patches and restores its marker$/,
       /^punctuation-first Backspace restores the exact NO_BULLET marker$/,
       /^ordinary Table Apply Undo Redo Delete restores the exact NO_BULLET marker$/,
@@ -6100,8 +6100,20 @@ const REVERTS = [
     file: path.join(ROOT, "poc", "wysiwyg", "commands.mjs"), suite: "test:visual-list-controls",
     from: "      return changeListItems(state, dispatch, type);",
     to: "      return false;",
-    expect: [/^body list buttons isolate a run and keep surviving ordinals$/],
+    expect: [/^body list buttons isolate a run and keep surviving ordinals$/,
+      /^body list conversion preserves mixed line endings through Save and reopen$/],
     mustPass: [/^main Visual cell list buttons switch and remove the selected item$/,
+      /^popup list buttons switch and remove the selected item$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "VISUAL-LIST-CONVERSION-EOLS", what: "serialize list conversion with the first line ending across its entire splice",
+    file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: "test:visual-list-controls",
+    from: "  if (listConversion) return exactListConversion(source, records, owner, before, listConversion);",
+    to: "  // Use generic structural serialization instead of preserving the list item spelling.",
+    expect: [/^body list conversion preserves mixed line endings through Save and reopen$/],
+    mustPass: [/^body list buttons isolate a run and keep surviving ordinals$/,
+      /^main Visual cell list buttons switch and remove the selected item$/,
       /^popup list buttons switch and remove the selected item$/],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
@@ -36031,7 +36043,8 @@ function exactShutdownTailForMutation(r) {
   // reordered or added line, and every fatal marker remain health failures.
   if (r.id === "R454" && r.suite === "test:popups") return R454_POPUP_POLICY_WIRING_TAIL;
   if (r.id === "R319") return R319_MERMAID_SCOPE_TAIL;
-  if (["VISUAL-BODY-LIST-RUN", "VISUAL-CELL-LIST-RUN"].includes(r.id) && r.suite === "test:visual-list-controls") {
+  if (["VISUAL-BODY-LIST-RUN", "VISUAL-LIST-CONVERSION-EOLS", "VISUAL-CELL-LIST-RUN"].includes(r.id) &&
+      r.suite === "test:visual-list-controls") {
     return VISUAL_LIST_PROOF_ONLY_SHUTDOWN_TAIL;
   }
   if (["VISUAL-NO-BULLET-INSERTION", "VISUAL-LIST-GAP-HISTORY", "VISUAL-NO-BULLET-TYPING",
@@ -36361,7 +36374,7 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-CROSS-BLOCK-ARROWS,VISUAL-ARROW-NESTED-LIST-SPANS,VISUAL-ARROW-NESTED-LIST-ROW,VISUAL-ARROW-COLUMN,VISUAL-ARROW-WRAP-AFFINITY,VISUAL-ARROW-CODE-END," +
         "VISUAL-ARROW-DESTINATION-AFFINITY,VISUAL-ARROW-PREFERRED-COLUMN,VISUAL-ARROW-RTL-EDGE,VISUAL-ARROW-CODE-ENTRY-SCROLL," +
         "VISUAL-NO-BULLET-INSERTION,VISUAL-NO-BULLET-TYPING,VISUAL-LIST-GAP-HISTORY,VISUAL-LIST-GAP-RECEIPT-PUNCTUATION,VISUAL-LIST-GAP-RECEIPT-ORDINARY," +
-        "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-BODY-LIST-RUN,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
+        "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-BODY-LIST-RUN,VISUAL-LIST-CONVERSION-EOLS,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
         "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,EXIT-EXACT-DRAFT,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +

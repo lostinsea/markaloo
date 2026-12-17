@@ -338,6 +338,9 @@ export function partialListRange({ $from, $to }, type) {
     blocks: Fragment.fromArray([prefix, list, suffix].filter(Boolean)) };
 }
 
+const isList = node => node.type === nodes.bullet_list || node.type === nodes.ordered_list;
+const listMarker = (list, index) => list.type === nodes.bullet_list ? '-' : `${list.attrs.order + index}.`;
+
 function serializeBlock(node) {
   switch (node.type.name) {
     case 'paragraph': return serializeInline(node);
@@ -345,9 +348,8 @@ function serializeBlock(node) {
     case 'bullet_list':
     case 'ordered_list': {
       const lines = [];
-      const order = node.type === nodes.ordered_list ? node.attrs.order : null;
       node.forEach((item, _, i) => {
-        const marker = order === null ? '-' : `${order + i}.`;
+        const marker = listMarker(node, i);
         const body = serializeInline(item.firstChild);
         lines.push(body ? `${marker} ${body}` : marker);
       });
@@ -396,7 +398,7 @@ function open(source, opaqueRanges, records = scan(source)) {
       const serialized = projected && serializeBlock(projected);
       if (projected && (serialized === record.raw ||
           projected.type === nodes.paragraph && serialized === canonicalParagraph(record.raw)) &&
-          new Set(original.match(eols)).size <= 1) {
+          (isList(projected) || new Set(original.match(eols)).size <= 1)) {
         owners[id] = { from: record.from, to: record.to, first: id, count: 1 };
         return nodes.section.create({ id }, projected);
       }
@@ -650,9 +652,104 @@ function exactSpelledSpaceJoin(left, right, $from, $to, joined, eol, canonical) 
 // Space entities can also be significant at an inline mark boundary.
 const hasSpelledSpaces = raw => raw.startsWith(' ') || raw.endsWith(' ') || raw.includes(spaceEntity);
 
-function exactReplacement(source, records, owner, before, changed, rendered, ending, selection, partialList) {
+function exactListItems(raw, list) {
+  const parts = raw.split(/(\r\n?|\n)/);
+  let cursor = 0, from = 0;
+  const items = [];
+  for (let i = 0; i < list.childCount; i++) {
+    const body = serializeInline(list.child(i).firstChild);
+    const marker = listMarker(list, i) + (body ? ' ' : '');
+    const end = cursor + 2 * (body.match(/\n/g)?.length ?? 0) + 1;
+    const item = parts.slice(cursor, end).join('');
+    if (item.replace(eols, '\n') !== marker + body) return null;
+    const to = from + item.length, ending = parts[end] ?? '';
+    items.push({ from, to, marker, body: item.slice(marker.length), ending });
+    from = to + ending.length;
+    cursor = end + 1;
+  }
+  return cursor === parts.length + 1 ? items : null;
+}
+
+function exactListConversion(source, records, owner, before, edit) {
+  const { index, first, last, order, unwrap, joinLeft, joinRight, gapLine } = edit;
+  if (owner.count !== before.childCount) return null;
+  const at = owner.first + index;
+  const { from, to } = records[at];
+  const raw = source.slice(from, to);
+  const items = exactListItems(raw, before.child(index));
+  if (!items) return null;
+  const result = [];
+  for (const [i, item] of items.entries()) {
+    const selected = i >= first && i <= last;
+    // A mixed-ending paragraph is not a writable block on reopen.
+    if (selected && unwrap && new Set(item.body.match(eols)).size > 1) return null;
+    const marker = unwrap ? '' : (order === null ? '-' : `${order + i - first}.`) + (item.body ? ' ' : '');
+    result.push(selected ? (gapLine ?? marker + item.body) : raw.slice(item.from, item.to));
+    const { ending } = item;
+    // Separate newly distinct blocks without changing the existing line ending.
+    result.push(i === first - 1 || i === last || selected && unwrap ? ending + ending : ending);
+  }
+  let prefix = source.slice(owner.from, from), suffix = source.slice(to, owner.to);
+  // The first ending terminates the preceding item. Only the blank lines
+  // after it (including any indentation on them) disappear when runs join.
+  const joinEnding = gap => gap === '' ? '' : /^(\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r(?!\n)|\n))*$/.exec(gap)?.[1];
+  if (joinLeft) {
+    const { to: end } = records[at - 1];
+    const ending = joinEnding(source.slice(end, from));
+    if (ending == null) return null;
+    prefix = source.slice(owner.from, end) + ending;
+  }
+  if (joinRight) {
+    const { from: start } = records[at + 1];
+    const ending = joinEnding(source.slice(to, start));
+    if (ending == null) return null;
+    suffix = ending + source.slice(start, owner.to);
+  }
+  return { text: prefix + result.join('') + suffix };
+}
+
+function spellBlockEndings(raw, original, block, ending, nextBlock, selection) {
+  const endings = isList(block) ? original.match(eols) ?? [] : [];
+  if (new Set(endings).size <= 1) return raw.replace(/\n/g, ending);
+  const { $cursor } = selection;
+  if (nextBlock?.type === block.type && nextBlock.childCount === block.childCount + 1 &&
+      $cursor?.depth === 4 && $cursor.node(2) === block) {
+    // Enter splits one item but can renumber every ordered marker after it.
+    // Bind the new break to the caret's item rather than diffing those markers.
+    const split = $cursor.index(2), old = exactListItems(original, block), next = exactListItems(raw, nextBlock);
+    const breaks = old?.[split].body.match(eols) ?? [];
+    const retained = next && (next[split].body.match(eols)?.length ?? 0);
+    if (old && next && breaks.length === retained + (next[split + 1].body.match(eols)?.length ?? 0) &&
+        old.every((_, i) => i === split || block.child(i).eq(nextBlock.child(i + Number(i > split))))) {
+      let internal = 0;
+      return next.map((item, i) => {
+        const prior = old[i - Number(i > split)];
+        const body = i === split || i === split + 1 ? item.body.replace(eols, () => breaks[internal++]) : prior.body;
+        const eol = i === split ? breaks[internal] ?? (prior.ending || breaks.at(-1) || old[split - 1]?.ending || ending) :
+          prior.ending;
+        return item.marker + body + eol;
+      }).join('');
+    }
+  }
+  // Rebasing an insertion/removal retains the endings in its unchanged prefix
+  // and suffix. If both sides of a multiline replacement disagree on the
+  // number of breaks, there is no unique spelling to carry over.
+  const normalized = original.replace(eols, '\n');
+  const splice = minimalSplice(0, normalized, raw);
+  const at = normalized.slice(0, splice.from).match(/\n/g)?.length ?? 0;
+  const removed = normalized.slice(splice.from, splice.to).match(/\n/g)?.length ?? 0;
+  const inserted = splice.insert.match(/\n/g)?.length ?? 0;
+  if (removed && inserted && removed !== inserted) return null;
+  if (!removed && inserted) endings.splice(at, 0, ...Array(inserted).fill(endings[at] ?? endings[at - 1] ?? ending));
+  else if (!inserted && removed) endings.splice(at, removed);
+  let index = 0;
+  return raw.replace(/\n/g, () => endings[index++]);
+}
+
+function exactReplacement(source, records, owner, before, changed, rendered, ending, selection, partialList, listConversion) {
   const { from, to, first, count } = owner;
   const at = index => records[first + index];
+  if (listConversion) return exactListConversion(source, records, owner, before, listConversion);
   if (partialList) {
     const split = partialListRange(selection, partialList);
     if (!split || count !== before.childCount) return null;
@@ -680,20 +777,22 @@ function exactReplacement(source, records, owner, before, changed, rendered, end
         rendered[rendered.length - 1] = spellEdges(raw, rendered.at(-1), false, true);
       }
     }
-    return { text: rendered.join(blockGap).replace(/\n/g, ending) };
+    const text = spellBlockEndings(rendered.join(blockGap), source.slice(from, to), before.firstChild, ending,
+      rendered.length === 1 ? changed.firstChild : null, selection);
+    return text == null ? null : { text };
   }
   if (count === rendered.length) {
-    const text = rendered.map((raw, index) => {
+    const blocks = rendered.map((raw, index) => {
       const record = at(index), next = index + 1 < count ? at(index + 1) : null;
       const exact = source.slice(record.from, record.to);
       const own = exact.match(eols)?.[0] ?? source.slice(record.to).match(eols)?.[0] ?? ending;
       const previous = before.child(index), nextBlock = changed.child(index);
       const spelled = previous.type === nodes.paragraph && nextBlock.type === nodes.paragraph ?
         spellEdges(exact, raw) : raw;
-      const block = previous.eq(nextBlock) ? exact : spelled.replace(/\n/g, own);
-      return block + (next ? source.slice(record.to, next.from) : '');
-    }).join('');
-    return { text };
+      const block = previous.eq(nextBlock) ? exact : spellBlockEndings(spelled, exact, previous, own, nextBlock, selection);
+      return block == null ? null : block + (next ? source.slice(record.to, next.from) : '');
+    });
+    return blocks.includes(null) ? null : { text: blocks.join('') };
   }
   let left = 0, right = 0;
   while (left < count && left < rendered.length && before.child(left).eq(changed.child(left))) left++;
@@ -713,6 +812,9 @@ function exactReplacement(source, records, owner, before, changed, rendered, end
     if (left + right === rendered.length &&
         changed.content.eq(before.content.cutByIndex(0, left).append(before.content.cutByIndex(count - right, count)))) {
       const start = at(left).from, end = at(count - 1 - right).to;
+      for (let i = left; i < count - right; i++) {
+        if (isList(before.child(i)) && new Set(source.slice(at(i).from, at(i).to).match(eols)).size > 1) return null;
+      }
       // Keep the separators in source without claiming them as part of the resulting section.
       return {
         text: source.slice(from, start) + source.slice(end, to),
@@ -765,7 +867,7 @@ function exactReplacement(source, records, owner, before, changed, rendered, end
   return { text: source.slice(from, start) + interior + source.slice(end, to) };
 }
 
-function rewrite(current, owner, before, changed, fullValidation, expandShortcodes, partialList, unwrapList) {
+function rewrite(current, owner, before, changed, fullValidation, expandShortcodes, partialList, listConversion) {
   const { source, records } = current;
   const { from, to, first, count } = owner;
   const original = source.slice(from, to);
@@ -792,7 +894,7 @@ function rewrite(current, owner, before, changed, fullValidation, expandShortcod
     }
   }
   const exact = exactReplacement(source, records, owner, before, changed, rendered, ending,
-    current.state.selection, partialList);
+    current.state.selection, partialList, listConversion);
   if (!exact) return null;
   let { text: replacement, leading = 0, trailing = 0 } = exact;
   if (!replacement.isWellFormed() || (!replacement && records.length !== count)) return null;
@@ -804,22 +906,32 @@ function rewrite(current, owner, before, changed, fullValidation, expandShortcod
     validateLocalList(current, owner, changed, original, replacement));
   let validated = local ? { records: local, count } :
     validateWhole(current, owner, changed, candidate, replacement, delta, leading, trailing);
-  if (!validated && unwrapList) {
+  if (!validated && listConversion?.unwrap) {
     const previous = records[first - 1], following = records[first + count];
     const seam = (oldBlock, newBlock, gap) =>
       (oldBlock.type === nodes.ordered_list || oldBlock.type === nodes.bullet_list) &&
       newBlock.type === nodes.paragraph && /^(?:\r\n|\r|\n)$/.test(gap) ? gap : '';
     const left = previous ? seam(before.firstChild, changed.firstChild, source.slice(previous.to, from)) : '';
     const right = following ? seam(before.lastChild, changed.lastChild, source.slice(to, following.from)) : '';
-    if (!left && !right) return null;
     // A marker can interrupt prose where the unwrapped paragraph cannot.
-    replacement = left + replacement + right;
-    leading += left.length;
-    trailing += right.length;
-    delta += left.length + right.length;
-    splice = minimalSplice(from, original, replacement);
-    candidate = source.slice(0, splice.from) + splice.insert + source.slice(splice.to);
-    validated = validateWhole(current, owner, changed, candidate, replacement, delta, leading, trailing);
+    for (const [prefix, suffix] of [[left, ''], ['', right], ...(left && right ? [[left, right]] : [])]) {
+      if (!prefix && !suffix) continue;
+      const text = prefix + replacement + suffix;
+      const edit = minimalSplice(from, original, text);
+      const draft = source.slice(0, edit.from) + edit.insert + source.slice(edit.to);
+      const shift = delta + prefix.length + suffix.length;
+      validated = validateWhole(current, owner, changed, draft, text, shift,
+        leading + prefix.length, trailing + suffix.length);
+      if (validated) {
+        replacement = text;
+        leading += prefix.length;
+        trailing += suffix.length;
+        delta = shift;
+        splice = edit;
+        candidate = draft;
+        break;
+      }
+    }
     if (!validated) return null;
   }
   if (!validated) {
@@ -835,7 +947,8 @@ function rewrite(current, owner, before, changed, fullValidation, expandShortcod
 
     // The empty marker can be what ends a list before a single-newline neighbor.
     // Keep its preceding newline outside the owned section; a lone CR must not absorb the following LF.
-    const separator = ending === '\r' && gap === '\n' ? '\r\n' : ending;
+    const previousEnding = original.match(eols)?.at(-1) ?? ending;
+    const separator = previousEnding === '\r' && gap === '\n' ? '\r\n' : previousEnding;
     splice = minimalSplice(from, original, replacement + separator);
     candidate = source.slice(0, splice.from) + splice.insert + source.slice(splice.to);
     delta += separator.length;
@@ -1099,7 +1212,7 @@ export function createSession(source, {
       return reject('Edit inside one writable section.', 'proseProtected');
     }
     const update = rewrite(base, owner, tr.before.child(i), changed, fullValidation, expandShortcodes,
-      tr.getMeta('partialList'), tr.getMeta('unwrapList'));
+      tr.getMeta('partialList'), tr.getMeta('listConversion'));
     if (update?.shortcode) return rejectShortcode();
     if (!update) return reject('This Markdown change is ambiguous. Use Advanced in Markaloo.');
     const { splice, ...snapshot } = update;
@@ -1500,17 +1613,14 @@ export function createSession(source, {
       if (!record || selected?.type !== 'list' || !selected.node || !Number.isInteger(index) || index < 0 ||
           index >= selected.node.childCount - 1 || selected.node.child(index).textContent) return null;
       const raw = source.slice(at, record.to);
-      const ending = raw.match(eols)?.[0];
-      const items = readBlock(record)?.token.items;
-      const marker = /^(-|\d+\.)\n$/.exec(items?.[index]?.raw)?.[1];
-      if (!ending || !marker || items.length !== selected.node.childCount) return null;
-      // Lexer item spans include lazy continuation lines and use normalized LF.
-      const before = items.slice(0, index).map(item => item.raw).join('').replace(/\n/g, ending);
-      if (!raw.startsWith(before + marker + ending)) return null;
-      const from = at + before.length, to = from + marker.length;
-      const left = before.slice(0, -ending.length);
-      const right = source.slice(to + ending.length, record.to);
-      const seam = index ? ending : first ? source.slice(records[first - 1].to, at) : '';
+      const items = exactListItems(raw, selected.node);
+      const item = items?.[index];
+      if (!item?.ending || item.body) return null;
+      const { ending } = item;
+      const from = at + item.from, to = at + item.to;
+      const left = index ? raw.slice(0, items[index - 1].to) : '';
+      const right = raw.slice(item.to + ending.length);
+      const seam = index ? items[index - 1].ending : first ? source.slice(records[first - 1].to, at) : '';
       const seamEndings = seam.match(eols) ?? [];
       const prefix = seamEndings.length === 1 ? seamEndings[0] : '';
       const plan = (kind, markdown) => {
@@ -1555,19 +1665,19 @@ export function createSession(source, {
       const attrs = list.type === nodes.ordered_list ? { order: list.attrs.order + index + 1 } : list.attrs;
       const right = list.type.create(attrs, items.slice(index + 1));
       const paragraph = nodes.paragraph.create(null, schema.text(text));
-      const first = current.records.findIndex(record => record.from === at), ending = current.source
-        .slice(at, selected.to).match(eols)?.[0];
+      const first = current.records.findIndex(record => record.from === at);
       const original = current.source.slice(at, selected.to);
+      const itemsAt = exactListItems(original, list);
+      const item = itemsAt?.[index];
       const children = left ? [left, paragraph, right] : [paragraph, right];
       const line = serializeBlock(paragraph);
       // A lone exclamation mark is a paragraph, not a Markdown opener.
       // Keep the ordinary text grammar and the list seam proof unchanged.
       const literalGapLine = plainLine.test(line) || line === '!';
-      if (ending && literalList(original) && literalGapLine &&
-          (!expandShortcodes || !line.includes(':') || expandShortcodes(line) === line) &&
-          original === serializeBlock(list).replace(/\n/g, ending)) {
-        const halves = [left, right].map(part => part ? serializeBlock(part).replace(/\n/g, ending) : '');
-        const prefix = left ? halves[0] + ending.repeat(2) : '', suffix = ending.repeat(2) + halves[1];
+      if (item?.ending && literalList(original) && literalGapLine &&
+          (!expandShortcodes || !line.includes(':') || expandShortcodes(line) === line)) {
+        const prefix = left ? original.slice(0, item.from) + itemsAt[index - 1].ending : '';
+        const suffix = item.ending + original.slice(item.to);
         const listGap = { at, index, original, prefix, suffix };
         const replacement = prefix + line + suffix;
         const local = replacement.length <= 4096 && replaceLiteralListGap(first, 1, replacement, children,
@@ -1577,6 +1687,9 @@ export function createSession(source, {
       const position = selected.position + (left?.nodeSize ?? 0);
       const transaction = current.state.tr.replaceWith(selected.position, selected.position + list.nodeSize,
         children);
+      if (item) transaction.setMeta('listConversion', {
+        index: current.state.doc.resolve(selected.position + 1).index(1), first: index, last: index, unwrap: true, gapLine: line,
+      });
       transaction.setSelection(TextSelection.create(transaction.doc, position + 1 + text.length));
       const result = this.submit(transaction);
       if (result.status !== 'changed') return result;
