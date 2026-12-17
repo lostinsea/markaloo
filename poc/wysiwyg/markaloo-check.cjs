@@ -7566,6 +7566,13 @@ app.whenReady().then(async () => {
     win, evidence, action, open, page, frame, wait, waitPage, assertExact, pointer, click, shortcut, exact, save, screenshot,
     fixture: blankLines === '--blank-lines' ? null : blankLines.slice('--blank-lines='.length),
   }));
+  const crossBlockArrows = process.argv.find(arg => arg.startsWith('--cross-block-arrows='));
+  if (crossBlockArrows || process.argv.includes('--cross-block-arrows')) {
+    return tableCheckResult(...await require('./cross-block-arrows.cjs')({
+      win, evidence, action, open, page, frame, waitPage, pointer, click, shortcut, exact, save, screenshot,
+      fixture: crossBlockArrows?.slice('--cross-block-arrows='.length) || process.env.MARKALOO_ARROW_FIXTURE,
+    }));
+  }
   const feedback = process.argv.find(arg => arg.startsWith('--manual-feedback='));
   const partialSelection = process.argv.find(arg => /^--partial-selection(?:=|$)/.test(arg));
   const singleProse = process.argv.find(arg => arg.startsWith('--single-prose='));

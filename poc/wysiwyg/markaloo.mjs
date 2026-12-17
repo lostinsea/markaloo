@@ -1,4 +1,5 @@
 import { TextSelection } from 'prosemirror-state';
+import { arrowRow, sameArrowRow, wrapGlyphEdge } from './arrow-geometry.mjs';
 import { codeLanguageCommand, commands, insertVisualText, multilineConversionRefused, removeEmptyListTail } from './commands.mjs';
 import { createSession, schema } from './source.mjs';
 export { applyMermaid, mermaidTarget } from './contextual.mjs';
@@ -370,6 +371,7 @@ export function createSurface(viewer, callbacks) {
   });
 
   let session, owner, mapping, hosts = new Map(), active, gap, pendingCaret, contextTarget;
+  let verticalArrow;
   let historySession;
   let gapRevision = 0;
   document.addEventListener('focusin', () => {
@@ -471,6 +473,7 @@ export function createSurface(viewer, callbacks) {
   function retireBindings(failed = false, canRetire = null) {
     const lostField = fieldDialog.retire(failed, true);
     if (lostField === null || (canRetire && !canRetire())) return false;
+    verticalArrow = null;
     focusTableInput(null);
     for (const table of keyboardTables.keys()) retireKeyboardTable(table);
     if (failed) warningFocus = null;
@@ -500,6 +503,7 @@ export function createSurface(viewer, callbacks) {
     if (!host || !endHost || !viewer.contains(host.element) || !viewer.contains(endHost.element)) return false;
     const a = pointAt(host.element, anchor), b = pointAt(endHost.element, head);
     if (!a || !b) return false;
+    verticalArrow = null;
     active = host;
     selectImage(null);
     blockedImage = false;
@@ -509,10 +513,10 @@ export function createSurface(viewer, callbacks) {
     return true;
   }
 
-  function revealCaret(element = active?.element, fallback = null) {
+  function revealCaret(element = active?.element, fallback = null, paintedRow = null) {
     const selection = document.getSelection();
-    let caret;
-    if (element?.contains(selection.focusNode)) {
+    let caret = paintedRow;
+    if (!caret && element?.contains(selection.focusNode)) {
       const range = document.createRange();
       range.setStart(selection.focusNode, selection.focusOffset);
       range.collapse(true);
@@ -752,6 +756,213 @@ export function createSurface(viewer, callbacks) {
     if (!state.selection.eq(mapped)) session.submit(state.tr.setSelection(mapped));
     active = host;
     return host;
+  }
+
+  function nextArrowHost(origin, step) {
+    const after = step > 0 ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING;
+    let next;
+    for (const candidate of hosts.values()) {
+      const el = candidate.element;
+      if (el === origin || !(origin.compareDocumentPosition(el) & after) ||
+          next && !(el.compareDocumentPosition(next.element) & after) ||
+          !viewer.contains(el) || el.textContent !== candidate.text || !el.checkVisibility({ visibilityProperty: true })) continue;
+      next = candidate;
+    }
+    return next;
+  }
+
+  function arrowLayout(host) {
+    const { element, text } = host;
+    const length = host.node.content.size;
+    const rtl = getComputedStyle(element).direction === 'rtl';
+    const range = document.createRange();
+    const rect = (start, end = start) => {
+      range.setStart(...pointAt(element, start, true));
+      range.setEnd(...pointAt(element, end, start === end));
+      return range.getBoundingClientRect();
+    };
+    const glyphOtherEdge = (offset, upper) => {
+      range.setStart(...pointAt(element, offset - (upper ? 1 : 0), true));
+      range.setEnd(...pointAt(element, offset + (upper ? 0 : 1)));
+      // Collapse within this glyph's run, never into an adjacent bidi DOM node.
+      range.collapse(upper);
+      return range.getBoundingClientRect();
+    };
+    const wrap = offset => {
+      if (offset <= 0 || offset >= length ||
+          (host.node.type.spec.code && text.slice(offset - 1, offset + 1).includes('\n'))) return null;
+      const before = rect(offset - 1, offset), after = rect(offset, offset + 1);
+      return before.height && after.height && !sameArrowRow(before, after) ? { before, after } : null;
+    };
+    const row = (offset, upper = false, split = wrap(offset)) => {
+      if (!split) {
+        const caret = rect(offset);
+        if (caret.height) return caret;
+        // An isolated preformatted newline has a line box but no collapsed
+        // rect. The display suffix can paint the final authored caret row.
+        if (offset < text.length) {
+          const next = rect(offset, offset + 1);
+          if (next.height) return next;
+        }
+        return offset ? rect(offset - 1, offset) : element.getBoundingClientRect();
+      }
+      const glyph = upper ? split.before : split.after;
+      const x = wrapGlyphEdge(glyph, glyphOtherEdge(offset, upper), upper, rtl);
+      return { top: glyph.top, bottom: glyph.bottom, height: glyph.height, left: x, right: x };
+    };
+    const fragments = () => {
+      range.setStart(element, 0);
+      range.setEnd(...pointAt(element, length, true));
+      return [...range.getClientRects(), row(length)];
+    };
+    // Don't require horizontal navigation to visit the unpainted point after
+    // a terminal code newline before it can leave the host.
+    const last = host.node.type.spec.code && text[length - 1] === '\n' && !rect(length).height &&
+      (length === text.length || !rect(length, length + 1).height) ? length - 1 : length;
+    const startOn = target => {
+      // A failed hit test (for example a clipped code line) still must land
+      // on the requested row. Glyph rows are monotonic in source order.
+      let start = 0, end = length;
+      while (start < end) {
+        const middle = (start + end) >>> 1;
+        const glyph = rect(middle, middle + 1);
+        if (glyph.bottom <= target.top || !sameArrowRow(glyph, target) && glyph.top < target.top) start = middle + 1;
+        else end = middle;
+      }
+      return start;
+    };
+    return { element, length, last, rect, wrap, row, fragments, startOn };
+  }
+
+  function selectArrowPoint(selection, layout, offset, upper = false) {
+    selection.collapse(...pointAt(layout.element, upper ? offset - 1 : offset, true));
+    // A DOM point alone has no affinity. Blink's line end command produces
+    // the upstream caret without recollapsing it onto the next row.
+    if (upper) selection.modify('move', 'forward', 'lineboundary');
+  }
+
+  function placeArrowRow(selection, layout, row, x, fallback) {
+    const { element, length } = layout;
+    const scrolled = scroller.scrollTop;
+    const pre = element.closest('pre');
+    const horizontal = pre?.scrollLeft;
+    const padding = Math.min(0.25, (row.right - row.left) / 2);
+    const column = Math.max(row.left + padding, Math.min(x, row.right - padding));
+    revealCaret(element, null, { ...row, left: column, right: column });
+    // Sticky toolbar and offscreen targets have to be revealed before hit testing.
+    const dy = (scroller.scrollTop - scrolled) * scroller.currentCSSZoom;
+    const dx = pre ? (pre.scrollLeft - horizontal) * pre.currentCSSZoom : 0;
+    const clip = pre?.getBoundingClientRect();
+    const hitX = clip ? Math.max(clip.left + 1, Math.min(column - dx, clip.right - 1)) : column;
+    const hit = document.caretRangeFromPoint(hitX, (row.top + row.bottom) / 2 - dy);
+    // Hit geometry is in the new viewport; the row was measured
+    // before reveal moved the scrollport.
+    const revealedRow = { ...row, top: row.top - dy, bottom: row.bottom - dy };
+    if (hit && element.contains(hit.startContainer)) {
+      const offset = Math.min(length, domTextOffset(element, hit.startContainer, hit.startOffset));
+      const split = layout.wrap(offset);
+      const upper = !!split && sameArrowRow(split.before, revealedRow);
+      if (sameArrowRow(layout.row(offset, upper, split), revealedRow)) {
+        selectArrowPoint(selection, layout, offset, upper);
+        return upper;
+      }
+    }
+    selectArrowPoint(selection, layout, fallback ?? layout.startOn(revealedRow));
+    return false;
+  }
+
+  function moveArrow(event) {
+    const vertical = event.key === 'ArrowUp' || event.key === 'ArrowDown';
+    if (!vertical && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' ||
+        !event.isTrusted || event.defaultPrevented || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+    const selection = document.getSelection();
+    const origin = document.activeElement;
+    if (event.target !== origin || selection.rangeCount !== 1 || !selection.isCollapsed) return false;
+    const host = hosts.get(origin);
+    const fromGap = origin === gap?.element && !origin.textContent && hasGapCaret(selection);
+    if (!fromGap && (!host || !origin.contains(selection.focusNode) || host.text !== origin.textContent)) return false;
+    const step = vertical ? (event.key === 'ArrowDown' ? 1 : -1) :
+      ((event.key === 'ArrowRight') !== (getComputedStyle(origin).direction === 'rtl') ? 1 : -1);
+    if (fromGap && !vertical && gap.lines) {
+      const stop = gapStop(selection) + step;
+      if (stop >= 0 && stop < gap.lines.length) {
+        event.preventDefault();
+        placeGapCaret(stop);
+        return true;
+      }
+    }
+    const layout = host && arrowLayout(host);
+    const offset = host ? Math.min(layout.length, domTextOffset(origin, selection.focusNode, selection.focusOffset)) : 0;
+    if (!vertical && host && (step > 0 ? offset < layout.last : offset !== 0)) return false;
+    let x, upper, row, split, retained;
+    const pre = origin.closest('pre');
+    const arrowScrollLeft = pre?.scrollLeft;
+    if (vertical) {
+      const previous = verticalArrow;
+      retained = previous?.host === origin && previous.source === session.source &&
+        previous.node === selection.focusNode && previous.offset === selection.focusOffset;
+      split = layout?.wrap(offset);
+      if (split) {
+        if (retained) upper = previous.upper;
+        else {
+          selection.modify('move', 'backward', 'lineboundary');
+          upper = domTextOffset(origin, selection.focusNode, selection.focusOffset) !== offset;
+        }
+      }
+      const currentRow = layout ? layout.row(offset, upper, split) : origin.getBoundingClientRect();
+      x = retained ? previous.x : currentRow.left;
+      row = layout && arrowRow(layout.fragments(), currentRow, step);
+      if (!retained && !row && host?.node.type.spec.code && !layout.rect(offset).height &&
+          currentRow.left === currentRow.right) x = null;
+    }
+    const next = !row && nextArrowHost(origin, step);
+    if (!row && !next) {
+      if (split && !retained) selectArrowPoint(selection, layout, offset, upper);
+      return false;
+    }
+    if (!vertical && host && !(step > 0 && layout.last < layout.length)) {
+      // A logical endpoint can still have native horizontal travel within
+      // a bidi run. Keep that move rather than transferring to another host.
+      selection.modify('move', event.key === 'ArrowRight' ? 'right' : 'left', 'character');
+      if (origin.contains(selection.focusNode) &&
+          domTextOffset(origin, selection.focusNode, selection.focusOffset) !== offset) {
+        event.preventDefault();
+        return true;
+      }
+    }
+
+    let destination = layout, landedUpper = false, targetScrollLeft = arrowScrollLeft, codeX = x;
+    if (row) {
+      if (retained && pre && pre === verticalArrow.pre) {
+        codeX = verticalArrow.codeX - (arrowScrollLeft - verticalArrow.scrollLeft) * pre.currentCSSZoom;
+      }
+      landedUpper = placeArrowRow(selection, layout, row, codeX);
+    } else {
+      destination = arrowLayout(next);
+      const edge = step > 0 ? 0 : destination.last;
+      if (!place(next, edge) || document.activeElement !== next.element) {
+        if (split && !retained && document.activeElement === origin) selectArrowPoint(selection, layout, offset, upper);
+        return false;
+      }
+      if (vertical && x !== null && destination.length) {
+        row = arrowRow(destination.fragments(), destination.row(edge), 0);
+        landedUpper = placeArrowRow(selection, destination, row, x, edge);
+      } else revealCaret(next.element, next.element);
+      // On entry, the viewport column is relative to the revealed scrollport,
+      // not the scroll position the fence retained from an earlier visit.
+      targetScrollLeft = destination.element.closest('pre')?.scrollLeft;
+    }
+    if (vertical && x !== null) {
+      const targetPre = destination.element.closest('pre');
+      verticalArrow = {
+        host: destination.element, source: session.source, node: selection.focusNode, offset: selection.focusOffset,
+        x, codeX, upper: landedUpper, pre: targetPre,
+        scrollLeft: targetScrollLeft,
+      };
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
   }
 
   function watchCaretNavigation(onRetire, heading = false) {
@@ -2124,7 +2335,12 @@ export function createSurface(viewer, callbacks) {
   });
   viewer.addEventListener('pointercancel', cancelMouseDrag);
   window.addEventListener('blur', cancelMouseDrag);
+  window.addEventListener('blur', () => { verticalArrow = null; });
+  document.addEventListener('pointerdown', () => { verticalArrow = null; }, true);
+  document.addEventListener('focusin', () => { verticalArrow = null; }, true);
   viewer.addEventListener('keydown', event => {
+    if (event.isTrusted && (event.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey ||
+        event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) verticalArrow = null;
     if (shell.hidden || !session) return;
     if (composing || event.isComposing) {
       if (composing && event.isTrusted && event.key === 'Tab' && !event.isComposing &&
@@ -2157,6 +2373,7 @@ export function createSurface(viewer, callbacks) {
         return;
       }
     }
+    if (moveArrow(event)) return;
     const command = !event.altKey && (event.ctrlKey || event.metaKey) && {
       b: 'strong', i: 'em', u: 'underline', s: 'save', z: event.shiftKey ? 'redo' : 'undo', y: 'redo',
     }[event.key.toLowerCase()];
