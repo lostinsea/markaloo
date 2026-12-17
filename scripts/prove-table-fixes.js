@@ -5816,8 +5816,8 @@ const REVERTS = [
   {
     id: "VISUAL-CROSS-BLOCK-ARROWS", what: "disable the handoff between verified Visual writing hosts",
     file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
-    from: "    const next = !row && nextArrowHost(origin, step);",
-    to: "    const next = null;",
+    from: "    const handoff = !row && nextArrowHost(origin, step, listRow);",
+    to: "    const handoff = null;",
     expect: [/^Visual arrows cross paragraphs and headings in both directions$/,
       /^Visual arrows preserve the vertical column across writing hosts$/,
       /^Visual arrows skip Table and Mermaid atoms without editing them$/,
@@ -5836,12 +5836,41 @@ const REVERTS = [
       /^Visual wrap navigation uses the Hebrew glyph edge in an LTR paragraph$/,
       /^Visual horizontal arrows preserve native travel at a bidi endpoint$/,
       /^Visual arrow handoff back to prose keeps the original viewport column$/,
-      /^Visual two Downs recover the prose column on a previously scrolled code row$/],
+      /^Visual two Downs recover the prose column on a previously scrolled code row$/,
+      /^Visual vertical arrows use different rows across writable runs beside a protected link$/,
+      /^Visual End and Down reach exact nested list text runs and preserve Save authority$/],
     mustPass: [/^Visual arrows preserve intra-host motion, modifiers and selection$/,
       /^Visual arrows keep native wrapped prose and multiline code movement$/,
       /^Visual Down from the other side of a soft wrap stays native$/,
       /^Visual arrows keep the preferred column through a short wrap row$/],
-    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 19,
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 21,
+  },
+  {
+    id: "VISUAL-ARROW-NESTED-LIST-SPANS", what: "omit verified nested list text runs from the arrow transfer",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
+    from: "    for (const bindings of [hosts, listTextHosts]) {",
+    to: "    for (const bindings of [hosts]) {",
+    also: {
+      from: "    const host = hosts.get(origin) ?? (listHost && listTextCaret(listHost) ? listHost : null);",
+      to: "    const host = hosts.get(origin);",
+    },
+    expect: [/^Visual End and Down reach exact nested list text runs and preserve Save authority$/,
+      /^Visual vertical arrows use different rows across writable runs beside a protected link$/],
+    mustPass: [/^Visual arrows travel around a protected nested list in both directions$/,
+      /^Visual arrows reach list items, empty items and temporary plain gaps$/,
+      /^Visual arrows skip Table and Mermaid atoms without editing them$/,
+      /^Visual two Downs recover the prose column on a previously scrolled code row$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "VISUAL-ARROW-NESTED-LIST-ROW", what: "allow vertical arrows to land sideways on another run of the same list row",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
+    from: "        if (listRow && bindings === listTextHosts && el.parentElement === origin.parentElement) {",
+    to: "        if (false) {",
+    expect: [/^Visual vertical arrows use different rows across writable runs beside a protected link$/],
+    mustPass: [/^Visual End and Down reach exact nested list text runs and preserve Save authority$/,
+      /^Visual arrows travel around a protected nested list in both directions$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
     id: "VISUAL-ARROW-COLUMN", what: "land at the block edge regardless of the departing column",
@@ -5858,10 +5887,12 @@ const REVERTS = [
       /^Visual arrows travel around a protected nested list in both directions$/,
       /^Visual wrap navigation uses the Hebrew glyph edge in an LTR paragraph$/,
       /^Visual arrow handoff back to prose keeps the original viewport column$/,
-      /^Visual two Downs recover the prose column on a previously scrolled code row$/],
+      /^Visual two Downs recover the prose column on a previously scrolled code row$/,
+      /^Visual vertical arrows use different rows across writable runs beside a protected link$/,
+      /^Visual End and Down reach exact nested list text runs and preserve Save authority$/],
     mustPass: [/^Visual arrows preserve intra-host motion, modifiers and selection$/,
       /^Visual arrows keep native wrapped prose and multiline code movement$/],
-    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 11,
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 13,
   },
   {
     id: "VISUAL-ARROW-WRAP-AFFINITY", what: "misread the downstream side of a departing wrap as the row above",
@@ -5877,7 +5908,7 @@ const REVERTS = [
   {
     id: "VISUAL-ARROW-CODE-END", what: "land at the unpainted point after a terminal code newline",
     file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
-    from: "    const last = host.node.type.spec.code && text[length - 1] === '\\n' && !rect(length).height &&\n" +
+    from: "    const last = code && text[length - 1] === '\\n' && !rect(length).height &&\n" +
       "      (length === text.length || !rect(length, length + 1).height) ? length - 1 : length;",
     to: "    const last = length;",
     expect: [/^Visual arrows leave blank code edge rows without losing the caret$/],
@@ -5903,11 +5934,12 @@ const REVERTS = [
     expect: [/^Visual arrows cross paragraphs and headings in both directions$/,
       /^Visual arrows keep the preferred column through a short block$/,
       /^Visual arrows keep the preferred column through a short wrap row$/,
-      /^Visual arrow handoff back to prose keeps the original viewport column$/],
+      /^Visual arrow handoff back to prose keeps the original viewport column$/,
+      /^Visual End and Down reach exact nested list text runs and preserve Save authority$/],
     mustPass: [/^Visual arrows preserve the vertical column across writing hosts$/,
       /^Visual Down preserves the destination soft-wrap affinity$/,
       /^Visual two Downs recover the prose column on a previously scrolled code row$/],
-    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 4,
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 5,
   },
   {
     id: "VISUAL-ARROW-RTL-EDGE", what: "always use the LTR side of the glyph nearest a soft wrap",
@@ -5924,16 +5956,16 @@ const REVERTS = [
     id: "VISUAL-ARROW-CODE-ENTRY-SCROLL", what: "anchor the code column before revealing the entry row",
     file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-cross-block-arrows",
     from: "      if (vertical && x !== null && destination.length) {\n" +
-      "        row = arrowRow(destination.fragments(), destination.row(edge), 0);\n" +
-      "        landedUpper = placeArrowRow(selection, destination, row, x, edge);\n" +
+      "        row = entryRow ?? arrowRow(destination.fragments(), destination.row(edge), 0);\n" +
+      "        landedUpper = placeArrowRow(selection, destination, row, x, entryRow ? undefined : edge);\n" +
       "      } else revealCaret(next.element, next.element);\n" +
       "      // On entry, the viewport column is relative to the revealed scrollport,\n" +
       "      // not the scroll position the fence retained from an earlier visit.\n" +
       "      targetScrollLeft = destination.element.closest('pre')?.scrollLeft;",
     to: "      targetScrollLeft = destination.element.closest('pre')?.scrollLeft;\n" +
       "      if (vertical && x !== null && destination.length) {\n" +
-      "        row = arrowRow(destination.fragments(), destination.row(edge), 0);\n" +
-      "        landedUpper = placeArrowRow(selection, destination, row, x, edge);\n" +
+      "        row = entryRow ?? arrowRow(destination.fragments(), destination.row(edge), 0);\n" +
+      "        landedUpper = placeArrowRow(selection, destination, row, x, entryRow ? undefined : edge);\n" +
       "      } else revealCaret(next.element, next.element);",
     expect: [/^Visual two Downs recover the prose column on a previously scrolled code row$/],
     mustPass: [/^Visual arrow handoff back to prose keeps the original viewport column$/,
@@ -36326,7 +36358,7 @@ function proveCompanionTranscriptRoles() {
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +
         "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW," +
-        "VISUAL-CROSS-BLOCK-ARROWS,VISUAL-ARROW-COLUMN,VISUAL-ARROW-WRAP-AFFINITY,VISUAL-ARROW-CODE-END," +
+        "VISUAL-CROSS-BLOCK-ARROWS,VISUAL-ARROW-NESTED-LIST-SPANS,VISUAL-ARROW-NESTED-LIST-ROW,VISUAL-ARROW-COLUMN,VISUAL-ARROW-WRAP-AFFINITY,VISUAL-ARROW-CODE-END," +
         "VISUAL-ARROW-DESTINATION-AFFINITY,VISUAL-ARROW-PREFERRED-COLUMN,VISUAL-ARROW-RTL-EDGE,VISUAL-ARROW-CODE-ENTRY-SCROLL," +
         "VISUAL-NO-BULLET-INSERTION,VISUAL-NO-BULLET-TYPING,VISUAL-LIST-GAP-HISTORY,VISUAL-LIST-GAP-RECEIPT-PUNCTUATION,VISUAL-LIST-GAP-RECEIPT-ORDINARY," +
         "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-BODY-LIST-RUN,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +

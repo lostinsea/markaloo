@@ -2118,9 +2118,11 @@ share the tab's document history and explicit Save. Unsupported content is
 locked rather than serialized. See the [POC README](../poc/wysiwyg/README.md)
 for the run procedure and the scope deliberately outside this experiment.
 
-Unmodified arrows can cross verified Visual writing blocks without editing
-intervening tables, diagrams, or protected nested lists. Vertical movement keeps
-the preferred column through a short row. When entering a horizontally scrolled
+Unmodified arrows cross verified Visual writing blocks, including the individual
+source-backed text spans of tight nested or task lists, in document order.
+Tables, diagrams and unmapped list content are skipped. Vertical movement keeps
+the preferred column through a short row or an indented list span without
+changing which Markdown run owns the caret. When entering a horizontally scrolled
 code fence, it anchors that column after revealing the first destination row,
 so the fence's previous scroll position cannot shift the next move.
 
