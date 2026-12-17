@@ -129,6 +129,7 @@ node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --rendered-accepta
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --rendered-context
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --table-main
 npm run test:visual-full-cell-code
+npm run test:visual-list-controls
 npm run test:visual-list-text
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --table-cell-edges
 ```
@@ -136,6 +137,16 @@ node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --table-cell-edges
 For the original stress fixture, run the same full-cell check with
 `--full-cell-code=C:\path\to\wysiwyg-stress.md` and its three local images
 beside it. The check verifies the fixture hash and edits a disposable copy.
+In Visual and Edit Table, select text inside one cell to apply Bullet or
+Numbered. Using the active list button removes the list without adding
+breaks at the edges of the selection; breaks between items stay inside the
+cell. If removing those markers would turn literal text into a link, the
+editor can escape delimiters in the selected items without rewriting an
+authored link. Markdown keeps the table on one physical row by storing list markers
+as inline `<ul>` or `<ol>` with `<li>` elements. In Edit Table, Update
+commits the cell edit to the document as one Undo step; it does not Save.
+Use `--list-controls=C:\path\to\wysiwyg-stress.md` to check the exact span,
+including Update, Save and reopen, on the original stress fixture.
 Run `npm run test:visual-empty-block-actions` in the Sandbox for the empty
 paragraph Table and Mermaid checks. To run them on the original stress fixture,
 first set `$env:MARKALOO_VISUAL_MANUAL_STRESS = 'C:\path\to\wysiwyg-stress.md'`.

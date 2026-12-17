@@ -1919,15 +1919,20 @@ export function createSurface(viewer, callbacks) {
   function selectedTableCell() {
     if (!current() || composing) return null;
     const selection = document.getSelection();
-    if (!selection.rangeCount) return null;
+    if (selection.rangeCount !== 1) return null;
+    const range = selection.getRangeAt(0);
     const cellAt = node => {
       const cell = (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest('td,th');
       return viewer.contains(cell) ? cell : null;
     };
     const a = cellAt(selection.anchorNode), b = cellAt(selection.focusNode);
-    if (!a && !b) return null;
+    if (!a && !b) {
+      // A row-relative selection has structural endpoints, not cell text.
+      const node = range.commonAncestorContainer;
+      const table = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('table');
+      if (!table || !viewer.contains(table)) return null;
+    }
     const cell = a === b ? a : null;
-    const range = selection.getRangeAt(0);
     return { cell, selection, range };
   }
 

@@ -6203,11 +6203,75 @@ const REVERTS = [
   {
     id: "VISUAL-CELL-LIST-RUN", what: "bypass the shared list-run planner in both Visual cell editors",
     file: path.join(ROOT, "src", "inline-formatting.js"), suite: "test:visual-list-controls",
-    from: "        const changed = changeCellList(shape, start, end, tag, frameEdge, sourceSlice);",
+    from: "        const changed = changeCellList(shape, start, end, tag, frameEdge, sourceSlice, offsets);",
     to: "        const changed = null;",
-    expect: [/^(?:main Visual cell|popup) list buttons switch and remove the selected item$/],
+    expect: [/^(?:main Visual cell|popup) list buttons switch and remove the selected item$/,
+      /^(?:main Visual cell|popup) list markers leave adjacent inline text and authored breaks exact$/,
+      /^(?:main Visual cell|popup) list removal keeps authored (?:autolink|link) text plain$/,
+      /^(?:main Visual cell|popup) unwraps .+ without changing authored inline content$/],
     mustPass: [/^body list buttons isolate a run and keep surviving ordinals$/],
-    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 30,
+  },
+  {
+    id: "VISUAL-CELL-LIST-UNWRAP-EDGES", what: "insert unselected line breaks around a cell list as its markers are removed",
+    file: path.join(ROOT, "src", "inline-formatting.js"), suite: "test:visual-list-controls",
+    from: "      // The outer list tags may have been inserted in the middle of a\n" +
+      "      // line. Only the boundary between list items represents a break.",
+    to: "      const inline = node => node && !isCellList(node) && node.nodeName !== 'BR';\n" +
+      "      if (!first && inline(list.copy.previousSibling)) br();",
+    also: {
+      from: "        sources.push(raw);\n      }\n    } else {",
+      to: "        sources.push(raw);\n      }\n" +
+        "      if (last === items.length - 1 && inline(list.copy.nextSibling)) br();\n    } else {",
+    },
+    expect: [/^(?:main Visual cell|popup) list markers leave adjacent inline text and authored breaks exact$/,
+      /^(?:main Visual cell|popup) list removal keeps authored (?:autolink|link) text plain$/,
+      /^(?:main Visual cell|popup) unwraps (?!plain list).+ without changing authored inline content$/],
+    mustPass: [/^(?:main Visual cell|popup) list buttons switch and remove the selected item$/,
+      /^(?:main Visual cell|popup) list buttons refuse empty, cross-cell and structural selections$/,
+      /^(?:main Visual cell|popup) unwraps plain list without changing authored inline content$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 26,
+  },
+  {
+    id: "VISUAL-CELL-LIST-UNWRAP-SEAM", what: "refuse to escape selected text when joining it would create a link",
+    file: path.join(ROOT, "src", "inline-formatting.js"), suite: "test:visual-list-controls",
+    from: "          let next = changed.spellings.map(source => candidate(changed.from, changed.to, source))",
+    to: "          let next = changed.spellings.slice(0, 1).map(source => candidate(changed.from, changed.to, source))",
+    also: {
+      from: "          if (next === undefined && changed.closingParentheses) {",
+      to: "          if (false) {",
+    },
+    expect: [/^(?:main Visual cell|popup) list removal keeps authored (?:autolink|link) text plain$/,
+      /^(?:main Visual cell|popup) unwraps (?!(?:authored link followed by list|plain list) ).+ without changing authored inline content$/],
+    mustPass: [/^(?:main Visual cell|popup) list markers leave adjacent inline text and authored breaks exact$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 22,
+  },
+  {
+    id: "VISUAL-CELL-LIST-UNWRAP-INTERIOR", what: "leave interior link delimiters unescaped when removing list markers",
+    file: path.join(ROOT, "src", "inline-formatting.js"), suite: "test:visual-list-controls",
+    from: "          if (next === undefined && changed.closingParentheses) {",
+    to: "          if (false) {",
+    expect: [
+      /^(?:main Visual cell|popup) unwraps (?!(?:authored link followed by list|plain list) ).+ without changing authored inline content$/,
+    ],
+    mustPass: [/^(?:main Visual cell|popup) list removal keeps authored (?:autolink|link) text plain$/,
+      /^(?:main Visual cell|popup) unwraps (?:authored link followed by list|plain list) without changing authored inline content$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 18,
+  },
+  {
+    id: "VISUAL-CELL-LIST-ROW-GUARD", what: "let a structural table range escape the Visual cell guard",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-list-controls",
+    from: "    if (!a && !b) {\n" +
+      "      // A row-relative selection has structural endpoints, not cell text.\n" +
+      "      const node = range.commonAncestorContainer;\n" +
+      "      const table = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('table');\n" +
+      "      if (!table || !viewer.contains(table)) return null;\n" +
+      "    }",
+    to: "    if (!a && !b) return null;",
+    expect: [/^main Visual cell list buttons refuse empty, cross-cell and structural selections$/],
+    mustPass: [/^popup list buttons refuse empty, cross-cell and structural selections$/,
+      /^main Visual cell list markers leave adjacent inline text and authored breaks exact$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
     id: "TABLE-CELL-LIST-GUTTER", what: "paint native list markers outside the popup cell border",
@@ -36130,7 +36194,9 @@ function exactShutdownTailForMutation(r) {
   // reordered or added line, and every fatal marker remain health failures.
   if (r.id === "R454" && r.suite === "test:popups") return R454_POPUP_POLICY_WIRING_TAIL;
   if (r.id === "R319") return R319_MERMAID_SCOPE_TAIL;
-  if (["VISUAL-BODY-LIST-RUN", "VISUAL-LIST-CONVERSION-EOLS", "VISUAL-CELL-LIST-RUN"].includes(r.id) &&
+  if (["VISUAL-BODY-LIST-RUN", "VISUAL-LIST-CONVERSION-EOLS", "VISUAL-CELL-LIST-RUN",
+    "VISUAL-CELL-LIST-UNWRAP-EDGES", "VISUAL-CELL-LIST-UNWRAP-SEAM",
+    "VISUAL-CELL-LIST-UNWRAP-INTERIOR", "VISUAL-CELL-LIST-ROW-GUARD"].includes(r.id) &&
       r.suite === "test:visual-list-controls") {
     return VISUAL_LIST_PROOF_ONLY_SHUTDOWN_TAIL;
   }
@@ -36463,7 +36529,8 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-CROSS-BLOCK-ARROWS,VISUAL-ARROW-NESTED-LIST-SPANS,VISUAL-ARROW-NESTED-LIST-ROW,VISUAL-ARROW-COLUMN,VISUAL-ARROW-WRAP-AFFINITY,VISUAL-ARROW-CODE-END," +
         "VISUAL-ARROW-DESTINATION-AFFINITY,VISUAL-ARROW-PREFERRED-COLUMN,VISUAL-ARROW-RTL-EDGE,VISUAL-ARROW-CODE-ENTRY-SCROLL," +
         "VISUAL-LIST-GAP-ADVANCED-FEEDBACK,VISUAL-NO-BULLET-INSERTION,VISUAL-NO-BULLET-TYPING,VISUAL-LIST-GAP-HISTORY,VISUAL-LIST-GAP-RECEIPT-PUNCTUATION,VISUAL-LIST-GAP-RECEIPT-FALLBACK,VISUAL-LIST-GAP-RECEIPT-SECTION,VISUAL-LIST-GAP-RECEIPT-LETTER,VISUAL-LIST-GAP-RECEIPT-ORDINARY," +
-        "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-ENTER-SPLIT-JOIN,VISUAL-MAPPED-LIST-ENTER,VISUAL-BODY-LIST-RUN,VISUAL-LIST-CONVERSION-EOLS,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
+        "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-ENTER-SPLIT-JOIN,VISUAL-MAPPED-LIST-ENTER,VISUAL-BODY-LIST-RUN,VISUAL-LIST-CONVERSION-EOLS,VISUAL-CELL-LIST-RUN," +
+        "VISUAL-CELL-LIST-UNWRAP-EDGES,VISUAL-CELL-LIST-UNWRAP-SEAM,VISUAL-CELL-LIST-UNWRAP-INTERIOR,VISUAL-CELL-LIST-ROW-GUARD,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
         "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,EXIT-EXACT-DRAFT,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +

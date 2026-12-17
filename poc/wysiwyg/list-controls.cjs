@@ -331,6 +331,9 @@ module.exports = async function listControls({ win, evidence, action, open, page
       const buttons = inPopup ? [popup('bullet'), popup('number')] : [action('bullet'), action('ordered')];
       const draft = () => inPopup ? page(`tableCellInputs.get(document.querySelector(${q(target)})).engine.readSource()`) : exact();
       const read = value => inPopup ? value : withCell(initial, value, before);
+      const geometry = () => page(`Array.from(document.querySelector(${q(mainTarget)}).closest('table').rows,
+        row => row.cells.length)`);
+      const mainGeometry = await geometry();
       const expect = async (label, value) => {
         try { await wait(label, async () => await draft() === read(value), 4500); }
         catch (error) {
@@ -344,12 +347,16 @@ module.exports = async function listControls({ win, evidence, action, open, page
         const expected = withCell(initial, value, before);
         if (inPopup) {
           assert.equal(await exact(), initial, 'popup transforms are draft-only before Update');
+          assert.deepEqual(fs.readFileSync(file), Buffer.from(initial));
           await pointer('#tableCellUpdate');
           await readExact('Update settles the exact cell edit', expected);
           await ready();
+          assert.deepEqual(await geometry(), mainGeometry);
+          assert.deepEqual(fs.readFileSync(file), Buffer.from(initial), 'Update does not Save');
         }
-        if (inPopup || hasRange) await restore(withCell(initial, undoValue, before), expected);
+        await restore(withCell(initial, undoValue, before), expected);
         await finish(file, expected);
+        assert.deepEqual(await geometry(), mainGeometry);
       };
       if (hasRange) {
         await setRange(`${target} li:nth-child(3)`, 3, `${target} li:nth-child(2)`, 1);
@@ -436,14 +443,287 @@ module.exports = async function listControls({ win, evidence, action, open, page
       await setRange(target, 0, target, first.length);
       await pointer(buttons[0]);
       await expect('re-apply a list for Save/reopen', bulleted);
-      await commit(bulleted);
-      assert.equal(await page(`document.querySelector(${q(`${mainTarget} ul > li`)})?.textContent`), first);
+      await pointer(buttons[0]);
+      await expect('restore the cell before the partial-range journey', first);
+      const word = 'review state';
+      const start = first.indexOf(word);
+      assert.ok(start > 0);
+      await setRange(target, start + word.length, target, start);
+      await pointer(buttons[0]);
+      const partial = first.replace(word, `<ul><li>${word}</li></ul>`);
+      await expect('wrap only the backward selection in the first duplicate table', partial);
+      await waitPage('the new list owns the entire backward range', `getSelection().toString() === ${q(word)} &&
+        getSelection().anchorNode?.parentElement.closest('li')?.textContent === ${q(word)} &&
+        getSelection().anchorOffset === ${word.length} && getSelection().focusOffset === 0`);
+      const markerInside = cell => page(`(() => {
+        const root = document.querySelector(${q(cell)});
+        const item = root.querySelector('ul > li'), list = item.parentElement;
+        const border = root.closest('td').getBoundingClientRect();
+        const left = list.getBoundingClientRect().left;
+        const text = item.getBoundingClientRect();
+        return border.left <= left && left < text.left && text.right <= border.right + 1 &&
+          getComputedStyle(item).listStyleType === 'disc' && getComputedStyle(item).listStylePosition === 'outside';
+      })()`);
+      assert.equal(await markerInside(target), true, 'the bullet has a gutter within the target cell border');
+      await cellImage(target, `list-controls-${inPopup ? 'popup' : 'main-cell'}-partial.png`);
+      await commit(partial);
+      assert.equal(await page(`document.querySelector(${q(`${mainTarget} ul > li`)})?.textContent`), word);
+      assert.equal(await markerInside(mainTarget), true);
+      const saved = fs.readFileSync(file);
+      const at = Buffer.byteLength(initial.slice(0, initial.indexOf(`| ${first} |`) + 2 + start));
+      const insert = Buffer.from(`<ul><li>${word}</li></ul>`);
+      const prior = Buffer.from(initial);
+      assert.deepEqual(saved, Buffer.concat([prior.subarray(0, at), insert, prior.subarray(at + word.length)]));
+      fs.writeFileSync(path.join(evidence, `cell-list-${inPopup ? 'popup' : 'main'}-bytes.json`), JSON.stringify({
+        offset: at, removed: word, inserted: insert.toString(),
+        before: { bytes: prior.length, sha256: hash(prior) },
+        after: { bytes: saved.length, sha256: hash(saved) },
+      }, null, 2));
       if (inPopup) {
+        await cellImage(mainTarget, 'list-controls-main-after-popup-save.png');
         await context(mainTarget);
-        assert.equal(await draft(), bulleted);
+        assert.equal(await draft(), partial);
         await cellImage(target, 'list-controls-popup-reopened.png');
         await pointer('#tableCellCancel');
       }
+    });
+  }
+  if (!fixture) for (const inPopup of [false, true]) {
+    const surface = inPopup ? 'popup' : 'main Visual cell';
+    const bulletButton = inPopup ? popup('bullet') : action('bullet');
+    const numberButton = inPopup ? popup('number') : action('ordered');
+    const plain = 'Lead `code` Head first<br>second Tail [link](#list-controls)';
+    const bulleted = plain.replace('first<br>second', '<ul><li>first</li><li>second</li></ul>');
+    const numbered = bulleted.replace('<ul>', '<ol>').replace('</ul>', '</ol>');
+    const source = `# ${heading}\r\n\r\n| A | B | C |\r\n| --- | --- | --- |\r\n| ${plain} | Keep \\| cell | |\r\n` +
+      '\r\n- Outer\r\n  - Nested\r\n';
+    const inside = (cell, selector) => inPopup ? `#tableCellGrid tbody tr:first-child td:nth-of-type(${cell}) [data-table-cell]${selector}` :
+      `#viewer table tbody tr:first-child td:nth-child(${cell})${selector}`;
+    const firstCell = inside(1, '');
+    const sourceWith = value => source.replace(plain, value);
+    const draft = () => inPopup ? page(`tableCellInputs.get(document.querySelector(${q(firstCell)})).engine.readSource()`) : exact();
+    const expect = (label, value) => wait(label, async () => await draft() === (inPopup ? value : sourceWith(value)), 3500);
+    const mount = async () => {
+      if (inPopup) await context(mainCell(1));
+      await page(`document.querySelector(${q(firstCell)}).scrollIntoView({block:'center', behavior:'instant'})`);
+    };
+    const selectLines = async () => {
+      await page(`(() => {
+        const cell = document.querySelector(${q(firstCell)});
+        const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+        let first, second;
+        for (let node; (node = walker.nextNode());) {
+          if (node.data.includes('first')) first = node;
+          if (node.data.includes('second')) second = node;
+        }
+        if (!first || !second || first === second || cell.querySelectorAll('br').length !== 1 ||
+            cell.querySelector('code')?.textContent !== 'code' || cell.querySelector('a')?.textContent !== 'link') {
+          throw new Error('Unproved rich multi-line cell');
+        }
+        if (${inPopup}) cell.focus({preventScroll:true});
+        getSelection().setBaseAndExtent(second, second.data.indexOf('second') + 6,
+          first, first.data.indexOf('first'));
+      })()`);
+      await frame();
+      assert.equal(await page('getSelection().toString()'), 'first\nsecond');
+    };
+    await scenario(`${surface} list markers leave adjacent inline text and authored breaks exact`, source, async file => {
+      await mount();
+      await selectLines();
+      await pressState(bulletButton, false);
+      await pointer(bulletButton);
+      await expect('the middle two lines become list items without changing the code or link', bulleted);
+      await waitPage('the backward selection is bounded by the new list items', `(() => {
+        const {anchorNode, anchorOffset, focusNode, focusOffset} = getSelection();
+        return anchorNode?.parentElement.closest('li')?.textContent === 'second' && anchorOffset === 6 &&
+          focusNode?.parentElement.closest('li')?.textContent === 'first' && focusOffset === 0;
+      })()`);
+      await pointer(numberButton);
+      await expect('only the middle items become numbered', numbered);
+      await pointer(numberButton);
+      await expect('unwrapping adds no line breaks at the ends of the selection', plain);
+      assert.equal(await page('getSelection().toString()'), 'first\nsecond');
+      if (inPopup) {
+        await shortcut('Z', 'ctrl');
+        await expect('native Undo restores numbered items', numbered);
+        await shortcut('Y', 'ctrl');
+        await expect('native Redo restores plain lines', plain);
+        await shortcut('Z', 'ctrl');
+        await expect('Cancel has a changed draft to discard', numbered);
+        await pointer('#tableCellCancel');
+        await waitPage('Cancel retires the popup', '!tableCellDialog.open');
+        assert.equal(await exact(), source);
+        assert.deepEqual(fs.readFileSync(file), Buffer.from(source));
+        await mount();
+        await selectLines();
+        await pointer(numberButton);
+        await expect('reopened popup holds the new numbered draft', numbered);
+        assert.equal(await exact(), source);
+        await pointer('#tableCellUpdate');
+        await readExact('Update publishes only the selected list to the main source', sourceWith(numbered));
+        await ready();
+        assert.deepEqual(fs.readFileSync(file), Buffer.from(source));
+        await restore(source, sourceWith(numbered));
+      } else {
+        await restore(sourceWith(numbered), source);
+        await pointer(action('undo'));
+        await readExact('Undo returns to the numbered version for Save', sourceWith(numbered));
+        await ready();
+      }
+      await finish(file, sourceWith(numbered));
+      await waitPage('saved rich cell restores code, link and both numbered items', `(() => {
+        const cell = document.querySelector(${q(mainCell(1))});
+        const nodes = [...cell.querySelectorAll('code,ol > li,a')];
+        return JSON.stringify(nodes.map(node => node.textContent)) === '["code","first","second","link"]' &&
+          nodes.at(-1).getAttribute('href') === '#list-controls';
+      })()`);
+    });
+    for (const [kind, joined, spelling, visible] of [
+      ['autolink', 'www.<ul><li>example</li></ul>.com', 'www.&#101;xample.com', 'www.example.com'],
+      ['link', 'See [word](<ul><li>#url)</li></ul>', 'See [word](#url&#41;', 'See [word](#url)'],
+    ]) {
+      await scenario(`${surface} list removal keeps authored ${kind} text plain`, sourceWith(joined), async () => {
+        await mount();
+        await setRange(`${firstCell} ul > li`, 3);
+        await pressState(bulletButton, true);
+        await pointer(bulletButton);
+        await expect('the authored plain fragments join without a link or extra breaks', spelling);
+        assert.equal(await page(`(() => {
+          const cell = document.querySelector(${q(firstCell)});
+          return cell.textContent === ${q(visible)} && !cell.querySelector('ul,a,br') &&
+            getSelection().isCollapsed && cell.contains(getSelection().anchorNode);
+        })()`), true);
+        if (inPopup) {
+          await pointer('#tableCellCancel');
+          await waitPage('Cancel retires the edited seam draft', '!tableCellDialog.open');
+          assert.equal(await exact(), sourceWith(joined));
+        }
+      });
+    }
+    for (const [kind, prefix, body, suffix, literal, links, naiveLinks] of [
+      ['interior parenthesis', 'See [word](', '#url) later', '', '#url&#41; later', [], ['#url']],
+      ['brackets in the would-be destination', 'See [word](', '#url[where]) later', '',
+        '#url[where]&#41; later', [], ['#url%5Bwhere%5D']],
+      ['balanced inner parentheses', 'See [word](', '#url(nested)) later (note)', '',
+        '#url(nested&#41;&#41; later (note)', [], ['#url(nested)']],
+      ['consecutive link closers', 'See [word](', '#url)) later', '',
+        '#url&#41;&#41; later', [], ['#url']],
+      ['link title followed by plain punctuation', 'See [word](', '#url "title")) later', '',
+        '#url "title"&#41;) later', [], ['#url']],
+      ['link closer inside a span', 'See [word](', '#url<span>inside) later</span>', '',
+        '#url<span>inside&#41; later</span>', [], ['#url%3Cspan%3Einside']],
+      ['link closer inside subscript', 'See [word](', '#url<sub>inside) later</sub>', '',
+        '#url<sub>inside&#41; later</sub>', [], ['#url%3Csub%3Einside']],
+      ['link and autolink at opposite seams', 'See [word](', '#url) later www', '.example.com',
+        '#url&#41; later ww&#119;', [], ['#url', 'http://www.example.com']],
+      ['interior parenthesis with authored link', 'See [word](', '#url) later [real](/keep)', '',
+        '#url&#41; later [real](/keep)', ['/keep'], ['#url', '/keep']],
+      ['authored link followed by list', 'See [real](/keep) ', 'plain (note) [text]', '',
+        'plain (note) [text]', ['/keep'], ['/keep']],
+      ['plain list', '', 'plain (note) [text]', '', 'plain (note) [text]', [], []],
+    ]) {
+      const authored = `${prefix}<ul><li>${body}</li></ul>${suffix}`;
+      const converted = `${prefix}<ol><li>${body}</li></ol>${suffix}`;
+      const unwrapped = prefix + literal + suffix;
+      const parse = markdown => page(`(() => {
+        const template = document.createElement('template');
+        template.innerHTML = marked.parseInline(${q(markdown)});
+        const root = template.content;
+        return {text: root.textContent, items: root.querySelectorAll('li').length,
+          links: [...root.querySelectorAll('a')].map(a => a.getAttribute('href'))};
+      })()`);
+      const format = async (button, from, to) => {
+        const status = () => page(inPopup ? 'tableCellError.textContent' :
+          `document.querySelector('#wysiwyg-surface [role="status"]').textContent`);
+        const before = inPopup ? from : sourceWith(from);
+        const expected = inPopup ? to : sourceWith(to);
+        assert.equal(await draft(), before);
+        const previousStatus = await status();
+        await pointer(button);
+        await wait('the cell transaction publishes its exact result', async () => {
+          const current = await draft();
+          if (current !== before) {
+            assert.equal(current, expected);
+            return true;
+          }
+          const message = await status();
+          assert.ok(!message || message === previousStatus, `The cell transaction was refused: ${message}`);
+          return false;
+        }, 3500);
+      };
+      await scenario(`${surface} unwraps ${kind} without changing authored inline content`, sourceWith(authored), async file => {
+        const before = await parse(authored);
+        assert.equal(before.items, 1, 'Marked must expose the authored list before formatting');
+        assert.deepEqual(before.links, links);
+        assert.deepEqual((await parse(prefix + body + suffix)).links, naiveLinks);
+        assert.deepEqual(await parse(unwrapped), { text: before.text, items: 0, links });
+        await mount();
+        await setRange(`${firstCell} ul > li`, 2);
+        await pressState(bulletButton, true);
+        await format(numberButton, authored, converted);
+        await pressState(numberButton, true);
+        await format(numberButton, converted, unwrapped);
+        assert.deepEqual(await page(`(() => {
+          const cell = document.querySelector(${q(firstCell)});
+          return {text: cell.textContent, items: cell.querySelectorAll('li,br').length,
+            links: [...cell.querySelectorAll('a')].map(a => a.getAttribute('href'))};
+        })()`), { text: before.text, items: 0, links });
+        if (inPopup) {
+          if (kind === 'interior parenthesis') {
+            await cellImage(firstCell, 'list-controls-popup-draft-escaped-seam.png');
+          }
+          await shortcut('Z', 'ctrl');
+          await expect('popup Undo restores the converted item', converted);
+          await shortcut('Y', 'ctrl');
+          await expect('popup Redo restores the exact unwrapped spelling', unwrapped);
+          assert.equal(await exact(), sourceWith(authored));
+          await pointer('#tableCellUpdate');
+          await readExact('Update settles only the exact cell edit', sourceWith(unwrapped));
+          await ready();
+          assert.deepEqual(fs.readFileSync(file), Buffer.from(sourceWith(authored)), 'Update does not Save');
+        }
+        await restore(sourceWith(inPopup ? authored : converted), sourceWith(unwrapped));
+        if (kind === 'interior parenthesis') {
+          await cellImage(mainCell(1), `list-controls-${inPopup ? 'popup' : 'main'}-escaped-seam.png`);
+          await finish(file, sourceWith(unwrapped));
+          assert.deepEqual(fs.readFileSync(file), Buffer.from(sourceWith(unwrapped)));
+        }
+      });
+    }
+    await scenario(`${surface} list buttons refuse empty, cross-cell and structural selections`, source, async () => {
+      await mount();
+      const disabled = () => page(`document.querySelector(${q(bulletButton)}).disabled &&
+        document.querySelector(${q(numberButton)}).disabled`);
+      await page(`(() => {
+        const cell = document.querySelector(${q(inside(3, ''))});
+        if (cell.textContent) throw new Error('Unproved empty cell');
+        if (${inPopup}) cell.focus();
+        getSelection().collapse(cell, 0);
+      })()`);
+      await frame();
+      assert.equal(await disabled(), true);
+      await page(`(() => {
+        const cell = document.querySelector(${q(firstCell)});
+        const next = document.querySelector(${q(inside(2, ''))});
+        getSelection().setBaseAndExtent(cell, 0, next, next.childNodes.length);
+      })()`);
+      await frame();
+      assert.equal(await disabled(), true);
+      await page(`(() => {
+        const row = document.querySelector(${q(firstCell)}).closest('tr');
+        getSelection().setBaseAndExtent(row, ${inPopup ? 1 : 0}, row, row.cells.length);
+      })()`);
+      await frame();
+      assert.equal(await disabled(), true);
+      if (inPopup) {
+        assert.equal(await draft(), plain);
+        await pointer('#tableCellCancel');
+      } else {
+        await selectLines();
+        await waitPage('Heading stays unavailable in the selected cell', `document.querySelector(${q(action('style'))}).disabled`);
+      }
+      assert.equal(await exact(), source);
+      assert.equal(await page('hasUnsavedChanges'), false);
     });
   }
   if (fixture) assert.equal(hash(fs.readFileSync(fixture)), fixtureHash);
