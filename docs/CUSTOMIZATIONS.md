@@ -661,8 +661,10 @@ flowchart LR
   The remaining ordered items keep their original numbers. The same rules
   apply in a rendered table cell and in Edit Table; popup changes reach the
   document only through Update. In the document body, toggling off an empty
-  middle item enters Gap without writing source until text is entered. Nested
-  or otherwise unmapped list structures remain source-only.
+  middle item enters Gap without changing source. Table and Mermaid can replace
+  that empty marker directly, without dummy text. Cancel restores the same gap
+  and caret; insertion is one Undo step, leaving the remaining items and their
+  numbering intact. Nested or otherwise unmapped lists remain source-only.
 - In the Visual body, Enter at a paragraph boundary opens a temporary writing
   gap. Pressing Enter again writes two blank lines in one Undo step; following
   presses add one line each. Use Up and Down to move between the authored

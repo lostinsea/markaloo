@@ -5901,6 +5901,30 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
+    id: "VISUAL-NO-BULLET-INSERTION", what: "exclude source-backed interior list gaps from contextual insertion",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-list-gap",
+    from: "    if (!gap || !viewer.contains(gap.element) || !gap.element.isContentEditable ||",
+    to: "    if (!gap || gap.interior || !viewer.contains(gap.element) || !gap.element.isContentEditable ||",
+    expect: [/^Table inserts at the exact bullet NO_BULLET gap$/,
+      /^Mermaid inserts at the exact numbered NO_BULLET gap$/,
+      /^a first empty item inserts before the surviving list$/],
+    mustPass: [/^a last empty item still exits to the ordinary boundary$/,
+      /^Table and Mermaid refuse static nested list positions and multi-item selections$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 3,
+  },
+  {
+    id: "VISUAL-LIST-GAP-HISTORY", what: "discard the restored list Gap before Redo captures its caret",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-list-gap",
+    from: "        if (!gap?.history && !gap?.listGapHistory) clearGap();",
+    to: "        if (!gap?.history) clearGap();",
+    expect: [/^Table inserts at the exact bullet NO_BULLET gap$/,
+      /^Mermaid inserts at the exact numbered NO_BULLET gap$/],
+    mustPass: [/^a first empty item inserts before the surviving list$/,
+      /^a last empty item still exits to the ordinary boundary$/,
+      /^Table and Mermaid refuse static nested list positions and multi-item selections$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
     id: "VISUAL-REPEATED-BLANK-LINES", what: "swallow Enter in an ordinary mounted gap",
     file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-blank-lines",
     from: "        if (!event.shiftKey) extendGap();",
@@ -35851,6 +35875,9 @@ function exactShutdownTailForMutation(r) {
   if (["VISUAL-BODY-LIST-RUN", "VISUAL-CELL-LIST-RUN"].includes(r.id) && r.suite === "test:visual-list-controls") {
     return VISUAL_LIST_PROOF_ONLY_SHUTDOWN_TAIL;
   }
+  if (["VISUAL-NO-BULLET-INSERTION", "VISUAL-LIST-GAP-HISTORY"].includes(r.id) && r.suite === "test:visual-list-gap") {
+    return VISUAL_LIST_PROOF_ONLY_SHUTDOWN_TAIL;
+  }
   if (r.id === "VISUAL-REPEATED-BLANK-LINES" && r.suite === "test:visual-blank-lines") {
     return VISUAL_LIST_PROOF_ONLY_SHUTDOWN_TAIL;
   }
@@ -36170,7 +36197,7 @@ function proveCompanionTranscriptRoles() {
         "0140-SAVED-CELL-FENCE,0140-SAVED-CELL-LINES,0140-SAVED-CELL-LITERAL,0140-SAVED-CELL-PADDING,0141-SAVED-CELL-PADDED-FENCE,0140-EDITOR-TOOLBAR-ROW," +
         "VISUAL-CROSS-BLOCK-ARROWS,VISUAL-ARROW-COLUMN,VISUAL-ARROW-WRAP-AFFINITY,VISUAL-ARROW-CODE-END," +
         "VISUAL-ARROW-DESTINATION-AFFINITY,VISUAL-ARROW-PREFERRED-COLUMN,VISUAL-ARROW-RTL-EDGE,VISUAL-ARROW-CODE-ENTRY-SCROLL," +
-        "VISUAL-REPEATED-BLANK-LINES,VISUAL-BODY-LIST-RUN,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
+        "VISUAL-NO-BULLET-INSERTION,VISUAL-LIST-GAP-HISTORY,VISUAL-REPEATED-BLANK-LINES,VISUAL-BODY-LIST-RUN,VISUAL-CELL-LIST-RUN,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
         "R1461,R1462,R1463,R1464,R1465,R1466,R1467,R1468,R1469,R1470,R1471,R1472,R1496,R1502,R1503,R1504,R1505,R1506,R1507,R1508,R1509,R1510,R1511,R1512,R1513,R1497,VIEW-TABLE-FIXED-Y,VIEW-TABLE-FIXED-Y-SETTLEMENT,R1473,R1474,R1475,R1476,R1514,R1515,R1516,R1517,R1518,R1519,R1520,R1481,R1482,R1483,R1484,R1485,R1486,R1522,R1523,R1487,R1488,R1537,R1538,R1539,R1540,R1541,R1542,R1543,R1544,R1545,R1546,R1547,R1550,EXIT-EXACT-DRAFT,R1551,R1552,R1553,R1554,R1555,R1556,R1489,R1498,EDIT-POSITION-PARTIAL-READING-PUBLICATION,READING-HISTORY-HTML-ORIGIN," +

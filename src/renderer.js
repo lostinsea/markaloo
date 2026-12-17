@@ -7436,7 +7436,7 @@ function prepareVisualHistory(entry, reverse, viewport) {
   viewport.visualEdit = true;
   visualHeadingEdit = null;
   if (typeof entry === 'string') return;
-  const caret = visualSurface.captureHistoryCaret();
+  const caret = visualSurface.captureHistoryCaret(true);
   if (caret) visualHistoryCarets.set(reverse, caret);
   const identity = visualHistoryHeadings.get(entry);
   if (identity) {
@@ -7637,7 +7637,7 @@ function visualOpaqueRanges(source) {
     .sort((left, right) => left.from - right.from);
 }
 
-function commitVisualSource(sequence, before, candidate, validation, splice, viewportMutation) {
+function commitVisualSource(sequence, before, candidate, validation, splice, viewportMutation, historyCaret) {
   if (!mayMutateRendererDocument('visual-source-adopt') || !ownsVisualSource(sequence, before)) return false;
   if (candidate === before) return true;
   const commitProtection = visualOpaqueGuard.prepare(before, candidate, validation === 'local' ? splice : null);
@@ -7678,7 +7678,7 @@ function commitVisualSource(sequence, before, candidate, validation, splice, vie
       ? { ...anchor, type, to: to + candidate.length - before.length } : anchor;
     viewportMutation.before = readingViewport.capturePermit();
   }
-  const caret = visualSurface.captureHistoryCaret();
+  const caret = historyCaret ?? visualSurface.captureHistoryCaret();
   const target = splice && caret && caret.endFrom == null && currentVisualHeading(before, caret.from);
   const heading = target && target.from <= splice.from && splice.to <= target.to ? target : null;
   const headingViewport = !viewportMutation && heading?.body === document.activeElement
@@ -7715,11 +7715,22 @@ function commitVisualSource(sequence, before, candidate, validation, splice, vie
   return true;
 }
 
+function commitVisualListGap(sequence, exact, listGap, insertion) {
+  return insertion && listGap.isCurrent() &&
+    commitVisualSource(sequence, exact, insertion.candidate, 'whole', insertion.splice, undefined, listGap.caret);
+}
+
+function renderVisualListGap(insertion) {
+  visualSurface.restoreHistoryCaret(insertion.candidate, { ...insertion.caret, reveal: true });
+  renderVisualSource(insertion.candidate);
+}
+
 function openVisualContextual(kind, sequence, exact, range) {
   if (!mayMutateRendererDocument('visual-contextual-open') || !ownsVisualSource(sequence, exact)) return;
   const tab = currentDocumentActionOwner(), mode = editorModeRevision;
   const context = window.CustomTabs.captureDialogContext(tab, true);
-  const isCurrent = () => context() && mode === editorModeRevision && ownsVisualSource(sequence, exact);
+  const isCurrent = () => context() && mode === editorModeRevision && ownsVisualSource(sequence, exact) &&
+    (!range.listGap || range.listGap.isCurrent());
   if (kind === 'Table') {
     const editing = range.kind === 'Table';
     const source = markdownEditor.value;
@@ -7731,7 +7742,7 @@ function openVisualContextual(kind, sequence, exact, range) {
     openTableCellEditor(editing ? TableCellMode.UPDATE_TABLE : TableCellMode.INSERT, undefined,
       { visual: true, isCurrent, source, sourceLine, origin: 'markdown', sequence, tab, mode,
         insertionPoint: position, originalTableStart: range.from,
-        ...(range.kind === 'gap' && { restoreGap: range.restoreGap, opener: document.activeElement }) });
+        ...(range.kind === 'gap' && { listGap: range.listGap, restoreGap: range.restoreGap, opener: document.activeElement }) });
   } else {
     const editing = range.kind === 'Mermaid';
     const target = editing && visualMermaid.mermaidTarget(exact, range);
@@ -18431,6 +18442,10 @@ function openTableCellEditor(mode, menu, visualSelection = null) {
     switch (mode) {
       case TableCellMode.INSERT:
         if (selection.insertionPoint === null) throw new Error('tableCells.insertPositionOpen');
+        if (selection.listGap) {
+          if (!planVisualListGapTable(selection.listGap, [['Header']])) throw new Error('tableCells.insertPositionOpen');
+          break;
+        }
         insertionOffset = selection.origin === 'markdown'
           ? window.MarkalooTableMarked.closedBacktickFenceEnd(marked, selection.source, selection.insertionPoint, RAW_HTML_FENCE)
           : skipPastCodeBlock(selection.source, selection.insertionPoint);
@@ -18508,6 +18523,14 @@ function openTableCellEditor(mode, menu, visualSelection = null) {
   }
 }
 
+function planVisualListGapTable(listGap, rows) {
+  // Keep the cell serializer and logical-cell validation; the list owns the
+  // surrounding splice rather than the ordinary whole-block insertion path.
+  const model = MarkalooTableCells.index('', marked, protectTableSource);
+  const { source } = MarkalooTableCells.insertTable(model, 0, rows, marked, protectTableSource, TableCellMode.INSERT);
+  return listGap.plan('Table', source);
+}
+
 function startTableCellCreation() {
   const session = tableCellSession;
   if (!session) return;
@@ -18563,6 +18586,17 @@ async function updateTableCells() {
     let candidate, insertion = null;
     switch (session.mode) {
       case TableCellMode.INSERT:
+        if (session.selection.listGap) {
+          const gapInsertion = planVisualListGapTable(session.selection.listGap, order.map(row => row.cells));
+          if (session.sizing?.isComposing()) throw new Error('tableCells.composing');
+          if (!commitVisualListGap(session.selection.sequence, session.exact, session.selection.listGap, gapInsertion)) {
+            throw new Error('tableCells.insertPosition');
+          }
+          session.applied = true;
+          closeTableCellEditor();
+          renderVisualListGap(gapInsertion);
+          return;
+        }
         insertion = MarkalooTableCells.insertTable(session.model, session.insertionOffset,
           order.map(row => row.cells), marked, protectTableSource, session.mode);
         candidate = insertion.source;
@@ -19436,6 +19470,18 @@ async function insertMermaidFromDialog() {
   if (visual) {
     if (!visual.isCurrent()) {
       showNotification('The diagram edit belongs to an earlier document state.', 4000);
+      return;
+    }
+    if (visual.range.listGap) {
+      const { listGap } = visual.range;
+      const atom = visualMermaid.applyMermaid('', { kind: 'gap', at: 0 }, code);
+      const insertion = atom && listGap.plan('Mermaid', atom.trim());
+      if (!commitVisualListGap(visual.sequence, visual.exact, listGap, insertion)) {
+        showNotification('Could not apply the diagram without changing neighboring Markdown.', 4000);
+        return;
+      }
+      closeMermaidTemplateDialog();
+      renderVisualListGap(insertion);
       return;
     }
     const candidate = visualMermaid.applyMermaid(visual.exact, visual.range, code);
