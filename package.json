@@ -55,6 +55,7 @@
     "test:visual-empty-block-actions": "electron poc/wysiwyg/markaloo-check.cjs --empty-block-actions",
     "test:visual-table-keys": "electron poc/wysiwyg/markaloo-check.cjs --table-cell-keys",
     "test:visual-list-controls": "electron poc/wysiwyg/markaloo-check.cjs --list-controls",
+    "test:visual-blank-lines": "electron poc/wysiwyg/markaloo-check.cjs --blank-lines",
     "test:visual-mermaid-delete": "electron poc/wysiwyg/markaloo-check.cjs --mermaid-delete",
     "test:startup": "electron test/test-startup-perf.js",
     "test:document-session": "node test/test-document-session.js",

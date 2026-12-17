@@ -1120,6 +1120,59 @@ test('gap input rejects interior positions and preserves source on host refusal'
   assert.equal(changes, 1);
 });
 
+test('blank lines extend only the selected source seam and roundtrip with exact EOLs', () => {
+  for (const ending of ['\n', '\r\n', '\r']) {
+    const prefix = `\uFEFFBefore.${ending.repeat(2)}`;
+    const suffix = '## After\n\nKept.';
+    const source = prefix + suffix;
+    const edit = createSession(source);
+    const at = prefix.length;
+    assert.deepEqual(edit.insertBlankLines(at, 2), {
+      status: 'changed', splice: { from: at, to: at, insert: ending.repeat(2) },
+      lines: [at, at + ending.length],
+    });
+    const twice = prefix + ending.repeat(2) + suffix;
+    assert.equal(edit.source, twice);
+    assert.equal(edit.insertBlankLines(at + ending.length * 2, 1).status, 'changed');
+    assert.equal(edit.source, prefix + ending.repeat(3) + suffix);
+    assert.equal(edit.history('undo'), true);
+    assert.equal(edit.source, twice);
+    assert.equal(edit.history('undo'), true);
+    assert.equal(edit.source, source);
+    assert.equal(edit.history('redo'), true);
+    assert.equal(Buffer.from(createSession(edit.source).save()).toString(), twice);
+  }
+});
+
+test('blank lines at EOF preserve the final block and refuse an interior list seam', () => {
+  const eof = createSession('\uFEFFLast paragraph.');
+  const at = eof.source.length;
+  assert.deepEqual(eof.insertBlankLines(at, 2).lines, [at + 1, at + 2]);
+  assert.equal(eof.insertBlankLines(at + 2, 1).status, 'changed');
+  assert.equal(eof.source, '\uFEFFLast paragraph.\n\n\n');
+  const source = '- One\r\n-\r\n- Three\r\n\r\n## Next\n';
+  const edit = createSession(source);
+  assert.equal(edit.insertBlankLines(source.indexOf('-\r\n'), 2, true).status, 'rejected');
+  assert.equal(edit.insertBlankLines(source.indexOf('\n'), 2, true).status, 'rejected');
+  assert.equal(edit.source, source);
+  assert.equal(edit.canUndo, false);
+});
+
+test('blank lines preserve existing spaces and tabs in the separator', () => {
+  const prefix = 'Before.\n \t\n', suffix = '## After\n';
+  const edit = createSession(prefix + suffix);
+  assert.equal(edit.insertBlankLines(prefix.length, 2).status, 'changed');
+  assert.equal(edit.source, prefix + '\n\n' + suffix);
+  for (const stop of [0, 1]) {
+    const eof = createSession(prefix + '    ');
+    const at = eof.source.length;
+    const { lines } = eof.insertBlankLines(at, 2);
+    assert.deepEqual(lines, [at + 1, at + 2]);
+    assert.equal(eof.insertParagraph(lines[stop], 'Typed.', true).status, 'changed');
+    assert.equal(eof.source, prefix + '    ' + '\n'.repeat(stop + 1) + 'Typed.' + '\n'.repeat(1 - stop));
+  }
+});
+
 test('adding EOF prose terminates trailing indentation without removing it', () => {
   for (const [source, ending] of [['\uFEFF# Keep\r\n\r\n    ', '\r\n'], ['\uFEFF  ', '\n']]) {
     const session = createSession(source);

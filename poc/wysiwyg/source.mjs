@@ -934,7 +934,7 @@ export function createSession(source, {
       (source.slice(previous.to, at).match(eols)?.length ?? 0) : 0));
     const after = following ? ending.repeat(Math.max(0, 2 -
       (source.slice(at, following.from).match(eols)?.length ?? 0))) : '';
-    return { first, before, after };
+    return { first, before, after, ending };
   }
   function submitEdit(base, tr, keepsSpecialBlocks, viewportMutation) {
     if (tr.doc.eq(base.state.doc)) {
@@ -1088,6 +1088,28 @@ export function createSession(source, {
         owners: owners.map((owner, position) => owner && position > i ?
           { ...owner, from: owner.from + delta, to: owner.to + delta } : owner) };
       return admit(update, splice, updatedState, guard, viewportMutation);
+    },
+    insertBlankLines(at, count, reuseGap = false) {
+      const base = current, { source } = base;
+      const boundary = Number.isInteger(at) && (count === 1 || count === 2) &&
+        !(source[at - 1] === '\r' && source[at] === '\n') && insertionBoundary(at, reuseGap);
+      if (!boundary) return reject('This is not a safe Markdown block boundary.');
+      const { first } = boundary;
+      // Only a lexical separator may grow. In particular, do not split a
+      // protected body or turn a tight list into a loose one.
+      const start = base.records[first - 1]?.to ?? Number(source.charCodeAt(0) === 0xfeff);
+      const end = base.records[first]?.from ?? source.length;
+      if (!/^[ \t\r\n]*$/.test(source.slice(start, end))) return reject('This is not a safe Markdown block boundary.');
+      let ending = source.slice(start, at).match(eols)?.at(-1) ?? boundary.ending;
+      if (ending === '\r' && source[at] === '\n' || ending === '\n' && source[at - 1] === '\r') ending = '\r\n';
+      const insert = ending.repeat(count);
+      const result = replaceAtBoundary(first, 0, at, at, insert, null, undefined, null, undefined, base);
+      if (result.status !== 'changed') return result;
+      // The stop belongs before its line ending, not at the following block.
+      // The first ending must finish any unterminated block or indented line.
+      const needsLineEnd = first && at === start || /[ \t]/.test(source[at - 1] ?? '');
+      const firstLine = at + (needsLineEnd ? ending.length : 0);
+      return { ...result, lines: Array.from({ length: count }, (_, i) => firstLine + i * ending.length) };
     },
     insertParagraph(at, text, reuseGap = false) {
       if (!current.records || !text || !text.isWellFormed() || invalidText.test(text) || text.includes('\n')) {

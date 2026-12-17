@@ -663,6 +663,12 @@ flowchart LR
   document only through Update. In the document body, toggling off an empty
   middle item enters Gap without writing source until text is entered. Nested
   or otherwise unmapped list structures remain source-only.
+- In the Visual body, Enter at a paragraph boundary opens a temporary writing
+  gap. Pressing Enter again writes two blank lines in one Undo step; following
+  presses add one line each. Use Up and Down to move between the authored
+  lines while the gap is active. The same behavior applies after Enter exits
+  an empty trailing list item. Blank lines are saved as Markdown line endings,
+  not placeholder text or markup.
 - In the Visual grid, **Code** can wrap part or all of one editable cell's
   text as inline code, including text inside a surrounding bold or italic mark.
   It does not cross cell boundaries or convert
