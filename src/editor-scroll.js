@@ -69,6 +69,79 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
         view.exact(from + offset) };
   }
 
+  const rawHtmlTextTags = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript']);
+  function authoredHeadingRoots(view, source, nodes, sanitize, attribute) {
+    const raw = view.text;
+    if (raw.toLowerCase().includes(attribute)) return [];
+    const tags = /<!--[\s\S]*?(?:-->|$)|<\/?[a-z](?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+    const parts = [], spans = [];
+    let cursor = 0, opener = null, templateDepth = 0;
+    for (let match; (match = tags.exec(raw));) {
+      const tag = /^<(\/?)([a-z][\w:-]*)(?=[\s/>])/i.exec(match[0]);
+      if (!tag) continue;
+      const closing = !!tag[1], name = tag[2].toLowerCase();
+      if (!closing && name === 'plaintext') break;
+      if (!closing && rawHtmlTextTags.has(name)) {
+        const endTag = new RegExp(`</${name}(?=[\\s/>])[^>]*>`, 'ig');
+        endTag.lastIndex = tags.lastIndex;
+        if (!endTag.exec(raw)) break;
+        tags.lastIndex = endTag.lastIndex;
+        continue;
+      }
+      if (name === 'template') templateDepth = Math.max(0, templateDepth + (closing ? -1 : 1));
+      if (templateDepth || !/^h[1-6]$/.test(name)) continue;
+      if (!closing) {
+        opener = { name, at: match.index, end: tags.lastIndex, insert: match.index + tag[0].length };
+      } else if (opener?.name === name) {
+        const index = spans.length;
+        parts.push(raw.slice(cursor, opener.insert), ` ${attribute}="${index}"`,
+          raw.slice(opener.insert, match.index), `<span ${attribute}="end:${index}"></span>`,
+          match[0], `<span ${attribute}="after:${index}"></span>`);
+        cursor = tags.lastIndex;
+        const edges = [opener.at, opener.end, match.index, tags.lastIndex];
+        let span = null;
+        if (edges.every(view.exact)) {
+          const [start, openEnd, closeStart, end] = edges.map(view.at);
+          // Verify the authored tags, not neighboring bytes changed by preprocessing.
+          if (start < openEnd && openEnd <= closeStart && closeStart < end &&
+              source.slice(start, openEnd) === raw.slice(opener.at, opener.end) &&
+              source.slice(closeStart, end) === match[0]) span = { start, end };
+        }
+        spans.push(span);
+        opener = null;
+      }
+    }
+    if (!spans.length) return [];
+    parts.push(raw.slice(cursor));
+    const fragment = document.createElement('template');
+    fragment.innerHTML = sanitize(parts.join(''));
+    const starts = new Map(), ends = new Map(), afters = new Map(), ranges = new WeakMap();
+    for (const node of fragment.content.querySelectorAll(`[${attribute}]`)) {
+      const marker = /^(?:(end|after):)?(\d+)$/.exec(node.getAttribute(attribute));
+      if (!marker) return [];
+      const at = Number(marker[2]), found = marker[1] === 'end' ? ends : marker[1] === 'after' ? afters : starts;
+      if (at >= spans.length || found.has(at)) return [];
+      found.set(at, node);
+      node.removeAttribute(attribute);
+    }
+    for (const [index, witness] of ends) {
+      const heading = starts.get(index), after = afters.get(index);
+      // HTML can ignore an out-of-scope close (for example inside a table).
+      // The witnesses must straddle the DOM heading, not just the source tag.
+      if (spans[index] && heading?.contains(witness) && after && heading.nextSibling === after) {
+        ranges.set(heading, spans[index]);
+      }
+      witness.remove();
+    }
+    for (const after of afters.values()) after.remove();
+    fragment.content.normalize();
+    const proved = [...fragment.content.childNodes].filter(node =>
+      node.nodeType !== Node.TEXT_NODE || node.data.trim());
+    // Only an actual, structurally identical root can claim its marked span.
+    if (proved.length !== nodes.length || !proved.every((node, i) => node.isEqualNode(nodes[i]))) return [];
+    return proved.map(node => ranges.get(node));
+  }
+
   function observeReadingRoots(parser, input) {
     const spans = new WeakMap(), discontinuous = new WeakSet(), skipped = [];
     let before, valid = true;
@@ -128,6 +201,75 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       if (input.length) close(input.length, tokens);
       return valid ? { spans, discontinuous, skipped } : null;
     };
+  }
+
+  function observeQuotedBlocks(parser) {
+    const scopes = new WeakMap();
+    let active;
+    const close = (scope, end, tokens) => {
+      const { input, start, count, last, rawLength } = scope;
+      if (end <= start || tokens[count - 1] !== last) return;
+      const consumed = input.slice(start, end);
+      if (last && last.raw.length !== rawLength) {
+        const span = scope.spans.get(last);
+        // A single newline can extend the preceding token without emitting space.
+        if (span?.end === start && last.raw.slice(rawLength) === consumed) span.end = end;
+        else scope.spans.delete(last);
+      }
+      if (tokens.length === count && last?.raw.length === rawLength && scope.definition === consumed) {
+        scope.skipped.push({ start, end });
+      }
+      if (tokens.length !== count + 1) return;
+      const token = tokens.at(-1);
+      if (token.type !== 'def' && token.raw === consumed) {
+        scope.spans.set(token, { start, end });
+      }
+    };
+    parser.use({ extensions: [{
+      name: 'markalooQuotedBlockConsumption',
+      level: 'block',
+      tokenizer(remaining, tokens) {
+        if (active === undefined) {
+          const tokenizer = this.lexer.tokenizer, def = tokenizer.def;
+          tokenizer.def = function (suffix) {
+            const token = def.call(this, suffix);
+            if (token && active?.remaining === suffix) active.definition = token.raw;
+            return token;
+          };
+        }
+        active = null;
+        if (tokens === this.lexer.tokens) return;
+        let scope = scopes.get(tokens);
+        if (!scope) {
+          scope = { input: remaining, spans: new WeakMap(), skipped: [], valid: tokens.length === 0 };
+          scopes.set(tokens, scope);
+        }
+        const start = scope.input.length - remaining.length;
+        if (scope.start !== undefined) {
+          scope.valid &&= start > scope.start && scope.input[start] === remaining[0];
+          if (scope.valid) close(scope, start, tokens);
+        }
+        const last = tokens.at(-1);
+        Object.assign(scope, { start, count: tokens.length, last, rawLength: last?.raw.length,
+          remaining, definition: null });
+        active = scope;
+      },
+    }] });
+    return (tokens, text) => {
+      const scope = scopes.get(tokens);
+      if (!scope?.valid || scope.input !== text) return null;
+      close(scope, text.length, tokens);
+      return scope;
+    };
+  }
+
+  function isProvedBlockGap(text, from, to, skipped) {
+    for (let i = upperBound(skipped, from, 'end'); i < skipped.length && skipped[i].start < to; i++) {
+      const { start, end } = skipped[i];
+      if (start < from || end > to || /\S/.test(text.slice(from, start))) return false;
+      from = end;
+    }
+    return !/\S/.test(text.slice(from, to));
   }
 
   const readingBounds = descriptor => descriptor.readingSpan === undefined ? descriptor : descriptor.readingSpan;
@@ -405,7 +547,10 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       };
       const containsHtml = token => token.type === 'html' ||
         [...(token.tokens || []), ...(token.items || [])].some(containsHtml);
-      let finishReadingRoot, readingRoots, skippedReading;
+      const containsFoldHeading = token => token.type === 'heading' ||
+        (token.type === 'html' && /<h[1-6]\b/i.test(token.raw)) ||
+        [...(token.tokens || []), ...(token.items || [])].some(containsFoldHeading);
+      let finishReadingRoot, readingRoots, skippedReading, quotedBlocks;
       const intersectsSkipped = (start, end) =>
         (skippedReading?.[upperBound(skippedReading, start, 'end')]?.start ?? Infinity) < end;
       const literalHtmlParagraph = view => {
@@ -417,16 +562,26 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       };
       const exactBlock = (candidate, raw, end) => candidate.exact(0) && candidate.exact(end) &&
         this.source.slice(candidate.at(0), candidate.at(end)) === raw.slice(0, end);
-      const locate = (items, view, topLevel = false, inline = false, opaque = false, owner = null, readingOnly = false) => {
-        let cursor = 0;
+      const locate = (items, view, topLevel = false, inline = false, opaque = false, owner = null, readingOnly = false,
+        quoted = false, listOwned = false) => {
+        let cursor = 0, aligned = true;
+        const proveQuote = quoted && !inline && view.text.includes(']:');
+        const quoteSpans = proveQuote ? quotedBlocks?.(items, view.text)?.spans : null;
+        const listProof = listOwned && !quoted && !inline && view.text.includes(']:')
+          ? quotedBlocks?.(items, view.text) : null;
         for (const token of items || []) {
           if (!token.raw || token.type === 'checkbox') continue;
           const end = token.raw.trimEnd().length;
           const proof = topLevel && !readingOnly && readingRoots?.spans.get(token);
           const proved = proof && view.text.slice(proof.start, proof.end) === token.raw ? proof : null;
-          let at = view.text.indexOf(token.raw, cursor);
+          const quoteSpan = quoteSpans?.get(token) ?? listProof?.spans.get(token);
+          // Correct a fold-bearing container's raw twin without relocating
+          // legacy Edit/Search bindings in containers unrelated to folds.
+          const provedListStart = token.type === 'list' && proved && containsFoldHeading(token) ? proved.start : undefined;
+          let at = quoteSpan?.start ?? provedListStart ?? view.text.indexOf(token.raw, cursor);
           while (topLevel && token.type !== 'space' && at > 0 && view.text[at - 1] !== '\n') at = view.text.indexOf(token.raw, at + 1);
           if (at < 0) {
+            aligned = false;
             this.warn('unmatched ' + token.type + ' child input');
             // A later legacy match can advance past valid roots. Reuse their
             // existing projection in a bounded view without moving that cursor.
@@ -447,6 +602,9 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
             continue;
           }
           const tokenView = sliceView(view, at, at + token.raw.length);
+          // A repeated definition can disappear without breaking source ownership.
+          // Do not skip anything the lexer has not proved it consumed.
+          if (at > cursor && !isProvedBlockGap(view.text, cursor, at, listProof?.skipped ?? [])) aligned = false;
           if (!readingOnly && topLevel && at > cursor && /^\s*$/.test(view.text.slice(cursor, at)) &&
               view.exact(cursor) && view.exact(at)) {
             this.captureGaps.push({ start: view.at(cursor), end: view.at(at) });
@@ -474,7 +632,16 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
             lines: token.type === 'paragraph' ? [...token.raw.trimEnd().matchAll(/\n/g)]
               .map(match => tokenView.at(match.index + 1)) : [] });
           const descriptor = spans.get(token);
+          if (token.type === 'heading') descriptor.setext = /\n {0,3}(?:=+|-+)$/.test(token.raw.trimEnd());
           const hiddenCopy = intersectsSkipped(descriptor.start, descriptor.end);
+          const verifiedQuote = quoted && (proveQuote ? !!quoteSpan : aligned);
+          if (verifiedQuote && !inline && !hiddenCopy && token.type === 'html') {
+            descriptor.quotedHtmlView = sliceView(tokenView, 0, end);
+          }
+          if ((quoted === null || (proveQuote && !quoteSpan)) && token.type === 'heading' && !inline) {
+            descriptor.foldSpan = null;
+          }
+          if (topLevel && token.type === 'html' && hiddenCopy) descriptor.authoredSpan = null;
           if (hiddenCopy || (topLevel && readingRoots?.discontinuous.has(token)) || (proved && proved.start !== at)) {
             descriptor.readingSpan = null;
             if (topLevel) descriptor.readingDisplacement = null;
@@ -488,6 +655,11 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
             const readingView = sliceView(view, proved.start, proved.end);
             const exact = exactBlock(readingView, token.raw, end);
             if (token.type === 'html') {
+              // The legacy lookup may point at a hidden twin of the lexer-owned block.
+              if (!intersectsSkipped(readingView.at(0), readingView.at(end))) {
+                descriptor.foldHtmlView = sliceView(readingView, 0, end);
+              }
+              descriptor.authoredSpan = exact ? { start: readingView.at(0), end: readingView.at(end) } : null;
               if (exact) descriptor.readingHtmlParagraph = literalHtmlParagraph(readingView);
             } else if (token.type === 'code') {
               descriptor.readingCode = exact ? fencedReadingCode(token, readingView) : null;
@@ -560,12 +732,30 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
               } else this.warn('unverified reading table structure');
             }
           }
-          if (token.items) locate(token.items, tokenView, false, false, opaqueChildren, tokenOwner, readingOnly);
+          const provedListRange = listOwned && aligned && !hiddenCopy;
+          if (token.items) {
+            // A deindented list view can own a nested quote only if the list
+            // and every intervening item trace to the visible source.
+            const verifiedList = token.type === 'list' && (topLevel
+              ? exactBlock(tokenView, token.raw, end) && !hiddenCopy && (proved ? proved.start === at : aligned)
+              : tokenView.exact(0) && tokenView.exact(end) && (verifiedQuote || provedListRange));
+            locate(token.items, tokenView, false, false, opaqueChildren, tokenOwner, readingOnly, quoted, verifiedList);
+          }
           if (!token.tokens || token.type === 'image') continue;
           let children = tokenView;
+          let listChildrenOwned = false;
+          let quotedChildren = quoted === null ? null : verifiedQuote;
           if (token.type === 'blockquote') {
-            children = childView(tokenView, token.text, 'quote') ||
-              replaceView(tokenView, /^ {0,3}>[ \t]?/gm, () => '');
+            // The raw quote can also occur inside a consumed reference title.
+            const quoteView = proved && containsFoldHeading(token) ? sliceView(view, proved.start, proved.end) : tokenView;
+            const verified = childView(quoteView, token.text, 'quote');
+            quotedChildren = !!verified && (proved
+              ? exactBlock(quoteView, token.raw, end)
+              : !hiddenCopy && (topLevel ? aligned : verifiedQuote || provedListRange));
+            if (!quotedChildren && (quoted === null || (verified?.text ?? token.text).includes(']:'))) {
+              quotedChildren = null;
+            }
+            children = verified || replaceView(tokenView, /^ {0,3}>[ \t]?/gm, () => '');
           } else if (token.type === 'list_item') {
             let text = token.text;
             // Task rendering removes the checkbox from text but retains it in
@@ -574,6 +764,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
             const checkbox = token.task && raw && /^\[[ xX]\][ \t]+/.exec(raw)?.[0];
             if (checkbox && raw.startsWith(checkbox + text.split('\n')[0])) text = checkbox + text;
             children = childView(tokenView, text, 'list', token.task);
+            listChildrenOwned = !!children && provedListRange;
           } else if (['strong', 'em', 'del'].includes(token.type)) {
             const width = token.type === 'em' ? 1 : 2;
             children = sliceView(tokenView, width, token.raw.length - width);
@@ -593,7 +784,8 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
             captureBody(spans.get(token), children);
           }
           if (children) locate(token.tokens, children, false,
-            inline || !['list_item', 'blockquote'].includes(token.type), opaqueChildren, tokenOwner, readingOnly);
+            inline || !['list_item', 'blockquote'].includes(token.type), opaqueChildren, tokenOwner, readingOnly,
+            quotedChildren, listChildrenOwned);
           else this.warn('unverified ' + token.type + ' prefix removal');
         }
       };
@@ -663,8 +855,10 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
         this.descriptors = [];
         const parser = window.MarkalooTableMarked.create(marked, { annotate });
         // Only literal HTML and reference definitions need the extra provenance.
-        finishReadingRoot = readingEnabled && (rootView.text.includes(']:') || /<p>/i.test(rootView.text)) ?
+        finishReadingRoot = ((readingEnabled && (rootView.text.includes(']:') || /<p>/i.test(rootView.text))) ||
+          /<h[1-6](?=[\s>])/i.test(rootView.text)) ?
           observeReadingRoots(parser, rootView.text) : null;
+        quotedBlocks = rootView.text.includes(']:') ? observeQuotedBlocks(parser) : null;
         return parser.parse(this.text, { renderer, hooks, ...(finishReadingRoot ? { silent: false } : {}) });
       };
       const captureLinks = window.markaloo?.wysiwygPocEnabled ? new marked.Hooks() : undefined;
@@ -708,6 +902,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       return output;
     }
     detach(root, sanitize) {
+      this.foldHtmlSpans = new WeakMap();
       if (this.mappingHtml === null) return new WeakMap();
       try {
         return this.verifyMapping(root, sanitize);
@@ -727,9 +922,10 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
         this.textSpecs = new WeakMap();
         this.readingTextSpecs = new WeakMap();
         this.invalidAnnotations = false;
-        const bindings = this.detachAnnotations(copy, new Set(), sanitize);
+        const foldHtmlSpans = new WeakMap();
+        const bindings = this.detachAnnotations(copy, new Set(), sanitize, foldHtmlSpans);
         copy.normalize();
-        return { copy, bindings, valid: !this.invalidAnnotations };
+        return { copy, bindings, foldHtmlSpans, valid: !this.invalidAnnotations };
       };
       const equal = (a, b) => {
         if (!a.isEqualNode(b)) return false;
@@ -760,6 +956,8 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       for (let i = 0; i < actual.length; i++) {
         const descriptor = metadata.bindings.get(copies[i]);
         if (descriptor) bindings.set(actual[i], descriptor);
+        const foldHtml = metadata.foldHtmlSpans.get(copies[i]);
+        if (foldHtml) this.foldHtmlSpans.set(actual[i], foldHtml);
         const text = specs.get(copies[i]);
         if (text) this.textSpecs.set(actual[i], text);
         const reading = readingSpecs.get(copies[i]);
@@ -767,7 +965,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       }
       return bindings;
     }
-    detachAnnotations(root, consumed, sanitize) {
+    detachAnnotations(root, consumed, sanitize, foldHtmlSpans = new WeakMap()) {
       const bindings = new WeakMap();
       const runs = [], codeRuns = [], readingOnlyRoots = [];
       const certifiedReading = new Set();
@@ -788,6 +986,25 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
             expected.innerHTML = sanitize(descriptor.html);
             const nodes = [...expected.content.childNodes].filter(child =>
               child.nodeType !== Node.TEXT_NODE || child.data.trim());
+            const foldRoots = nodes.length === 1 && /^H[1-6]$/.test(nodes[0].tagName) || nodes.length > 1;
+            if (foldRoots && descriptor.foldHtmlView && node.parentNode === root) {
+              const siblings = [];
+              let sibling = node;
+              for (const expectedNode of nodes) {
+                if (!sibling?.isEqualNode(expectedNode)) break;
+                siblings.push(sibling);
+                sibling = sibling.nextSibling;
+                while (sibling?.nodeType === Node.TEXT_NODE && !sibling.data.trim()) sibling = sibling.nextSibling;
+              }
+              // Use the same tag edges for single and adjacent headings.
+              // This receipt does not admit a reading stop or editor mapping.
+              if (siblings.length === nodes.length && siblings.some(sibling => /^H[1-6]$/.test(sibling.tagName))) {
+                const ranges = authoredHeadingRoots(descriptor.foldHtmlView, this.source, nodes, sanitize, this.attribute);
+                siblings.forEach((sibling, i) => {
+                  if (ranges[i] && /^H[1-6]$/.test(sibling.tagName)) foldHtmlSpans.set(sibling, ranges[i]);
+                });
+              }
+            }
             if (nodes.length !== 1 || !node.isEqualNode(nodes[0])) {
               this.warn('opaque multi-root HTML block');
               continue;

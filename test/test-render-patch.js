@@ -614,11 +614,11 @@ async function run(win) {
       return true;
     })()
   `);
-  const before = await exec(`JSON.stringify({alpha: !!collapsedHeaders.get(_collapseKey('alpha')), beta: !!collapsedHeaders.get(_collapseKey('beta')), gamma: !!collapsedHeaders.get(_collapseKey('gamma'))})`);
+  const before = await exec(`JSON.stringify({alpha: isHeadingCollapsed(document.getElementById('alpha')), beta: isHeadingCollapsed(document.getElementById('beta')), gamma: isHeadingCollapsed(document.getElementById('gamma'))})`);
   check("clicking a heading collapses exactly that section", before === JSON.stringify({ alpha: true, beta: false, gamma: true }), before);
 
   await render(exec, DOC_ZABC, "full");
-  const after = await exec(`JSON.stringify({zero: !!collapsedHeaders.get(_collapseKey('zero')), alpha: !!collapsedHeaders.get(_collapseKey('alpha')), beta: !!collapsedHeaders.get(_collapseKey('beta')), gamma: !!collapsedHeaders.get(_collapseKey('gamma'))})`);
+  const after = await exec(`JSON.stringify({zero: isHeadingCollapsed(document.getElementById('zero')), alpha: isHeadingCollapsed(document.getElementById('alpha')), beta: isHeadingCollapsed(document.getElementById('beta')), gamma: isHeadingCollapsed(document.getElementById('gamma'))})`);
   check("collapsed state stays with its own section when a heading is inserted above", after === JSON.stringify({ zero: false, alpha: true, beta: false, gamma: true }), after);
 
   // The map is bookkeeping; what the reader sees is the class on the wrapper.
@@ -631,13 +631,8 @@ async function run(win) {
   check("the rendered wrappers show the same collapsed state as the map", domState === JSON.stringify(["zero=0", "alpha=1", "beta=0", "gamma=1"]), domState);
 
   // ---------------------------------------------------------------------
-  // 2b. Collapse All / Expand All write into the SAME key space.
-  //     custom-collapse.js keyed the shared collapsedHeaders Map by the raw
-  //     header id while renderer.js only ever reads it through _collapseKey()
-  //     (which prefixes the current file path). The writes therefore landed in
-  //     a key space nothing reads, so Collapse All silently unwound on the next
-  //     re-render - and would have leaked across documents had anything read
-  //     them. Driven through the real menu item, not the internal function.
+  // 2b. Collapse All / Expand All update the same identities as a click.
+  //     Driven through the real menu item, not the internal function.
   //     H2 headings: Collapse All deliberately skips H1 (the document title).
   // ---------------------------------------------------------------------
   const DOC_H2 = "# Title\n\n## Alpha\n\na\n\n## Beta\n\nb\n\n## Gamma\n\nc\n";
@@ -647,15 +642,12 @@ async function run(win) {
       const btn = document.getElementById('collapseAllBtn');
       if (!btn) return 'missing-button';
       btn.click();
-      return JSON.stringify({
-        map: ['alpha','beta','gamma'].map(id => !!collapsedHeaders.get(_collapseKey(id))),
-        raw: ['alpha','beta','gamma'].map(id => collapsedHeaders.has(id)),
-      });
+      return JSON.stringify(['alpha','beta','gamma'].map(id => isHeadingCollapsed(document.getElementById(id))));
     })()
   `);
   check(
     "Collapse All records state under the same key the renderer reads",
-    collapsedAll === JSON.stringify({ map: [true, true, true], raw: [false, false, false] }),
+    collapsedAll === JSON.stringify([true, true, true]),
     collapsedAll,
   );
 
@@ -1295,7 +1287,6 @@ async function run(win) {
     const toggles = JSON.parse(
       await exec(`
         (() => {
-          collapsedHeaders.clear();
           const h = document.getElementById('beta');
           const w = viewer.querySelector('.collapsible-section[data-for-header="beta"]');
           if (!h || !w) return JSON.stringify({ err: 'beta section missing', seq: [] });
@@ -1305,7 +1296,7 @@ async function run(win) {
           h.click(); seq.push(w.classList.contains('collapsed'));
           h.click(); seq.push(w.classList.contains('collapsed'));
           h.click(); seq.push(w.classList.contains('collapsed'));
-          return JSON.stringify({ seq, map: collapsedHeaders.get(_collapseKey('beta')) });
+          return JSON.stringify({ seq, map: isHeadingCollapsed(h) });
         })()
       `),
     );

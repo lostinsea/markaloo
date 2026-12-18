@@ -33,6 +33,7 @@ let seeded;
 const historyStress = process.argv.find(arg => arg.startsWith('--history-stress='))?.slice('--history-stress='.length);
 const listGapTiming = process.argv.find(arg => arg.startsWith('--list-gap-timing='));
 const headingFormat = process.argv.find(arg => /^--heading-format(?:-baseline|-stress)?$/.test(arg));
+const headingFoldsCheck = process.argv.find(arg => /^--heading-folds(?:-stress|-menu)?$/.test(arg));
 const listText = process.argv.find(arg => /^--list-text(?:-stress)?$/.test(arg));
 const enterSplitJoin = process.argv.includes('--enter-split-join');
 const listEnter = process.argv.find(arg => /^--list-enter(?:-smoke)?$/.test(arg));
@@ -40,7 +41,9 @@ const watchdog = setTimeout(() => {
   try { seeded?.watchdog(); }
   finally { console.error('Visual POC watchdog expired'); app.exit(2); }
 }, listText === '--list-text-stress' || listEnter ? 1500000 :
-  seededInvocation || historyStress || listGapTiming || headingFormat || enterSplitJoin ? 270000 : nativeImageOpen ? 130000 : 100000);
+  headingFoldsCheck === '--heading-folds-stress' ? 600000 :
+  headingFoldsCheck || seededInvocation || historyStress || listGapTiming || headingFormat || enterSplitJoin ?
+    270000 : nativeImageOpen ? 130000 : 100000);
 try {
   if (seededInvocation) {
     console.log(`Evidence: ${evidence}`);
@@ -111,12 +114,13 @@ async function selectText(selector, start, end = start, { preventScroll = false,
   })()`);
   await frame();
 }
-async function open(file, heading) {
+async function open(file, heading, { visual = true } = {}) {
   chosen = file;
   await page('document.getElementById("openFile").click()');
   await waitPage(`Reading has ${heading ?? path.basename(file)}`, `currentFilePath === ${q(file)} &&
     ${heading ? `document.querySelector(${q(`${input} h1`)})?.textContent === ${q(heading)} &&` : ''}
     !document.getElementById("loadingScreen")?.classList.contains("active")`, 24000);
+  if (!visual) return;
   if (!await page(visualOpen)) await click('#openEditorBtn');
   await waitPage('the explicit Visual edit owner', `${visualOpen} && visualSurface?.owner === fileOpenSequence &&
     document.querySelector(${q(`${input} [contenteditable=true]`)})`);
@@ -124,7 +128,7 @@ async function open(file, heading) {
 async function save(expected, file = filename, trigger = () => page(`(() => {
   document.querySelector(${q(action('save'))}).click();
   return [...pendingSaves.keys()][0];
-})()`)) {
+})()`), { newerDraft = false } = {}) {
   await page(`(() => {
     if (pendingSaves.size) throw new Error('Save already pending');
     window.visualSaveReceipts = [];
@@ -138,7 +142,7 @@ async function save(expected, file = filename, trigger = () => page(`(() => {
     const result = await page(`window.visualSaveReceipts.find(result => result.requestId === ${requestId})`);
     assert.equal(result.success, true);
     assert.equal(result.savedContent, expected);
-    assert.equal(await page('hasUnsavedChanges'), false);
+    assert.equal(await page('hasUnsavedChanges'), newerDraft);
     assert.deepEqual(fs.readFileSync(file), Buffer.from(expected));
   } finally { await page('window.stopVisualSaveProbe()'); }
 }
@@ -7580,6 +7584,10 @@ app.whenReady().then(async () => {
     });
     return results && tableCheckResult(...results);
   }
+  if (headingFoldsCheck) return tableCheckResult(...await require('./heading-folds.cjs')({
+    win, evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut, exact, save, screenshot,
+    stress: headingFoldsCheck === '--heading-folds-stress', menu: headingFoldsCheck === '--heading-folds-menu',
+  }));
   if (listText) return tableCheckResult(...await require('./list-text.cjs')({
     win, evidence, action, open, page, frame, waitPage, pointerAt, click, shortcut, exact, save, screenshot,
     stress: listText === '--list-text-stress', fixture: process.env.MARKALOO_VISUAL_MANUAL_STRESS,

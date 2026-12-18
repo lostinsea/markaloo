@@ -53,7 +53,7 @@ const receipt = {
   executedSavedPositionHash: crypto.createHash("sha256").update(
     withoutSavedRestore ? "function restorePosition() {}" : savedPositionDeclaration).digest("hex"),
   sources: Object.fromEntries(["src/renderer.js", "src/editor-scroll.js", "src/reading-viewport.js",
-    "src/custom-tabs.js", "src/styles.css", "src/custom-styles.css", "src/table-source.js",
+    "src/custom-tabs.js", "src/heading-folds.js", "src/styles.css", "src/custom-styles.css", "src/table-source.js",
     "src/table-marked.js", "src/inline-formatting.js", "libs/vendor/marked.min.js",
     "test/test-edit-mode-position.js", "test/test-userdata-isolation.js"].map(file =>
     [file, crypto.createHash("sha256").update(fs.readFileSync(path.join(root, file))).digest("hex")])),
@@ -83,7 +83,7 @@ async function run() {
     <div id="viewer" class="markdown-body"></div></div></div></div>`);
   await win.loadFile(htmlFile);
   for (const file of ["libs/vendor/marked.min.js", "src/table-source.js", "src/table-marked.js",
-    "src/inline-formatting.js", "src/editor-scroll.js", "src/reading-viewport.js"]) {
+    "src/inline-formatting.js", "src/editor-scroll.js", "src/reading-viewport.js", "src/heading-folds.js"]) {
     await exec(read(file) + "\n;true");
   }
   await exec(`
@@ -102,7 +102,9 @@ async function run() {
       ).join('')).join('\\n\\n');
     const markdownFixture = originalMarkdown;
     const currentFilePath = 'C:\\\\synthetic\\\\position.md';
-    const tab = { id: 1, filePath: currentFilePath, content: originalMarkdown };
+    const tab = { id: 1, filePath: currentFilePath, content: originalMarkdown, originalContent: originalMarkdown };
+    ${declaration("normaliseReloadSnapshot")}
+    ${declaration("sameReloadDocument")}
     let readingSourceRevision = 1;
     const readingKey = () => 'synthetic-source-' + readingSourceRevision;
     window.CustomTabs = {
@@ -117,7 +119,7 @@ async function run() {
     };
     const mayMutateRendererDocument = () => true, frozenForShutdown = () => false;
     const currentDocumentActionOwner = () => tab, currentSaveDocumentIdentity = () => ({documentGeneration: 1});
-    const pendingSaveFor = () => null, hasPendingSaveFor = () => false;
+    const pendingSaves = new Map(), pendingSaveFor = () => null, hasPendingSaveFor = () => false;
     const hideDocumentContextMenus = () => {}, tableColumnSizing = { cancel() {} }, tableCellSession = null;
     let modeBoundaryHook = null;
     const updateEditorHistoryControls = () => {};
@@ -151,8 +153,7 @@ async function run() {
     ${section("function _blockHash(", "// Longest common subsequence")}
     ${declaration("_lcsPairs")}
     ${section("function slugifyHeading(", "let tocEntries =")}
-    const collapsedHeaders = new Map();
-    ${declaration("_collapseKey")}
+    ${section("const headingFolds = window.MarkalooHeadingFolds.create();", "function setHeadersCollapsed(")}
     ${declaration("makeHeadersCollapsible")}
     const HEADING_SELECTOR = 'h1,h2,h3,h4,h5,h6';
     const getScroller = getViewerScroller, mayMutateDocument = () => true;

@@ -142,6 +142,9 @@ function fixture() {
   })()`, context);
   context.editorScroll = scroll.api;
   vm.runInContext(between(renderer, "function normaliseReloadSnapshot(", "\nfunction fileTrackingPathKey("), context);
+  vm.runInContext(read("heading-folds.js") +
+    between(renderer, "const headingFolds = window.MarkalooHeadingFolds.create();", "function setHeadersCollapsed("),
+  context);
   vm.runInContext(between(renderer, "function setDocumentDirtyState(", "\nfunction withFileTrackingResumeHeld("), context);
   vm.runInContext(between(renderer, "function setDocumentDirtyFromContent(", "\nfunction currentReloadSnapshot("), context);
   vm.runInContext(between(renderer, "const TIMING = {", "\n};") + "\n};", context);

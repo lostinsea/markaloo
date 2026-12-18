@@ -27,6 +27,31 @@ This approach means after an upstream merge, you only need to ensure these files
 
 ## Custom Features
 
+### Heading folds and anchors
+
+Folds and TOC aliases follow verified heading source intervals, not labels or
+reused DOM nodes. Exact edits move the surviving interval even when another
+heading has the same label. ATX marker edits keep a leading BOM outside that
+interval, so another edit before the next paint can still rebase it.
+
+Each pending Save retains its own fold checkpoint. If a newer draft paints
+first, an untouched heading can share its fold with each checkpoint whose
+whole source interval survives; only an accepted Save receipt installs the
+baseline, and the saved parser must still confirm the heading on Discard or
+reopen. Deleted and recreated headings do not share by equal bytes alone.
+Adjacent authored HTML roots can certify a heading's fold without becoming
+editable or proving a reading stop. The fold proof matches the rendered heading
+and exact source tag edges at the lexer-consumed occurrence, even if emoji
+expansion makes it match a hidden reference title. A pure EOF sibling append
+preserves repeated authored headings at their verified intervals when the
+number of occurrences stays unchanged. Section context searches only up to the
+next heading or the context cap, even when many authored headings share one
+physical line.
+Typing splices share unchanged provenance
+nodes with Save and Undo checkpoints rather than copying the accumulated
+state. Closed documents retain saved folds and aliases in a bounded
+window-local cache.
+
 ### Selecting heading text
 
 - A new mouse text-selection gesture that overlaps a heading does not toggle
