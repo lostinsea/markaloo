@@ -1,5 +1,30 @@
 # Performance Audit
 
+## Authored heading fold context on one physical line
+
+The fold model used to find the next newline in the remaining document before
+applying the next-heading and context limits. The direct regression budget is
+at most one input length searched for newlines, both on first bind and on an
+exact EOF append followed by repaint. The old model failed that budget at all
+three sizes, even though its selected section bodies were correct.
+
+Paired comparison of the frozen diagnostic model and the corrected model in
+one offline Windows 10.0.26100 Sandbox, Node 24.14.1, AMD Ryzen 9 3900X.
+After a 2,000-heading warmup per variant, take five samples per size with
+alternating variant order and GC before each sample. Use repeated
+`<h2>Same</h2><p>Body</p>` without line breaks and exact authored spans.
+Measure first `bind` separately from an exact EOF `advance` plus `bind`;
+verify the section bodies and retained identities outside the timing.
+
+| Headings | First bind before / after (p50/p95 ms) | EOF edit + bind before / after (p50/p95 ms) |
+|---:|---:|---:|
+| 16,000 | 207/297 → 12/16 | 391/537 → 35/48 |
+| 32,000 | 787/900 → 24/25 | 1,434/1,562 → 68/94 |
+| 64,000 | 2,765/2,890 → 37/39 | 5,873/5,959 → 145/156 |
+
+This isolates the reported section-context scan, not full Electron render
+latency or a release-corpus performance gate.
+
 ## Windows View → Edit: unchanged source interval
 
 The reported 991-line workload and its exact input were unavailable. The

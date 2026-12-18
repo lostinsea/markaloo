@@ -745,6 +745,9 @@ module.exports = async function lifecycleControls(check) {
     };
     vm.runInContext(body("function createModeReadingHandoff(", "\nasync function restoreReadingLocation("), f.c);
     vm.runInContext(body("function prepareOwnedEditorRead(", "\nwindow.prepareOwnedEditorRead ="), f.c);
+    vm.runInContext(read("heading-folds.js") +
+      body("function normaliseReloadSnapshot(", "function fileTrackingPathKey(") +
+      body("const headingFolds =", "function setHeadersCollapsed("), f.c);
     vm.runInContext(body("function readingLocationResult(", "\n// Classic-script declarations") +
       "var changeCurrentDocumentEditor = " +
       body("return async function changeCurrentDocumentEditor(", "\n})();").slice("return ".length), f.c);
@@ -1352,7 +1355,7 @@ module.exports = async function lifecycleControls(check) {
     };
     const f = fixture();
     const readingHeadings = new Set(viewer.querySelectorAll("h1, h2, h3, h4, h5, h6"));
-    Object.assign(f.c, { document, viewer, currentFilePath: "owned-instant-fixture.md", collapsedHeaders: new Map(),
+    Object.assign(f.c, { document, viewer, currentFilePath: "owned-instant-fixture.md", headingFoldBindings: new WeakMap(),
       readingAttributeRecords: new WeakMap(), readingPseudoRecords: new WeakMap(), readingCollapsibleSections: new WeakMap(),
       refreshReadingPresentation() {}, // This fixture never admits a reading Source.
       searchMatches: [], currentMatchIndex: -1, currentMatchEl: null, pendingSearchTerm: null,
@@ -1380,7 +1383,8 @@ module.exports = async function lifecycleControls(check) {
     vm.runInContext(body("function noteReadingAttribute(", "\nfunction retireReadingPresentation(") +
       body("function noteViewerMutation()", "\n// Read-only accessor.") +
       body("function slugifyHeading(", "\nlet tocEntries =") +
-      body("function _collapseKey(", "\n// One delegated listener") +
+      body("function headingFoldIdentity(", "\nfunction foldSplice(") +
+      body("function setHeadersCollapsed(", "\n// One delegated listener") +
       body("function flattenCollapsibleSections(", "\n// Resolve an element") +
       body("function clearSearchHighlights(", "\nfunction nextMatch("), f.c);
     loadSharedJump(f);

@@ -290,7 +290,7 @@ function createFixture() {
   for (const name of ["editor-scroll.js", "emoji-map.js", "emoji-parser.js", "utils.js",
     "mermaid-config.js", "context-menu-utils.js", "file-helpers-core.js", "document-events.js",
     "app-dialogs.js", "inline-formatting.js", "table-cell-editor.js", "reload-request.js",
-    "reading-history.js", "reading-viewport.js", "renderer.js"]) {
+    "reading-history.js", "reading-viewport.js", "heading-folds.js", "renderer.js"]) {
     const file = path.join(SRC, name);
     vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file, timeout: 1000 });
   }

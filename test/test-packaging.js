@@ -1807,6 +1807,10 @@ async function main() {
     '<script src="custom-tabs.js"></script>';
   check("reading history foundation is included in application package files",
     files.includes("src/reading-history.js") && isPackaged(files, "src/reading-history.js"));
+  const headingFoldTag = '<script src="heading-folds.js"></script>';
+  check("heading fold state is packaged and loaded before the renderer",
+    isPackaged(files, "src/heading-folds.js") && indexHtml.split(headingFoldTag).length === 2 &&
+      indexHtml.indexOf(headingFoldTag) < indexHtml.indexOf('<script src="renderer.js"></script>'));
   check("reading history foundation loads exactly once before renderer and tabs",
     readingHistoryLoadIsValid(indexHtml));
   check("reading history load oracle accepts correct dependency order",
@@ -1948,7 +1952,8 @@ async function main() {
     "save-receipts", "open-bom-preservation", "packaging", "profile", "profile-entry",
     "legacy-install", "corpus", "startup", "document-session", "features",
     "tabs", "reload-dialog", "owned-dialogs", "dialogs", "security", "popups",
-    "visual", "search", "toc", "reading", "zoom", "responsive", "mermaid",
+    "visual", "heading-folds-model", "heading-folds", "heading-folds-menu",
+    "search", "toc", "reading", "zoom", "responsive", "mermaid",
     "patch", "tables", "theme",
   ];
   const gatedActorCommands = {
@@ -7051,6 +7056,7 @@ async function main() {
             // prism-clike.min.js was never vendored and 8 of its 14 language
             // components require it. It has since been deleted.
             for (const rel of [
+              "src/heading-folds.js",
               "src/reading-history.js",
               "src/reading-viewport.js",
               "libs/vendor/marked.min.js",

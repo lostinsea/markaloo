@@ -2277,6 +2277,7 @@ return async function changeCurrentDocumentEditor(open) {
   if (!isCurrent() || !readingViewport.isIntentCurrent(modeIntent)) return;
   hideDocumentContextMenus();
   const baseline = discardOnExit ? editSessionBaseline : null;
+  let restoredFolds;
   if (discardOnExit) {
     if (!exitConsent.isCurrent() || !isCurrent() || hasPendingSaveFor(currentFilePath) ||
         !readingViewport.isIntentCurrent(modeIntent)) return;
@@ -2289,6 +2290,9 @@ return async function changeCurrentDocumentEditor(open) {
       return;
     }
     if (restored.clearedSaveFailure) clearFailedSave(failureKey);
+    const foldSource = normaliseReloadSnapshot(baseline.exactDocument ?? baseline.document);
+    restoredFolds = editBaselineFolds.get(baseline) ?? headingFolds.snapshot(tab, foldSource) ??
+      { source: foldSource, rows: [] };
     // Keep Undo from resurrecting the discarded editor session.
     historyRestore(baseline.history);
     originalMarkdown = baseline.document;
@@ -2415,7 +2419,7 @@ return async function changeCurrentDocumentEditor(open) {
       // Repaint the restored checkpoint without throwing the reader back to
       // the top of the document.
       modeReading = createModeReadingHandoff(capturedPosition, modeIntent, modeCurrent, true);
-      const viewport = { preservePosition: true, modeReading };
+      const viewport = { preservePosition: true, modeReading, restoredFolds };
       const rendered = renderMarkdown(originalMarkdown, null, viewport);
       const completion = viewport.completion;
       editSessionBaseline = null;
@@ -3362,6 +3366,7 @@ window.readingHistoryControls = Object.freeze({
 window.addEventListener('reading-history-input', readingHistory.manualInput);
 window.addEventListener('reading-history-input-admitted', readingHistory.admitInput);
 window.addEventListener('reading-history-tab-retired', event => readingHistory.retireTab(event.tab));
+window.addEventListener('reading-history-tab-retired', event => retireHeadingFolds(event.tab));
 window.addEventListener('reading-history-owner-changed', readingHistory.sync);
 window.addEventListener('reading-location-availability-changed', readingHistory.invalidateInput);
 window.addEventListener('reading-viewport-invalidated', readingHistory.invalidateInput);
@@ -3461,12 +3466,15 @@ function historyPushExact(source) {
     if (undoHistory.length > MAX_UNDO_HISTORY) undoHistory.shift();
   }
   redoHistory = [];
+  rememberHistoryFolds(undoHistory.at(-1), source);
   updateEditorHistoryControls();
 }
 
 function historyCurrentFor(entry, content) {
-  return typeof entry === 'string' ? content :
-    Object.freeze({ source: window.CustomTabs.snapshotExactEditorContent() });
+  if (typeof entry === 'string') return content;
+  const reverse = Object.freeze({ source: window.CustomTabs.snapshotExactEditorContent() });
+  rememberHistoryFolds(reverse, reverse.source);
+  return reverse;
 }
 
 function historyApply(entry) {
@@ -3483,6 +3491,9 @@ function replaceEditorSourceRange(start, end, replacement) {
     const candidate = MarkalooTableCells.spliceInput(source, start, end, replacement);
     historyPush(source);
     if (!window.CustomTabs.adoptExactEditorContent(candidate)) throw new Error('tableCells.commitFailed');
+    const before = normaliseReloadSnapshot(source), after = normaliseReloadSnapshot(candidate);
+    headingFolds.advance(currentDocumentActionOwner(), { before, after, from: start, to: end,
+      end: end + after.length - before.length });
     markdownEditor.value = candidate;
     exactTypingSource = candidate;
   } else {
@@ -3524,7 +3535,7 @@ function historyUndo() {
   const currentContent = isEditMode ? markdownEditor.value : originalMarkdown;
   const entry = undoHistory.at(-1);
   const reverse = historyCurrentFor(entry, currentContent);
-  const viewport = {};
+  const viewport = { restoredFolds: historyHeadingFolds.get(entry) };
   const project = window.markaloo?.wysiwygPocEnabled ? prepareVisualHistory(entry, reverse, viewport) : null;
   const prevContent = historyApply(entry);
   undoHistory.pop();
@@ -3573,7 +3584,7 @@ function historyRedo() {
   const currentContent = isEditMode ? markdownEditor.value : originalMarkdown;
   const entry = redoHistory.at(-1);
   const reverse = historyCurrentFor(entry, currentContent);
-  const viewport = {};
+  const viewport = { restoredFolds: historyHeadingFolds.get(entry) };
   const project = window.markaloo?.wysiwygPocEnabled ? prepareVisualHistory(entry, reverse, viewport) : null;
   const nextContent = historyApply(entry);
   redoHistory.pop();
@@ -6265,6 +6276,8 @@ function captureEditSessionBaseline(force, exactDocument = originalMarkdown) {
     exactDocument,
     dirty: hasUnsavedChanges,
   });
+  const folds = headingFolds.snapshot(currentDocumentActionOwner(), normaliseReloadSnapshot(exactDocument));
+  if (folds) editBaselineFolds.set(editSessionBaseline, folds);
 }
 // Called by custom-tabs.js when the active document changes while edit mode
 // stays on, so a discard restores THIS tab and never the previous tab's text.
@@ -6559,6 +6572,7 @@ function admitVisualProjection(projection, entry, body, type, source, keepTableL
 }
 
 function admitVisualProjectionRange(projection, index, count, replacement, source, keepTableLinks = false) {
+  projectHeadingFolds(projection, index, count, replacement, source);
   const delta = source.length - projection.source.length;
   const blocks = projection.blocks.slice(0, index).concat(replacement,
     projection.blocks.slice(index + count).map(block =>
@@ -6734,7 +6748,7 @@ function planVisualStyleSections(replaced) {
         existing.delete(prior);
         desired.get(heading).wrapper = wrapper;
         if (heading !== prior || !previousSection) {
-          const collapsed = !!collapsedHeaders.get(_collapseKey(heading.id));
+          const collapsed = isHeadingCollapsed(heading);
           wrapper.className = collapsed ? 'collapsible-section collapsed' : 'collapsible-section';
           wrapper.dataset.mvCollapsible = '1';
           wrapper.dataset.forHeader = heading.id;
@@ -7748,6 +7762,10 @@ function commitVisualSource(sequence, before, candidate, validation, splice, vie
     visualSurface.captureHistoryBlock(splice);
   if (visualSurface.mayAdoptField?.() === false || !window.CustomTabs.adoptExactEditorContent(candidate)) return false;
   const delta = candidate.length - before.length;
+  if (splice && before.slice(0, splice.from) + splice.insert + before.slice(splice.to) === candidate) {
+    visualFoldSplice = { owner: currentDocumentActionOwner(),
+      edit: foldSplice(before, candidate, splice.from, splice.to, splice.from + splice.insert.length, heading) };
+  }
   visualSurface.rebaseListGapDrafts(splice, delta, candidate);
   visualHeadingEdit = heading ? { heading, source: candidate, sequence, delta, viewport: headingViewport } : null;
   commitProtection();
@@ -8038,6 +8056,8 @@ function recordEditorInputHistory() {
       const source = MarkalooTableCells.spliceInput(witness.source, start, end, inserted);
       if (!window.CustomTabs.adoptExactEditorContent(source)) throw new Error('tableCells.commitFailed');
       exactTypingSource = source;
+      headingFolds.advance(context.owner, { before: witness.value, after: value,
+        from: start, to: end, end: start + inserted.length });
     } else exactTypingSource = window.CustomTabs.snapshotExactEditorContent();
   } else exactTypingSource = window.CustomTabs.snapshotExactEditorContent();
   scheduleEditorHistoryExpiry(context);
@@ -8494,6 +8514,7 @@ function submitMarkdownSave(overwrite = null) {
     saveToken: null,
     phase: 'reserving',
     editorHistory: historyForEditorState(captureDocumentEditor()),
+    foldCheckpoint: headingFolds.snapshot(currentDocumentActionOwner(), normaliseReloadSnapshot(content)),
     failureCheckpoint: isEditMode && !hasPendingSaveForDocument(identityKey)
       ? editSessionBaseline : null,
     resolve: null,
@@ -8749,6 +8770,7 @@ function settleSaveResult(data, entry) {
         ? data.savedContent
         : entry.content,
     editorHistory: entry.editorHistory,
+    foldCheckpoint: entry.foldCheckpoint,
     modifiedTime: data.modifiedTime,
     diskVersion: data.diskVersion || null,
     path: typeof data.path === 'string' ? data.path : null,
@@ -8781,6 +8803,9 @@ function applyRendererSaveResultDecision(decision) {
     saveDocumentIdentityKey(currentIdentity) === decision.identityKey;
 
   if (decision.success) {
+    const savedTab = tabs.getTabs().find(tab => tab.id === decision.identity.tabId);
+    const foldCheckpoint = savedTab && headingFolds.saved(savedTab, normaliseReloadSnapshot(decision.savedContent),
+      decision.foldCheckpoint);
     clearFailedSave(stateKey);
     if (decision.keepConflict) reloadConflicts.add(stateKey);
     else reloadConflicts.delete(stateKey);
@@ -8791,6 +8816,7 @@ function applyRendererSaveResultDecision(decision) {
         document: decision.savedContent, exactDocument: decision.savedContent,
         history: decision.editorHistory, dirty: false,
       });
+      if (foldCheckpoint) editBaselineFolds.set(editSessionBaseline, foldCheckpoint);
       originalMarkdown = decision.savedContent;
       setDocumentDirtyState(tabs.getActiveTab().hasUnsavedChanges);
     } else if (tabs.getActiveTab().content === decision.savedContent) {
@@ -9341,14 +9367,8 @@ searchCloseBtn.addEventListener('click', toggleSearchPanel);
 // Heading ids are derived from the heading text, not from its position.
 //
 // They used to be `header-${index}`, which made every id in the document shift
-// the moment a heading was inserted or removed. Two things are keyed off these
-// ids - the collapsedHeaders map and the TOC's dataset.headerId - so adding one
-// heading near the top silently moved every section's collapsed state onto its
-// neighbour. Measured on a three-heading document: collapsed state
-// (Alpha, Beta, Gamma) = (true, false, true) became (false, true, false) after
-// a single heading was inserted above them. That misfires constantly in this
-// app specifically, because documents are expected to be rewritten underneath
-// the reader and re-rendered.
+// the moment a heading was inserted or removed. Slugs are navigation aliases;
+// fold ownership is established independently from the admitted source.
 //
 // marked does not supply ids of its own here, and never did in this app: the
 // `headerIds: true` option that used to be passed at the top of this file was
@@ -9393,20 +9413,27 @@ function getDocumentElementById(id) {
 
 function assignHeadingIds(headers) {
   const used = new Set();
-  // Elements that survived incremental patching keep the id they were given on
-  // an earlier render. Reserving those first is what makes the ids stable: a
-  // newly inserted heading with the same text takes the -1 suffix rather than
-  // stealing the slug an existing collapsed section is keyed by.
-  //
-  // An id can also arrive from raw HTML in the document itself, and nothing
-  // stops an author writing the same one twice. Duplicates are re-slugged
-  // rather than left alone, because collapsedHeaders and expandToHeader() both
-  // resolve ids with getElementById, which would silently address only the
-  // first of them.
+  // A reused node can represent a different occurrence. Reserve authored IDs
+  // and surviving aliases before assigning slugs to newly projected headings.
+  headers.forEach(h => {
+    const binding = headingFoldBindings.get(h);
+    if (!binding || h.id === binding.authored) return;
+    if (binding.authored) h.id = binding.authored;
+    else h.removeAttribute('id');
+    noteReadingAttribute(h, 'id');
+  });
   headers.forEach(h => {
     if (!h.id) return;
     if (used.has(h.id)) { h.removeAttribute('id'); return; }
     used.add(h.id);
+  });
+  headers.forEach(h => {
+    if (h.id) return;
+    const alias = headingFoldBindings.get(h)?.identity.anchor;
+    if (!alias || used.has(alias) || getDocumentElementById(alias)) return;
+    used.add(alias);
+    h.id = alias;
+    noteReadingAttribute(h, 'id');
   });
   headers.forEach(h => {
     if (h.id) return;
@@ -9417,6 +9444,12 @@ function assignHeadingIds(headers) {
     used.add(id);
     h.id = id;
     noteReadingAttribute(h, 'id');
+  });
+  headers.forEach(h => {
+    const binding = headingFoldBindings.get(h);
+    // A temporary authored ID can take precedence in this paint, but its
+    // fallback must not replace the alias shared with a saved checkpoint.
+    if (binding && !binding.identity.anchor) binding.identity.anchor = h.id;
   });
 }
 
@@ -9446,9 +9479,7 @@ function buildTableOfContents(headers = viewer.querySelectorAll('h1, h2, h3, h4,
       const entry = previous.get(heading.body);
       // The exact splice and rendered interval identify one edited heading,
       // even when old or new labels repeat elsewhere.
-      if (entry && replacement && !replacement.id && !getDocumentElementById(heading.body.id)) {
-        replacement.id = heading.body.id;
-        noteReadingAttribute(replacement, 'id');
+      if (entry && replacement) {
         previous.delete(heading.body);
         entry.header = replacement;
         if (replacement.tagName !== heading.body.tagName) {
@@ -9848,28 +9879,109 @@ const tableHeaderTracking = (() => {
 
 // Collapsed state, persisted across re-renders.
 //
-// Keyed by document *and* heading id. A bare heading-id key leaked state
-// between files: two tabs that both contain "## Setup" resolve to the same
-// slug, so collapsing that section in one document silently collapsed it in
-// the other the next time it rendered. Keying by the open file makes the map
-// self-scoping, which is more robust than clearing it on transitions -
-// currentFilePath is written from two places (updateFileInfo and the
-// window.currentFilePath setter), so a transition hook would have to catch
-// both and would silently rot if a third appeared.
-//
-// Known limitation, stated rather than hidden: two headings with identical
-// text in the same document are indistinguishable to a content-based diff. If
-// you collapse the first "# Notes" and then insert another "# Notes" above it,
-// the collapsed state stays with the first *position*, not the original
-// section. Slug ids, node identity and LCS matching all fail this case equally
-// - the blocks are byte-identical - so it is inherent rather than a defect in
-// any one of them. It is also strictly better than the previous positional
-// `header-${index}` scheme, where inserting ANY heading shifted every
-// section's state.
-const collapsedHeaders = new Map();
+const headingFolds = window.MarkalooHeadingFolds.create();
+const headingFoldBindings = new WeakMap();
+const historyHeadingFolds = new WeakMap();
+const editBaselineFolds = new WeakMap();
+const looseFoldOwner = {};
+const FOLD_HEADINGS = 'h1,h2,h3,h4,h5,h6';
+let mountedHeadingFolds = null;
+let visualFoldSplice = null;
 
-function _collapseKey(headerId) {
-  return (currentFilePath || '<untitled>') + '\u0000' + headerId;
+function rememberHistoryFolds(entry, source) {
+  const snapshot = headingFolds.snapshot(currentDocumentActionOwner(), normaliseReloadSnapshot(source));
+  if (snapshot) historyHeadingFolds.set(entry, snapshot);
+}
+
+function headingFoldIdentity(header) {
+  let binding = headingFoldBindings.get(header);
+  if (!binding) {
+    // Unverified authored HTML can still fold in the current presentation.
+    // It must not claim any other heading's remembered state.
+    binding = { authored: header.id, identity: { collapsed: false, anchor: '' } };
+    headingFoldBindings.set(header, binding);
+  }
+  return binding.identity;
+}
+
+function isHeadingCollapsed(header) {
+  return headingFoldBindings.get(header)?.identity.collapsed === true;
+}
+
+function foldSplice(before, after, from, to, end, heading = null) {
+  return { before: normaliseReloadSnapshot(before), after: normaliseReloadSnapshot(after),
+    from: normaliseReloadSnapshot(before.slice(0, from)).length,
+    to: normaliseReloadSnapshot(before.slice(0, to)).length,
+    end: normaliseReloadSnapshot(after.slice(0, end)).length,
+    heading: heading && { start: normaliseReloadSnapshot(before.slice(0, heading.from)).length,
+      end: normaliseReloadSnapshot(before.slice(0, heading.to)).length } };
+}
+
+function bindHeadingFolds(tab, source, headings, restoredFolds = null, edit = null, paint = {}) {
+  const owner = tab ?? looseFoldOwner, path = tab?.filePath ?? currentFilePath;
+  const previous = mountedHeadingFolds;
+  if (previous?.owner === looseFoldOwner && (tab || previous.path !== path)) {
+    headingFolds.retire(looseFoldOwner, previous.path, previous.snapshot.source);
+  }
+  const mapped = headings.filter(heading => heading.start != null);
+  const snapshot = headingFolds.bind(owner, path, source, mapped, {
+    saved: tab ? sameReloadDocument(source, tab.originalContent) : true, restore: restoredFolds, edit,
+    ...paint,
+  });
+  for (const { header, authored } of headings) {
+    headingFoldBindings.set(header, { authored, identity: { collapsed: false, anchor: '' } });
+  }
+  mapped.forEach(({ header, authored }, i) => headingFoldBindings.set(header, {
+    authored, identity: snapshot.rows[i].identity,
+  }));
+  mountedHeadingFolds = { owner, path, snapshot, mapped };
+}
+
+function projectHeadingFolds(projection, index, count, replacement, source) {
+  const mounted = mountedHeadingFolds;
+  if (mounted?.owner !== projection.tab || !sameReloadDocument(mounted.snapshot.source, projection.source)) return;
+  const old = projection.blocks.slice(index, index + count);
+  const first = old[0], last = old.at(-1), inserted = replacement[0];
+  const sameHeading = old.length === 1 && replacement.length === 1 &&
+    first.type === 'heading' && inserted.type === 'heading' ? first : null;
+  const pending = visualFoldSplice?.owner === projection.tab ? visualFoldSplice.edit : null;
+  let edit;
+  if (pending?.before === mounted.snapshot.source && pending.after === normaliseReloadSnapshot(source)) {
+    // A block starts after its separators; only the admitted splice owns those bytes.
+    edit = sameHeading ? { ...pending, heading: {
+      start: normaliseReloadSnapshot(projection.source.slice(0, sameHeading.from)).length,
+      end: normaliseReloadSnapshot(projection.source.slice(0, sameHeading.to)).length,
+    } } : pending;
+    visualFoldSplice = null;
+  } else {
+    const from = Math.min(first?.from ?? Infinity, inserted?.from ?? Infinity);
+    const to = last?.to ?? from, end = to + source.length - projection.source.length;
+    if (!Number.isFinite(from) || from > to || from > end ||
+        projection.source.slice(0, from) !== source.slice(0, from) ||
+        projection.source.slice(to) !== source.slice(end)) return;
+    edit = foldSplice(projection.source, source, from, to, end, sameHeading);
+  }
+  const headings = mounted.mapped.flatMap(row => {
+    if (old.some(block => block.body === row.header)) return [];
+    if (row.end <= edit.from) return [row];
+    if (row.start < edit.to) return [];
+    const delta = edit.end - edit.to;
+    return [{ ...row, start: row.start + delta, end: row.end + delta }];
+  });
+  for (const block of replacement) {
+    if (block.type !== 'heading') continue;
+    headings.push({ header: block.body, authored: headingFoldBindings.get(block.body)?.authored ?? '',
+      start: normaliseReloadSnapshot(source.slice(0, block.from)).length,
+      end: normaliseReloadSnapshot(source.slice(0, block.to)).length, scope: '' });
+  }
+  headings.sort((a, b) => a.start - b.start);
+  bindHeadingFolds(projection.tab, edit.after, headings, null, edit);
+}
+
+function retireHeadingFolds(tab) {
+  headingFolds.retire(tab, tab.filePath, normaliseReloadSnapshot(tab.originalContent));
+  if (mountedHeadingFolds?.owner === tab) mountedHeadingFolds = null;
+  if (visualFoldSplice?.owner === tab) visualFoldSplice = null;
 }
 
 function setHeadersCollapsed(headers, collapsed) {
@@ -9887,7 +9999,7 @@ function setHeadersCollapsed(headers, collapsed) {
       produced.section.classList.toggle('collapsed', collapsed);
       if (sectionAuthorized) produced.attributes = readingAttributeSignature(produced.section);
     }
-    collapsedHeaders.set(_collapseKey(header.id), collapsed);
+    headingFoldIdentity(header).collapsed = collapsed;
   }
   applyTableBreakout(false);
   refreshReadingPresentation();
@@ -9936,6 +10048,9 @@ function makeHeadersCollapsible() {
       sibling = sibling.nextElementSibling;
     }
 
+    const shouldCollapse = sectionElements.length > 0 && isHeadingCollapsed(header);
+    header.classList.toggle('collapsed', shouldCollapse);
+    noteReadingAttribute(header, 'class');
     if (sectionElements.length === 0) return;
 
     // Wrap in a collapsible div
@@ -9950,16 +10065,6 @@ function makeHeadersCollapsible() {
       else wrapper.appendChild(el);
     });
 
-    // Restore collapsed state
-    // Both arms matter. This used to only ADD the class, which was invisible
-    // while every render rebuilt the DOM - but patchViewerDOM now reuses
-    // unchanged nodes, and "# Setup" is byte-identical across documents, so a
-    // heading collapsed in one file was reused *still carrying* .collapsed
-    // when a different file rendered. Now that the map is document-scoped it
-    // is the single source of truth, so drive the class in both directions.
-    const shouldCollapse = !!collapsedHeaders.get(_collapseKey(header.id));
-    header.classList.toggle('collapsed', shouldCollapse);
-    noteReadingAttribute(header, 'class');
     wrapper.classList.toggle('collapsed', shouldCollapse);
     readingCollapsibleSections.set(header, {
       section: wrapper, attributes: readingAttributeSignature(wrapper),
@@ -10739,6 +10844,32 @@ function flatViewerChildren(root) {
     : [el]);
 }
 
+function nestedHeadingSpan(raw, header, blockStart, view = null) {
+  const tag = header.tagName.toLowerCase();
+  const startTag = new RegExp(`^<${tag}(?=[\\s>])`, 'i');
+  const endTag = new RegExp(`^</${tag}\\s*>$`, 'i');
+  const fragment = document.createElement('template');
+  let start = null, span = null;
+  // Consume other tags (including quoted attributes) before looking for a
+  // heading. Attribute values must not impersonate a source occurrence.
+  for (const match of raw.matchAll(/<!--[\s\S]*?(?:-->|$)|<\/?[a-z](?:[^<>"']|"[^"]*"|'[^']*')*>/gi)) {
+    if (match[0].startsWith('<!--')) continue;
+    if (/^<(?:script|style|template|textarea|title)\b/i.test(match[0])) return null;
+    if (startTag.test(match[0])) start = match.index;
+    else if (start !== null && endTag.test(match[0])) {
+      const end = match.index + match[0].length;
+      fragment.innerHTML = sanitizeHtml(raw.slice(start, end));
+      if (fragment.content.childNodes.length === 1 && header.isEqualNode(fragment.content.firstChild)) {
+        if (span || (view && (!view.exact(start) || !view.exact(end)))) return null;
+        span = view ? { start: view.at(start), end: view.at(end) } :
+          { start: blockStart + start, end: blockStart + end };
+      }
+      start = null;
+    }
+  }
+  return span;
+}
+
 function keepsPreviewDiagrams(temp, newEls, matchFor, scrollBindings, count) {
   if (viewer.querySelector('iframe') || temp.querySelector('iframe')) return false;
   const oldImages = viewer.querySelectorAll('img'), newImages = temp.querySelectorAll('img');
@@ -10776,10 +10907,46 @@ function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, adm
   temp.innerHTML = newHtml;
   const scrollBindings = scrollSource?.detach(temp, sanitizeHtml);
 
-  // Stamp each new element with a hash of its content (computed before setting the attr)
+  // A raw-text match can land in a consumed reference definition. Use the
+  // lexer-proved occurrence when available, including an explicit refusal.
+  const headingSource = descriptor => descriptor?.foldSpan === null ? null :
+    descriptor?.kind === 'heading' && descriptor.readingSpan !== undefined ? descriptor.readingSpan : descriptor;
   const newEls = Array.from(temp.children);
-  newEls.forEach(el => { el.dataset.blockHash = _blockHash(el.outerHTML); });
+  const headingRoots = new Map(), paintedHeadings = [];
+  for (const header of temp.querySelectorAll(FOLD_HEADINGS)) {
+    let root = header, scope = '';
+    while (root.parentElement !== temp) {
+      root = root.parentElement;
+      scope += '/' + root.tagName;
+    }
+    if (!headingRoots.has(root)) headingRoots.set(root, []);
+    const direct = scrollBindings?.get(header);
+    const html = scrollBindings?.get(root);
+    const htmlFoldSpan = scrollSource?.foldHtmlSpans?.get(header);
+    const authoredSource = html?.authoredSpan === undefined ? html : html.authoredSpan;
+    let span = direct?.kind === 'heading' ? headingSource(direct) : null;
+    if (direct?.kind !== 'heading') {
+      if (htmlFoldSpan) {
+        span = htmlFoldSpan;
+      } else if (html?.kind === 'html' && html.root && authoredSource && header !== root) {
+        const raw = scrollSource.source.slice(authoredSource.start, authoredSource.end);
+        span = nestedHeadingSpan(raw, header, authoredSource.start);
+      } else if (header.closest('blockquote')) {
+        for (let node = header; node !== root; node = node.parentElement) {
+          const quotedView = scrollBindings?.get(node)?.quotedHtmlView;
+          if (!quotedView) continue;
+          span = nestedHeadingSpan(quotedView.text, header, 0, quotedView);
+          break;
+        }
+      }
+      if (span) scope += header.id ? '/html:id' : '/html';
+    }
+    headingRoots.get(root).push({ header, authored: header.id, scope, setext: direct?.setext,
+      start: span?.start ?? null, end: span?.end ?? null });
+  }
 
+  // Collect authored fold bindings before stamping renderer metadata.
+  newEls.forEach(el => { el.dataset.blockHash = _blockHash(el.outerHTML); });
   const oldEls = mermaidCount ? flatViewerChildren(viewer) : Array.from(viewer.children);
 
   // Identity key for a top-level block, used to match old nodes to new ones.
@@ -10824,9 +10991,10 @@ function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, adm
     const { heading, delta } = edit;
     const oldIndex = oldEls.indexOf(heading.body);
     const newIndex = newEls.findIndex(node => {
-      const mapped = scrollBindings?.get(node);
-      return mapped?.root && exactOffset(mapped.start) === heading.from &&
-        exactOffset(mapped.end) === heading.to + delta;
+      const descriptor = scrollBindings?.get(node);
+      const span = headingSource(descriptor);
+      return descriptor?.root && span && exactOffset(span.start) === heading.from &&
+        exactOffset(span.end) === heading.to + delta;
     });
     if (oldIndex >= 0 && newIndex >= 0) {
       // Do not exchange a changed heading with a same-text sibling.
@@ -10935,8 +11103,21 @@ function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, adm
     const fresh = newEls[i], node = matchFor[i] || fresh;
     const bookmarkCount = bookmarks.length;
     scrollSource?.adopt(fresh, node, scrollBindings);
+    const headings = headingRoots.get(fresh);
+    if (headings) {
+      if (node === fresh) paintedHeadings.push(...headings);
+      else {
+        const adopted = /^H[1-6]$/.test(node.tagName) ? [node] : [...node.querySelectorAll(FOLD_HEADINGS)];
+        if (headings.length === adopted.length &&
+            headings.every(({ header }, ordinal) => header.tagName === adopted[ordinal].tagName &&
+              header.textContent === adopted[ordinal].textContent)) {
+          headings.forEach((heading, ordinal) => paintedHeadings.push({ ...heading, header: adopted[ordinal] }));
+        }
+      }
+    }
     const fence = scrollBindings?.get(fresh), pre = fence?.kind === 'mermaid' && _mermaidNode(node);
-    if (visual && fence?.root && Number.isInteger(fence.start) && Number.isInteger(fence.end)) {
+    const blockSource = headingSource(fence);
+    if (visual && fence?.root && Number.isInteger(blockSource?.start) && Number.isInteger(blockSource.end)) {
       const canonical = fresh.outerHTML;
       const body = node === fresh ? fresh : [...node.querySelectorAll(fresh.tagName)]
         .find(element => visualCanonical.get(element) === canonical) || node;
@@ -10944,7 +11125,7 @@ function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, adm
       // proves this live block was adopted from the same sanitized projection.
       if (node === fresh || visualCanonical.get(body) === canonical) {
         visualCanonical.set(body, canonical);
-        visual.blocks.push({ body, from: exactOffset(fence.start), to: exactOffset(fence.end), type: fence.kind });
+        visual.blocks.push({ body, from: exactOffset(blockSource.start), to: exactOffset(blockSource.end), type: fence.kind });
       }
     }
     if (scrollSource?.readingTextSpecs.has(fresh)) {
@@ -10972,6 +11153,23 @@ function patchViewerDOM(newHtml, scrollSource = null, viewportPermit = null, adm
     viewer.insertBefore(node, ref);
   }
   if (visual) visualRendered = visual;
+  if (scrollSource) {
+    const tab = admission?.tab ?? currentDocumentActionOwner();
+    const edit = visualFoldSplice?.owner === tab ? visualFoldSplice.edit : null;
+    if (edit?.after === scrollSource.source) visualFoldSplice = null;
+    const pendingCheckpoints = [];
+    if (tab) {
+      for (const entry of pendingSaves.values()) {
+        if (entry.identity.tabId === tab.id && entry.foldCheckpoint && window.CustomTabs.ownsDocumentIdentity(entry.identity)) {
+          pendingCheckpoints.push(entry.foldCheckpoint);
+        }
+      }
+    }
+    const editorSource = isEditMode && tab === currentDocumentActionOwner() ? markdownEditor.value : undefined;
+    bindHeadingFolds(tab, scrollSource.source, paintedHeadings, scrollSource.restoredFolds, edit, {
+      pendingCheckpoints: pendingCheckpoints.reverse(), editorSource,
+    });
+  }
   if (scrollSource) admitReadingPresentation(scrollSource, readingAssociations, admission, bookmarks);
 
   resyncSearchAfterRender(viewportPermit);
@@ -11266,9 +11464,10 @@ function mermaidPreMarkup(code) {
 }
 
 // Light-format render: skip Mermaid redraw and highlight only new code.
-function renderLightFormat(content, generation, viewportPermit, modeReading = null, mermaidCount = 0) {
+function renderLightFormat(content, generation, viewportPermit, modeReading = null, mermaidCount = 0, restoredFolds = null) {
   if (generation !== renderGeneration) return;
   const scrollSource = editorScroll.source(content);
+  scrollSource.restoredFolds = restoredFolds;
   const admission = captureReadingAdmission(scrollSource, generation);
   const renderOwner = captureVisualFieldOwner();
   const repaintOwner = window.markaloo?.wysiwygPocEnabled ? renderOwner : null;
@@ -11468,11 +11667,13 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
 
     _lastRenderedContent = content;
     if (mode === 'light-format' && previous !== null &&
-        renderLightFormat(content, generation, viewportPermit, viewport?.modeReading || null, mermaidCount) !== false) {
+        renderLightFormat(content, generation, viewportPermit, viewport?.modeReading || null, mermaidCount,
+          viewport?.restoredFolds) !== false) {
       rendered = Promise.resolve();
     } else {
       rendered = renderMarkdownFull(content, generation, viewportPermit, viewport?.preservePosition === true,
-        viewport?.modeReading || null, resolveInitial, viewport?.visualEdit === true, viewport?.visualImageFallback === true);
+        viewport?.modeReading || null, resolveInitial, viewport?.visualEdit === true, viewport?.visualImageFallback === true,
+        viewport?.restoredFolds);
     }
   } catch (error) {
     rendered = Promise.reject(error);
@@ -11492,8 +11693,9 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
 
 // Full render pipeline
 async function renderMarkdownFull(content, generation, viewportPermit, preservePosition = false,
-  modeReading = null, initialReady = null, visualEdit = false, visualImageFallback = false) {
+  modeReading = null, initialReady = null, visualEdit = false, visualImageFallback = false, restoredFolds = null) {
   const scrollSource = editorScroll.source(content);
+  scrollSource.restoredFolds = restoredFolds;
   const admission = captureReadingAdmission(scrollSource, generation);
   const renderOwner = captureVisualFieldOwner();
   const repaintOwner = window.markaloo?.wysiwygPocEnabled ? renderOwner : null;
@@ -11677,7 +11879,7 @@ async function renderMarkdownFull(content, generation, viewportPermit, preserveP
       // Only render new/changed diagrams
       if (toRender.length > 0) {
         let preWrapMeasurements = null;
-        if (visualImageFallback && tocEntries.some(({ header }) => collapsedHeaders.get(_collapseKey(header.id)))) {
+        if (visualImageFallback && mountedHeadingFolds?.mapped.some(({ header }) => isHeadingCollapsed(header))) {
           // Keep the existing collapsed sections out of the tab order while Mermaid yields.
           preWrapMeasurements = { columnWidth: viewerMermaidColumnWidth(),
             entries: new Map(toRender.map(node => [node, mermaidDocumentMeasurement(node)])) };

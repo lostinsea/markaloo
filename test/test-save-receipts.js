@@ -985,7 +985,10 @@ function visualFieldActor({ empty = false } = {}) {
     tabs: [active], activeTabId: active.id, mayMutateDocument: () => true, inEditMode: () => true,
     isDirty: () => editor.value !== exact, foldDocumentContent(tab, value) { tab.content = value; },
   });
+  page.MarkalooHeadingFolds = require("../src/heading-folds");
   vm.runInContext(
+    between(renderer, "function normaliseReloadSnapshot(", "function setDocumentDirtyState(") +
+    between(renderer, "const headingFolds =", "function setHeadersCollapsed(") +
     "Object.assign(callbacks, {\n" + between(renderer, "    editingStatusChanged: ", "\n    fieldDraftRetired:") + "\n});\n" +
     between(surface, "function createFieldDialog(", "\nfunction domTextOffset(")
       .replace("    dialog,\n    hasChangedDraft:", "    dialog,\n    get latestEntry() { return latest; },\n    hasChangedDraft:") +

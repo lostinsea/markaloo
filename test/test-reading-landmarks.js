@@ -93,8 +93,9 @@ class Box {
   querySelectorAll(selector) {
     if (selector === ":scope > .mermaid") return this.children.filter(node => node.classList.contains("mermaid"));
     const result = [], attr = /^\[([^\]]+)\]$/.exec(selector);
+    const tags = selector.toUpperCase().split(/\s*,\s*/);
     const visit = parent => { for (const child of parent.childNodes) if (child instanceof Box) {
-      if (selector === "*" || (attr ? child.attrs.has(attr[1]) : child.tagName.toLowerCase() === selector.toLowerCase())) result.push(child);
+      if (selector === "*" || (attr ? child.attrs.has(attr[1]) : tags.includes(child.tagName.toUpperCase()))) result.push(child);
       visit(child);
     } };
     visit(this);
@@ -2475,7 +2476,7 @@ function producerFixture({ tables = false, markdown = null, beforeImages = null,
     readingDisplay: null, readingAttributeRecords: new WeakMap(),
     readingGeneratedContainers: new WeakMap(), readingPatchBodies: new WeakMap(),
     readingPseudoRecords: new WeakMap(), readingCollapsibleSections: new WeakMap(),
-    collapsedHeaders: new Map(), currentFilePath: "producer.md", tableBreakoutCoalesceTimer: null,
+    headingFoldBindings: new WeakMap(), currentFilePath: "producer.md", tableBreakoutCoalesceTimer: null,
     CSS: { escape: value => value }, clearTimeout() {}, noteViewerMutation() { mutations++; },
     tableColumnSizing: { isDragging: () => false, refresh() {} }, markShortColumns() {},
     // The branch and widths are fixture inputs, not measured browser results.
@@ -2485,7 +2486,7 @@ function producerFixture({ tables = false, markdown = null, beforeImages = null,
   s.window.CustomTabs = { getActiveTab: () => tab };
   for (const name of ["readingPresentationContext", "readingSourceIdentity", "noteReadingAttribute", "readingAttributeSignature",
     "readingBodyAssociation", "readingFinalAssociation", "publishReadingPresentation", "refreshReadingPresentation",
-    "_collapseKey", "setHeadersCollapsed", "flattenCollapsibleSections", "makeHeadersCollapsible",
+    "headingFoldIdentity", "isHeadingCollapsed", "setHeadersCollapsed", "flattenCollapsibleSections", "makeHeadersCollapsible",
     "isMermaidDialogScratch", "getDocumentElementById",
     "expandToHeader",
     "addTableMaximizeButtons", "applyTableBreakout", "applyWideContentLayout", "applyMermaidBreakout", "initImageZoom"])
@@ -2530,7 +2531,7 @@ for (const tables of [false, true]) {
       assert.equal(f.s.readingDisplay.published, true);
       assert.equal(f.capture().status, "captured", "surviving visible text still captures");
       assert.equal(f.publications() - before, 1, "one final publication, not one per header or table pass");
-      assert.equal(f.s.collapsedHeaders.get(f.s._collapseKey("heading-1")), operation === "collapseAll");
+      assert.equal(f.s.isHeadingCollapsed(f.preview.querySelector("h2")), operation === "collapseAll");
     });
   }
 }
@@ -2554,7 +2555,7 @@ test("producer: individual heading and TOC share current ownership and publicati
   const before = f.publications();
   f.s.expandToHeader(inner.id);
   assert.equal(outer.classList.contains("collapsed"), false);
-  assert.equal(f.s.collapsedHeaders.get(f.s._collapseKey(outer.id)), false);
+  assert.equal(f.s.isHeadingCollapsed(outer), false);
   assert.equal(f.capture().status, "captured");
   assert.equal(f.publications() - before, 1);
 });
@@ -2563,7 +2564,7 @@ test("producer: bodyless headings retain bulk state without inventing a section"
   assert.equal(f.s.readingCollapsibleSections.has(header), false);
   f.s.collapseAll();
   assert.equal(header.classList.contains("collapsed"), true);
-  assert.equal(f.s.collapsedHeaders.get(f.s._collapseKey(header.id)), true);
+  assert.equal(f.s.isHeadingCollapsed(header), true);
   assert.equal(f.capture().status, "captured");
   f.s.expandAll();
   assert.equal(header.classList.contains("collapsed"), false);

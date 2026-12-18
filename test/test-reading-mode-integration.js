@@ -65,14 +65,19 @@ function integration(text = "A sufficiently long ordinary reading paragraph.",
       return true;
     } };
   s.window.dispatchEvent = event => events.push(event.type);
+  s.window.MarkalooHeadingFolds = require("../src/heading-folds");
   Object.assign(s, { editorScroll: splitScroll ? f.controller : { ...f.controller, enter: () => true, leave() {} },
-    viewer: f.preview,
+    viewer: f.preview, markdownEditor: f.editor, pendingSaves: new Map(),
+    currentFilePath: "a.md", currentDocumentActionOwner: () => currentTab,
     fileOpenSequence: 7, renderGeneration: 1, readingViewport: viewport,
     getViewerScroller: () => s.isEditMode ? f.preview : f.body,
     scrollerScale: () => 1, frozenForShutdown: () => false, isEditMode: false,
     console, Promise, setTimeout, clearTimeout, Event: class { constructor(type) { this.type = type; } } });
   vm.runInContext(modeTransform(renderer.slice(renderer.indexOf("let readingDisplay = null;"),
     renderer.indexOf("const editorScroll = window.createEditorScroll("))), s);
+  vm.runInContext(renderer.slice(renderer.indexOf("const headingFolds = window.MarkalooHeadingFolds.create();"),
+    renderer.indexOf("function setHeadersCollapsed(")) + "\n" +
+    ["normaliseReloadSnapshot", "sameReloadDocument"].map(name => declaration(name)).join("\n"), s);
   const diagnosticsStart = renderer.indexOf("window.getEditorScrollDiagnostics = ");
   const diagnosticsEnd = renderer.indexOf(";", diagnosticsStart);
   assert.ok(diagnosticsStart >= 0 && diagnosticsEnd > diagnosticsStart, "the actual diagnostic facade is present");

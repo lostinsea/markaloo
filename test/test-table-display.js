@@ -1446,24 +1446,27 @@ async function run(win) {
   for (const mode of ["full", "incremental"]) {
     const renderCall =
       mode === "full"
-        ? `renderMarkdown(DOCTEXT, "full")`
-        : `renderMarkdown(DOCTEXT)`;
+        ? `renderMarkdown(DOCTEXT, "full", viewport)`
+        : `renderMarkdown(DOCTEXT, null, viewport)`;
     const ordering = JSON.parse(
       await exec(`(async () => {
       const DOCTEXT = ${JSON.stringify(DOC)};
       const c = document.querySelectorAll('#viewer .table-container')[4];
       const header = c.closest('.collapsible-section').previousElementSibling;
       if (!header || !/^H[1-6]$/.test(header.tagName)) return JSON.stringify({ noHeader: true });
-      const headerId = header.id;
+      const owner = mountedHeadingFolds.owner;
+      const fold = headingFoldIdentity(header);
+      fold.collapsed = true;
+      const checkpoint = headingFolds.snapshot(owner, normaliseReloadSnapshot(DOCTEXT));
+      if (!checkpoint?.rows.some(row => row.identity === fold)) return JSON.stringify({ noCheckpoint: true });
 
       // Wipe the document to something with no tables, so nothing is reused.
       await renderMarkdown("# Placeholder\\n\\nNothing here.\\n", "full");
       await new Promise(r => setTimeout(r, 200));
       const wiped = document.querySelectorAll('#viewer .table-container').length;
 
-      // Heading ids are content slugs, so the same heading gets the same id
-      // when the document comes back - which is what makes seeding possible.
-      collapsedHeaders.set(_collapseKey(headerId), true);
+      // Restore the owned source checkpoint onto freshly constructed nodes.
+      const viewport = { restoredFolds: checkpoint };
       await ${renderCall};
       await new Promise(r => setTimeout(r, 400));
 
@@ -1479,7 +1482,7 @@ async function run(win) {
         broken: !!again && again.classList.contains('table-breakout'),
       };
       // Leave the document as it was found for the assertions that follow.
-      collapsedHeaders.set(_collapseKey(headerId), false);
+      fold.collapsed = false;
       await renderMarkdown(DOCTEXT, "full");
       await new Promise(r => setTimeout(r, 400));
       return JSON.stringify(out);

@@ -32,7 +32,9 @@ function fixture({ split = false } = {}) {
   }
   const state = { available: true, hold: false, holdRestore: false, desired: { left: 0, top: 0 },
     raw: { interrupted: false }, captureRefused: false, captureReason: "controlled-refusal", inputWitnesses: [] };
-  vm.runInContext(read("reading-history.js"), f.c);
+  vm.runInContext(read("reading-history.js") + read("heading-folds.js") +
+    body("function normaliseReloadSnapshot(", "function fileTrackingPathKey(") +
+    body("const headingFolds =", "function setHeadersCollapsed("), f.c);
   const actualCreate = f.window.MarkalooReadingHistory.createReadingHistory;
   f.window.MarkalooReadingHistory = { createReadingHistory() {
     const model = actualCreate(); models.push(model); return model;
