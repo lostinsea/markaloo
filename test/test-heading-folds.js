@@ -410,6 +410,60 @@ function splice(model, owner, before, from, to, insert) {
   return after;
 }
 
+const markerDeletionSource = '> ## Same\n>\n> First body.\n>\n> ## Same\n>\n> Second body.\n';
+const markerDeletionResult = '> ## Same\n>\n> Second body.\n';
+check('quoted marker deletion rebases the surviving fold and alias in exact draft and direct paint', () => {
+  const before = markerDeletionSource, after = markerDeletionResult;
+  assert.equal(before.indexOf('## Same'), 2);
+  assert.equal(before.lastIndexOf('## Same'), 30);
+  assert.equal(before.slice(0, 2) + before.slice(30), after);
+  const edit = { before, after, from: 2, to: 30, end: 2 };
+  for (const provisional of [true, false]) {
+    const model = create(), owner = {};
+    const original = bind(model, owner, path, before);
+    assert.deepEqual(original.rows.map(row => row.start), [2, 30]);
+    const [removed, retained] = original.rows.map(row => row.identity);
+    removed.anchor = 'first';
+    Object.assign(retained, { anchor: 'second', collapsed: true });
+    if (provisional) {
+      model.advance(owner, edit);
+      const draft = model.snapshot(owner, after);
+      assert.equal(draft.partial, true);
+      assert.deepEqual(draft.rows.map(row => [row.start, row.end]), [[2, 9]]);
+      assert.strictEqual(draft.rows[0].identity, retained);
+    }
+    const painted = bind(model, owner, path, after, { edit });
+    assert.deepEqual(painted.rows.map(row => row.body), [['> Second body.']]);
+    assert.strictEqual(painted.rows[0].identity, retained);
+    assert.deepEqual(retained, { collapsed: true, anchor: 'second' });
+    const undone = bind(model, owner, path, before, { restore: original });
+    assert.strictEqual(undone.rows[0].identity, removed);
+    assert.strictEqual(undone.rows[1].identity, retained);
+    assert.strictEqual(bind(model, owner, path, after, { restore: painted }).rows[0].identity, retained);
+  }
+});
+check('quoted near misses do not adopt the surviving duplicate fold or alias', () => {
+  const before = markerDeletionSource;
+  for (const [source, from, to, insert, expected] of [
+    [before, 3, 31, '', markerDeletionResult],
+    [before, 2, 31, '', '> # Same\n>\n> Second body.\n'],
+    [before, 2, 30, ' ', '>  ## Same\n>\n> Second body.\n'],
+    [before.replace('> ## Same', '>  ## Same'), 3, 31, '', '>  ## Same\n>\n> Second body.\n'],
+  ]) {
+    const model = create(), owner = {};
+    const original = bind(model, owner, path, source);
+    assert.equal(original.rows.length, 2);
+    for (const [i, row] of original.rows.entries()) Object.assign(row.identity, { collapsed: true, anchor: `old-${i}` });
+    const after = splice(model, owner, source, from, to, insert);
+    assert.equal(after, expected);
+    const painted = bind(model, owner, path, after);
+    assert.equal(painted.rows.length, 1);
+    assert.notStrictEqual(painted.rows[0].identity, original.rows[0].identity);
+    assert.notStrictEqual(painted.rows[0].identity, original.rows[1].identity);
+    assert.deepEqual(painted.rows[0].identity, { collapsed: false, anchor: '' });
+  }
+});
+
 for (const exit of ['Discard', 'Close']) {
   check(`${exit} from a painted newer draft retains the first-painted saved sibling`, () => {
     const model = create(), owner = {}, openPath = `${exit}.md`;

@@ -33,6 +33,10 @@ Folds and TOC aliases follow verified heading source intervals, not labels or
 reused DOM nodes. Exact edits move the surviving interval even when another
 heading has the same label. ATX marker edits keep a leading BOM outside that
 interval, so another edit before the next paint can still rebase it.
+Deleting from one quoted ATX marker to the next identical marker keeps the
+second heading's fold and alias when the retained quote prefix exactly matches
+the removed prefix. The surviving marker and body, not the first quote prefix,
+own the identity.
 
 Each pending Save retains its own fold checkpoint. If a newer draft paints
 first, an untouched heading can share its fold with each checkpoint whose

@@ -78,7 +78,7 @@ function atxPrefix(source, start, end) {
   return /^ {0,3}(#{1,6})[ \t]/.exec(source.slice(start, Math.min(end, start + 11)));
 }
 
-function throughEdit(row, { before, after, from, to, end, heading }) {
+function throughEdit(row, { before, after, from, to, end, heading }, previous) {
   const delta = end - to;
   if (heading?.start === row.start && heading.end === row.end) return { ...row, end: row.end + delta };
   const oldMarker = !row.scope && !row.setext ? rootAtxMarker(before, row.lineStart) : null;
@@ -135,6 +135,15 @@ function throughEdit(row, { before, after, from, to, end, heading }) {
     }
   }
   if (row.end <= from) return row;
+  if (end === from && from < row.lineStart && row.lineStart < to &&
+      previous?.scope === row.scope && row.scope.includes('/BLOCKQUOTE') &&
+      !row.setext && !previous.setext && !isAuthoredHtml(row.scope) &&
+      atxPrefix(before, row.start, row.end) &&
+      from === headingMarker(before, previous) && to === headingMarker(before, row) &&
+      before.slice(previous.lineStart, previous.end) === before.slice(row.lineStart, row.end)) {
+    // The first quote prefix survived, but the complete second marker owns the heading.
+    return { ...row, start: previous.start, end: row.end + delta, lineStart: previous.lineStart, key: null };
+  }
   // A quoted heading can start after its container prefix. A line prepend
   // there moves the heading text even though the old prefix did not move.
   if (row.lineStart < to && !prependedLines) return null;
@@ -173,8 +182,9 @@ function carry(before, after, rows, edit) {
   }
   if (exactEdit) {
     const verified = exactPositions();
-    for (const old of oldRows) {
-      const moved = throughEdit(old, edit);
+    for (let i = 0; i < oldRows.length; i++) {
+      const old = oldRows[i];
+      const moved = throughEdit(old, edit, oldRows[i - 1]);
       if (!moved) continue;
       const row = verified.get(markerKey(after, moved));
       const explicit = edit.heading?.start === old.start && edit.heading.end === old.end;
@@ -534,8 +544,8 @@ function create() {
     }
     // Provisional ranges do not need title strings or section context.
     // A paint verifies the ranges and builds keys for subsequent redraws.
-    const rows = state.current.rows.flatMap(row => {
-      const moved = throughEdit(row, edit);
+    const rows = state.current.rows.flatMap((row, i, beforeRows) => {
+      const moved = throughEdit(row, edit, beforeRows[i - 1]);
       return moved ? [moved] : [];
     });
     const root = spliceOrigins(originsOf(state.current), edit);
