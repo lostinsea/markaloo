@@ -1328,6 +1328,74 @@ module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPa
     }
     // Clear the injected failure through a real Save before opening another fixture.
     await save(sourceA, pendingFile, () => page('saveMarkdownFile(); [...pendingSaves.keys()][0]'));
+
+    // Both history stops are drafts, so a saved copy cannot supply the deleted marker's successor.
+    const markerSeed = '# Marker deletion seed\n\nSeed body.\n';
+    const markerSource = '> ## Same\n>\n> First body.\n>\n> ## Same\n>\n> Second body.\n';
+    const markerResult = '> ## Same\n>\n> Second body.\n';
+    assert.deepEqual([markerSource.indexOf('## Same'), markerSource.lastIndexOf('## Same')], [2, 30]);
+    assert.equal(markerSource.slice(0, 2) + markerSource.slice(30), markerResult);
+    const markerFile = await openSource('quoted-marker-deletion', markerSeed);
+    const markerOwner = await activeTab();
+    await advanced();
+    await replaceSource(0, markerSeed.length, markerSource);
+    await settle(markerSource);
+    await waitPage('the draft setup typing group is closed before the deletion', 'historyDebounceTimer === null');
+    const firstMarker = by('Same'), secondMarker = by('Same', 1);
+    const removed = await inspect(firstMarker);
+    const surviving = await toggle(secondMarker, true);
+    assert.deepEqual([removed.body, surviving.body], ['First body.', 'Second body.']);
+    assert.ok(removed.visible && surviving.wrapper && !surviving.visible && removed.toc && surviving.toc);
+    assert.notEqual(removed.id, surviving.id);
+    await page(`window.markerHeadings = [${firstMarker}, ${secondMarker}].map(headingFoldIdentity);
+      markdownEditor.addEventListener('beforeinput', event => {
+        window.markerDeleteInput = [event.isTrusted, event.inputType, markdownEditor.selectionStart,
+          markdownEditor.selectionEnd, markdownEditor.value];
+      }, { once: true });`);
+    await replaceSource(2, 30, '');
+    await settle(markerResult);
+    assert.deepEqual(await page('markerDeleteInput'), [true, 'deleteContentBackward', 2, 30, markerSource]);
+    assert.deepEqual(await page(`[markdownEditor.selectionStart, markdownEditor.selectionEnd,
+      document.activeElement === markdownEditor]`), [2, 2, true]);
+    assert.deepEqual(fs.readFileSync(markerFile), Buffer.from(markerSeed));
+    const survivorWitness = async () => {
+      const observed = await inspect(firstMarker);
+      assert.equal(observed.body, 'Second body.');
+      assert.equal(await page(`!${secondMarker} && mountedHeadingFolds.mapped.filter(row =>
+        row.header === ${firstMarker} && row.start === 2 && row.end === 9 && row.scope === '/BLOCKQUOTE').length === 1`), true);
+      return { ...observed, original: await page(`headingFoldIdentity(${firstMarker}) === markerHeadings[1] &&
+        document.getElementById(${q(surviving.id)}) === ${firstMarker}`) };
+    };
+    const deletedMarker = await survivorWitness();
+    await click('#undoButton');
+    await settle(markerSource);
+    const undone = await Promise.all([inspect(firstMarker), inspect(secondMarker)]);
+    const restoredMarkers = await page(`[${firstMarker}, ${secondMarker}].every((header, i) =>
+      headingFoldIdentity(header) === markerHeadings[i])`);
+    await click('#redoButton');
+    await settle(markerResult);
+    const redoneMarker = await survivorWitness();
+    assert.deepEqual(fs.readFileSync(markerFile), Buffer.from(markerSeed));
+    await save(markerResult, markerFile, () => page('saveButton.click(); [...pendingSaves.keys()][0]'));
+    const closedMarker = await page(`window.closedMarker = ${firstMarker}; !!closedMarker`);
+    assert.equal(closedMarker, true);
+    await page('void changeCurrentDocumentEditor(false)');
+    await settle(markerResult);
+    await openSource('marker-deletion-other-owner', '# Marker deletion other owner\n\nOther body.\n', false);
+    await closeBackground(markerFile, markerOwner);
+    assert.equal(await page('!closedMarker.isConnected'), true);
+    await open(markerFile, null, { visual: false });
+    await settle(markerResult);
+    const reopenedMarker = await survivorWitness();
+    assert.notEqual(await activeTab(), markerOwner);
+    assert.deepEqual(fs.readFileSync(markerFile), Buffer.from(markerResult));
+    await screenshot('quoted-marker-reopened.png');
+    check([deletedMarker, redoneMarker, reopenedMarker].every(row => row.original && row.id === surviving.id &&
+      row.folded && row.wrapper && !row.visible && row.quote && row.toc) && restoredMarkers &&
+      undone[0].id === removed.id && undone[0].body === 'First body.' && !undone[0].folded && undone[0].visible &&
+      undone[1].id === surviving.id && undone[1].body === 'Second body.' && undone[1].folded && !undone[1].visible,
+    'Advanced quoted marker deletion keeps the surviving fold and alias through Undo Redo and Save reopen',
+    { deletedMarker, undone, redoneMarker, reopenedMarker, restoredMarkers });
   }
 
   const targetText = 'Case five heading';

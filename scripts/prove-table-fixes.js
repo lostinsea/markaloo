@@ -3885,6 +3885,29 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
   },
   {
+    id: "HEADING-FOLD-QUOTED-MARKER-DELETE",
+    what: "drop the untouched second quoted marker when its original line prefix is deleted",
+    file: path.join(SRC, "heading-folds.js"), suite: "test:heading-folds",
+    from: "  if (end === from && from < row.lineStart && row.lineStart < to &&",
+    to: "  if (false && end === from && from < row.lineStart && row.lineStart < to &&",
+    expect: [/^Advanced quoted marker deletion keeps the surviving fold and alias through Undo Redo and Save reopen$/],
+    mustPass: [/^Advanced delete-first preserves the surviving duplicate and quote$/,
+      /^A rendered HTML twin in a hidden reference title cannot suppress the visible fold$/,
+      /^Appending an HTML sibling at EOF retains every repeated authored fold and anchor$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "HEADING-FOLD-QUOTED-MARKER-DELETE-MODEL",
+    what: "drop the untouched second quoted marker from direct paint and provisional history",
+    file: path.join(SRC, "heading-folds.js"), suite: "test:heading-folds-model",
+    from: "  if (end === from && from < row.lineStart && row.lineStart < to &&",
+    to: "  if (false && end === from && from < row.lineStart && row.lineStart < to &&",
+    expect: [/^quoted marker deletion rebases the surviving fold and alias in exact draft and direct paint$/],
+    mustPass: [/^quoted near misses do not adopt the surviving duplicate fold or alias$/,
+      /^EOF sibling appends retain every repeated authored fold and alias$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "HEADING-FOLD-EOF-DUPLICATES",
     what: "drop positional proof for unchanged duplicate authored headings after an EOF append",
     file: path.join(SRC, "heading-folds.js"), suite: "test:heading-folds",
@@ -36821,7 +36844,8 @@ function proveCompanionTranscriptRoles() {
       .join(",") ===
         "HEADING-FOLD-PENDING-SAVES,HEADING-FOLD-ADJACENT-HTML,HEADING-FOLD-TRANSFORMED-HTML,HEADING-FOLD-HIDDEN-RENDERED-TWIN," +
         "HEADING-FOLD-IGNORED-HTML-CLOSE,HEADING-FOLD-INEXACT-HTML-EDGES,HEADING-FOLD-UNAUTHORED-HTML-TAGS," +
-        "HEADING-FOLD-APPEND-HTML-SIBLING,HEADING-FOLD-EOF-DUPLICATES,HEADING-FOLD-EOF-DUPLICATES-MODEL," +
+        "HEADING-FOLD-APPEND-HTML-SIBLING,HEADING-FOLD-QUOTED-MARKER-DELETE,HEADING-FOLD-QUOTED-MARKER-DELETE-MODEL," +
+        "HEADING-FOLD-EOF-DUPLICATES,HEADING-FOLD-EOF-DUPLICATES-MODEL," +
         "HEADING-FOLD-EOF-DUPLICATE-COUNTS,HEADING-FOLD-INDENTED-HTML-ROOT," +
         "HEADING-FOLD-PROJECT-SAVED-DRAFT,HEADING-FOLD-HTML-SIBLING-BOUNDARY," +
         "HEADING-FOLD-SCAN-CONTEXT-SUFFIX,HEADING-FOLD-SCAN-EDIT-SUFFIX," +
