@@ -1,7 +1,7 @@
 import { TextSelection } from 'prosemirror-state';
 import { arrowRow, sameArrowRow, wrapGlyphEdge } from './arrow-geometry.mjs';
 import { codeLanguageCommand, commands, insertVisualText, multilineConversionRefused, removeEmptyListTail } from './commands.mjs';
-import { createSession, schema } from './source.mjs';
+import { createSession, listTextLocation, schema } from './source.mjs';
 export { applyMermaid, mermaidTarget } from './contextual.mjs';
 export { createOpaqueGuard } from './opaque-guard.mjs';
 
@@ -626,14 +626,23 @@ export function createSurface(viewer, callbacks) {
       });
     }
     if (!match(root, block.listText)) return;
-    for (const { node, prefix, part, item, before } of pending) {
+    // Record the undecorated path before any run is split into a host and task spacing.
+    for (const entry of pending) {
+      if (!entry.node) continue;
+      const path = [];
+      for (let node = entry.node; node !== root; node = node.parentNode) {
+        path.unshift(Array.prototype.indexOf.call(node.parentNode.childNodes, node));
+      }
+      entry.path = path;
+    }
+    for (const { node, prefix, part, item, before, path } of pending) {
       const element = document.createElement('span');
       element.contentEditable = 'true';
       element.append(document.createTextNode(part.text));
       const spacing = prefix ? document.createTextNode(prefix) : null;
       if (node) node.replaceWith(...(spacing ? [spacing, element] : [element]));
       else item.insertBefore(element, before);
-      listTextHosts.set(element, { element, block, run: part.run, text: part.text, original: node, spacing });
+      listTextHosts.set(element, { element, block, run: part.run, text: part.text, original: node, spacing, root, path });
     }
   }
 
@@ -829,7 +838,11 @@ export function createSurface(viewer, callbacks) {
     }
     const result = session.replaceListText(caret.from, host.run, start, end, insert);
     const offset = start + insert.length;
-    presentResult(result, { ...caret, anchor: offset, head: offset, reveal: true });
+    const nextCaret = { ...caret, anchor: offset, head: offset, reveal: true };
+    if (result.status === 'changed' && session.validation === 'local' && patchMountedListText(host, result.splice, nextCaret)) {
+      status.dataset.validation = session.validation;
+      notify('');
+    } else presentResult(result, nextCaret);
   }
 
   function selectionPoints() {
@@ -1244,14 +1257,14 @@ export function createSurface(viewer, callbacks) {
     return result;
   }
 
-  function bindingUpdates(blocks, from, to, delta, dropTarget = false) {
+  function bindingUpdates(blocks, from, to, delta, dropTarget = false, targetEnd = to + delta) {
     const updates = [];
     for (const binding of [...hosts.values(), ...imageHosts.values(), ...listTextHosts.values()]) {
       const old = binding.block;
       if (dropTarget && old.from >= from && old.to <= to) continue;
       const following = old.from >= to;
       const replacement = blocks.get(old.from + (following ? delta : 0));
-      if (!replacement || replacement.to !== old.to + (old.from === from || following ? delta : 0) ||
+      if (!replacement || replacement.to !== (old.from === from ? targetEnd : old.to + (following ? delta : 0)) ||
           replacement.type !== old.type || replacement.kind !== old.kind ||
           binding.run != null && !replacement.listText) return null;
       updates.push([binding, replacement]);
@@ -1265,6 +1278,33 @@ export function createSurface(viewer, callbacks) {
       if (binding.position != null) binding.position += block.position - binding.block.position;
       binding.block = block;
     }
+  }
+
+  function patchMountedListText(host, splice, caret) {
+    const { element, block: { from, to }, original, root, path, spacing } = host;
+    const text = element.firstChild;
+    if (!mapping || mapping.source === session.source || splice.from < from ||
+        splice.to > to && !/^ +$/.test(mapping.source.slice(to, splice.to)) ||
+        listTextHosts.get(element) !== host || element !== document.activeElement ||
+        element.childNodes.length !== 1 || text?.nodeType !== Node.TEXT_NODE ||
+        text.data !== host.text || !path || !original || original.parentNode) return false;
+    const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
+    const next = blocks.get(from);
+    const after = next?.listText && listTextLocation(next.listText, host.run)?.part;
+    if (!after) return false;
+    const updates = bindingUpdates(blocks, from, to, session.source.length - mapping.source.length, false, next.to);
+    if (!updates) return false;
+    const painted = (spacing?.data ?? '') + (after.painted ?? after.text);
+    const projection = callbacks.patchListText(owner, mapping, root, from, to, next.to, element, path,
+      original.data, painted, after.text, session.source);
+    if (!projection) return false;
+    mapping = projection;
+    rebaseBindings(updates);
+    original.data = painted;
+    host.text = after.text;
+    document.getSelection().collapse(text, caret.head);
+    revealCaret(element);
+    return true;
   }
 
   function patchPlainText(splice) {

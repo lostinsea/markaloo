@@ -160,6 +160,15 @@ fixture using a native mouse click, Backspace, Undo/Redo, one typed character,
 and one combined Save/reopen. The per-item source offsets and verdicts are
 written to `list-text-matrix.json` in the printed evidence directory.
 
+`--list-text-perf` uses the same pinned fixture and enumerates the same rows.
+It measures trusted insertion, Backspace and Delete into existing mapped text,
+from `beforeinput` to its exact DOM/caret and to the next animation frame.
+It records whole-source lexer calls, render requests, mounted identity, and
+ordinary/newly created list controls in `list-text-perf.json`. Set
+`MARKALOO_LIST_PERF_REPRESENTATIVE=1` to sample the first row in each category;
+`MARKALOO_LIST_PERF_REPORT=1` records a baseline without applying the performance gate.
+`--list-gap-timing=<fixture path>` is the separate NO_BULLET control.
+
 For the manual feedback checks, run the same entry point separately with
 `--manual-feedback=toolbar`, `notes`, `toc`, `space`, `selection`, and
 `backspace` as the option value. These check actual icon size and contrast
