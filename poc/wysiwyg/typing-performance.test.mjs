@@ -7,7 +7,7 @@ import { Lexer, marked } from 'marked';
 import { TextSelection } from 'prosemirror-state';
 import { commands, insertVisualText } from './commands.mjs';
 import { createOpaqueGuard } from './opaque-guard.mjs';
-import { createSession, decodeMarkdown } from './source.mjs';
+import { createSession, decodeMarkdown, listTextLocation } from './source.mjs';
 import tableMarked from '../../src/table-marked.js';
 import emoji from '../../src/emoji-parser.js';
 
@@ -417,4 +417,56 @@ test('NO_BULLET hot edits on the pinned stress fixture do not lex the document',
     assert.ok(local <= 0.5 * control, `${name}: local ${local} ms vs whole ${control} ms`);
   }
   t.diagnostic(JSON.stringify(medians));
+});
+
+test('mapped existing list text lexes only its list and agrees with whole-source validation', () => {
+  const source = '\ufeff# Before\r\n\r\n- Parent\n  - Same nested\r\n- Another\r\n  - Same nested\n\n' +
+    '1. [x] Follow the [middle link][middle].\r\n2. [ ] Keep this checked state.\r\n\r\n' +
+    '[middle]: #before "Title"\r\n\r\n' + 'Unrelated visible prose.\r\n\r\n'.repeat(3000);
+  const local = createSession(source), whole = createSession(source, { fullValidation: true });
+  const lexed = [];
+  const original = Lexer.prototype.lex;
+  Lexer.prototype.lex = function (text, ...args) {
+    lexed.push(text.length);
+    return original.call(this, text, ...args);
+  };
+  let draft = source;
+  try {
+    for (const [needle, run, start, end, insert] of [
+      ['- Parent', 3, 4, 4, 'x'], ['- Parent', 3, 4, 5, ''],
+      ['1. [x]', 0, 4, 4, 'xy'], ['1. [x]', 0, 5, 6, ''], ['1. [x]', 0, 4, 5, ''],
+      ['1. [x]', 1, 0, 0, 'x'], ['1. [x]', 1, 0, 1, ''],
+      ['- Parent', 3, 4, 4, '/'], ['- Parent', 3, 5, 5, 'x'],
+      ['- Parent', 3, 5, 6, ''], ['- Parent', 3, 4, 5, ''],
+      ['- Parent', 3, 4, 4, '%'], ['- Parent', 3, 4, 5, ''],
+      ['- Parent', 3, 11, 11, ' '], ['- Parent', 3, 12, 12, 'x'],
+      ['- Parent', 3, 12, 13, ''], ['- Parent', 3, 11, 12, ''],
+    ]) {
+      const at = draft.indexOf(needle);
+      const block = local.renderedBlocks().find(block => block.from === at);
+      const { part } = listTextLocation(block.listText, run);
+      const from = at + part.from + start, to = at + part.from + end;
+      draft = draft.slice(0, from) + insert + draft.slice(to);
+      lexed.length = 0;
+      assert.deepEqual(local.replaceListText(at, run, start, end, insert),
+        { status: 'changed', splice: { from, to, insert } });
+      assert.equal(local.validation, 'local', JSON.stringify({ needle, run, start, end, insert }));
+      assert.ok(lexed.length > 0 && lexed.every(length => length <= block.to - at + insert.length + 3));
+      lexed.length = 0;
+      assert.equal(whole.replaceListText(at, run, start, end, insert).status, 'changed');
+      assert.ok(lexed.some(length => length > 50000), 'control exercised the whole lexer');
+      assert.equal(local.source, draft);
+      assert.equal(whole.source, draft);
+      assert.ok(local.state.doc.eq(whole.state.doc));
+      const mapping = session => session.renderedBlocks().map(({ from, to, kind, listText }) => ({ from, to, kind, listText }));
+      assert.deepEqual(mapping(local), mapping(whole));
+    }
+    assert.deepEqual(Buffer.from(local.save()), Buffer.from(source));
+    assert.equal(local.history('undo'), true);
+    assert.notEqual(local.source, source);
+    assert.equal(local.history('redo'), true);
+    assert.equal(local.source, source);
+  } finally {
+    Lexer.prototype.lex = original;
+  }
 });

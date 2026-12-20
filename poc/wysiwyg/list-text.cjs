@@ -7,7 +7,7 @@ const q = JSON.stringify;
 const fixtureHash = 'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300';
 
 module.exports = async ({ win, evidence, action, open, page, frame, waitPage, pointerAt, click, shortcut, exact, save,
-  screenshot, stress, fixture }) => {
+  screenshot, stress, fixture, perf }) => {
   const title = stress ? 'Markaloo Visual Stress Document' : 'List text controls';
   const local = Buffer.from(`\ufeff# ${title}\r\n\r\n## Lists and links\r\n\r\n- Flat editable control.\r\n\r\n` +
     '1. First ordered parent.\r\n   - Nested editable child.\r\n     - Deeper editable child.\r\n' +
@@ -96,6 +96,7 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
       if (event.isTrusted) listProofInput = { type: event.inputType, data: event.data, focused: event.target === document.activeElement };
     }, true); void 0`);
   assert.equal(await page('listProofItems().length'), rows.length);
+  if (perf) return require('./list-text-perf.cjs')({ evidence, rows, source, page, win, shortcut, waitPage, exact, action, click, screenshot });
   const results = [];
   const check = (pass, label) => {
     results.push(pass);
@@ -163,11 +164,14 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
         (${state}).focused && (${state}).caret === ${caret}`;
       await page(`window.listProofDeleted = listProofExpected.slice(0, ${at}) + listProofExpected.slice(${at + 1});
         listProofInput = null; void 0`);
+      if (!stress && index > 0) await page('window.listProofMount = [document.activeElement, renderGeneration]; void 0');
       const started = Date.now();
       shortcut('Backspace');
       await waitPage(`Backspace at item ${index}`, repaint('listProofDeleted', witness.caret - 1), 8000);
       assert.deepEqual(await page('listProofInput'), { type: 'deleteContentBackward', data: null, focused: true });
       row.backspace = true;
+      if (!stress && index > 0) row.mounted = await page(`listProofMount[0] === document.activeElement &&
+        listProofMount[1] === renderGeneration`);
       shortcut('Z', 'control');
       await waitPage(`Undo at item ${index}`, repaint('listProofExpected', witness.caret), 8000);
       row.undo = true;
@@ -201,6 +205,9 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
   check(fallback.every(row => row.status === 'PASS'), 'nested and task list item text is caret editable with exact history');
   if (!stress) {
     check(rows[0].status === 'PASS', 'flat list text keeps its ordinary edit and history path');
+    if (fallback.every(row => row.status === 'PASS')) {
+      check(fallback.every(row => row.mounted), 'existing mapped list spelling input retains its mounted text host');
+    }
     check(await page(`!listProofItems().some(item => item.querySelector('input:enabled, a[contenteditable]')) &&
       [...viewer.querySelectorAll('li')].some(item => item.textContent.includes('on a second physical line.') &&
         !item.isContentEditable && !item.querySelector('[contenteditable]'))`),
@@ -273,6 +280,11 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
     await waitPage('terminal item Backspace restores the saved source', temporary('', length), 8000);
     last.reopenedAppend = true;
   }
+  await click(action('done'));
+  await waitPage('reopened list is clean before closing', '!isEditMode && !hasUnsavedChanges');
+  await click('.tab.active .tab-close');
+  await waitPage('the owned list file closes before the suite footer', `currentFilePath !== ${q(file)}`);
+  await page('window.CustomTabs.settleSessionLayout()');
   stamp();
   check(true, 'the saved list document reopens byte for byte with the same item mapping');
   return results;

@@ -5293,3 +5293,61 @@ C07 pins the actual parent, issue-7 and composed source archives and adds a
 same-guest receipt with separate DOM/caret and next-RAF measurements. Use the
 [C07 replay](../bench/c07/README.md) for the exact fixture, build inputs and
 per-cell acceptance limits.
+
+## Existing Visual list edit latency - offline Windows, 2026-12-20
+
+Existing mapped list text used whole-source validation, followed by a document
+redraw to restore its caret. The fast path checks the isolated list with its
+admitted link definitions, retains the opaque list shape, and updates only the
+mounted text run and its exact source ranges. Unproved changes keep the full
+validation and redraw path. Writable flat lists and the NO_BULLET gap keep
+their own edit paths.
+
+The control was regression-1 commit `d3a1860407436806e2c4ba00665f5d67ae80f919`
+(tree `26f98f1e7e59696760e2f7671e497da99e1fea61`). Both runs used a fresh
+profile on the same offline Windows 10.0.26100 Sandbox with Electron 43.4.1
+and Chromium 150.0.7871.224. The fixture was exactly 526,366 bytes, SHA-256
+`ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300`.
+
+`--list-text-perf` times trusted `beforeinput` to exact DOM text and collapsed
+caret, then to the next requestAnimationFrame callback (not an observed display
+frame). A cycle inserts, Backspaces, Deletes an authored character, then
+restores it. Both builds repeat the first row of each category three times;
+the candidate also runs one cycle at every remaining row. The terminal-space,
+slash, and percent probes are separate. Each candidate sample must retain its
+mounted row without a full render or whole-document lex. For each category
+and operation the DOM and RAF median must stay within the larger of 100 ms
+and four times its matching ordinary-row median. Raw lexer input lengths
+distinguish whole-document work (including the normalized projection) from
+isolated-list work.
+
+Times are **p50/p95 in ms**; the paired candidate uses the same rows and
+operations as the control. The complete candidate matrix checks exact source,
+DOM text, caret, and mounted row identity.
+
+| Row category or control | Rows | Paired n | Control DOM | Control RAF | Paired candidate DOM | Paired candidate RAF | Matrix n | Matrix DOM | Matrix RAF |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| bullet | 100 | 12 | 951.4/1118.2 | 952.7/1119.6 | 25.0/39.1 | 25.7/39.8 | 408 | 21.5/25.0 | 22.3/28.6 |
+| numbered | 100 | 12 | 940.5/1033.4 | 941.8/1034.8 | 20.9/24.2 | 22.0/29.8 | 408 | 21.3/23.7 | 22.0/28.2 |
+| nested | 48 | 12 | 919.1/966.2 | 920.4/968.1 | 21.8/23.8 | 23.3/28.3 | 200 | 21.5/24.9 | 22.4/28.3 |
+| task | 3 | 12 | 895.9/976.8 | 897.1/978.1 | 20.0/21.3 | 20.4/26.4 | 20 | 19.7/21.3 | 20.2/22.0 |
+| ordinary | 1 | 12 | 19.7/22.1 | 20.4/33.6 | 19.9/24.8 | 20.8/27.2 | 12 | 19.9/24.8 | 20.8/27.2 |
+| created | 1 | 12 | 24.9/28.6 | 26.9/29.8 | 26.2/30.3 | 27.4/31.2 | 12 | 26.2/30.3 | 27.4/31.2 |
+| terminal | 1 | 6 | 885.4/1025.0 | 886.6/1026.2 | 21.5/23.7 | 22.2/28.0 | 6 | 21.5/23.7 | 22.2/28.0 |
+| slash | 1 | 4 | 937.1/977.0 | 938.2/978.3 | 20.1/22.4 | 22.1/27.8 | 4 | 20.1/22.4 | 22.1/27.8 |
+| percent | 1 | 4 | 884.5/965.9 | 885.8/967.0 | 21.2/22.8 | 22.7/27.7 | 4 | 21.2/22.8 | 22.7/27.7 |
+
+Every paired existing-list edit in the control made three whole-document
+lexer calls and requested one full render. The shortest normalized
+whole-document input measured 519,937 characters, above the 95% cutoff.
+The ordinary and newly created row controls requested no full render.
+For the separate
+`--list-gap-timing` run, DOM then RAF p50/p95 were: first: 21.4/35.1, 30.9/43.9; repeat: 15.5/17.2, 22.0/23.2; backspace: 15.6/16.7, 21.0/26.1; delete: 14.7/16.1, 29.5/29.9.
+
+The mounted-patch mutant on the pinned fixture kept exact source and caret
+but failed the timing/redraw assertion. Independent native source-lex and
+mount mutations also failed their targeted check while history, neighboring
+structures, and Save/reopen controls passed. The viewed original candidate screenshot
+shows the caret in Bullet 100 with the neighboring nested items and numbered
+list intact. This is bounded Windows evidence, not physical IME, display
+latency, or release qualification.

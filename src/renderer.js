@@ -6323,6 +6323,7 @@ async function loadVisualSurface() {
     isFieldOwnerCurrent: isVisualFieldOwnerCurrent,
     render: renderVisualSource,
     patchPlainText: patchVisualPlainText,
+    patchListText: patchVisualListText,
     patchStyle: patchVisualStyle,
     patchCode: patchVisualCode,
     patchImage: patchVisualImage,
@@ -6620,6 +6621,33 @@ function patchVisualPlainText(sequence, projection, body, from, to, text, source
   // The local plain-line proof excludes reference definitions on either side of this edit.
   return { projection: admitVisualProjection(projection, entry, body, entry.type, source, true),
     permit: row ? edit.viewport?.after : null };
+}
+
+function patchVisualListText(sequence, projection, body, from, to, nextEnd, host, path, previous, painted, text, source) {
+  if (!canPatchVisualProjection(sequence, projection, source) || !viewer.contains(body) || !body.contains(host) ||
+      document.activeElement !== host) return null;
+  const entry = projection.blocks.find(block => block.body === body && block.from === from && block.to === to);
+  if (entry?.type !== 'list') return null;
+  const canonical = visualCanonical.get(body);
+  if (!canonical) return null;
+  const stage = document.createElement('template');
+  stage.innerHTML = canonical;
+  const clean = stage.content.firstElementChild;
+  if (stage.content.childNodes.length !== 1 || clean?.tagName !== body.tagName || clean.outerHTML !== canonical ||
+      clean.dataset.blockHash !== body.dataset.blockHash) return null;
+  const target = path.reduce((node, index) => node?.childNodes[index], clean);
+  if (target?.nodeType !== Node.TEXT_NODE || target.data !== previous) return null;
+  target.data = painted;
+  clean.removeAttribute('data-block-hash');
+  clean.dataset.blockHash = _blockHash(clean.outerHTML);
+  beginProjectedViewerMutation();
+  host.firstChild.data = text;
+  body.dataset.blockHash = clean.dataset.blockHash;
+  visualCanonical.set(body, clean.outerHTML);
+  // Trailing authored spaces can move later blocks without moving the list's
+  // lexer end. The mount still retains the same reference definitions.
+  return admitVisualProjectionRange(projection, projection.blocks.indexOf(entry), 1,
+    [{ ...entry, to: nextEnd }], source, true);
 }
 
 function stageVisualHeadingMarks(sequence, projection, old, next, source) {

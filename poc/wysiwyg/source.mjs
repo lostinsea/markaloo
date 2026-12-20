@@ -48,8 +48,8 @@ const blockGap = '\n\n';
 const listSpace = '&#32;';
 const emptyListSpace = '&#x20;';
 const encodeListLeadingSpaces = text => text.replace(/^ +/, spaces => listSpace.repeat(spaces.length));
-const recordIndex = records => records?.map(({ from, to, token, listText }) =>
-  ({ from, to, type: token.type, ...(listText && { listText }) }));
+const recordIndex = records => records?.map(({ from, to, token, listText, listLinks }) =>
+  ({ from, to, type: token.type, ...(listText && { listText, listLinks }) }));
 
 function listLineEnd(source, end) {
   while (source[end] === ' ') end++;
@@ -129,7 +129,7 @@ function listTextPlan(token, raw) {
   return plan && !lines.next().value?.[0] ? plan : null;
 }
 
-function listTextLocation(plan, run, path = []) {
+export function listTextLocation(plan, run, path = []) {
   for (const [index, item] of plan.items.entries()) {
     const part = item.parts.find(part => part.run === run);
     if (part) return { plan, index, item, part, path };
@@ -168,7 +168,7 @@ function listTextSpelling(part) {
 
 // Marked sees LF. Only CRLF changes offset width; all positions still refer to
 // the original, including a BOM and gaps between lexer-owned blocks.
-function scan(source) {
+function scan(source, links) {
   const bom = source.charCodeAt(0) === 0xfeff ? 1 : 0;
   const body = source.slice(bom);
   const text = body.replace(/\r\n?/g, '\n');
@@ -183,15 +183,21 @@ function scan(source) {
   const at = i => offsets ? offsets[i] : bom + i;
   const records = [];
   let cursor = 0;
-  for (const token of Lexer.lex(text, { gfm: true })) {
+  let tokens;
+  if (links) {
+    const lexer = new Lexer({ gfm: true });
+    Object.assign(lexer.tokens.links, links);
+    tokens = lexer.lex(text);
+  } else tokens = Lexer.lex(text, { gfm: true });
+  for (const token of tokens) {
     if (!token.raw || !text.startsWith(token.raw, cursor)) return null;
     const start = cursor;
     cursor += token.raw.length;
     if (token.type !== 'space') {
       const raw = token.raw.replace(/\n+$/, '');
       const from = at(start), to = at(start + raw.length);
-      records.push({ from, to, raw, token,
-        listText: token.type === 'list' ? listTextPlan(token, source.slice(from, listLineEnd(source, to))) : null });
+      const listText = token.type === 'list' ? listTextPlan(token, source.slice(from, listLineEnd(source, to))) : null;
+      records.push({ from, to, raw, token, ...(listText && { listText, listLinks: tokens.links }) });
     }
   }
   return cursor === text.length ? records : null;
@@ -1352,16 +1358,56 @@ export function createSession(source, {
       if (part.fill) insert = part.fill + insert;
       const candidate = source.slice(0, from) + insert + source.slice(to);
       const delta = insert.length - (to - from);
+      // Compare all runs, not just the new string: nesting, checkbox state,
+      // link resolution and adjacent runs must survive unchanged.
+      const signature = (plan, edited) => JSON.stringify(plan, (key, value) =>
+        ['from', 'painted', 'line', 'placeholder', 'fill', 'leading', 'beforeLink'].includes(key) ? undefined :
+          edited && value === part ? { ...part, text } : value);
+      const splice = { from, to, insert };
+      const last = listLineEnd(source, record.to);
+      const nextEnd = last + delta;
+      // Only syntax that can open protected constructs or change run boundaries
+      // needs the whole-source path; ordinary printable punctuation is literal.
+      const plainRun = value => /^[\x20-\x7e]+$/.test(value) && !/[<>&[\]\\`*_~@|]/.test(value);
+      if (!fullValidation && !part.beforeLink && plainRun(part.text) && plainRun(text) &&
+          blankBounded(source, at, last, true) && record.listLinks) {
+        // Keep the real line ending so the isolated lexer trims terminal
+        // spaces the same way it does before the next document block.
+        const ending = /^(?:\r\n|[\r\n])/.exec(candidate.slice(nextEnd, nextEnd + 2))?.[0] ?? '';
+        const local = scan(candidate.slice(at, nextEnd + ending.length), record.listLinks);
+        const next = local?.[0];
+        const changed = next?.listText && listTextLocation(next.listText, run)?.part;
+        // The lexer can trim the final row's authored spaces. Check the
+        // physical line boundary, but retain the actual lexer-owned end.
+        const end = next && at + next.to;
+        if (local?.length === 1 && next.from === 0 && listLineEnd(candidate, end) === nextEnd &&
+            changed?.text === text && (changed.painted ?? changed.text) &&
+            signature(next.listText, false) === signature(record.listText, true)) {
+          // The isolated list retains its opaque section. Replace its exact
+          // excerpt and shift later source spans without reopening other blocks.
+          const { state, owners } = base;
+          let recordOffset = 0, position = null;
+          state.doc.forEach((node, offset, i) => {
+            if (recordOffset === first && node.attrs.label === 'Unsupported list') position = offset;
+            recordOffset += owners[i]?.count ?? 1;
+          });
+          if (position != null) {
+            const replacement = opaque('Unsupported list', candidate.slice(at, end));
+            const updated = state.apply(state.tr.setNodeMarkup(position, undefined, replacement.attrs));
+            const nextRecords = rebaseSingleRecord(records, first, delta).slice();
+            nextRecords[first] = { ...nextRecords[first], to: end, listText: next.listText };
+            const nextOwners = !delta ? owners : owners.map(owner => owner?.first > first ?
+              { ...owner, from: owner.from + delta, to: owner.to + delta } : owner);
+            return admit({ source: candidate, records: nextRecords, owners: nextOwners, validation: 'local' },
+              splice, updated, undefined, undefined, base);
+          }
+        }
+      }
       const parsed = scan(candidate);
       if (parsed?.length !== records.length || !sameRecords(records, parsed, 0, 0, first, 0) ||
           !sameRecords(records, parsed, first + 1, first + 1, records.length - first - 1, delta) ||
           parsed[first].from !== at || !parsed[first].listText ||
-          listLineEnd(candidate, parsed[first].to) !== listLineEnd(source, record.to) + delta) return ambiguous();
-      // Only the chosen text run may change interpretation. This also proves
-      // nesting, checkbox state, link resolution and every sibling after lexing.
-      const signature = (plan, edited) => JSON.stringify(plan, (key, value) =>
-        ['from', 'painted', 'line', 'placeholder', 'fill', 'leading', 'beforeLink'].includes(key) ? undefined :
-          edited && value === part ? { ...part, text } : value);
+          listLineEnd(candidate, parsed[first].to) !== nextEnd) return ambiguous();
       if (signature(parsed[first].listText, false) !== signature(record.listText, true)) return ambiguous();
       const update = open(candidate, opaqueRanges, parsed);
       if (update.state.doc.child(first).attrs.label !== 'Unsupported list') return ambiguous();
