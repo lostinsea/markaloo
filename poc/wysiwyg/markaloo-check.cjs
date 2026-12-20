@@ -35,7 +35,7 @@ const listGapTiming = process.argv.find(arg => arg.startsWith('--list-gap-timing
 const listGapExitTyping = process.argv.find(arg => arg.startsWith('--list-gap-exit-typing='));
 const headingFormat = process.argv.find(arg => /^--heading-format(?:-baseline|-stress)?$/.test(arg));
 const headingFoldsCheck = process.argv.find(arg => /^--heading-folds(?:-stress|-menu)?$/.test(arg));
-const listText = process.argv.find(arg => /^--list-text(?:-stress|-perf|-final)?$/.test(arg));
+const listText = process.argv.find(arg => /^--list-(?:text(?:-stress|-perf|-final)?|toggle)$/.test(arg));
 const enterSplitJoin = process.argv.includes('--enter-split-join');
 const listEnter = process.argv.find(arg => /^--list-enter(?:-smoke)?$/.test(arg));
 const watchdog = setTimeout(() => {
@@ -7590,8 +7590,9 @@ app.whenReady().then(async () => {
     stress: headingFoldsCheck === '--heading-folds-stress', menu: headingFoldsCheck === '--heading-folds-menu',
   }));
   if (listText) return tableCheckResult(...await require('./list-text.cjs')({
-    win, evidence, action, open, page, frame, waitPage, pointerAt, click, shortcut, exact, save, screenshot,
+    win, evidence, action, open, page, frame, waitPage, pointerAt, pointer, drag, click, shortcut, exact, save, screenshot,
     stress: listText !== '--list-text', perf: listText === '--list-text-perf', final: listText === '--list-text-final',
+    toggle: listText === '--list-toggle',
     fixture: process.env.MARKALOO_VISUAL_MANUAL_STRESS,
   }));
   const listControls = process.argv.find(arg => /^--list-controls(?:=|$)/.test(arg));

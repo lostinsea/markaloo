@@ -509,6 +509,7 @@ export function createSurface(viewer, callbacks) {
       spacing?.remove();
     }
     listTextHosts.clear();
+    restoredListToggle = null;
     blockedImage = false;
     cancelMouseDrag();
     mapping = active = contextTarget = null;
@@ -585,14 +586,18 @@ export function createSurface(viewer, callbacks) {
 
   function bindListText(root, block) {
     const pending = [];
+    const caret = pendingCaret;
+    const pendingLinkStarts = caret?.listToggle?.filter(point => point.from === block.from && point.beforeLink)
+      .map(point => listToggleTarget(root, point.route)) ?? [];
     function match(list, plan) {
       if (list?.tagName !== (plan.ordered ? 'OL' : 'UL') ||
           plan.ordered && list.start !== plan.start || list.children.length !== plan.items.length ||
           [...list.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.data.trim())) return false;
       return [...list.children].every((item, index) => {
         if (item.tagName !== 'LI') return false;
-        const { checked, parts, nested } = plan.items[index];
-        const children = [...item.childNodes];
+        const { checked, parts, nested, following } = plan.items[index];
+        const wrapper = plan.loose && item.firstElementChild?.tagName === 'P' ? item.firstElementChild : null;
+        const children = [...(wrapper ?? item).childNodes];
         if (checked !== null) {
           const box = children.shift();
           if (!box?.matches?.('input[type=checkbox]:disabled') || box.checked !== checked) return false;
@@ -611,9 +616,10 @@ export function createSurface(viewer, callbacks) {
               if (node) children.unshift(node);
               // A link-leading row can receive the split caret before the
               // link without making the link or its label editable.
-              if (!part.beforeLink || pendingCaret?.from === block.from && pendingCaret.listTextRun === part.run &&
-                  ownsListTextCaret(pendingCaret)) {
-                pending.push({ item, before: node ?? null, part });
+              if (!part.beforeLink || caret && ownsListTextCaret(caret) &&
+                  (caret.from === block.from && [caret.listTextRun, caret.endListTextRun].includes(part.run) ||
+                    pendingLinkStarts.includes(wrapper ?? item))) {
+                pending.push({ item: wrapper ?? item, before: node ?? null, part });
               }
             } else {
               if (node?.nodeType !== Node.TEXT_NODE || node.data !== painted) return false;
@@ -621,8 +627,13 @@ export function createSurface(viewer, callbacks) {
             }
           }
         }
-        return (!nested || match(children.shift(), nested)) &&
+        if (!following) return (!nested || match(children.shift(), nested)) &&
           children.every(node => node.nodeType === Node.TEXT_NODE && !node.data.trim());
+        if (wrapper && children.some(node => node.nodeType !== Node.TEXT_NODE || node.data.trim())) return false;
+        const tail = (wrapper ? [...item.childNodes].slice([...item.childNodes].indexOf(wrapper) + 1) : children)
+          .filter(node => node.nodeType !== Node.TEXT_NODE || node.data.trim());
+        return tail.length === following.length && following.every(({ list }, i) => list ?
+          match(tail[i], list) : tail[i].tagName === 'P');
       });
     }
     if (!match(root, block.listText)) return;
@@ -638,6 +649,7 @@ export function createSurface(viewer, callbacks) {
     for (const { node, prefix, part, item, before, path } of pending) {
       const element = document.createElement('span');
       element.contentEditable = 'true';
+      if (part.beforeLink) element.dataset.listLinkStart = '';
       element.append(document.createTextNode(part.text));
       const spacing = prefix ? document.createTextNode(prefix) : null;
       if (node) node.replaceWith(...(spacing ? [spacing, element] : [element]));
@@ -705,6 +717,7 @@ export function createSurface(viewer, callbacks) {
 
   let listGapDrafts = [], listGapDraftSource;
   let splitReceipt;
+  let restoredListToggle;
 
   function ownsListTextCaret(caret) {
     const focus = document.activeElement;
@@ -745,15 +758,14 @@ export function createSurface(viewer, callbacks) {
       cell.focus({ preventScroll: true });
       document.getSelection().setBaseAndExtent(...anchor, ...head);
       syncTableToolbar();
+    } else if (caret.listToggle) {
+      if (ownsListTextCaret(caret)) restoreListToggle(caret);
+      return;
     } else if (caret.listTextRun != null) {
       if (!ownsListTextCaret(caret)) return;
-      const host = [...listTextHosts.values()].find(host => host.block.from === caret.from && host.run === caret.listTextRun);
-      const a = host && pointAt(host.element, caret.anchor), b = host && pointAt(host.element, caret.head);
-      if (a && b) {
-        host.element.focus({ preventScroll: true });
-        document.getSelection().setBaseAndExtent(...a, ...b);
-        if (caret.reveal) revealCaret(host.element);
-      }
+      const find = run => [...listTextHosts.values()].find(host => host.block.from === caret.from && host.run === run);
+      const host = find(caret.listTextRun), end = caret.endListTextRun == null ? host : find(caret.endListTextRun);
+      if (place(host, caret.anchor, caret.head, end) && caret.reveal) revealCaret(end.element);
       return;
     } else if (caret.from != null) {
       const host = [...hosts.values()].find(host => host.block.from === caret.from && host.item === caret.item);
@@ -796,7 +808,13 @@ export function createSurface(viewer, callbacks) {
       lineCaret: gap.history ? { lines: gap.lines, stop: gapStop(document.getSelection()) ?? gap.stop } : null,
     };
     if (!viewer.contains(focus) && !toolbar.contains(focus)) return null;
-    const listCaret = listTextCaret();
+    const selection = document.getSelection();
+    if (restoredListToggle?.source === session.source &&
+        selection.anchorNode === restoredListToggle.a[0] && selection.anchorOffset === restoredListToggle.a[1] &&
+        selection.focusNode === restoredListToggle.b[0] && selection.focusOffset === restoredListToggle.b[1]) {
+      return restoredListToggle.caret;
+    }
+    const listCaret = mappedSelection();
     if (listCaret) return listCaret;
     const points = selectionPoints();
     if (!points) return null;
@@ -805,13 +823,62 @@ export function createSurface(viewer, callbacks) {
       ...(start === end ? {} : { endFrom: end.block.from, endItem: end.item }) };
   }
 
+  function mappedPoint(node, offset) {
+    const host = listTextHosts.get(node) ?? listTextHosts.get(node?.parentElement);
+    if (!host || host.element.childNodes.length !== 1 || (node === host.element ?
+      host.text !== '' || offset !== 0 : node.data !== host.text)) return null;
+    return host;
+  }
+
+  function mappedSelection() {
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = document.getSelection();
+    const start = mappedPoint(anchorNode, anchorOffset), end = mappedPoint(focusNode, focusOffset);
+    if (!start || start.block !== end?.block) return null;
+    return { from: start.block.from, listTextRun: start.run, anchor: anchorOffset, head: focusOffset,
+      ...(start !== end && { endListTextRun: end.run }) };
+  }
+
   function listTextCaret(expected) {
     const { anchorNode, anchorOffset, focusNode, focusOffset } = document.getSelection();
-    const host = listTextHosts.get(anchorNode) ?? listTextHosts.get(anchorNode?.parentElement);
-    if (!host || expected && host !== expected || anchorNode !== focusNode ||
-        host.element.childNodes.length !== 1 || (anchorNode === host.element ?
-          host.text !== '' || anchorOffset !== 0 || focusOffset !== 0 : anchorNode.data !== host.text)) return null;
-    return { from: host.block.from, listTextRun: host.run, anchor: anchorOffset, head: focusOffset };
+    const host = mappedPoint(anchorNode, anchorOffset);
+    return host && anchorNode === focusNode && (!expected || host === expected) ?
+      { from: host.block.from, listTextRun: host.run, anchor: anchorOffset, head: focusOffset } : null;
+  }
+
+  function listToggleTarget(element, route) {
+    for (const index of route) {
+      if (index === -1 && element?.tagName === 'LI') continue;
+      element = element?.tagName === 'LI' ? element.querySelectorAll(':scope > p, :scope > ul, :scope > ol')[index] :
+        element?.children[index];
+    }
+    return element;
+  }
+
+  function restoreListToggle(caret) {
+    const resolve = ({ from, route, offset, painted = offset, preferNext, beforeLink }) => {
+      const element = listToggleTarget(mapping.blocks.find(block => block.from === from)?.body, route);
+      if (!element?.matches('p,li')) return null;
+      if (beforeLink) {
+        const host = element.querySelector(':scope > [data-list-link-start]');
+        if (host && listTextHosts.has(host)) return [host.firstChild, 0];
+      }
+      const point = pointAt(element, offset, preferNext);
+      // At a body's right edge the next text may belong to a child list.
+      const owns = point => point &&
+        (element.tagName === 'P' || point[0] === element || point[0].parentElement?.closest('li') === element);
+      if (owns(point)) return point;
+      const edge = pointAt(element, painted);
+      return owns(edge) ? edge : null;
+    };
+    const [a, b] = caret.listToggle.map(resolve);
+    if (!a || !b) return;
+    const host = hostFor(b[0]) ?? mappedPoint(...b);
+    active = host?.node ? host : null;
+    const element = host?.element ?? viewer;
+    element.focus({ preventScroll: true });
+    document.getSelection().setBaseAndExtent(...a, ...b);
+    restoredListToggle = { source: session.source, caret: { listToggle: caret.listToggle }, a, b };
+    if (caret.reveal) revealCaret(element);
   }
 
   function splitMappedListText(host) {
@@ -1189,7 +1256,7 @@ export function createSurface(viewer, callbacks) {
       }, viewportMutation?.after, !!viewportMutation?.image);
       if (render) render.finally(stopWatching);
       else stopWatching();
-    } else if (caret.listTextRun != null) {
+    } else if (caret.listTextRun != null || caret.listToggle) {
       const stopWatching = watchCaretNavigation(() => { pending.retired = true; }, true);
       const render = callbacks.render(source);
       if (render) render.finally(stopWatching);
@@ -1785,7 +1852,16 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     if (!current()) return;
-    if (listTextHosts.has(document.activeElement) || listTextCaret()) {
+    const mapped = mappedSelection();
+    const selection = document.getSelection();
+    if (listTextHosts.has(document.activeElement) || mapped ||
+        mappedPoint(selection.anchorNode, selection.anchorOffset) || mappedPoint(selection.focusNode, selection.focusOffset)) {
+      if (mapped && (action === 'bullet' || action === 'ordered')) {
+        const result = session.toggleMappedList(mapped.from, { run: mapped.listTextRun, offset: mapped.anchor },
+          { run: mapped.endListTextRun ?? mapped.listTextRun, offset: mapped.head }, action === 'ordered');
+        presentResult(result, result.caret);
+        return;
+      }
       notify('Use Advanced to change the structure or formatting of this list.');
       return;
     }
@@ -2062,7 +2138,13 @@ export function createSurface(viewer, callbacks) {
   function syncTableToolbar() {
     const selected = selectedTableCell();
     const points = !selected && current() ? selectionPoints() : null;
-    const listType = points && points.start.item !== null && points.start.block.from === points.end.block.from ?
+    const mapped = !selected && current() && mappedSelection();
+    const host = mapped && mappedPoint(document.getSelection().anchorNode, mapped.anchor);
+    const location = host && listTextLocation(host.block.listText, host.run);
+    const end = location && listTextLocation(host.block.listText, mapped.endListTextRun ?? host.run);
+    const listType = location && location.plan === end?.plan ?
+      (location.plan.ordered ? schema.nodes.ordered_list : schema.nodes.bullet_list) :
+      points && points.start.item !== null && points.start.block.from === points.end.block.from ?
       points.start.block.node.type : null;
     const cellType = selected && callbacks.cellListState(selected.cell, selected.range);
     for (const [action, { element, label }] of tableControls) {
@@ -2537,11 +2619,11 @@ export function createSurface(viewer, callbacks) {
   });
   viewer.addEventListener('drop', event => { if (current()) event.preventDefault(); });
   function mousePoint({ clientX, clientY }, target) {
-    const host = hostFor(target);
+    const host = hostFor(target) ?? listTextHosts.get(target);
     if (!host) return null;
     const position = document.caretPositionFromPoint(clientX, clientY);
     const offset = position && domTextOffset(host.element, position.offsetNode, position.offset);
-    return offset == null ? null : { host, offset: Math.min(offset, host.node.content.size) };
+    return offset == null ? null : { host, offset: Math.min(offset, host.node?.content.size ?? host.text.length) };
   }
   viewer.addEventListener('mousedown', event => {
     cancelMouseDrag();
@@ -2854,7 +2936,7 @@ export function createSurface(viewer, callbacks) {
       if (caret?.gapItem != null) return withDraft((replaying || gap?.listGapTyping) && caret.listGapHistory ? caret :
         { from: caret.gapAt, item: caret.gapItem, anchor: 0, head: 0 });
       // Only an authored gap (or its immediate before-image) belongs in source history.
-      return withDraft(caret?.from != null || caret?.imageAt != null || caret?.lineCaret ? caret : null);
+      return withDraft(caret?.from != null || caret?.imageAt != null || caret?.lineCaret || caret?.listToggle ? caret : null);
     },
     restoreHistoryCaret(source, caret) {
       listGapDrafts = caret?.listGapDrafts ?? [];

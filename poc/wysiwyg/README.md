@@ -168,6 +168,20 @@ cover nesting, numbering, checkboxes, protected links, exact Undo/Redo,
 Save/reopen, IME cancellation, and continuing the refilled list;
 `list-text-final.json` records each case.
 
+`--list-toggle` uses the same pinned fixture in Electron. It checks both list
+buttons against every mapped row and records exact UTF-8 splice coordinates
+in `list-toggle.json`. Native toolbar cases also cover a mouse drag, backward
+selection, caret replay, an exact Save and reopen, and rejection across table
+cells. Toggle the current marker to remove it, or use the other list button to
+convert a sibling range. The surviving ordered suffix retains its rendered
+start. Task checkboxes are retained as literal `[ ]` / `[x]` text on removal;
+conversion keeps them as checkboxes. Reference links are never rewritten.
+An action is refused if the exact source would reparent an untouched item,
+merge runs that must stay distinct, or interpret a retained child as code.
+Exact one-line rows remain mapped when a nested split introduces neighboring
+paragraphs or multiple inner runs. The intervening prose remains protected
+when it cannot be represented as an ordinary writable paragraph.
+
 `--list-text-perf` uses the same pinned fixture and enumerates the same rows.
 It measures trusted insertion, Backspace and Delete into existing mapped text,
 from `beforeinput` to its exact DOM/caret and to the next animation frame.
