@@ -205,6 +205,14 @@ body.dark-mode #wysiwyg-surface { color-scheme: dark; }
   scroll-padding-top: calc(20px + var(--wysiwyg-toolbar-height, 0px));
 }
 
+.content-wrapper[data-presentation-placement],
+.content-wrapper[data-presentation-placement] > #viewer,
+/* Native anchoring can jump to the bottom of a tall table when focusing a
+   cell changes its wrap geometry; the editable row is the viewport anchor. */
+.content-wrapper.visual-edit:has(td[contenteditable="true"], th[contenteditable="true"]) {
+  overflow-anchor: none;
+}
+
 .content-wrapper:has(> #wysiwyg-surface:not([hidden])) > #viewer [contenteditable="true"] {
   outline: none;
   cursor: text;

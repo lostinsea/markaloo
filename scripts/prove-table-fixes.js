@@ -72,6 +72,12 @@ const listToggleChecks = [
   /^mapped list toggles split exact sibling bytes, preserve starts and replay direction$/,
   /^mapped list toggles reject unrelated endpoints and nonrepresentable or protected Markdown$/,
 ];
+const PRESENTATION_POSITION_SUITE = "visual:presentation-position";
+const presentationPositionChecks = [
+  /^presentation offsets preserve UTF-16, BOM, and mixed line endings$/,
+  /^literal Visual caret spans are scoped to the exact heading and repeated list row$/,
+  /^replacement keeps offsets outside the edit and falls back near a removed anchor$/,
+];
 const splitJoinChecks = {
   join: /^Visual boundary Backspace presents the trusted split join$/,
   noReceipt: /^Visual boundary Backspace leaves an unproved start alone$/,
@@ -2161,8 +2167,8 @@ const READING_LOCATION_REVERTS = [
   {
     id: "R1488", what: "enter Split without restoring the actual Source text landmark after rewrap",
     file: RENDERER, suite: "test:reading-mode",
-    from: "    } else {\n      await restoreModePosition();\n    }\n  } else {\n    try {\n    // Exit edit mode",
-    to: "    }\n  } else {\n    try {\n    // Exit edit mode",
+    from: "    } else {\n      await restoreModePosition();\n    }\n  } else {\n    const releaseDiscardAnchor",
+    to: "    }\n  } else {\n    const releaseDiscardAnchor",
     expect: [/^actual enter\/leave modes restore a text landmark across Reader\/Split rewrap$/,
       /^unchanged Edit entry resolves and rechecks only runs spanning its exact text interval$/,
       /^unchanged CRLF Edit entry reuses root checks without changing source bytes$/,
@@ -2355,7 +2361,8 @@ const READING_LOCATION_REVERTS = [
   {
     id: "EXIT-EXACT-DRAFT", what: "compare the newline-normalized textarea instead of the exact owned draft",
     file: RENDERER, suite: "test:exact-draft-exit",
-    from: "  noteActiveContentMutation();\n  setDocumentDirtyState(window.CustomTabs.hasActiveEditorDraftChanges());",
+    from: "  noteActiveContentMutation({ preserveScrollOwner: !!placement && readingViewport.isIntentCurrent(placement.intent) });\n" +
+      "  setDocumentDirtyState(window.CustomTabs.hasActiveEditorDraftChanges());",
     to: "  setDocumentDirtyFromContent(markdownEditor.value);",
     also: {
       from: "    window.CustomTabs.hasActiveEditorDraftChanges(tab) ||\n",
@@ -4560,6 +4567,24 @@ const REVERTS = [
     from: "if (!record?.listText || typeof ordered !== 'boolean' ||",
     to: "if (record?.listText || typeof ordered !== 'boolean' ||",
     expect: [listToggleChecks[0]], mustPass: [listToggleChecks[1]],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-ADVANCED-POSITION-OFFSET",
+    what: "use textarea offsets as exact source offsets across CRLF",
+    file: path.join(ROOT, "poc", "wysiwyg", "presentation-position.mjs"), suite: PRESENTATION_POSITION_SUITE,
+    from: "  return at + extra;",
+    to: "  return at;",
+    expect: [presentationPositionChecks[0]], mustPass: presentationPositionChecks.slice(1),
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-ADVANCED-POSITION-REPLACEMENT",
+    what: "keep stale offsets in the part of the source replaced by disk or Discard",
+    file: path.join(ROOT, "poc", "wysiwyg", "presentation-position.mjs"), suite: PRESENTATION_POSITION_SUITE,
+    from: "    if (!fallback) return null;",
+    to: "    if (!fallback) return at;",
+    expect: [presentationPositionChecks[2]], mustPass: presentationPositionChecks.slice(0, 2),
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
@@ -11231,8 +11256,8 @@ const REVERTS = [
     id: "R56",
     what: "do not recalculate when leaving split view (table stays sized for the narrow viewer)",
     file: RENDERER,
-    from: "    applyTableBreakout();\n    restoreModeCharacter();",
-    to: "    restoreModeCharacter();",
+    from: "    applyTableBreakout();\n    if (!discardViewport) restoreModeCharacter();",
+    to: "    if (!discardViewport) restoreModeCharacter();",
     // Vacuous against the settled assertion for the same reason as R55: the
     // ResizeObserver backstop restores the width ~140ms later and the settled
     // assertion waits 500ms. Pinned synchronously instead.
@@ -35847,6 +35872,10 @@ function runSuite(suite) {
   if (suite === LIST_TOGGLE_SUITE) {
     return runNodeFixtureProofs(LIST_FINAL_INPUT_TEST, listToggleChecks.map(check => check.source).join("|"), listToggleChecks);
   }
+  if (suite === PRESENTATION_POSITION_SUITE) {
+    return runNodeFixtureProofs(LIST_FINAL_INPUT_TEST, presentationPositionChecks.map(check => check.source).join("|"),
+      presentationPositionChecks);
+  }
   const virtual = VIRTUAL_SUITES[suite];
   const npmScript = virtual ? virtual.npmScript : suite || "test:tables";
   if (virtual?.environment.SEC08_OWNED_METADATA_FOCUSED_HARNESS === "1") {
@@ -36958,7 +36987,8 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-MOUNTED-INPUT-COLLABORATOR," +
         "VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
         "TABLE-POPUP-FULL-CELL-CODE,TABLE-POPUP-INLINE-CODE-STYLE,TABLE-POPUP-FULL-CODE-DIRECTION," +
-        "VISUAL-LIST-FINAL-GRAPHEME,VISUAL-MAPPED-LIST-TOGGLE,VISUAL-LIST-TEXT-HOST,VISUAL-LIST-TEXT-MOUNTED-PATCH,VISUAL-LIST-TEXT-LOCAL-LEX," +
+        "VISUAL-LIST-FINAL-GRAPHEME,VISUAL-MAPPED-LIST-TOGGLE,VISUAL-ADVANCED-POSITION-OFFSET,VISUAL-ADVANCED-POSITION-REPLACEMENT," +
+        "VISUAL-LIST-TEXT-HOST,VISUAL-LIST-TEXT-MOUNTED-PATCH,VISUAL-LIST-TEXT-LOCAL-LEX," +
         "VISUAL-HEADING-MARKS-SOURCE,VISUAL-HEADING-MARKS-PROJECTION," +
         "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
@@ -37651,7 +37681,7 @@ function proveSuiteNames() {
       REVERTS.filter((r) => {
         if (!r.suite) return false;
         return r.suite !== PROFILE_FIXTURE_SUITE && r.suite !== MOUNTED_INPUT_FIXTURE_SUITE && r.suite !== SPLIT_JOIN_INPUT_SUITE &&
-          r.suite !== LIST_FINAL_INPUT_SUITE && r.suite !== LIST_TOGGLE_SUITE &&
+          r.suite !== LIST_FINAL_INPUT_SUITE && r.suite !== LIST_TOGGLE_SUITE && r.suite !== PRESENTATION_POSITION_SUITE &&
           r.suite !== STARTUP_CONSOLE_SUITE &&
           !declared.has(r.suite) && !VIRTUAL_SUITES[r.suite];
       }).map((r) => `${r.id} -> ${r.suite}`),

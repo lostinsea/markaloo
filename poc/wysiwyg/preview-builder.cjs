@@ -13,7 +13,7 @@ module.exports = {
   files: [
     ...build.files,
     "!dist-visual-preview/**/*",
-    "poc/wysiwyg/{markaloo,commands,source,images,contextual,opaque-guard,arrow-geometry}.mjs",
+    "poc/wysiwyg/{markaloo,commands,source,images,contextual,opaque-guard,arrow-geometry,presentation-position}.mjs",
     "poc/wysiwyg/markaloo.css",
     {
       from: "poc/wysiwyg/node_modules",

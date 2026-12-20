@@ -37,13 +37,14 @@ const headingFormat = process.argv.find(arg => /^--heading-format(?:-baseline|-s
 const headingFoldsCheck = process.argv.find(arg => /^--heading-folds(?:-stress|-menu)?$/.test(arg));
 const listText = process.argv.find(arg => /^--list-(?:text(?:-stress|-perf|-final)?|toggle)$/.test(arg));
 const enterSplitJoin = process.argv.includes('--enter-split-join');
+const advancedPositionCheck = process.argv.includes('--advanced-position');
 const listEnter = process.argv.find(arg => /^--list-enter(?:-smoke)?$/.test(arg));
 const watchdog = setTimeout(() => {
   try { seeded?.watchdog(); }
   finally { console.error('Visual POC watchdog expired'); app.exit(2); }
 }, listText && listText !== '--list-text' || listEnter ? 1500000 :
   headingFoldsCheck === '--heading-folds-stress' ? 600000 :
-  headingFoldsCheck || seededInvocation || historyStress || listGapTiming || headingFormat || enterSplitJoin ?
+  headingFoldsCheck || seededInvocation || historyStress || listGapTiming || headingFormat || enterSplitJoin || advancedPositionCheck ?
     270000 : nativeImageOpen ? 130000 : 100000);
 try {
   if (seededInvocation) {
@@ -7706,6 +7707,9 @@ app.whenReady().then(async () => {
   else if (process.argv.includes('--list-delete')) return runListDelete();
   else if (process.argv.includes('--mermaid-delete')) return runMermaidDelete();
   else if (process.argv.includes('--owners')) await runOwners();
+  else if (advancedPositionCheck) await require('./advanced-position.cjs')({
+    evidence, win, page, open, waitPage, screenshot, pointer, save, frame, q,
+  });
   else if (process.argv.includes('--advanced-save')) await runAdvancedSave();
   else if (process.argv.includes('--composition')) await runComposition();
   else if (process.argv.includes('--empty')) await runEmpty();
