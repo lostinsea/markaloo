@@ -94,7 +94,10 @@ copies and checks trusted input, exact source, join caret and Save/reopen.
 Run `--list-enter` with the same fixture for the row-by-row Enter matrix and
 focused boundary controls. It saves the cumulative edits and checks both
 halves of every split after reopening; `--list-enter-smoke` runs just the
-focused controls without the stress fixture.
+focused controls without the stress fixture. Run
+`--list-gap-exit-typing=<path-to-stress-fixture>` for the main Visual toolbar
+route: Bullet, Enter twice, Bullet off, type in the plain gap, delete, Undo/Redo,
+and Save/reopen. The no-caret control must still show the Bullet refusal.
 Drag across writable paragraphs to apply Bold, Italic, heading styles, or a
 flat list in one Undo step. Bulleted and numbered lists use only the selected
 text when a drag starts or ends inside a paragraph, leaving unselected text

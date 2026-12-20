@@ -6,7 +6,7 @@ const path = require('node:path');
 const q = JSON.stringify;
 
 module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut,
-  exact, save, screenshot, timing, fixture }) => {
+  exact, save, screenshot, timing, fixture, exitTyping }) => {
   const heading = 'Markaloo Visual Stress Document';
   const prose = 'Duplicate target: review this block without touching its identical neighbor.';
   const nested = '- Protected parent\n  - Protected nested item';
@@ -152,6 +152,102 @@ module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPa
     await gapCaret(index);
     assert.equal(await exact(), beforeGap, 'second Enter is a virtual gap, not a source rewrite');
   };
+  const runExitTyping = async () => {
+    await scenario('Bullet after list exit keeps the exact writable Gap', 'tail-typing', source, async file => {
+      const list = `- ${prose}`;
+      await focus(body(at), prose.length);
+      await pointer(action('bullet'), { scroll: false });
+      await assertSource('Bullet authored the first item', splice(list));
+      await focus(item(0), prose.length);
+      await key('Enter');
+      await assertSource('first Enter authored the exact tail marker', splice(`${list}${eol}-`));
+      assert.equal(await page(`document.activeElement === (${item(1)}) && getSelection().isCollapsed`), true);
+      await key('Enter');
+      await assertSource('second Enter removed only the tail marker', splice(list));
+      await gapCaret();
+      const history = await page('[undoHistory.length, redoHistory.length]');
+      await pointer(action('bullet'), { scroll: false });
+      await gapCaret();
+      assert.equal(await exact(), splice(list));
+      assert.deepEqual(await page('[undoHistory.length, redoHistory.length]'), history);
+      const toggleWarning = await page(status);
+      const end = at + prose.length + 2 * eol.length;
+      const typed = text => source.slice(0, at) + list + eol + eol + text + eol + eol + source.slice(end);
+      const textAt = at + list.length + 2 * eol.length;
+      const caret = (text, offset) => waitPage('focused exact typed paragraph and caret', `(() => {
+        const p = ${body(textAt)}, selection = getSelection();
+        return p === document.activeElement && p.textContent === ${q(text)} &&
+          selection.isCollapsed && selection.focusNode === p.firstChild && selection.focusOffset === ${offset};
+      })()`);
+      for (const [char, text] of [['a', 'a'], ['b', 'ab']]) {
+        await win.webContents.insertText(char);
+        await assertSource('trusted typing writes only plain text at the list exit', typed(text));
+        await caret(text, text.length);
+        assert.equal(await page(status), '');
+      }
+      assert.equal(toggleWarning, '', 'the already-unmarked Gap must not be reported as protected');
+      await key('Backspace');
+      await assertSource('Backspace removes only the second character', typed('a'));
+      await caret('a', 1);
+      await key('Z', 'Control');
+      await assertSource('Undo restores the second character', typed('ab'));
+      await caret('ab', 2);
+      await key('Y', 'Control');
+      await assertSource('Redo restores the deletion', typed('a'));
+      await caret('a', 1);
+      for (const [label, expected] of [['deletion', typed('ab')], ['second character', typed('a')],
+        ['first character', splice(list)]]) {
+        await key('Z', 'Control');
+        await assertSource(`Undo of ${label} restores exact source`, expected);
+      }
+      await key('Y', 'Control');
+      await assertSource('Redo of first character restores exact source', typed('a'));
+      await caret('a', 1);
+      assert.equal(await page(status), '');
+      assert.deepEqual(fs.readFileSync(file), bytes, 'typing and history do not Save');
+      if (fixture) await screenshot('list-exit-plain-typing.png');
+      await save(typed('a'), file);
+      await closeFile(file);
+      await open(file, heading);
+      await assertSource('reopen read the exact saved source', typed('a'));
+    });
+    await scenario('Bullet in a plain Gap not owned by a list exit still refuses', 'plain-gap', source, async () => {
+      await focus(body(at), prose.length);
+      await key('Enter');
+      await gapCaret();
+      await assertSource('paragraph-end Enter did not create a list marker', source);
+      await pointer(action('bullet'), { scroll: false });
+      await gapCaret();
+      assert.equal(await page(status),
+        'Bulleted list: This selection includes protected content. Select text in an editable paragraph.');
+      assert.equal(await exact(), source);
+    });
+    await scenario('Bullet with no caret in protected content still refuses', 'protected-no-caret', source, async file => {
+      await page(`(() => {
+        const nested = viewer.querySelector('li li');
+        if (!nested?.firstChild || nested.isContentEditable) throw new Error('Missing protected list fixture');
+        viewer.focus({ preventScroll: true });
+        const selection = getSelection();
+        selection.collapse(nested.firstChild, 0);
+        if (!nested.contains(selection.focusNode)) throw new Error('Missing protected caret witness');
+        viewer.focus({ preventScroll: true });
+        selection.removeAllRanges();
+      })()`);
+      assert.equal(await page(`document.activeElement === viewer && getSelection().rangeCount === 0 && !(${gap})`), true);
+      const history = await page('[undoHistory.length, redoHistory.length]');
+      await pointer(action('bullet'), { scroll: false });
+      assert.equal(await page(status), 'Bulleted list: Click an editable paragraph first.');
+      assert.deepEqual(fs.readFileSync(file), bytes, 'a refusal does not write the file');
+      assert.equal(await exact(), source);
+      assert.deepEqual(await page('[undoHistory.length, redoHistory.length]'), history);
+      assert.equal(await page(`!(${gap})`), true);
+    });
+  };
+  if (exitTyping) {
+    await runExitTyping();
+    return results;
+  }
+
   const runTyping = async () => {
     if (timing) assert.ok(fixture, 'timing requires the exact stress fixture');
     const control = process.env.MARKALOO_GAP_TIMING_CONTROL;
@@ -692,6 +788,9 @@ module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPa
     });
   await runReceiptRestoration();
   await runIndependentReceipts();
-  if (!fixture) await runTyping();
+  if (!fixture) {
+    await runExitTyping();
+    await runTyping();
+  }
   return results;
 };
