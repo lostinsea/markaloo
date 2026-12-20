@@ -7,7 +7,7 @@ const q = JSON.stringify;
 const fixtureHash = 'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300';
 
 module.exports = async ({ win, evidence, action, open, page, frame, waitPage, pointerAt, click, shortcut, exact, save,
-  screenshot, stress, fixture, perf }) => {
+  screenshot, stress, fixture, perf, final }) => {
   const title = stress ? 'Markaloo Visual Stress Document' : 'List text controls';
   const local = Buffer.from(`\ufeff# ${title}\r\n\r\n## Lists and links\r\n\r\n- Flat editable control.\r\n\r\n` +
     '1. First ordered parent.\r\n   - Nested editable child.\r\n     - Deeper editable child.\r\n' +
@@ -97,6 +97,9 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
     }, true); void 0`);
   assert.equal(await page('listProofItems().length'), rows.length);
   if (perf) return require('./list-text-perf.cjs')({ evidence, rows, source, page, win, shortcut, waitPage, exact, action, click, screenshot });
+  if (final) return require('./list-text-final.cjs')({
+    evidence, rows, source, title, open, page, win, shortcut, waitPage, frame, exact, action, click, save, screenshot, ready,
+  });
   const results = [];
   const check = (pass, label) => {
     results.push(pass);

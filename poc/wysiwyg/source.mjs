@@ -47,6 +47,7 @@ const eols = /\r\n?|\n/g;
 const blockGap = '\n\n';
 const listSpace = '&#32;';
 const emptyListSpace = '&#x20;';
+const listGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const encodeListLeadingSpaces = text => text.replace(/^ +/, spaces => listSpace.repeat(spaces.length));
 const recordIndex = records => records?.map(({ from, to, token, listText, listLinks }) =>
   ({ from, to, type: token.type, ...(listText && { listText, listLinks }) }));
@@ -1338,7 +1339,7 @@ export function createSession(source, {
       });
       return blocks;
     },
-    replaceListText(at, run, start, end, insert) {
+    replaceListText(at, run, start, end, insert, finalBackspace = false) {
       const base = current, { records, source } = base;
       const first = records?.findIndex(record => record.from === at);
       const record = records?.[first];
@@ -1351,11 +1352,18 @@ export function createSession(source, {
           /[\r\n]/.test(insert) || invalidText.test(insert)) return ambiguous();
       const text = part.text.slice(0, start) + insert + part.text.slice(end);
       if (text === part.text) return { status: 'unchanged' };
-      if (!text.isWellFormed() || !text.trim() || expandShortcodes && expandShortcodes(text) !== text) return ambiguous();
+      const { item, path } = location;
+      const emptying = finalBackspace && text === '' && item.parts.length === 1 && part.from === item.line.content &&
+        !part.leading && part.from + part.text.length === item.line.to && part.text.trim() &&
+        listGraphemes.segment(part.text).containing(0)?.segment === part.text;
+      if (!text.isWellFormed() || !text.trim() && !emptying || expandShortcodes && expandShortcodes(text) !== text) return ambiguous();
       const from = at + listTextOffset(part, part.leading ? 0 : start);
       const to = at + listTextOffset(part, part.leading ? part.text.length : end) + (part.placeholder?.length ?? 0);
       if (part.leading) insert = encodeListLeadingSpaces(text);
       if (part.fill) insert = part.fill + insert;
+      // Use the same empty spelling as Enter so checkboxes and nested dashes
+      // reparse as the same item, not as plain text or a Setext underline.
+      if (emptying && (item.checked !== null || path.length && item.line.marker === '-')) insert = emptyListSpace;
       const candidate = source.slice(0, from) + insert + source.slice(to);
       const delta = insert.length - (to - from);
       // Compare all runs, not just the new string: nesting, checkbox state,
