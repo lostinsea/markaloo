@@ -836,7 +836,8 @@ export function createSurface(viewer, callbacks) {
       start = segment.index;
       end = start + segment.segment.length;
     }
-    const result = session.replaceListText(caret.from, host.run, start, end, insert);
+    const finalBackspace = type === 'deleteContentBackward' && caret.anchor === caret.head;
+    const result = session.replaceListText(caret.from, host.run, start, end, insert, finalBackspace);
     const offset = start + insert.length;
     const nextCaret = { ...caret, anchor: offset, head: offset, reveal: true };
     if (result.status === 'changed' && session.validation === 'local' && patchMountedListText(host, result.splice, nextCaret)) {

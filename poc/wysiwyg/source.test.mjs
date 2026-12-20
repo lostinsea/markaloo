@@ -3,7 +3,7 @@ import test from 'node:test';
 import { TextSelection } from 'prosemirror-state';
 import { commands, removeEmptyListTail } from './commands.mjs';
 import { fidelity, neighbors } from './fixtures.mjs';
-import { createSession, decodeMarkdown, schema } from './source.mjs';
+import { createSession, decodeMarkdown, listTextLocation, schema } from './source.mjs';
 
 function select(session, from, to = from) {
   const { state } = session;
@@ -111,7 +111,7 @@ test('list text refuses structural, protected and stale edits without changing h
   const session = createSession(source);
   assert.equal(createSession(source).replaceListText(at, 1, 0, 1, 'X').status, 'changed');
   assert.equal(createSession(source).replaceListText(task, 0, 0, 1, 'X').status, 'changed');
-  for (const args of [[at, 1, 0, 0, '- '], [at, 1, 0, 0, '\nAnother item'], [at, 1, 0, 12, ''],
+  for (const args of [[at, 1, 0, 0, '- '], [at, 1, 0, 0, '\nAnother item'], [at, 1, 0, 12, '', true],
     [task, 0, 0, 6, '**Follow**'], [at + 1, 1, 0, 1, 'X']]) {
     assert.equal(session.replaceListText(...args).status, 'rejected');
     assert.equal(session.source, source);
@@ -120,6 +120,60 @@ test('list text refuses structural, protected and stale edits without changing h
   const protectedList = createSession(source, { opaqueRanges: () => [{ from: at + 2, to: at + 8 }] });
   assert.equal(protectedList.replaceListText(at, 1, 0, 1, 'X').status, 'rejected');
   assert.equal(protectedList.source, source);
+});
+
+test('explicit final list grapheme deletion preserves the exact item and its editable empty slot', () => {
+  const head = '\ufeff# Heading\r\n\r\n', tail = '\r\n\r\n## Neighbor\n\nUnchanged.\n';
+  const cases = [
+    ['- Q\r\n- Parent\n  - Child', 0, 'Q', ''],
+    ['- Before\r\n- Q\r\n  - Child\n- After', 1, 'Q', ''],
+    ['1. Parent\r\n   1. First\n   2. Q\r\n2. Next', 2, 'Q', ''],
+    ['1. Parent\r\n   - First\n   - Q\r\n     - Child\r\n2. Next', 2, 'Q', '&#x20;'],
+    ['7. Parent\r\n   - Nested\n8. Q', 2, 'Q', ''],
+    ['- [X] e\u0301\r\n- [ ] Next', 0, 'e\u0301', '&#x20;'],
+    ['- [x] First\r\n- [ ] 👩‍💻', 1, '👩‍💻', '&#x20;'],
+  ];
+  for (const [raw, run, grapheme, emptySpelling] of cases) {
+    const session = createSession(head + raw + tail);
+    const listPart = edit => {
+      const block = edit.renderedBlocks().find(block => block.from === head.length);
+      assert.equal(block.kind, 'Unsupported list');
+      return listTextLocation(block.listText, run);
+    };
+    const before = listPart(session);
+    assert.equal(before.part.text, grapheme);
+    const from = head.length + before.part.from, to = from + grapheme.length;
+    const source = session.source;
+    const expected = source.slice(0, from) + emptySpelling + source.slice(to);
+    assert.deepEqual(session.replaceListText(head.length, run, 0, grapheme.length, '', true),
+      { status: 'changed', splice: { from, to, insert: emptySpelling } });
+    assert.deepEqual(Buffer.from(session.save()), Buffer.from(expected));
+    const after = listPart(session);
+    assert.equal(after.part.text, '');
+    assert.equal(after.item.checked, before.item.checked);
+    assert.equal(after.item.line.marker, before.item.line.marker);
+    assert.deepEqual(after.path, before.path);
+    assert.equal(session.replaceListText(head.length, run, 0, 0, '').status, 'unchanged');
+    assert.equal(session.history('undo'), true);
+    assert.equal(session.source, source);
+    assert.equal(session.canUndo, false);
+    assert.equal(session.history('redo'), true);
+    assert.equal(session.source, expected);
+    const reopened = createSession(decodeMarkdown(session.save()));
+    assert.deepEqual(listPart(reopened), after);
+    assert.equal(reopened.replaceListText(head.length, run, 0, 0, 'R').status, 'changed');
+    assert.equal(reopened.source, source.slice(0, from) + 'R' + source.slice(to));
+  }
+});
+
+test('final list deletion does not authorize protected or non-Backspace edits', () => {
+  const source = '- [x] Q[keep][link]\n- [ ] Q\n\n[link]: #target\n';
+  const session = createSession(source);
+  for (const [run, insert, finalBackspace] of [[0, '', true], [1, ' ', true], [1, '', false]]) {
+    assert.equal(session.replaceListText(0, run, 0, 1, insert, finalBackspace).status, 'rejected');
+    assert.deepEqual(Buffer.from(session.save()), Buffer.from(source));
+    assert.equal(session.canUndo, false);
+  }
 });
 
 test('completing an HTML entity cannot replace the rendered list text or retire its caret host', () => {

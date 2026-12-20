@@ -160,6 +160,14 @@ fixture using a native mouse click, Backspace, Undo/Redo, one typed character,
 and one combined Save/reopen. The per-item source offsets and verdicts are
 written to `list-text-matrix.json` in the printed evidence directory.
 
+`--list-text-final` uses that same fixture for targeted final-character
+deletions. It shortens one row per disposable copy, then uses native Backspace
+to reach an editable empty item without removing its marker. A second
+Backspace on a mapped empty item preserves the marker and caret. The checks
+cover nesting, numbering, checkboxes, protected links, exact Undo/Redo,
+Save/reopen, IME cancellation, and continuing the refilled list;
+`list-text-final.json` records each case.
+
 `--list-text-perf` uses the same pinned fixture and enumerates the same rows.
 It measures trusted insertion, Backspace and Delete into existing mapped text,
 from `beforeinput` to its exact DOM/caret and to the next animation frame.
