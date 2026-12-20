@@ -67,6 +67,11 @@ const listFinalChecks = [
   /^explicit final list grapheme deletion preserves the exact item and its editable empty slot$/,
   /^final list deletion does not authorize protected or non-Backspace edits$/,
 ];
+const LIST_TOGGLE_SUITE = "visual:mapped-list-toggle";
+const listToggleChecks = [
+  /^mapped list toggles split exact sibling bytes, preserve starts and replay direction$/,
+  /^mapped list toggles reject unrelated endpoints and nonrepresentable or protected Markdown$/,
+];
 const splitJoinChecks = {
   join: /^Visual boundary Backspace presents the trusted split join$/,
   noReceipt: /^Visual boundary Backspace leaves an unproved start alone$/,
@@ -4549,6 +4554,15 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
+    id: "VISUAL-MAPPED-LIST-TOGGLE",
+    what: "refuse a mapped list toolbar action before it can split a validated sibling run",
+    file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: LIST_TOGGLE_SUITE,
+    from: "if (!record?.listText || typeof ordered !== 'boolean' ||",
+    to: "if (record?.listText || typeof ordered !== 'boolean' ||",
+    expect: [listToggleChecks[0]], mustPass: [listToggleChecks[1]],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "VISUAL-LIST-TEXT-HOST",
     what: "leave tight nested and task lists without source-backed text hosts",
     file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
@@ -4578,8 +4592,8 @@ const REVERTS = [
     id: "VISUAL-LIST-TEXT-LOCAL-LEX",
     what: "lex the whole document before committing an existing mapped list edit",
     file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: "test:visual-list-text",
-    from: "      if (!fullValidation && !part.beforeLink && plainRun(part.text) && plainRun(text) &&",
-    to: "      if (false && !fullValidation && !part.beforeLink && plainRun(part.text) && plainRun(text) &&",
+    from: "      if (!fullValidation && !record.listText.split && !part.beforeLink && plainRun(part.text) && plainRun(text) &&",
+    to: "      if (false && !fullValidation && !record.listText.split && !part.beforeLink && plainRun(part.text) && plainRun(text) &&",
     expect: [/^existing mapped list spelling input retains its mounted text host$/],
     mustPass: [/^nested and task list item text is caret editable with exact history$/,
       /^flat list text keeps its ordinary edit and history path$/,
@@ -35830,6 +35844,9 @@ function runSuite(suite) {
   if (suite === LIST_FINAL_INPUT_SUITE) {
     return runNodeFixtureProofs(LIST_FINAL_INPUT_TEST, listFinalChecks.map(check => check.source).join("|"), listFinalChecks);
   }
+  if (suite === LIST_TOGGLE_SUITE) {
+    return runNodeFixtureProofs(LIST_FINAL_INPUT_TEST, listToggleChecks.map(check => check.source).join("|"), listToggleChecks);
+  }
   const virtual = VIRTUAL_SUITES[suite];
   const npmScript = virtual ? virtual.npmScript : suite || "test:tables";
   if (virtual?.environment.SEC08_OWNED_METADATA_FOCUSED_HARNESS === "1") {
@@ -36941,7 +36958,7 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-MOUNTED-INPUT-COLLABORATOR," +
         "VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
         "TABLE-POPUP-FULL-CELL-CODE,TABLE-POPUP-INLINE-CODE-STYLE,TABLE-POPUP-FULL-CODE-DIRECTION," +
-        "VISUAL-LIST-FINAL-GRAPHEME,VISUAL-LIST-TEXT-HOST,VISUAL-LIST-TEXT-MOUNTED-PATCH,VISUAL-LIST-TEXT-LOCAL-LEX," +
+        "VISUAL-LIST-FINAL-GRAPHEME,VISUAL-MAPPED-LIST-TOGGLE,VISUAL-LIST-TEXT-HOST,VISUAL-LIST-TEXT-MOUNTED-PATCH,VISUAL-LIST-TEXT-LOCAL-LEX," +
         "VISUAL-HEADING-MARKS-SOURCE,VISUAL-HEADING-MARKS-PROJECTION," +
         "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
@@ -37634,7 +37651,7 @@ function proveSuiteNames() {
       REVERTS.filter((r) => {
         if (!r.suite) return false;
         return r.suite !== PROFILE_FIXTURE_SUITE && r.suite !== MOUNTED_INPUT_FIXTURE_SUITE && r.suite !== SPLIT_JOIN_INPUT_SUITE &&
-          r.suite !== LIST_FINAL_INPUT_SUITE &&
+          r.suite !== LIST_FINAL_INPUT_SUITE && r.suite !== LIST_TOGGLE_SUITE &&
           r.suite !== STARTUP_CONSOLE_SUITE &&
           !declared.has(r.suite) && !VIRTUAL_SUITES[r.suite];
       }).map((r) => `${r.id} -> ${r.suite}`),

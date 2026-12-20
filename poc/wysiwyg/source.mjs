@@ -57,33 +57,43 @@ function listLineEnd(source, end) {
   return end;
 }
 
-// Prose-only islands for tight nested/task lists. Align one exact physical
-// line per lexer item; continuations, rich inline markup and loose items
-// remain opaque rather than being flattened into the writable list schema.
-function listTextPlan(token, raw) {
-  if (token.type !== 'list' || !token.items.some(item => item.task || item.tokens.some(t => t.type === 'list'))) return null;
+// Align one exact physical line per editable row. Split lists can also have
+// separate one-line prose blocks (read-only) and multiple child list runs.
+function listTextPlan(token, raw, split = false) {
+  if (token.type !== 'list' ||
+      !split && !token.items.some(item => item.task || item.tokens.some(t => t.type === 'list')) &&
+      !token.items.some(item => /^(?: {1,3}\S|[+*] |\d{1,9}\) )/.test(item.raw))) return null;
   const lines = raw.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g);
-  let run = 0;
+  let run = 0, separated = false;
+  function nextLine() {
+    let line = lines.next().value;
+    if (split) {
+      while (line?.[0] && !line[0].trim()) line = lines.next().value;
+    }
+    return line;
+  }
   function walk(list) {
-    if (list.loose) return null;
+    if (list.loose && !split) return null;
     const items = [];
     for (const item of list.items) {
-      const line = lines.next().value;
+      const line = nextLine();
       const lineText = line?.[0].replace(/(?:\r\n?|\n)$/, '') ?? '';
       const marker = /^( *)([-+*]|\d{1,9}[.)])( |$)/.exec(lineText);
       if (!marker) return null;
       let from = marker[0].length;
-      const tokens = item.tokens.slice();
-      const box = item.task ? tokens.shift() : null;
+      const tokens = split ? item.tokens.filter(t => t.type !== 'space') : item.tokens.slice();
+      const looseBody = split && item.task && tokens[0]?.type === 'paragraph' ? tokens[0] : null;
+      const box = looseBody ? looseBody.tokens[0] : item.task ? tokens.shift() : null;
       if (item.task) {
         if (box?.type !== 'checkbox' || !line[0].startsWith(box.raw, from)) return null;
         from += box.raw.length;
       }
       const content = from;
-      const body = tokens[0]?.type === 'text' ? tokens.shift() : null;
+      let body = tokens[0]?.type === 'text' || split && tokens[0]?.type === 'paragraph' ? tokens.shift() : null;
+      if (looseBody) body = { ...body, text: body.text.slice(box.raw.length), tokens: body.tokens.slice(1) };
       if (!body && tokens[0]?.type === 'space' && from === lineText.length) tokens.shift();
       const [child, extra] = tokens;
-      if (extra || child && child.type !== 'list' || !lineText.startsWith(body?.text ?? '', from)) return null;
+      if ((!split && (extra || child && child.type !== 'list')) || !lineText.startsWith(body?.text ?? '', from)) return null;
       const parts = [];
       // An empty task needs a payload to remain a checkbox. An empty nested
       // dash can otherwise become a Setext underline for its parent.
@@ -117,17 +127,37 @@ function listTextPlan(token, raw) {
         last.painted ??= last.text;
         last.text += tail;
       }
-      const nested = child ? walk(child) : null;
-      if (child && !nested) return null;
-      items.push({ checked: box?.checked ?? null, parts, nested, line: {
+      let nested = null, following;
+      if (split) {
+        following = [];
+        if (extra || child?.type === 'paragraph') separated = true;
+        for (const token of tokens) {
+          if (token.type === 'list') {
+            const list = walk(token);
+            if (!list) return null;
+            following.push({ list });
+          } else if (token.type === 'paragraph' && !token.text.includes('\n') &&
+              listInline(token.tokens) !== null) {
+            const prose = nextLine();
+            if (!prose || prose[0].trim() !== token.text.trim()) return null;
+            const text = prose[0].replace(/(?:\r\n?|\n)$/, '');
+            following.push({ prose: listInline(token.tokens),
+              line: { to: prose.index + text.length, ending: prose[0].slice(text.length) } });
+          } else return null;
+        }
+      } else {
+        nested = child ? walk(child) : null;
+        if (child && !nested) return null;
+      }
+      items.push({ checked: box?.checked ?? null, parts, nested, ...(split && { following }), line: {
         from: line.index, to: line.index + lineText.length, content: line.index + content,
         indent: marker[1], marker: marker[2], ending: line[0].slice(lineText.length),
       } });
     }
-    return { ordered: list.ordered, start: list.start, items };
+    return { ordered: list.ordered, start: list.start, items, ...(split && { split, loose: list.loose }) };
   }
   const plan = walk(token);
-  return plan && !lines.next().value?.[0] ? plan : null;
+  return plan && (!split || separated) && !nextLine()?.[0] ? plan : null;
 }
 
 export function listTextLocation(plan, run, path = []) {
@@ -136,6 +166,10 @@ export function listTextLocation(plan, run, path = []) {
     if (part) return { plan, index, item, part, path };
     const nested = item.nested && listTextLocation(item.nested, run, [...path, index]);
     if (nested) return nested;
+    for (const { list } of item.following ?? []) {
+      const nested = list && listTextLocation(list, run, [...path, index]);
+      if (nested) return nested;
+    }
   }
   return null;
 }
@@ -145,17 +179,20 @@ function listTextShape(plan, edit) {
     ordered: plan.ordered, start: plan.start,
     items: plan.items.flatMap(item => {
       const changed = edit?.(item);
-      return (changed ?? [item]).map(({ checked, parts, nested }) => ({
+      return (changed ?? [item]).map(({ checked, parts, nested, following }) => ({
         checked, parts: parts.flatMap(part => part.run == null ? [part] : part.text ? [part.text] : []),
         nested: nested && listTextShape(nested, edit),
+        ...(following && { following: following.map(entry => entry.list ?
+          { list: listTextShape(entry.list, edit) } : { prose: entry.prose }) }),
       }));
     }),
   };
 }
 
 function lastListTextLine(item) {
-  while (item.nested) item = item.nested.items.at(-1);
-  return item.line;
+  const last = item.following?.at(-1);
+  const nested = last?.list ?? item.nested;
+  return nested ? lastListTextLine(nested.items.at(-1)) : last?.line ?? item.line;
 }
 
 function listTextOffset(part, offset) {
@@ -165,6 +202,180 @@ function listTextOffset(part, offset) {
 function listTextSpelling(part) {
   const leading = part.leading ?? 0;
   return part.placeholder || listSpace.repeat(leading) + part.text.slice(leading);
+}
+
+function listInline(tokens, prefix = '', indent = 0) {
+  const signature = [];
+  let text = prefix;
+  for (const token of tokens) {
+    if (token.type === 'text' && !token.escaped && token.text === token.raw) {
+      text += token.raw.slice(indent);
+      indent = 0;
+    }
+    else if (token.type === 'link') {
+      signature.push(text, [token.raw, token.href, token.title, token.text]);
+      text = '';
+    } else return null;
+  }
+  signature.push(text.replace(/ +$/, ''));
+  return JSON.stringify(signature);
+}
+
+function listToggleTree(plan, token) {
+  return { plan, ordered: plan.ordered, start: plan.start, rows: plan.items.map((item, index) => {
+    const tokens = token.items[index].tokens.filter(t => t.type !== 'checkbox' && t.type !== 'space');
+    const body = ['text', 'paragraph'].includes(tokens[0]?.type) ? tokens.shift() : null;
+    const lead = body?.tokens ?? [];
+    const blocks = [{ item, tokens: lead[0]?.type === 'checkbox' ? lead.slice(1) : lead, checked: item.checked }];
+    const following = item.following ?? (item.nested ? [{ list: item.nested }] : []);
+    for (const [index, { list }] of following.entries()) {
+      const token = tokens[index];
+      blocks.push(list ? listToggleTree(list, token) :
+        { tokens: token.tokens, checked: null, prefix: '', keepIndent: true });
+    }
+    return { item, blocks };
+  }) };
+}
+
+function matchListToggle(expected, actual, locate, route = [], tight = false) {
+  const blocks = actual.filter(token => token.type !== 'space');
+  if (expected.length !== blocks.length) return false;
+  return expected.every((block, index) => {
+    const token = blocks[index];
+    // Tight items paint their first body directly in the LI, not in a P.
+    const path = route.length ? [...route, tight ? index - 1 : index] : route;
+    if ('rows' in block) {
+      return token.type === 'list' && block.ordered === token.ordered && block.start === token.start &&
+        block.rows.length === token.items.length && block.rows.every((row, i) => {
+          const item = token.items[i];
+          const checked = row.blocks[0].checked;
+          const content = item.tokens.filter(t => t.type !== 'checkbox' && t.type !== 'space');
+          const hasBody = ['text', 'paragraph'].includes(content[0]?.type);
+          const noBody = !row.blocks[0].tokens.length && !hasBody;
+          if (noBody) locate.set(row.item, { route: [...path, i, -1], prefix: 0 });
+          const expected = noBody ? row.blocks.slice(1) : row.blocks;
+          return (item.task ? item.checked : null) === checked &&
+            matchListToggle(expected, content, locate, [...path, i], !token.loose && hasBody);
+        });
+    }
+    if (token.type !== (tight && index === 0 ? 'text' : 'paragraph') || !token.tokens) return false;
+    const checkbox = token.tokens[0]?.type === 'checkbox';
+    const indent = block.prefix == null || block.keepIndent ? 0 : /^ */.exec(token.text)[0].length;
+    const body = listInline(token.tokens.slice(Number(checkbox)), '', indent);
+    if (body === null || body !== listInline(block.tokens, block.prefix)) return false;
+    if (block.item)             if (block.item) locate.set(block.item, { route: path,
+      prefix: indent + (block.prefix?.length ?? (block.checked !== null ? 1 : 0)),
+      beforeLink: block.prefix == null && block.item.parts[0]?.beforeLink });
+    return true;
+  });
+}
+
+function planListToggle(source, at, record, token, anchor, head, ordered, marker, leadingGap) {
+  const a = listTextLocation(record.listText, anchor.run), b = listTextLocation(record.listText, head.run);
+  const valid = (location, { offset }) => location && Number.isInteger(offset) && offset >= 0 &&
+    offset <= location.part.text.length && source.startsWith(listTextSpelling(location.part), at + location.part.from);
+  if (!valid(a, anchor) || !valid(b, head) || a.plan !== b.plan) return null;
+  const tree = listToggleTree(record.listText, token);
+  const find = (tree, parent, index) => {
+    if (tree.plan === a.plan) return { target: tree, parent, index };
+    for (const row of tree.rows) {
+      for (const [index, block] of row.blocks.entries()) {
+        const match = block.rows && find(block, row.blocks, index);
+        if (match) return match;
+      }
+    }
+  };
+  const { target, parent, index: childIndex } = find(tree);
+  const pointOffset = ({ item, part }, point, painted = false) =>
+    item.parts.slice(0, item.parts.indexOf(part)).reduce((offset, piece) => offset + (piece.label ?? piece.text).length,
+      Math.min(point.offset, (painted ? part.painted ?? part.text : part.text).length));
+  const [start, end] = a.index <= b.index ? [a, b] : [b, a];
+  let first = start.index, last = end.index;
+  if (first < last) {
+    const [s, e] = start === a ? [anchor, head] : [head, anchor];
+    const size = start.item.parts.reduce((length, part) => length + (part.label ?? part.text).length, 0);
+    if (size && pointOffset(start, s) === size) first++;
+    if (pointOffset(end, e) === 0) last--;
+  }
+  if (first > last) return null;
+  const unwrap = ordered === target.ordered;
+  const selected = target.rows.slice(first, last + 1);
+  const edits = new Map();
+  const separate = line => {
+    const end = at + line.from;
+    const ending = /(?:\r\n|\r|\n)$/.exec(source.slice(Math.max(0, end - 2), end))?.[0];
+    if (!ending) return;
+    let prior = end - ending.length - 1;
+    while (source[prior] === ' ' || source[prior] === '\t') prior--;
+    if (source[prior] !== '\r' && source[prior] !== '\n') {
+      edits.set(line.from, { from: line.from, to: line.from, insert: ending });
+    }
+  };
+  const replace = (line, to, insert) => {
+    const from = line.from + line.indent.length;
+    const gap = edits.get(line.from);
+    if (gap && from === line.from) edits.set(from, { from, to, insert: gap.insert + insert });
+    else edits.set(from, { from, to, insert });
+  };
+  const left = first ? { ...target, rows: target.rows.slice(0, first) } : null;
+  const right = last + 1 < target.rows.length ? { ...target, rows: target.rows.slice(last + 1),
+    start: target.ordered ? target.start + last + 1 : '' } : null;
+  if (right?.ordered && right.start > 999999999) return null;
+  const middle = [];
+  for (const [index, row] of selected.entries()) {
+    const { item } = row, { line } = item;
+    const from = line.from + line.indent.length;
+    const afterMarker = from + line.marker.length;
+    const afterSpace = afterMarker + Number(source[at + afterMarker] === ' ');
+    if (unwrap) {
+      if (item.parts.every(part => !part.label && !part.text.trim())) return null;
+      const prefix = source.slice(at + afterSpace, at + line.content);
+      if (parent || left || index || leadingGap) separate(line);
+      replace(line, afterSpace, '');
+      middle.push({ ...row.blocks[0], prefix, checked: null });
+      for (const child of row.blocks.slice(1)) {
+        if (!child.rows) return null;
+        separate(child.rows[0].item.line);
+        middle.push(child);
+      }
+    } else {
+      if (!parent && left && !index) separate(line);
+      replace(line, afterMarker, ordered ? `${index + 1}${marker}` : marker);
+    }
+  }
+  if (!unwrap) middle.push({ ordered, start: ordered ? 1 : '', rows: selected });
+  if (right) {
+    const { line } = right.rows[0].item;
+    if (unwrap || !parent) separate(line);
+    if (right.ordered && Number.parseInt(line.marker, 10) !== right.start) {
+      replace(line, line.from + line.indent.length + line.marker.length, `${right.start}${line.marker.at(-1)}`);
+    }
+  }
+  const chunks = [left, ...middle, right].filter(Boolean);
+  if (parent) {
+    parent.splice(childIndex, 1, ...chunks);
+  }
+  const expected = parent ? [tree] : chunks;
+  const endAt = listLineEnd(source, record.to);
+  let raw = '', cursor = at;
+  for (const { from, to, insert } of [...edits.values()].sort((x, y) => x.from - y.from)) {
+    raw += source.slice(cursor, at + from) + insert;
+    cursor = at + to;
+  }
+  raw += source.slice(cursor, endAt);
+  const edge = (location, point) => {
+    if (location.index < first) return { item: selected[0].item, offset: 0, painted: 0, preferNext: true };
+    if (location.index > last) {
+      const item = selected.at(-1).item;
+      const size = painted => item.parts.reduce((sum, part) =>
+        sum + (part.label ?? (painted ? part.painted : null) ?? part.text).length, 0);
+      return { item, offset: size(false), painted: size(true) };
+    }
+    return { item: location.item, offset: pointOffset(location, point), painted: pointOffset(location, point, true),
+      preferNext: point.offset === 0 && !location.part.beforeLink };
+  };
+  return { raw, endAt, expected, unwrap, firstAt: at + (edits.get(0)?.insert.match(/^(?:\r\n?|\n)/)?.[0].length ?? 0),
+    a: edge(a, anchor), b: edge(b, head) };
 }
 
 // Marked sees LF. Only CRLF changes offset width; all positions still refer to
@@ -197,7 +408,8 @@ function scan(source, links) {
     if (token.type !== 'space') {
       const raw = token.raw.replace(/\n+$/, '');
       const from = at(start), to = at(start + raw.length);
-      const listText = token.type === 'list' ? listTextPlan(token, source.slice(from, listLineEnd(source, to))) : null;
+      const listRaw = token.type === 'list' && source.slice(from, listLineEnd(source, to));
+      const listText = listRaw && (listTextPlan(token, listRaw) ?? listTextPlan(token, listRaw, true));
       records.push({ from, to, raw, token, ...(listText && { listText, listLinks: tokens.links }) });
     }
   }
@@ -1339,6 +1551,66 @@ export function createSession(source, {
       });
       return blocks;
     },
+    toggleMappedList(at, anchor, head, ordered) {
+      const base = current, { records, source } = base;
+      const ambiguous = () => reject('This list change would alter protected Markdown. Use Advanced.');
+      const first = records?.findIndex(record => record.from === at);
+      const record = records?.[first];
+      if (!record?.listText || typeof ordered !== 'boolean' ||
+          this.renderedBlocks().find(block => block.from === at)?.kind !== 'Unsupported list') return ambiguous();
+      const end = listLineEnd(source, record.to);
+      const spelling = source.slice(at, end) + (/^(?:\r\n?|\n)/.exec(source.slice(end, end + 2))?.[0] ?? '');
+      const original = scan(spelling, record.listLinks)?.[0];
+      if (!original?.listText || original.from !== 0 || original.to !== record.to - at ||
+          JSON.stringify(original.listText) !== JSON.stringify(record.listText)) return ambiguous();
+      const prior = records[first - 1];
+      const leadingGap = prior?.type === 'paragraph' && /^(?:\r\n?|\n)$/.test(source.slice(prior.to, at));
+      // A neighboring run with the destination delimiter can absorb a
+      // converted edge even across a blank line. Try an equivalent marker,
+      // never a rewrite of the neighboring list.
+      for (const marker of ordered ? ['.', ')'] : ['-', '+', '*']) {
+        const plan = planListToggle(source, at, record, original.token, anchor, head, ordered, marker, leadingGap);
+        if (!plan) return ambiguous();
+        const { raw, endAt, expected, a, b } = plan;
+        const candidate = source.slice(0, at) + raw + source.slice(endAt);
+        const parsed = scan(candidate);
+        const delta = candidate.length - source.length;
+        if (parsed?.length !== records.length - 1 + expected.length ||
+            !sameRecords(records, parsed, 0, 0, first, 0) ||
+            !sameRecords(records, parsed, first + 1, first + expected.length, records.length - first - 1, delta) ||
+            parsed[first].from !== plan.firstAt ||
+            listLineEnd(candidate, parsed[first + expected.length - 1].to) !== endAt + delta) {
+          if (plan.unwrap) return ambiguous();
+          continue;
+        }
+        const locations = new Map();
+        const matched = expected.every((block, index) => {
+          const { from, token } = parsed[first + index];
+          const local = new Map();
+          if (!matchListToggle([block], [token], local)) return false;
+          for (const [item, position] of local) locations.set(item, { from, ...position });
+          return true;
+        });
+        if (!matched) {
+          if (plan.unwrap) return ambiguous();
+          continue;
+        }
+        const endpoint = ({ item, offset, painted, preferNext }) => {
+          const { from, route, prefix, beforeLink } = locations.get(item);
+          return { from, route, offset: offset + prefix, preferNext,
+            ...(offset === 0 && beforeLink && { beforeLink: true }),
+            ...(offset !== painted && { painted: painted + prefix }) };
+        };
+        const update = open(candidate, opaqueRanges, parsed);
+        if (expected.some((_, index) => update.state.doc.child(first + index).attrs.label === 'Protected Markaloo source')) {
+          return ambiguous();
+        }
+        const splice = minimalSplice(at, source.slice(at, endAt), raw);
+        const result = admit({ ...update, validation: 'whole' }, splice, update.state, undefined, undefined, base);
+        return { ...result, caret: { listToggle: [endpoint(a), endpoint(b)], reveal: true } };
+      }
+      return ambiguous();
+    },
     replaceListText(at, run, start, end, insert, finalBackspace = false) {
       const base = current, { records, source } = base;
       const first = records?.findIndex(record => record.from === at);
@@ -1377,7 +1649,7 @@ export function createSession(source, {
       // Only syntax that can open protected constructs or change run boundaries
       // needs the whole-source path; ordinary printable punctuation is literal.
       const plainRun = value => /^[\x20-\x7e]+$/.test(value) && !/[<>&[\]\\`*_~@|]/.test(value);
-      if (!fullValidation && !part.beforeLink && plainRun(part.text) && plainRun(text) &&
+      if (!fullValidation && !record.listText.split && !part.beforeLink && plainRun(part.text) && plainRun(text) &&
           blankBounded(source, at, last, true) && record.listLinks) {
         // Keep the real line ending so the isolated lexer trims terminal
         // spaces the same way it does before the next document block.
@@ -1429,6 +1701,7 @@ export function createSession(source, {
       const ambiguous = () => reject('This list split would change protected Markdown. Use Advanced.');
       if (!location || this.renderedBlocks().find(block => block.from === at)?.kind !== 'Unsupported list') return ambiguous();
       const { plan, index, item, part, path } = location;
+      if (item.following?.some(entry => entry.prose != null)) return ambiguous();
       if (!Number.isInteger(offset) || offset < 0 || offset > part.text.length || !part.text ||
           !source.startsWith(listTextSpelling(part), at + part.from)) return ambiguous();
       const { line } = item, end = lastListTextLine(item);
@@ -1473,12 +1746,24 @@ export function createSession(source, {
       const shape = listTextShape(record.listText, row => row === item ? [
         { ...item, parts: [...item.parts.slice(0, partIndex), { ...part, text: part.text.slice(0, offset) }] },
         { checked: task ? false : null, parts: [{ ...part, text: part.text.slice(offset) }, ...item.parts.slice(partIndex + 1)],
-          nested: null },
+          nested: null, ...(item.following && { following: [] }) },
       ] : null);
       if (JSON.stringify(listTextShape(parsed[first].listText)) !== JSON.stringify(shape)) return ambiguous();
-      const nextPlan = path.reduce((list, parent) => list.items[parent].nested, parsed[first].listText);
-      const next = nextPlan.items[index + 1].parts[0];
-      if (next.run == null) return ambiguous();
+      // A split list may have several child lists under one parent. The
+      // newly painted run follows the last authored byte of the old subtree.
+      const nextPlan = !record.listText.split &&
+        path.reduce((list, parent) => list.items[parent].nested, parsed[first].listText);
+      const findNext = list => {
+        for (const row of list.items) {
+          if (row.line.from === end.to - right.length + emptyLeft.length + ending.length) return row.parts[0];
+          for (const { list } of row.following ?? (row.nested ? [{ list: row.nested }] : [])) {
+            const found = list && findNext(list);
+            if (found) return found;
+          }
+        }
+      };
+      const next = nextPlan ? nextPlan.items[index + 1].parts[0] : findNext(parsed[first].listText);
+      if (next?.run == null) return ambiguous();
       const update = open(candidate, opaqueRanges, parsed);
       if (update.state.doc.child(first).attrs.label !== 'Unsupported list') return ambiguous();
       const result = admit({ ...update, validation: 'whole' }, { from, to, insert }, update.state, undefined, undefined, base);

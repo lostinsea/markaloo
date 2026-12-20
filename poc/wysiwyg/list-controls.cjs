@@ -41,7 +41,7 @@ module.exports = async function listControls({ win, evidence, action, open, page
     })()`);
     await frame();
     if (!await page(`document.querySelector(${q(action('ordered'))}).disabled`)) await pointer(action('ordered'));
-    await assertExact('a nested child and its protected list structure remain byte-exact', original);
+    await assertExact('widening a nested marker cannot outdent its protected child', original);
   }
   const eol = original.match(/\r?\n/)[0], gap = eol + eol;
   const ordered = ['7. Alpha', '8. Beta', '9. Gamma', '10. Omega'].join(eol);

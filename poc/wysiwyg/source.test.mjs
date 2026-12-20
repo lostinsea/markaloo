@@ -79,6 +79,122 @@ test('list text edits keep duplicate nested rows, mixed EOLs, task markers and r
   assert.equal(session.source, edited);
 });
 
+test('mapped list toggles split exact sibling bytes, preserve starts and replay direction', () => {
+  const source = '\ufeff# Heading\r\n\r\n7. Alpha\r\n1. Beta\n1. Gamma\r\n' +
+    '1. Delta\r\n    - Keep this child\r\n\r\nAfter\r\n';
+  const cases = [
+    [1, 2, true, '7. Alpha\r\n\r\nBeta\n\nGamma\r\n\r\n10. Delta\r\n    - Keep this child'],
+    [2, 1, false, '7. Alpha\r\n\r\n- Beta\n- Gamma\r\n\r\n10. Delta\r\n    - Keep this child'],
+    [0, 0, true, 'Alpha\r\n\r\n8. Beta\n1. Gamma\r\n1. Delta\r\n    - Keep this child'],
+  ];
+  const from = source.indexOf('7. Alpha');
+  for (const [a, b, ordered, middle] of cases) {
+    const session = createSession(source);
+    const result = session.toggleMappedList(from, { run: a, offset: 2 }, { run: b, offset: 2 }, ordered);
+    const expected = source.slice(0, from) + middle + source.slice(source.indexOf('\r\n\r\nAfter'));
+    assert.equal(result.status, 'changed', result.reason);
+    assert.equal(session.source, expected);
+    assert.deepEqual(result.caret.listToggle.map(point => point.offset), [2, 2]);
+    assert.equal(Math.sign(result.caret.listToggle[1].from - result.caret.listToggle[0].from),
+      ordered && a !== b ? 1 : 0);
+    if (!ordered) assert.deepEqual(result.caret.listToggle.map(point => point.route), [[1, -1], [0, -1]]);
+    assert.equal(session.history('undo'), true);
+    assert.equal(session.source, source);
+    assert.equal(session.history('redo'), true);
+    assert.equal(session.source, expected);
+    assert.deepEqual(Buffer.from(createSession(expected).save()), Buffer.from(session.save()));
+  }
+  const nested = '- Parent\r\n  1. Upper\r\n  1. Select me\n  1. Lower\r\n- Next';
+  const session = createSession(nested);
+  assert.equal(session.toggleMappedList(0, { run: 2, offset: 3 }, { run: 2, offset: 3 }, true).status, 'changed');
+  const split = '- Parent\r\n  1. Upper\r\n\r\n  Select me\n\n  3. Lower\r\n- Next';
+  assert.equal(session.source, split);
+  const reopened = createSession(split);
+  const lower = reopened.renderedBlocks()[0].listText.items[0].following[2].list.items[0].parts[0].run;
+  assert.equal(reopened.toggleMappedList(0, { run: lower, offset: 3 }, { run: lower, offset: 3 }, false).status, 'changed');
+  assert.equal(reopened.source, split.replace('3. Lower', '- Lower'));
+  const tasks = '- [X] First\r\n- [ ] Follow the [link][ref].\n- [x] Last\r\n\r\n[ref]: #ok\r\n';
+  for (const [ordered, expected] of [
+    [true, '- [X] First\r\n\r\n1. [ ] Follow the [link][ref].\n\n- [x] Last\r\n\r\n[ref]: #ok\r\n'],
+    [false, '- [X] First\r\n\r\n[ ] Follow the [link][ref].\n\n- [x] Last\r\n\r\n[ref]: #ok\r\n'],
+  ]) {
+    const session = createSession(tasks);
+    assert.equal(session.toggleMappedList(0, { run: 1, offset: 3 }, { run: 2, offset: 1 }, ordered).status, 'changed');
+    assert.equal(session.source, expected);
+  }
+  const interrupted = createSession('Intro\r\n- [x] First\r\n- [ ] Second\r\n');
+  assert.equal(interrupted.toggleMappedList(7, { run: 0, offset: 2 }, { run: 0, offset: 2 }, false).status, 'changed');
+  assert.equal(interrupted.source, 'Intro\r\n\r\n[x] First\r\n\r\n- [ ] Second\r\n');
+  const trailing = createSession('- [ ] Tail \n');
+  const tail = { run: 0, offset: 5 };
+  const result = trailing.toggleMappedList(0, tail, tail, true);
+  assert.equal(result.status, 'changed');
+  assert.equal(trailing.source, '1. [ ] Tail \n');
+  assert.equal(result.caret.listToggle[0].offset, 6);
+  const emptyParentInput = '- Parent\n  - First\n-\n  - Child\n- Other';
+  const emptyParent = createSession(emptyParentInput);
+  assert.equal(emptyParent.toggleMappedList(0, { run: 3, offset: 2 }, { run: 3, offset: 2 }, true).status, 'changed');
+  assert.equal(emptyParent.source, emptyParentInput.replace('  - Child', '  1. Child'));
+  const emptyMiddle = createSession('- [x] First\n-\n- [ ] Last\n');
+  assert.equal(emptyMiddle.toggleMappedList(0, { run: 0, offset: 2 }, { run: 2, offset: 2 }, true).status, 'changed');
+  assert.equal(emptyMiddle.source, '1. [x] First\n2.\n3. [ ] Last\n');
+  const edgeTasks = createSession('- [x] First\n- [x] Second\n- [ ] Last\n');
+  const snapped = edgeTasks.toggleMappedList(0, { run: 2, offset: 2 }, { run: 0, offset: 5 }, true);
+  assert.equal(snapped.status, 'changed');
+  assert.equal(edgeTasks.source, '- [x] First\n\n1. [x] Second\n2. [ ] Last\n');
+  assert.deepEqual(snapped.caret.listToggle[1], { from: 13, route: [0, -1], offset: 1, preferNext: true });
+  const onlyChild = createSession('- Parent\n  - Child\n- Other');
+  assert.equal(onlyChild.toggleMappedList(0, { run: 1, offset: 2 }, { run: 1, offset: 2 }, false).status, 'changed');
+  assert.equal(onlyChild.source, '- Parent\n\n  Child\n- Other');
+  const other = { run: 1, offset: 2 };
+  const afterChild = createSession(onlyChild.source);
+  assert.equal(afterChild.toggleMappedList(0, other, other, true).status, 'changed');
+  assert.equal(afterChild.source, '- Parent\n\n  Child\n\n1. Other');
+  const enter = createSession(onlyChild.source);
+  assert.equal(enter.splitListText(0, 1, 2).status, 'changed');
+  assert.equal(enter.source, '- Parent\n\n  Child\n- Ot\n- her');
+  const alternate = createSession('* [x] Task\n* Plain');
+  assert.equal(alternate.toggleMappedList(0, { run: 0, offset: 2 }, { run: 0, offset: 2 }, false).status, 'changed');
+  const kept = alternate.renderedBlocks().at(-1);
+  assert.equal(kept.listText.items[0].parts[0].text, 'Plain');
+  assert.equal(alternate.toggleMappedList(kept.from, { run: 0, offset: 2 }, { run: 0, offset: 2 }, true).status, 'changed');
+  assert.equal(alternate.source, '[x] Task\n\n1. Plain');
+  const linkStart = createSession('- [x] First\n- [x] [Link](#link) Second\n- [ ] Last\n');
+  const acrossLink = linkStart.toggleMappedList(0, { run: 3, offset: 2 }, { run: 0, offset: 5 }, true);
+  assert.equal(acrossLink.status, 'changed');
+  assert.equal(acrossLink.caret.listToggle[1].beforeLink, true);
+});
+
+test('mapped list toggles reject unrelated endpoints and nonrepresentable or protected Markdown', () => {
+  const point = (run, offset = 2) => ({ run, offset });
+  const cases = [
+    ['- Parent\n  - Child\n- Other', point(0), point(1), false],
+    ['- Parent\n  - Child\n- Other', point(0), point(0), true],
+    ['- Parent\n  - Child\n- Other', point(0), point(0), false],
+    ['- [x] Safe', point(0), point(0), true, () => [{ from: 1, to: 4 }]],
+    ['- Parent with\n  a continuation\n  - Child', point(0), point(0), true],
+    ['- [ ] Follow [this][ref].\n\n[ref]: #ok', point(0, 9), point(0, 9), false],
+    ['- [x] Check\n\n[x]: #ok', point(0), point(0), false],
+    ['- [ ] **rich**', point(0), point(0), true],
+  ];
+  const positive = createSession('- [x] Safe');
+  assert.ok(positive.renderedBlocks()[0].listText);
+  assert.equal(positive.renderedBlocks()[0].kind, 'Unsupported list');
+  for (const [input, a, b, ordered, opaqueRanges] of cases) {
+    const session = createSession(input, { opaqueRanges });
+    const state = session.state;
+    assert.equal(session.toggleMappedList(0, a, b, ordered).status, 'rejected', input);
+    assert.equal(session.state, state);
+    assert.equal(session.source, input);
+    assert.equal(session.canUndo, false);
+  }
+  const retained = '- Parent\n\n  Protected prose\n\n  - Child\n- Next\n\n[ref]: #ok\n';
+  const split = createSession(retained);
+  assert.equal(split.renderedBlocks()[0].listText.items[0].following[1].list.items[0].parts[0].text, 'Child');
+  assert.equal(split.replaceListText(0, 1, 0, 5, '[label][ref]').status, 'rejected');
+  assert.equal(split.source, retained);
+});
+
 test('all three nested arrow targets retain their exact source coordinates after reopening', () => {
   const source = '\ufeffPlain before\r\n\r\n- Outer parent\n  - Nested child\r\n    - Deeper child\n\nAfter nested';
   const at = source.indexOf('- Outer parent');
