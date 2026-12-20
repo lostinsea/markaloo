@@ -459,7 +459,7 @@ export function createSurface(viewer, callbacks) {
       (!interior || (hosts.get(interior.element) === interior && viewer.contains(interior.element)));
     const restoreGap = () => {
       if (!isCurrent() || gap) return false;
-      openGap(boundary, interior, reuseGap, true, null, history ? { lines, stop } : null, target.listGapHistory);
+      openGap(boundary, interior, reuseGap, true, null, history ? { lines, stop } : null, target);
       return true;
     };
     if (!interior) return { kind: 'gap', at, restoreGap };
@@ -718,7 +718,7 @@ export function createSurface(viewer, callbacks) {
       const interior = caret.gapItem == null ? null : [...hosts.values()].find(host =>
         host.block.from === caret.gapAt && host.item === caret.gapItem);
       if (caret.gapItem == null || interior) {
-        openGap(caret.gapAt, interior, caret.reuseGap, caret.preventGapScroll, null, caret.lineCaret, caret.listGapHistory);
+        openGap(caret.gapAt, interior, caret.reuseGap, caret.preventGapScroll, null, caret.lineCaret, caret);
       }
     } else if (caret.cell) {
       const { row, column } = caret.cell;
@@ -752,7 +752,7 @@ export function createSurface(viewer, callbacks) {
         host.block.from === caret.endFrom && host.item === caret.endItem);
       place(host, caret.anchor, caret.head, endHost);
     } else if (caret.gapAfter != null) {
-      openGap(nextBoundary(caret.gapAfter));
+      openGap(nextBoundary(caret.gapAfter), null, false, false, null, null, caret);
     } else {
       const selection = session.state.selection;
       const hostAt = pos => [...hosts.values()].find(host => host.position <= pos &&
@@ -783,7 +783,7 @@ export function createSurface(viewer, callbacks) {
     const focus = document.activeElement;
     if (gap?.element === focus) return {
       gapAt: gap.at, gapItem: gap.interior?.item, reuseGap: gap.reuseGap,
-      listGapHistory: gap.listGapHistory,
+      listGapHistory: gap.listGapHistory, bulletExit: gap.bulletExit,
       lineCaret: gap.history ? { lines: gap.lines, stop: gapStop(document.getSelection()) ?? gap.stop } : null,
     };
     if (!viewer.contains(focus) && !toolbar.contains(focus)) return null;
@@ -1558,7 +1558,7 @@ export function createSurface(viewer, callbacks) {
   }
 
   function openGap(at, interior = null, reuseGap = false, preventScroll = false, slot = null, lineCaret = null,
-    listGapHistory = false) {
+    { listGapHistory = false, bulletExit = false } = {}) {
     if (!current() || composing) return;
     const projection = mapping;
     const next = projection.blocks.find(entry => entry.from >= at);
@@ -1584,7 +1584,8 @@ export function createSurface(viewer, callbacks) {
     selectImage(null);
     blockedImage = false;
     const stop = lineCaret?.stop ?? 0;
-    gap = { at, element, interior, hadItemClass, reuseGap, lines: lineCaret?.lines, stop, history: !!lineCaret, listGapHistory };
+    gap = { at, element, interior, hadItemClass, reuseGap, lines: lineCaret?.lines, stop, history: !!lineCaret,
+      listGapHistory, bulletExit };
     gapRevision++;
     active = contextTarget = null;
     element.focus({ preventScroll });
@@ -1711,11 +1712,12 @@ export function createSurface(viewer, callbacks) {
       openGap(host.block.from, host);
       return true;
     }
+    const bulletExit = host.block.node.type === schema.nodes.bullet_list;
     if (host.block.node.childCount === 1) {
       const result = session.removeSoleEmptyList(host.block.from);
       if (result.status === 'changed') {
         notify('');
-        redraw({ gapAfter: host.block.from });
+        redraw({ gapAfter: host.block.from, bulletExit });
       } else notify(result.reason);
     } else {
       removeEmptyListTail(session.state, tr => {
@@ -1723,7 +1725,7 @@ export function createSurface(viewer, callbacks) {
         if (result.status === 'changed') {
           const block = session.renderedBlocks().find(block => block.from === host.block.from);
           notify('');
-          redraw({ gapAfter: block.to });
+          redraw({ gapAfter: block.to, bulletExit });
         } else notify(result.reason);
       });
     }
@@ -1870,6 +1872,13 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     if (!host) {
+      // Enter already removed the tail marker; an owned plain Gap has no bullet to toggle.
+      if (action === 'bullet' && gap?.bulletExit && document.activeElement === gap.element &&
+          document.hasFocus() && viewer.contains(gap.element) && gap.element.isContentEditable &&
+          !gap.element.textContent && hasGapCaret(document.getSelection())) {
+        notify('');
+        return;
+      }
       if (action === 'enter' && contextTarget) openGap(nextBoundary(contextTarget.to));
       else if (cellCommand) {
         const selection = document.getSelection();
@@ -2440,7 +2449,7 @@ export function createSurface(viewer, callbacks) {
             notify('');
             const caret = { gapAt: draft.at, gapItem: draft.index, listGapHistory: true };
             if (patchProseRange(restored.splice, { from: restored.from, to: restored.to, flatList: true, listGap: true })) {
-              openGap(draft.at, active, false, true, null, null, true);
+              openGap(draft.at, active, false, true, null, null, { listGapHistory: true });
             } else redraw(caret);
           } else notify(restored.reason);
           return;

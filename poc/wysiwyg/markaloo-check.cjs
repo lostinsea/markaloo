@@ -32,6 +32,7 @@ const seededInvocation = process.argv.some(arg => arg.startsWith('--seed'));
 let seeded;
 const historyStress = process.argv.find(arg => arg.startsWith('--history-stress='))?.slice('--history-stress='.length);
 const listGapTiming = process.argv.find(arg => arg.startsWith('--list-gap-timing='));
+const listGapExitTyping = process.argv.find(arg => arg.startsWith('--list-gap-exit-typing='));
 const headingFormat = process.argv.find(arg => /^--heading-format(?:-baseline|-stress)?$/.test(arg));
 const headingFoldsCheck = process.argv.find(arg => /^--heading-folds(?:-stress|-menu)?$/.test(arg));
 const listText = process.argv.find(arg => /^--list-text(?:-stress)?$/.test(arg));
@@ -7603,11 +7604,12 @@ app.whenReady().then(async () => {
     fixture: blankLines === '--blank-lines' ? null : blankLines.slice('--blank-lines='.length),
   }));
   const listGapInsertion = process.argv.find(arg => arg.startsWith('--list-gap-insertion='));
-  if (listGapTiming || listGapInsertion || process.argv.includes('--list-gap-insertion')) {
+  if (listGapExitTyping || listGapTiming || listGapInsertion || process.argv.includes('--list-gap-insertion')) {
     return tableCheckResult(...await require('./list-gap-insertion.cjs')({
       win, evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut, exact, save, screenshot,
-      timing: !!listGapTiming,
-      fixture: listGapTiming?.slice('--list-gap-timing='.length) ||
+      timing: !!listGapTiming, exitTyping: !!listGapExitTyping,
+      fixture: listGapExitTyping?.slice('--list-gap-exit-typing='.length) ||
+        listGapTiming?.slice('--list-gap-timing='.length) ||
         listGapInsertion?.slice('--list-gap-insertion='.length) || process.env.MARKALOO_LIST_GAP_FIXTURE,
     }));
   }
