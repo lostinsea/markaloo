@@ -2277,6 +2277,8 @@ return async function changeCurrentDocumentEditor(open) {
   if (!isCurrent() || !readingViewport.isIntentCurrent(modeIntent)) return;
   hideDocumentContextMenus();
   const baseline = discardOnExit ? editSessionBaseline : null;
+  const discardCandidate = baseline && visualSurface ? capturePresentationViewport(tab) : null;
+  const discardViewport = discardCandidate?.anchors.length ? discardCandidate : null;
   let restoredFolds;
   if (discardOnExit) {
     if (!exitConsent.isCurrent() || !isCurrent() || hasPendingSaveFor(currentFilePath) ||
@@ -2398,13 +2400,14 @@ return async function changeCurrentDocumentEditor(open) {
       await restoreModePosition();
     }
   } else {
+    const releaseDiscardAnchor = discardViewport && holdPresentationAnchoring();
     try {
     // Exit edit mode
     editorScroll.leave();
     // Leaving edit mode gives the width back; tables widened against the narrow
     // split-view viewer must grow to match.
     applyTableBreakout();
-    restoreModeCharacter();
+    if (!discardViewport) restoreModeCharacter();
     if (modeBookmark) {
       const exitCurrent = () => modeCurrent() && readingViewport.isIntentCurrent(modeIntent);
       if (exitCurrent() && !restoreModeBookmark(modeBookmark, captureGeneration, exitCurrent, false) && exitCurrent()) {
@@ -2418,9 +2421,10 @@ return async function changeCurrentDocumentEditor(open) {
     if (discardOnExit) {
       // Repaint the restored checkpoint without throwing the reader back to
       // the top of the document.
-      modeReading = createModeReadingHandoff(capturedPosition, modeIntent, modeCurrent, true);
+      if (!discardViewport) modeReading = createModeReadingHandoff(capturedPosition, modeIntent, modeCurrent, true);
       const viewport = { preservePosition: true, modeReading, restoredFolds };
-      const rendered = renderMarkdown(originalMarkdown, null, viewport);
+      const restoredSource = discardViewport ? baseline.exactDocument ?? baseline.document : originalMarkdown;
+      const rendered = renderMarkdown(restoredSource, null, viewport);
       const completion = viewport.completion;
       editSessionBaseline = null;
       if (modeCurrent()) retainCurrentDocumentEditor();
@@ -2431,7 +2435,9 @@ return async function changeCurrentDocumentEditor(open) {
       if (modeCurrent() &&
           mayMutateRendererDocument('editor-discard-scroll-restore') &&
           readingViewport.isIntentCurrent(modeIntent)) {
-        await restoreModePosition();
+        if (discardViewport && readingViewport.isPermitCurrent(viewport.permit)) {
+          positionPresentationViewport(discardViewport, tab, restoredSource);
+        } else if (!discardViewport) await restoreModePosition();
       }
       return;
     }
@@ -2448,6 +2454,7 @@ return async function changeCurrentDocumentEditor(open) {
     }
     if (!modeBookmark) await restoreModePosition();
     } finally {
+      releaseDiscardAnchor?.();
       // Even a failed discard render has ended this edit session.
       if (modeCurrent() &&
           mayMutateRendererDocument('editor-exit-cleanup')) {
@@ -2584,6 +2591,8 @@ function publishReadingViewportInput(event) {
   const element = target?.nodeType === 1 ? target : target?.parentElement;
   if (!element) return;
   const editor = element === markdownEditor;
+  if (editor && (event.type === 'beforeinput' || event.type === 'compositionstart' ||
+      (event.type === 'keydown' && event.key === ' '))) return;
   // Exact background targets on the pane's ancestor chain, not every event
   // whose bubbling/composed path happens to contain body or document.
   const root = element === document.documentElement || element === document.body ||
@@ -6178,6 +6187,7 @@ function setEditorPresentation(open, enabled = true) {
     if (!open) {
       visualSurface.hide();
       advancedSequence = null;
+      advancedPosition = null;
     }
   } else {
     contentWrapper.classList.toggle('split-view', open);
@@ -6284,11 +6294,14 @@ function captureEditSessionBaseline(force, exactDocument = originalMarkdown) {
 window.rebaseEditSession = content => captureEditSessionBaseline(false, content);
 
 let visualSurface = null, visualMermaid = null, visualOpaqueGuard = null, advancedSequence = null;
+let presentationPosition = null, advancedPosition = null;
+let presentationAnchorLock = null;
 let visualRendered = null;
 let visualRepaintReservation = null;
 let visualProjectedDraft = null;
 let visualHeadingEdit = null;
 const visualCanonical = new WeakMap();
+const presentationTables = new WeakMap();
 const visualHistoryCarets = new WeakMap();
 const visualHistoryHeadings = new WeakMap();
 const visualHistoryEdges = new WeakMap();
@@ -6316,6 +6329,7 @@ async function loadVisualSurface() {
   });
   visualMermaid = module;
   visualOpaqueGuard = module.createOpaqueGuard(visualOpaqueRanges);
+  presentationPosition = module.presentationPosition;
   visualSurface = module.createSurface(viewer, {
     commit: commitVisualSource,
     current: isCurrentVisualSource,
@@ -6341,6 +6355,7 @@ async function loadVisualSurface() {
     },
     restoreHeadingViewport: restoreVisualContextViewport,
     isViewportPermitCurrent: readingViewport.isPermitCurrent,
+    presentationCellSpan,
     stageProseRange: stageVisualProseRange,
     stageHeadingMarks: stageVisualHeadingMarks,
     actionMessage: (action, reason) => visualActionFeedback(action, reason).message,
@@ -6448,7 +6463,189 @@ window.prepareOwnedEditorRead = prepareOwnedEditorRead;
 window.hasUnsettledDocumentProducer = () =>
   editorHistoryComposing() || !!visualSurface?.composing || hasOpenContextualEditor() || hasVisualFieldDraft();
 
+function presentationTableRecord(source, entry) {
+  let record = presentationTables.get(entry);
+  if (!record || record.source !== source) {
+    const raw = source.slice(entry.from, entry.to);
+    // Read only the projection's proven table, never search for matching cell text.
+    const input = { text: presentationPosition.normalizePositionSource(raw), space: 'editor' };
+    let table = MarkalooTableSource.readTable(input, 0);
+    if (table?.kind === 'complete' && table.value.header.cells.length === 1 && table.value.span.end < input.text.length) {
+      table = MarkalooTableMarked.createTableReader(input, marked)(0);
+    }
+    const rows = table?.kind === 'complete' && table.value.span.end === table.input.text.length
+      ? [table.value.header, ...table.value.rows] : null;
+    record = { source, raw, display: table?.input.text, rows };
+    presentationTables.set(entry, record);
+  }
+  return record.rows?.length === entry.body.rows.length ? record : null;
+}
+
+function presentationCellSpan(source, entry, cell) {
+  const record = presentationTableRecord(source, entry);
+  if (!record) return null;
+  const row = record.rows[cell.parentElement.rowIndex];
+  if (row?.cells.length !== cell.parentElement.cells.length) return null;
+  const part = row.cells[cell.cellIndex];
+  if (part?.kind !== 'inline' || record.display.slice(part.content.start, part.content.end) !== cell.textContent) return null;
+  return { from: entry.from + presentationPosition.exactOffset(record.raw, part.content.start),
+    to: entry.from + presentationPosition.exactOffset(record.raw, part.content.end) };
+}
+
+function presentationViewportEdge(scroller) {
+  const rect = scroller.getBoundingClientRect();
+  const toolbar = document.getElementById('wysiwyg-surface');
+  return { top: Math.max(rect.top, toolbar?.getBoundingClientRect().bottom ?? rect.top), bottom: rect.bottom };
+}
+
+function capturePresentationViewport(tab, target = null) {
+  const scroller = getViewerScroller();
+  const { top, bottom } = presentationViewportEdge(scroller);
+  const projection = visualRendered?.tab === tab && visualRendered.sequence === fileOpenSequence ? visualRendered : null;
+  const anchors = [];
+  for (const block of projection?.blocks ?? []) {
+    const { body, from, to, type } = block;
+    if (!viewer.contains(body)) continue;
+    const box = body.getBoundingClientRect();
+    if (box.height > 0 && box.bottom > top && box.top < bottom) {
+      const targetBox = target && body.contains(target) ? target.getBoundingClientRect() : null;
+      const preferred = targetBox?.height > 0 && targetBox.bottom > top && targetBox.top < bottom;
+      if (anchors.length >= 3 && !preferred) continue;
+      const rows = type === 'table' ? body.rows : body.matches('ul,ol') ? body.children : null;
+      const index = rows ? Array.prototype.findIndex.call(rows, row => {
+        if (preferred) return row.contains(target);
+        const rect = row.getBoundingClientRect();
+        return rect.height > 0 && rect.bottom > top && rect.top < bottom;
+      }) : -1;
+      let at = from;
+      if (index >= 0 && type === 'table') {
+        const record = presentationTableRecord(projection.source, block);
+        if (record) at += presentationPosition.exactOffset(record.raw, record.rows[index].span.start);
+      } else if (index >= 0) {
+        at = presentationPosition.literalTextSpan(projection.source, block, rows[index].textContent, index, rows.length)?.from ?? from;
+      }
+      const anchor = { from, to, at, type, inset: box.top - top, index,
+        rowInset: index >= 0 ? rows[index].getBoundingClientRect().top - top : null };
+      if (preferred) anchors.unshift(anchor);
+      else anchors.push(anchor);
+      if (anchors.length >= 3 && (!target || preferred)) break;
+    }
+  }
+  return { source: projection?.source, anchors, top: scroller.scrollTop, left: scroller.scrollLeft };
+}
+
+function holdPresentationAnchoring() {
+  // Suppress Chromium's old anchor before the change of scroll owner or
+  // table width; selecting a new automatic anchor can undo our placement.
+  const lock = presentationAnchorLock = {};
+  contentWrapper.setAttribute('data-presentation-placement', '');
+  return () => requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (presentationAnchorLock !== lock) return;
+    presentationAnchorLock = null;
+    contentWrapper.removeAttribute('data-presentation-placement');
+  }));
+}
+
+function positionPresentationViewport(saved, tab, source) {
+  const scroller = getViewerScroller();
+  const { top } = presentationViewportEdge(scroller);
+  const blocks = visualRendered?.tab === tab && visualRendered.sequence === fileOpenSequence &&
+    visualRendered.generation === renderGeneration && visualRendered.source === source ? visualRendered.blocks : [];
+  const transfer = saved.source != null && presentationPosition.positionTransfer(saved.source, source);
+  const visible = block => viewer.contains(block.body) && block.body.getBoundingClientRect().height > 0;
+  let entry, inset, target;
+  for (const anchor of saved.anchors) {
+    const at = transfer(anchor.from);
+    entry = blocks.find(block => block.from === at && block.type === anchor.type && visible(block));
+    if (entry) {
+      inset = anchor.inset;
+      if (anchor.index >= 0 && saved.source.slice(anchor.from, anchor.to) === source.slice(entry.from, entry.to)) {
+        target = (entry.type === 'table' ? entry.body.rows : entry.body.children)[anchor.index];
+        if (target?.getBoundingClientRect().height > 0) inset = anchor.rowInset;
+        else target = null;
+      }
+      break;
+    }
+  }
+  if (!entry && saved.anchors.length) {
+    const at = transfer(saved.anchors[0].from, true);
+    const distance = block => Math.max(block.from - at, at - block.to, 0);
+    for (const block of blocks) {
+      if ((!entry || distance(block) < distance(entry)) && visible(block)) entry = block;
+    }
+    inset = Math.max(0, saved.anchors[0].inset);
+  }
+  if (entry) {
+    const rect = (target ?? entry.body).getBoundingClientRect();
+    const shift = rect.top - top - Math.max(1 - rect.height, inset);
+    if (Math.abs(shift) > 1) scroller.scrollTop += shift / scrollerScale(scroller);
+  } else {
+    scroller.scrollTop = saved.top;
+  }
+  scroller.scrollLeft = saved.left;
+}
+
+function readAdvancedSelection(source) {
+  if (presentationPosition.normalizePositionSource(source) !== markdownEditor.value) return null;
+  const { selectionStart, selectionEnd, selectionDirection } = markdownEditor;
+  const start = presentationPosition.exactOffset(source, selectionStart);
+  const end = presentationPosition.exactOffset(source, selectionEnd);
+  return selectionDirection === 'backward' ? { anchor: end, head: start } : { anchor: start, head: end };
+}
+
+function writeAdvancedSelection(source, selection, fallback) {
+  if (presentationPosition.normalizePositionSource(source) !== markdownEditor.value) return null;
+  const a = presentationPosition.normalizedOffset(source, selection?.anchor ?? fallback);
+  const b = presentationPosition.normalizedOffset(source, selection?.head ?? fallback);
+  markdownEditor.setSelectionRange(Math.min(a, b), Math.max(a, b), a > b ? 'backward' : 'forward');
+  return b;
+}
+
+function advancedSelection(source, previous) {
+  const selection = readAdvancedSelection(source);
+  if (selection && previous?.source === source && !previous.hadSelection &&
+      selection.anchor === previous.selection?.anchor && selection.head === previous.selection.head) return null;
+  return selection;
+}
+
+function positionAdvancedInput(source, saved, selection) {
+  const anchor = saved.anchors[0];
+  const fallback = anchor ? presentationPosition.positionTransfer(saved.source, source)(anchor.at, true) : 0;
+  const offset = writeAdvancedSelection(source, selection, fallback);
+  if (offset != null) editorScroll.positionPresentation(offset);
+}
+
+function renderAdvancedPlacement(entry, releaseAnchor, forceMode = null, editorPreview = false) {
+  const { source, tab, revision, sequence, saved, intent } = entry;
+  const viewport = { preservePosition: true, editorPreview };
+  const initial = renderMarkdown(source, forceMode, viewport);
+  const generation = renderGeneration;
+  Promise.all([initial, viewport.completion]).then(() => {
+    if (advancedPosition !== entry || generation !== renderGeneration || editorModeRevision !== revision || advancedSequence !== sequence ||
+        sequence !== fileOpenSequence || currentDocumentActionOwner() !== tab || frozenForShutdown() ||
+        window.CustomTabs.snapshotExactEditorContent() !== source ||
+        !readingViewport.isPermitCurrent(viewport.permit) || !readingViewport.isIntentCurrent(intent)) return;
+    positionPresentationViewport(saved, tab, source);
+  }).catch(error => console.error('Could not position the Advanced editor:', error)).finally(releaseAnchor);
+}
+
+function startAdvancedPlacement(source, tab, revision, saved, selection, intent, releaseAnchor) {
+  const sequence = fileOpenSequence;
+  // The textarea must already own the new caret when it accepts native input.
+  positionAdvancedInput(source, saved, selection);
+  const entry = advancedPosition = { tab, sequence, revision, source, saved, intent, gap: selection?.gap,
+    selection: readAdvancedSelection(source),
+    hadSelection: !!selection };
+  renderAdvancedPlacement(entry, releaseAnchor, 'full');
+}
+
 window.installMergedEditorSource = (before, merged, disk) => {
+  const tab = currentDocumentActionOwner();
+  const inAdvanced = visualSurface && tab && advancedSequence === fileOpenSequence;
+  const previous = inAdvanced && currentAdvancedPosition(tab);
+  const saved = inAdvanced && (previous && readingViewport.isIntentCurrent(previous.intent)
+    ? previous.saved : capturePresentationViewport(tab));
+  const selection = inAdvanced && presentationPosition.transferSelection(before, merged, advancedSelection(before, previous));
   cancelEditorDeferredWork();
   if (before !== merged) historyPushExact(before);
   originalMarkdown = disk;
@@ -6464,21 +6661,42 @@ window.installMergedEditorSource = (before, merged, disk) => {
   retainCurrentDocumentEditor();
   if (window.markaloo?.wysiwygPocEnabled && advancedSequence !== fileOpenSequence) {
     refreshVisualSurface();
+  } else if (inAdvanced) {
+    editorScroll.enter(true);
+    startAdvancedPlacement(merged, tab, editorModeRevision, saved, selection, readingViewport.beginIntent(), holdPresentationAnchoring());
   } else {
     renderMarkdown(merged, 'full').catch(error => console.error('Could not repaint the merged draft:', error));
   }
   updateSaveControls();
 };
 
+function currentAdvancedPosition(tab) {
+  return advancedPosition?.tab === tab && advancedPosition.sequence === fileOpenSequence &&
+    advancedPosition.revision === editorModeRevision ? advancedPosition : null;
+}
+
 function switchVisualPresentation(openAdvanced) {
-  if (!isEditMode || !currentDocumentActionOwner()) return false;
+  const tab = currentDocumentActionOwner();
+  if (!isEditMode || !tab) return false;
   if (visualSurface.composing || editorHistoryComposing()) return true;
   if (openAdvanced === (advancedSequence === fileOpenSequence)) return true;
   if (hasVisualFieldDraft()) {
     showNotification('Apply or cancel the Visual field edit before changing editor mode.', 5000);
     return true;
   }
-  ++editorModeRevision;
+  const source = window.CustomTabs.snapshotExactEditorContent();
+  const sequence = fileOpenSequence;
+  const previous = !openAdvanced && currentAdvancedPosition(tab);
+  const selection = openAdvanced ? visualSurface.capturePresentationSelection() : advancedSelection(source, previous);
+  const focusNode = openAdvanced && document.getSelection().focusNode;
+  const target = focusNode?.nodeType === Node.ELEMENT_NODE ? focusNode : focusNode?.parentElement;
+  const unchangedIntent = previous && readingViewport.isIntentCurrent(previous.intent);
+  const saved = unchangedIntent ? previous.saved : capturePresentationViewport(tab, target);
+  if (selection && previous?.source === source && previous.gap) selection.gap = previous.gap;
+  advancedPosition = null;
+  const revision = ++editorModeRevision;
+  const intent = readingViewport.beginIntent();
+  const releaseAnchor = holdPresentationAnchoring();
   cancelEditorDeferredWork();
   hideDocumentContextMenus();
   if (tableCellSession) closeTableCellEditor();
@@ -6491,14 +6709,31 @@ function switchVisualPresentation(openAdvanced) {
   }
   if (openAdvanced) {
     visualSurface.hide();
-    const source = window.CustomTabs.snapshotExactEditorContent();
-    editorScroll.enter(false);
+    editorScroll.enter(true);
+    startAdvancedPlacement(source, tab, revision, saved, selection, intent, releaseAnchor);
     markdownEditor.focus({ preventScroll: true });
-    renderMarkdown(source, 'full', { preservePosition: true });
   } else {
     editorScroll.leave();
     applyTableBreakout();
-    refreshVisualSurface();
+    const focus = document.activeElement;
+    const restore = permit => {
+      if (editorModeRevision !== revision || fileOpenSequence !== sequence || !ownsVisualSource(sequence, source) ||
+          currentDocumentActionOwner() !== tab || !readingViewport.isPermitCurrent(permit)) return;
+      if (document.activeElement === document.body || document.activeElement === focus) {
+        visualSurface.restorePresentationSelection(selection);
+      }
+      positionPresentationViewport(saved, tab, source);
+    };
+    const permit = readingViewport.capturePermit();
+    if (!readingRenderCompletion && visualRendered?.source === source && visualRendered.sequence === sequence &&
+        visualRendered.generation === renderGeneration) {
+      refreshVisualSurface(false);
+      try { restore(permit); } finally { releaseAnchor(); }
+    } else {
+      const render = renderVisualSource(source, false, restore, permit);
+      if (render) render.finally(releaseAnchor);
+      else releaseAnchor();
+    }
   }
   return true;
 }
@@ -8092,12 +8327,19 @@ function recordEditorInputHistory() {
 }
 markdownEditor.addEventListener('input', recordEditorInputHistory);
 
+markdownEditor.addEventListener('click', event => {
+  const entry = currentAdvancedPosition(currentDocumentActionOwner());
+  if (event.isTrusted && entry) entry.hadSelection = true;
+});
+
 // Live preview with fast debounce
 markdownEditor.addEventListener('input', () => {
   if (!mayMutateRendererDocument('editor-input-preview')) return;
   if (!isEditMode) return;
 
-  noteActiveContentMutation();
+  const placement = currentAdvancedPosition(currentDocumentActionOwner());
+  if (placement) placement.hadSelection = true;
+  noteActiveContentMutation({ preserveScrollOwner: !!placement && readingViewport.isIntentCurrent(placement.intent) });
   setDocumentDirtyState(window.CustomTabs.hasActiveEditorDraftChanges());
 
   // Clear existing timer
@@ -8110,8 +8352,18 @@ markdownEditor.addEventListener('input', () => {
       // The textarea normalizes newlines; the input history owns the exact
       // spelling used to decide whether a Mermaid fence actually changed.
       const value = markdownEditor.value;
-      if (/```mermaid/i.test(value) && typeof exactTypingSource === 'string' &&
-          sameReloadDocument(exactTypingSource, value)) {
+      const editorPreview = /```mermaid/i.test(value) && typeof exactTypingSource === 'string' &&
+        sameReloadDocument(exactTypingSource, value);
+      if (advancedSequence === sequence && advancedPosition?.revision === revision &&
+          advancedPosition.tab === currentDocumentActionOwner()) {
+        const previous = advancedPosition;
+        const keepingIntent = readingViewport.isIntentCurrent(previous.intent);
+        const source = window.CustomTabs.snapshotExactEditorContent();
+        const entry = advancedPosition = { ...previous, source, gap: null, hadSelection: true,
+          saved: keepingIntent ? previous.saved : capturePresentationViewport(previous.tab),
+          intent: keepingIntent ? previous.intent : readingViewport.beginIntent() };
+        renderAdvancedPlacement(entry, holdPresentationAnchoring(), null, editorPreview);
+      } else if (editorPreview) {
         renderMarkdown(exactTypingSource, null, { editorPreview: true });
       } else {
         renderMarkdown(value);

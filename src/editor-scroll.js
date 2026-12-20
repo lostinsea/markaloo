@@ -2695,6 +2695,14 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     return placed;
   }
 
+  function positionPresentation(offset) {
+    if (!active() || frozen() || !editor.clientWidth || !editor.clientHeight) return;
+    const top = sourceGeometry(editor.value, [])(offset);
+    if (Number.isFinite(top)) editor.scrollTop = top;
+    lastEditor = editor.scrollTop;
+    lastPreview = preview.scrollTop;
+  }
+
   function rebuild() {
     const started = performance.now();
     dirty = false;
@@ -2870,7 +2878,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
   }
   function flush() {
     frame = 0;
-    if (!usable()) return;
+    if (!usable() || deferPassiveSync) return;
     if (dirty) rebuild();
     const start = performance.now();
     sync();
@@ -2956,6 +2964,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     }, { passive: true });
     pane.addEventListener('keydown', event => {
       pendingNestedWheel = null;
+      if (side === 'editor' && event.key === ' ') return;
       if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) claim(side);
     });
     pane.addEventListener('scroll', event => {
@@ -2987,7 +2996,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     start() { pendingSource = true; clearGeometry(); },
     commit(source, { textPending = false } = {}) {
       pendingNestedWheel = null;
-      if (committed?.selection !== source.selection) {
+      if (committed?.selection !== source.selection && !deferPassiveSync) {
         resumePassiveSync();
         owner = 'preview';
       }
@@ -3024,6 +3033,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       return !!committed && committed.source === editor.value && committed.selection === identity() && !pendingSource;
     },
     positionEditEntry,
+    positionPresentation,
     leave() {
       resumePassiveSync();
       owner = null;

@@ -343,6 +343,16 @@ node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --profile --locati
 node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --profile-detail --geometry --trace
 ```
 
+For the shared Visual ↔ Advanced position check, run
+`node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --advanced-position`
+in Windows Sandbox with `MARKALOO_VISUAL_MANUAL_STRESS` pointing to the pinned
+526,366-byte fixture. Switching presentations keeps the rendered anchor
+separate from the source caret. For literal text with a proven source span the
+selection direction and both endpoints can round-trip. Where Markdown
+syntax or renderer-only content makes an exact caret unprovable, the switch
+uses the nearest stable rendered block instead of choosing a matching string
+elsewhere. A wrapped line can move when the pane width changes.
+
 The native check uses an isolated profile, actual Open and Save, native text
 input, and the existing Advanced, Table and Mermaid dialogs. The exact-byte
 fixture has a BOM, mixed line endings, identical duplicate tables and

@@ -4,6 +4,33 @@ import { TextSelection } from 'prosemirror-state';
 import { commands, removeEmptyListTail } from './commands.mjs';
 import { fidelity, neighbors } from './fixtures.mjs';
 import { createSession, decodeMarkdown, listTextLocation, schema } from './source.mjs';
+import { exactOffset, literalTextSpan, normalizedOffset, positionTransfer, transferSelection } from './presentation-position.mjs';
+
+test('presentation offsets preserve UTF-16, BOM, and mixed line endings', () => {
+  const source = '\uFEFFa\r\n😀b\rc\n';
+  assert.deepEqual([0, 2, 3, 5, 7, 9].map(at => exactOffset(source, at)), [0, 2, 4, 6, 8, 10]);
+  for (const at of [0, 2, 4, 6, 8, 10]) assert.equal(exactOffset(source, normalizedOffset(source, at)), at);
+});
+
+test('literal Visual caret spans are scoped to the exact heading and repeated list row', () => {
+  const source = '\uFEFF### Same ###\r\n\r\n- Same\r\n- Same';
+  assert.deepEqual(literalTextSpan(source, { from: 1, to: 13, type: 'heading' }, 'Same'), { from: 5, to: 9 });
+  const list = { from: source.indexOf('- '), to: source.length, type: 'list' };
+  assert.deepEqual(literalTextSpan(source, list, 'Same', 1, 2), { from: source.lastIndexOf('Same'), to: source.length });
+  assert.equal(literalTextSpan(source, list, 'Same', 1, 1), null);
+  assert.equal(literalTextSpan('**Same**', { from: 0, to: 8, type: 'paragraph' }, 'Same'), null);
+});
+
+test('replacement keeps offsets outside the edit and falls back near a removed anchor', () => {
+  const transfer = positionTransfer('head\r\nlong obsolete\r\nTail', 'head\r\nnew\r\nTail');
+  assert.equal(transfer(3), 3);
+  assert.equal(transfer(22), 12);
+  assert.equal(transfer(12), null);
+  assert.equal(transfer(12, true), 6);
+  assert.equal(positionTransfer('12345', 'abcd')(3, true), 3);
+  assert.deepEqual(transferSelection('rm: tail', 'add: tail', { anchor: 8, head: 4 }), { anchor: 9, head: 5 });
+  assert.equal(transferSelection('old: tail', 'new: tail', { anchor: 9, head: 2 }), null);
+});
 
 function select(session, from, to = from) {
   const { state } = session;

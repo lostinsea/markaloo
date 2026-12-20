@@ -1,9 +1,11 @@
 import { TextSelection } from 'prosemirror-state';
 import { arrowRow, sameArrowRow, wrapGlyphEdge } from './arrow-geometry.mjs';
 import { codeLanguageCommand, commands, insertVisualText, multilineConversionRefused, removeEmptyListTail } from './commands.mjs';
+import { exactOffset, literalTextSpan, normalizedOffset } from './presentation-position.mjs';
 import { createSession, listTextLocation, schema } from './source.mjs';
 export { applyMermaid, mermaidTarget } from './contextual.mjs';
 export { createOpaqueGuard } from './opaque-guard.mjs';
+export * as presentationPosition from './presentation-position.mjs';
 
 const controlGroups = [
   [['strong', 'Bold', 'B'], ['em', 'Italic', 'I']],
@@ -582,6 +584,89 @@ export function createSurface(viewer, callbacks) {
     // Marked's final display newline is not part of the authored code body.
     const suffix = code?.textContent === block.node.textContent + '\n' ? '\n' : '';
     return addHost(code, block.position + 1, block.node, block, suffix);
+  }
+
+  function presentationSpan(host) {
+    const { block, item, text, run } = host;
+    if (run != null) {
+      const part = listTextLocation(block.listText, run)?.part;
+      if (!part || part.placeholder) return null;
+      const from = block.from + part.from;
+      return { from, to: from + text.length + (part.leading ?? 0) * 4, leading: part.leading ?? 0 };
+    }
+    return literalTextSpan(session.source, block, host.node.textContent, item, block.node.childCount);
+  }
+
+  function presentationCell(cell) {
+    const entry = mapping.blocks.find(block => block.type === 'table' && block.body === cell.closest('table'));
+    if (!entry || !isTableInput(cell)) return null;
+    const span = callbacks.presentationCellSpan(session.source, entry, cell);
+    return span && { element: cell, span, cell: true };
+  }
+
+  function presentationPoint(node, offset) {
+    const host = mappedPoint(node, offset) ?? hostFor(node);
+    if (host) {
+      const span = presentationSpan(host);
+      if (span) return { element: host.element, span };
+    }
+    const cell = (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest('td,th');
+    return cell && viewer.contains(cell) ? presentationCell(cell) : null;
+  }
+
+  function presentationOffset(node, offset) {
+    const target = presentationPoint(node, offset);
+    if (!target) return null;
+    const { element, span: { from, to, leading = 0 } } = target;
+    const raw = session.source.slice(from, to);
+    const local = domTextOffset(element, node, offset);
+    if (local == null) return null;
+    const exact = local <= leading ? local * 5 : 5 * leading + exactOffset(raw.slice(5 * leading), local - leading);
+    return exact <= raw.length ? from + exact : null;
+  }
+
+  function restorePresentationSelection(selection) {
+    if (!current() || !selection) return;
+    const savedGap = selection.gap;
+    if (savedGap && selection.anchor === selection.head && selection.head === savedGap.lines[savedGap.stop]) {
+      openGap(savedGap.at, null, savedGap.reuseGap, true, null, savedGap);
+      return;
+    }
+    const blockAt = at => mapping.blocks.find(block => block.from <= at && at <= block.to);
+    const a = blockAt(selection.anchor), b = blockAt(selection.head);
+    if (!a || !b) return;
+    const targets = [];
+    for (const host of [...hosts.values(), ...listTextHosts.values()]) {
+      if (host.block.from !== a.from && host.block.from !== b.from) continue;
+      const span = presentationSpan(host);
+      if (span) targets.push({ element: host.element, span });
+    }
+    for (const entry of new Set([a, b])) {
+      if (entry.type !== 'table') continue;
+      for (const cell of entry.body.querySelectorAll('th,td')) {
+        const target = presentationCell(cell);
+        if (target) targets.push(target);
+      }
+    }
+    const point = at => {
+      const target = targets.find(({ element, span }) => span.from <= at && at <= span.to &&
+        element.getClientRects().length);
+      if (!target) return null;
+      const { from, leading = 0 } = target.span;
+      const local = at - from;
+      if (local < 5 * leading && local % 5) return null;
+      const offset = local < 5 * leading ? local / 5 :
+        leading + normalizedOffset(session.source.slice(from + 5 * leading), local - 5 * leading);
+      const dom = pointAt(target.element, offset);
+      return dom && { ...target, dom };
+    };
+    const anchor = point(selection.anchor), head = point(selection.head);
+    if (!anchor || !head || ((anchor.cell || head.cell) && anchor.element !== head.element)) return;
+    if (head.cell) focusTableInput(head.element);
+    active = hosts.get(head.element) ?? null;
+    head.element.focus({ preventScroll: true });
+    document.getSelection().setBaseAndExtent(...anchor.dom, ...head.dom);
+    if (head.cell) syncTableToolbar();
   }
 
   function bindListText(root, block) {
@@ -2953,6 +3038,21 @@ export function createSurface(viewer, callbacks) {
     },
     get owner() { return owner; },
     get composing() { return composing; },
+    capturePresentationSelection() {
+      if (!current()) return null;
+      const focus = document.activeElement;
+      if (gap?.element === focus) {
+        const stop = gapStop(document.getSelection()) ?? gap.stop;
+        const at = gap.lines?.[stop] ?? gap.at;
+        return { anchor: at, head: at, gap: gap.lines && !gap.interior
+          ? { at: gap.at, lines: gap.lines, stop, reuseGap: gap.reuseGap } : null };
+      }
+      if (!viewer.contains(focus) && !toolbar.contains(focus)) return null;
+      const { anchorNode, anchorOffset, focusNode, focusOffset } = document.getSelection();
+      const anchor = presentationOffset(anchorNode, anchorOffset), head = presentationOffset(focusNode, focusOffset);
+      return anchor == null || head == null ? null : { anchor, head };
+    },
+    restorePresentationSelection,
     hasChangedFieldDraft: fieldDialog.hasChangedDraft,
     mayAdoptField: fieldDialog.mayAdopt,
     beforeRender(failed = false, canRetire = null) {
