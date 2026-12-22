@@ -7709,9 +7709,9 @@ app.whenReady().then(async () => {
   else if (process.argv.includes('--list-delete')) return runListDelete();
   else if (process.argv.includes('--mermaid-delete')) return runMermaidDelete();
   else if (process.argv.includes('--owners')) await runOwners();
-  else if (advancedPositionCheck) await require('./advanced-position.cjs')({
+  else if (advancedPositionCheck) return tableCheckResult(...await require('./advanced-position.cjs')({
     evidence, win, page, open, waitPage, screenshot, pointer, save, frame, q,
-  });
+  }));
   else if (advancedGapCheck) return tableCheckResult(...await require('./advanced-position.cjs').listExitGap({
     evidence, win, page, open, waitPage, screenshot, pointer, pointerAt, shortcut, exact, save, q,
   }));

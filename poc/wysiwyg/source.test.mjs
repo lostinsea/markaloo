@@ -4,7 +4,8 @@ import { TextSelection } from 'prosemirror-state';
 import { commands, removeEmptyListTail } from './commands.mjs';
 import { fidelity, neighbors } from './fixtures.mjs';
 import { createSession, decodeMarkdown, listTextLocation, schema } from './source.mjs';
-import { exactOffset, literalTextSpan, normalizedOffset, positionTransfer, transferSelection } from './presentation-position.mjs';
+import { exactOffset, literalTextSpan, normalizedOffset, positionTransfer, transferSelection,
+  visibleListRowOffset } from './presentation-position.mjs';
 
 test('presentation offsets preserve UTF-16, BOM, and mixed line endings', () => {
   const source = '\uFEFFa\r\n😀b\rc\n';
@@ -19,6 +20,40 @@ test('literal Visual caret spans are scoped to the exact heading and repeated li
   assert.deepEqual(literalTextSpan(source, list, 'Same', 1, 2), { from: source.lastIndexOf('Same'), to: source.length });
   assert.equal(literalTextSpan(source, list, 'Same', 1, 1), null);
   assert.equal(literalTextSpan('**Same**', { from: 0, to: 8, type: 'paragraph' }, 'Same'), null);
+});
+
+test('a clipped list row uses the visible registered run, not the list start or duplicate text', () => {
+  const source = '\uFEFF# Start\r\n\r\n- Same\r\n  - Same\n- Tail\r';
+  const session = createSession(source);
+  const block = session.renderedBlocks().find(block => block.listText);
+  const body = {};
+  const entry = { body, from: block.from, to: block.to };
+  const plan = block.listText.items[0];
+  const element = bottom => ({
+    textContent: 'Same',
+    getBoundingClientRect: () => ({ top: bottom - 12, bottom, height: 12 }),
+  });
+  const outer = element(10), stale = element(18), changed = element(20), nested = element(24);
+  changed.textContent = 'Different';
+  const bind = (part, root = body) => ({ block, part, root, text: part.text });
+  const hosts = new Map([
+    [outer, bind(plan.parts[0])],
+    [stale, bind(plan.parts[0], {})],
+    [changed, bind(plan.parts[0])],
+    [nested, bind(plan.nested.items[0].parts[0])],
+  ]);
+  const clipped = { ...element(16), querySelectorAll: () => [outer, stale, changed] };
+  const visible = { ...element(26), querySelectorAll: () => [nested] };
+  const belowViewport = { ...element(53), querySelectorAll: () => assert.fail('Read past the viewport') };
+  const spanFor = host => ({ from: host.block.from + host.part.from });
+  const rows = [clipped, visible, belowViewport];
+  const edge = { top: 10, bottom: 40 };
+  const offset = visibleListRowOffset(rows, 0, edge, hosts, entry, spanFor);
+  assert.equal(offset, source.lastIndexOf('Same'));
+  assert.equal(normalizedOffset(source, offset), 21);
+  assert.equal(visibleListRowOffset([clipped], 0, edge, hosts, entry, spanFor), null);
+  hosts.delete(nested);
+  assert.equal(visibleListRowOffset(rows, 0, edge, hosts, entry, spanFor), null);
 });
 
 test('replacement keeps offsets outside the edit and falls back near a removed anchor', () => {

@@ -67,3 +67,22 @@ export function literalTextSpan(source, { from, to, type }, text, item, itemCoun
   if (normalizePositionSource(body) !== text) return null;
   return { from, to: from + body.length };
 }
+
+export function visibleListRowOffset(rows, index, { top, bottom }, listTextHosts, block, spanFor) {
+  for (let i = index; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.getBoundingClientRect().top >= bottom) break;
+    for (const element of row.querySelectorAll('[contenteditable=true]')) {
+      const host = listTextHosts.get(element);
+      if (!host || host.root !== block.body || host.block.from !== block.from || host.block.to !== block.to ||
+          host.text !== element.textContent) continue;
+      // The row may intersect the viewport even when its own text is clipped.
+      const rect = element.getBoundingClientRect();
+      if (rect.height > 0 && rect.bottom > top && rect.top < bottom) {
+        const span = spanFor(host);
+        if (span) return span.from;
+      }
+    }
+  }
+  return null;
+}
