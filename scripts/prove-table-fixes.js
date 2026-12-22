@@ -4588,6 +4588,18 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
+    id: "VISUAL-ADVANCED-LIST-EXIT-GAP",
+    what: "discard virtual list-exit identity and resolve its offset as text on return from Advanced",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: "test:visual-advanced-gap",
+    from: "else if (gap.listExit && caretStop != null) {",
+    to: "else if (false) {",
+    expect: [/^Advanced restores the virtual list-exit Gap and typing inserts a separate paragraph$/],
+    mustPass: [/^A literal text caret at the same offset remains in the neighboring paragraph$/,
+      /^Raw caret movement revokes the Gap even when it returns to the same offset$/,
+      /^A native Raw click at the unchanged offset chooses text instead of the Gap$/],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
     id: "VISUAL-LIST-TEXT-HOST",
     what: "leave tight nested and task lists without source-backed text hosts",
     file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
@@ -5308,11 +5320,11 @@ const REVERTS = [
     id: "R1826",
     what: "restore an Insert Image gap on the projection the recovery repaint will retire",
     file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
-    from: "          if (generation == null) openGap(caret.gapAt, null, caret.reuseGap, false, null, caret.lineCaret);\n" +
+    from: "          if (generation == null) openGap(caret.gapAt, null, caret.reuseGap, false, null, caret.lineCaret, caret);\n" +
       "          // The old binding is about to retire; only this repaint may restore the gap.\n" +
       "          else pendingCaret = { ...caret, owner, source: opened.source, focus: document.activeElement,\n" +
       "            repaintGeneration: generation, ownsGap };",
-    to: "          openGap(caret.gapAt, null, caret.reuseGap, false, null, caret.lineCaret);",
+    to: "          openGap(caret.gapAt, null, caret.reuseGap, false, null, caret.lineCaret, caret);",
     suite: "test:save-receipts",
     expect: [/^(Cancel|Escape) after a late repaint veto restores the exact Insert Image gap once$/,
       /^a failed Insert Image recovery cannot hand its pending gap to a later repaint$/,
@@ -36658,6 +36670,9 @@ function exactShutdownTailForMutation(r) {
   }
   if (["VISUAL-LIST-TEXT-HOST", "VISUAL-LIST-TEXT-MOUNTED-PATCH", "VISUAL-LIST-TEXT-LOCAL-LEX"].includes(r.id) &&
       r.suite === "test:visual-list-text") return VISUAL_LIST_PROOF_ONLY_SHUTDOWN_TAIL;
+  if (r.id === "VISUAL-ADVANCED-LIST-EXIT-GAP" && r.suite === "test:visual-advanced-gap") {
+    return VISUAL_LIST_PROOF_ONLY_SHUTDOWN_TAIL;
+  }
   if (["VISUAL-LIST-GAP-ADVANCED-FEEDBACK", "VISUAL-NO-BULLET-INSERTION", "VISUAL-LIST-EXIT-GAP-BULLET",
     "VISUAL-LIST-GAP-HISTORY", "VISUAL-NO-BULLET-TYPING",
     "VISUAL-LIST-GAP-RECEIPT-PUNCTUATION", "VISUAL-LIST-GAP-RECEIPT-FALLBACK",

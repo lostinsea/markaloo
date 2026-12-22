@@ -353,6 +353,13 @@ syntax or renderer-only content makes an exact caret unprovable, the switch
 uses the nearest stable rendered block instead of choosing a matching string
 elsewhere. A wrapped line can move when the pane width changes.
 
+`npm run test:visual-advanced-gap` checks a virtual list exit that shares its
+source offset with the next paragraph. An unchanged round trip restores the
+Gap so typing creates its own paragraph. Choosing a raw caret or editing the
+draft retires the Gap receipt; a text caret at the same offset remains
+a text caret. Set `MARKALOO_VISUAL_MANUAL_STRESS` to replay the installed
+failure on the pinned fixture instead of the small mixed-presentation control.
+
 The native check uses an isolated profile, actual Open and Save, native text
 input, and the existing Advanced, Table and Mermaid dialogs. The exact-byte
 fixture has a BOM, mixed line endings, identical duplicate tables and
