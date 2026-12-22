@@ -64,6 +64,7 @@
     "test:visual-blank-lines": "electron poc/wysiwyg/markaloo-check.cjs --blank-lines",
     "test:visual-list-gap": "electron poc/wysiwyg/markaloo-check.cjs --list-gap-insertion",
     "test:visual-advanced-gap": "electron poc/wysiwyg/markaloo-check.cjs --advanced-list-exit-gap",
+    "test:visual-advanced-position": "electron poc/wysiwyg/markaloo-check.cjs --advanced-position",
     "test:visual-cross-block-arrows": "electron poc/wysiwyg/markaloo-check.cjs --cross-block-arrows",
     "test:visual-mermaid-delete": "electron poc/wysiwyg/markaloo-check.cjs --mermaid-delete",
     "test:startup": "electron test/test-startup-perf.js",

@@ -344,14 +344,17 @@ node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --profile-detail -
 ```
 
 For the shared Visual ↔ Advanced position check, run
-`node_modules\.bin\electron.cmd poc\wysiwyg\markaloo-check.cjs --advanced-position`
+`npm run test:visual-advanced-position`
 in Windows Sandbox with `MARKALOO_VISUAL_MANUAL_STRESS` pointing to the pinned
 526,366-byte fixture. Switching presentations keeps the rendered anchor
 separate from the source caret. For literal text with a proven source span the
 selection direction and both endpoints can round-trip. Where Markdown
 syntax or renderer-only content makes an exact caret unprovable, the switch
 uses the nearest stable rendered block instead of choosing a matching string
-elsewhere. A wrapped line can move when the pane width changes.
+elsewhere. Without a Visual caret, Raw starts at the visible source-backed
+list run or table row when available, and returning without a Raw edit or
+caret change keeps the Visual viewport without inventing a caret. A wrapped
+line can move when the pane width changes.
 
 `npm run test:visual-advanced-gap` checks a virtual list exit that shares its
 source offset with the next paragraph. An unchanged round trip restores the

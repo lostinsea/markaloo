@@ -6498,9 +6498,10 @@ function presentationViewportEdge(scroller) {
   return { top: Math.max(rect.top, toolbar?.getBoundingClientRect().bottom ?? rect.top), bottom: rect.bottom };
 }
 
-function capturePresentationViewport(tab, target = null) {
+function capturePresentationViewport(tab, target = null, useVisualListAnchor = false) {
   const scroller = getViewerScroller();
-  const { top, bottom } = presentationViewportEdge(scroller);
+  const edge = presentationViewportEdge(scroller);
+  const { top, bottom } = edge;
   const projection = visualRendered?.tab === tab && visualRendered.sequence === fileOpenSequence ? visualRendered : null;
   const anchors = [];
   for (const block of projection?.blocks ?? []) {
@@ -6522,7 +6523,10 @@ function capturePresentationViewport(tab, target = null) {
         const record = presentationTableRecord(projection.source, block);
         if (record) at += presentationPosition.exactOffset(record.raw, record.rows[index].span.start);
       } else if (index >= 0) {
-        at = presentationPosition.literalTextSpan(projection.source, block, rows[index].textContent, index, rows.length)?.from ?? from;
+        const row = rows[index];
+        at = presentationPosition.literalTextSpan(projection.source, block, row.textContent, index, rows.length)?.from ??
+          (useVisualListAnchor && !preferred
+            ? visualSurface.visibleListRowOffset(projection, block, rows, index, edge) : null) ?? from;
       }
       const anchor = { from, to, at, type, inset: box.top - top, index,
         rowInset: index >= 0 ? rows[index].getBoundingClientRect().top - top : null };
@@ -6693,7 +6697,7 @@ function switchVisualPresentation(openAdvanced) {
   const focusNode = openAdvanced && document.getSelection().focusNode;
   const target = focusNode?.nodeType === Node.ELEMENT_NODE ? focusNode : focusNode?.parentElement;
   const unchangedIntent = previous && readingViewport.isIntentCurrent(previous.intent);
-  const saved = unchangedIntent ? previous.saved : capturePresentationViewport(tab, target);
+  const saved = unchangedIntent ? previous.saved : capturePresentationViewport(tab, target, openAdvanced && !selection);
   if (selection && previous?.source === source && previous.gap) selection.gap = previous.gap;
   advancedPosition = null;
   const revision = ++editorModeRevision;

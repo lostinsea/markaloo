@@ -1,7 +1,7 @@
 import { TextSelection } from 'prosemirror-state';
 import { arrowRow, sameArrowRow, wrapGlyphEdge } from './arrow-geometry.mjs';
 import { codeLanguageCommand, commands, insertVisualText, multilineConversionRefused, removeEmptyListTail } from './commands.mjs';
-import { exactOffset, literalTextSpan, normalizedOffset } from './presentation-position.mjs';
+import { exactOffset, literalTextSpan, normalizedOffset, visibleListRowOffset } from './presentation-position.mjs';
 import { createSession, listTextLocation, schema } from './source.mjs';
 export { applyMermaid, mermaidTarget } from './contextual.mjs';
 export { createOpaqueGuard } from './opaque-guard.mjs';
@@ -3044,6 +3044,10 @@ export function createSurface(viewer, callbacks) {
     },
     get owner() { return owner; },
     get composing() { return composing; },
+    visibleListRowOffset(projection, block, rows, index, edge) {
+      return current() && mapping === projection
+        ? visibleListRowOffset(rows, index, edge, listTextHosts, block, presentationSpan) : null;
+    },
     capturePresentationSelection() {
       if (!current()) return null;
       const focus = document.activeElement;

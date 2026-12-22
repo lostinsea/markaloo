@@ -77,6 +77,7 @@ const presentationPositionChecks = [
   /^presentation offsets preserve UTF-16, BOM, and mixed line endings$/,
   /^literal Visual caret spans are scoped to the exact heading and repeated list row$/,
   /^replacement keeps offsets outside the edit and falls back near a removed anchor$/,
+  /^a clipped list row uses the visible registered run, not the list start or duplicate text$/,
 ];
 const splitJoinChecks = {
   join: /^Visual boundary Backspace presents the trusted split join$/,
@@ -4586,6 +4587,15 @@ const REVERTS = [
     to: "    if (!fallback) return at;",
     expect: [presentationPositionChecks[2]], mustPass: presentationPositionChecks.slice(0, 2),
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-ADVANCED-NO-CARET-LIST",
+    what: "place Raw at the list start instead of the visible registered item when no caret is active",
+    file: path.join(ROOT, "poc", "wysiwyg", "presentation-position.mjs"), suite: PRESENTATION_POSITION_SUITE,
+    from: "        if (span) return span.from;",
+    to: "        if (span) return null;",
+    expect: [presentationPositionChecks[3]], mustPass: presentationPositionChecks.slice(0, 3),
+    requireMustPassAssertions: true, requireExactFailures: true,
   },
   {
     id: "VISUAL-ADVANCED-LIST-EXIT-GAP",

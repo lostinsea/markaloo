@@ -23,6 +23,11 @@ module.exports = async ({ evidence, win, page, open, waitPage, screenshot, point
   const advanced = () => waitPage('Advanced is painted', `advancedSequence === fileOpenSequence && ${settled}`, 30000);
   const visual = () => waitPage('Visual is painted', `advancedSequence !== fileOpenSequence &&
     visualSurface?.owner === fileOpenSequence && ${settled}`, 30000);
+  const results = [];
+  function report(name, passed = true) {
+    results.push(passed);
+    console.log(`${passed ? 'PASS' : 'FAIL'} ${name}`);
+  }
   const paragraphProbe = marker => page(`window.advancedProbe = { kind: 'p', marker: ${q(marker)} }`);
   const measurements = () => page(`(() => {
     const scroller = getViewerScroller(), port = scroller.getBoundingClientRect();
@@ -38,6 +43,14 @@ module.exports = async ({ evidence, win, page, open, waitPage, screenshot, point
       inset: rect?.top - port.top, usableInset: rect?.top - edge,
       visible: !!rect && rect.bottom > port.top && rect.top < port.bottom };
   })()`);
+  const rawTopLine = () => page(`(() => {
+    const rect = markdownEditor.getBoundingClientRect(), style = getComputedStyle(markdownEditor);
+    const x = rect.left + markdownEditor.clientLeft + parseFloat(style.paddingLeft) + 1;
+    const y = rect.top + markdownEditor.clientTop + Math.max(parseFloat(style.paddingTop), 2) + 1;
+    const line = editorScroll.sourceLineAt(x, y, { live: true });
+    return line && { ...line, text: markdownEditor.value.slice(line.start, Math.min(line.end, line.start + 120)) };
+  })()`);
+  const isExact = () => page(`window.CustomTabs.snapshotExactEditorContent() === ${q(source)}`);
 
   async function setup(kind, marker, select = true) {
     await page(`(() => {
@@ -89,25 +102,54 @@ module.exports = async ({ evidence, win, page, open, waitPage, screenshot, point
     return source.slice(0, at + local).replace(/\r\n?/g, '\n').length;
   }
 
-  async function roundTrip(label, kind, marker, { resize = false, select = true, capture = false } = {}) {
+  async function roundTrip(label, kind, marker, { resize = false, select = true, capture = false,
+    prefix = 0, leadingRow = false } = {}) {
     let before = await setup(kind, marker, select);
     if (!select) {
-      const { x, y } = await page(`(() => {
-        const rect = getViewerScroller().getBoundingClientRect();
-        return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + 300) };
-      })()`);
-      win.webContents.sendInputEvent({ type: 'mouseWheel', x, y, deltaY: -45, deltaX: 0, hasPreciseScrollingDeltas: true });
-      await waitPage('native wheel moved the middle viewport', `getViewerScroller().scrollTop > ${before.top}`);
+      if (leadingRow) {
+        await page(`(() => {
+          const target = viewer.querySelector('[data-advanced-probe]'), scroller = getViewerScroller();
+          scroller.scrollTop += target.getBoundingClientRect().top - presentationViewportEdge(scroller).top + 3;
+        })()`);
+        await frame();
+        const row = await page(`(() => {
+          const target = viewer.querySelector('[data-advanced-probe]'), rect = target.getBoundingClientRect();
+          const { top } = presentationViewportEdge(getViewerScroller());
+          return { top, start: rect.top, end: rect.bottom, before: target.previousElementSibling.getBoundingClientRect().bottom };
+        })()`);
+        assert.ok(row.before <= row.top && row.start < row.top && row.end > row.top, `Leading list row: ${q(row)}`);
+      } else {
+        const { x, y } = await page(`(() => {
+          const rect = getViewerScroller().getBoundingClientRect();
+          return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + 300) };
+        })()`);
+        win.webContents.sendInputEvent({ type: 'mouseWheel', x, y, deltaY: -45, deltaX: 0, hasPreciseScrollingDeltas: true });
+        await waitPage('native wheel moved the middle viewport', `getViewerScroller().scrollTop > ${before.top}`);
+      }
       await frame();
       before = await measurements();
+      assert.equal(await page('!document.activeElement.isContentEditable && getSelection().rangeCount === 0'), true);
     }
     await pointer(advancedButton, { scroll: false });
     await advanced();
+    await waitPage('Advanced placement is settled', `!contentWrapper.hasAttribute('data-presentation-placement')`);
     const raw = await measurements();
+    let rawLine, located = true;
     if (select) assert.deepEqual([raw.start, raw.end, raw.direction],
       [expected(marker), expected(marker, 8), 'backward'], `${label}: exact Advanced selection`);
-    else assert.deepEqual([raw.start, raw.end], [expected(marker, 0), expected(marker, 0)], `${label}: raw fallback anchor`);
+    else {
+      const offset = expected(marker, -prefix);
+      rawLine = await rawTopLine();
+      located = raw.start === offset && raw.end === offset && rawLine?.text.includes(marker) &&
+        rawLine.start <= offset && rawLine.end > offset;
+      if (leadingRow) {
+        located = located && rawLine.start === expected(marker, -2) && rawLine.end === expected(marker, marker.length);
+      }
+    }
     assert.ok(raw.top > 1000 && raw.sourceTop > 1000 && raw.visible, `${label}: both Advanced panes are positioned: ${q(raw)}`);
+    assert.ok(Math.abs(raw.usableInset - before.usableInset) <= 3,
+      `${label}: Advanced Preview preserves the Visual inset: ${q({ before, raw })}`);
+    assert.ok(await isExact(), `${label}: switching to Raw leaves the exact source intact`);
     if (capture) await screenshot(`advanced-position-${label}-raw.png`);
     if (resize) {
       const [width, height] = win.getSize();
@@ -116,17 +158,21 @@ module.exports = async ({ evidence, win, page, open, waitPage, screenshot, point
     }
     await pointer('#exitEditBtn', { scroll: false });
     await visual();
+    await waitPage('temporary scroll anchoring override is released', `!contentWrapper.hasAttribute('data-presentation-placement')`);
     const after = await measurements();
     assert.ok(after.top > 1000 && after.visible && Math.abs(after.inset - before.inset) <= (resize ? 45 : 3),
       `${label}: Visual anchor restored: ${q({ before, raw, after })}`);
     if (select) assert.deepEqual([after.a, after.b, after.focused], [8, 4, true], `${label}: Visual selection restored`);
     else assert.ok(await page('!document.activeElement.isContentEditable'), 'No caret is invented on return');
-    await waitPage('temporary scroll anchoring override is released', `!contentWrapper.hasAttribute('data-presentation-placement')`);
     await frame();
     const later = await measurements();
     assert.deepEqual([later.top, later.inset], [after.top, after.inset], `${label}: no follow-up scroll write: ${q(later)}`);
-    console.log(`PASS ${label} ${q({ before, raw, after })}`);
+    assert.ok(await isExact(), `${label}: returning to Visual leaves the exact source intact`);
     if (capture) await screenshot(`advanced-position-${label}-visual.png`);
+    console.log(`POSITION ${label} ${q({ before, raw, rawLine, after })}`);
+    const name = `${label} restores exact source and Visual viewport`;
+    if (!leadingRow) assert.ok(located, `${name}: wrong Raw line or offset`);
+    report(name, !!located);
   }
 
   await open(file, 'Markaloo Visual Stress Document');
@@ -135,8 +181,8 @@ module.exports = async ({ evidence, win, page, open, waitPage, screenshot, point
   await roundTrip('heading-resize', 'h3', 'Beginning notes 022:', { resize: true });
   await roundTrip('list', 'li[contenteditable],li [contenteditable]', 'Bullet 010:');
   await roundTrip('table', 'td', 'Review row 074, field 01,', { capture: true });
-  await roundTrip('no-caret', 'p', paragraph, { select: false });
-
+  await roundTrip('no-caret paragraph', 'p', paragraph, { select: false });
+  await roundTrip('no-caret heading', 'h3', 'Beginning notes 022:', { select: false, prefix: 4 });
   await setup('td', 'Review row 074, field 01,', false);
   const leadingRow = await page(`(() => {
     const scroller = getViewerScroller();
@@ -159,10 +205,64 @@ module.exports = async ({ evidence, win, page, open, waitPage, screenshot, point
   await advanced();
   const rawTable = await measurements();
   assert.deepEqual([rawTable.start, rawTable.end], [rawRowStart, rawRowStart], 'No caret: Advanced starts at the visible table row');
+  assert.equal((await rawTopLine())?.start, rawRowStart, 'The same raw table row is actually in view');
   await pointer('#exitEditBtn', { scroll: false });
   await visual();
   assert.ok(await page('!document.activeElement.isContentEditable'), 'No caret is invented for the table');
-  console.log('PASS no-caret table row fallback');
+  report('no-caret table row fallback');
+
+  const bullet = 'Bullet 090: inspect this entry before moving to the next block.';
+  assert.equal(expected(bullet, -2), 361956, 'Pinned Bullet 090 line start');
+  assert.equal(expected(bullet, 0), 361958, 'Pinned Bullet 090 text start');
+  assert.equal(expected(bullet, -2) + 2 + bullet.length, 362021, 'Pinned Bullet 090 line end');
+  await roundTrip('no-caret Bullet 090', 'li', bullet, { select: false, leadingRow: true, capture: true });
+  await page(`(() => {
+    const target = [...viewer.querySelectorAll('li > [contenteditable=true]')].find(el => el.textContent === ${q(bullet)});
+    target.setAttribute('data-advanced-probe', '');
+  })()`);
+  await pointer('li > [data-advanced-probe]', { scroll: false });
+  const insertion = source.indexOf(bullet) + await page(`(() => {
+    const target = viewer.querySelector('li > [data-advanced-probe]'), { focusNode, focusOffset } = getSelection();
+    if (target !== document.activeElement || focusNode !== target.firstChild ||
+        focusNode.data !== ${q(bullet)} || !getSelection().isCollapsed) throw new Error('Bullet 090 typing target not focused');
+    return focusOffset;
+  })()`);
+  const typed = source.slice(0, insertion) + 'Z' + source.slice(insertion);
+  await win.webContents.insertText('Z');
+  await waitPage('Visual typing changes only the chosen list run',
+    `window.CustomTabs.snapshotExactEditorContent() === ${q(typed)}`);
+  await pointer('#wysiwyg-surface [data-action=undo]', { scroll: false });
+  await waitPage('Visual Undo restored the exact source and projection',
+    `window.CustomTabs.snapshotExactEditorContent() === ${q(source)} && visualRendered?.source === ${q(source)} && ${settled}`);
+  assert.deepEqual(fs.readFileSync(file), bytes);
+  report('Fast Visual list typing after return changes only the chosen source run');
+
+  await setup('p', paragraph);
+  await pointer(advancedButton, { scroll: false });
+  await advanced();
+  const exitPoint = await page(`(() => {
+    const button = document.getElementById('exitEditBtn'), rect = button.getBoundingClientRect();
+    const x = Math.round(rect.left + rect.width / 2), y = Math.round(rect.top + rect.height / 2);
+    if (!button.contains(document.elementFromPoint(x, y))) throw new Error('Cannot reach the Visual button');
+    window.immediateInput = null;
+    document.addEventListener('beforeinput', event => {
+      window.immediateInput = { visual: advancedSequence !== fileOpenSequence && viewer.contains(event.target) &&
+        event.target.textContent.startsWith(${q(paragraph)}), trusted: event.isTrusted, data: event.data };
+    }, { capture: true, once: true });
+    return { x, y };
+  })()`);
+  for (const type of ['mouseDown', 'mouseUp']) {
+    win.webContents.sendInputEvent({ ...exitPoint, type, button: 'left', clickCount: 1 });
+  }
+  await win.webContents.insertText('Z');
+  const immediate = source.replace(paragraph, 'PassZ021, checkpoint 01:');
+  await waitPage('immediate Visual input replaced the restored range',
+    `advancedSequence !== fileOpenSequence && window.CustomTabs.snapshotExactEditorContent() === ${q(immediate)}`);
+  assert.deepEqual(await page('window.immediateInput'), { visual: true, trusted: true, data: 'Z' });
+  await pointer('#wysiwyg-surface [data-action=undo]', { scroll: false });
+  await waitPage('exact projection after immediate input Undo',
+    `window.CustomTabs.snapshotExactEditorContent() === ${q(source)} && visualRendered?.source === ${q(source)} && ${settled}`);
+  report('Immediate Visual input after exit replaces the restored exact selection');
 
   await setup('p', paragraph);
   await pointer(advancedButton, { scroll: false });
@@ -177,7 +277,7 @@ module.exports = async ({ evidence, win, page, open, waitPage, screenshot, point
   const saved = await measurements();
   assert.ok(saved.top > 1000 && saved.visible, `Saved paragraph stays in view: ${q(saved)}`);
   assert.deepEqual([saved.a, saved.b, saved.focused], [8, 8, true], 'Save returns to the edited caret');
-  console.log('PASS Advanced Save preserved the draft and deep Visual position');
+  report('Advanced Save preserved the draft and deep Visual position');
 
   await setup('p', changedParagraph);
   await pointer(advancedButton, { scroll: false });
@@ -204,7 +304,7 @@ module.exports = async ({ evidence, win, page, open, waitPage, screenshot, point
   assert.ok(discarded.top > 1000 && discarded.visible && Math.abs(discarded.usableInset - dirty.usableInset) <= 3,
     `Discard retains the Reading position: ${q({ dirty, discarded })}`);
   assert.deepEqual(fs.readFileSync(file), Buffer.from(source), 'Discard leaves the saved bytes unchanged');
-  console.log('PASS Cancel and Discard keep deep position and respect exact draft ownership');
+  report('Cancel and Discard keep deep position and respect exact draft ownership');
 
   await pointer('#openEditorBtn', { scroll: false });
   await visual();
@@ -244,8 +344,9 @@ module.exports = async ({ evidence, win, page, open, waitPage, screenshot, point
   assert.ok(visualDisk.top > 1000 && visualDisk.visible, `Use disk returns to a nearby Visual position: ${q(visualDisk)}`);
   assert.deepEqual([visualDisk.a, visualDisk.b, visualDisk.focused], [8, 8, true], 'Use disk returns to the exact Visual caret');
   assert.deepEqual(fs.readFileSync(file), Buffer.from(disk), 'Use disk did not write the abandoned draft');
-  console.log('PASS Use disk preserves the deep location and external file bytes');
+  report('Use disk preserves the deep location and external file bytes');
   console.log(`Evidence: ${evidence}`);
+  return results;
 };
 
 module.exports.listExitGap = async ({
