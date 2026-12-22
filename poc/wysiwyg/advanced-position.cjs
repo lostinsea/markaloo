@@ -247,3 +247,198 @@ module.exports = async ({ evidence, win, page, open, waitPage, screenshot, point
   console.log('PASS Use disk preserves the deep location and external file bytes');
   console.log(`Evidence: ${evidence}`);
 };
+
+module.exports.listExitGap = async ({
+  evidence, win, page, open, waitPage, screenshot, pointer, pointerAt, shortcut, exact, save, q,
+}) => {
+  const fixture = process.env.MARKALOO_VISUAL_MANUAL_STRESS;
+  const title = fixture ? 'Markaloo Visual Stress Document' : 'Virtual list exit';
+  const paragraph = 'Duplicate target: review this block without touching its identical neighbor.';
+  const bytes = fixture ? fs.readFileSync(fixture) :
+    Buffer.from(`# ${title}\r\n\r\n${paragraph}\r\n\r\n${paragraph}\r\n`);
+  if (fixture) {
+    assert.equal(bytes.length, 526366);
+    assert.equal(createHash('sha256').update(bytes).digest('hex'),
+      'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
+    for (const asset of ['markaloo-file.png', 'markaloo-icon.png', 'markaloo-logo.png']) {
+      fs.copyFileSync(path.join(path.dirname(fixture), asset), path.join(evidence, asset));
+    }
+  }
+  const source = bytes.toString();
+  const start = source.indexOf(paragraph), end = start + paragraph.length;
+  const eol = source.slice(end, end + 2).startsWith('\r\n') ? '\r\n' : '\n';
+  assert.ok(start >= 0 && source.slice(end).startsWith(eol + eol + paragraph),
+    'Fixture has adjacent identical paragraphs');
+  const list = source.slice(0, start) + '- ' + source.slice(start);
+  const gap = end + 2 + 2 * eol.length;
+  if (fixture) assert.equal(gap, 628, 'Pinned installed-failure seam');
+  const rawGap = list.slice(0, gap).replace(/\r\n?/g, '\n').length;
+  const insertAtGap = list.slice(0, gap) + 'Z' + eol + eol + list.slice(gap);
+  const insertInText = list.slice(0, gap) + 'Z' + list.slice(gap);
+  const button = name => `#wysiwyg-surface [data-action="${name}"]`;
+  const bodyAt = at => `visualRendered.blocks.find(b => b.from === ${at})?.body`;
+  const settled = `!readingRenderCompletion && !document.getElementById('loadingScreen').classList.contains('active')`;
+  const visible = `advancedSequence !== fileOpenSequence && visualSurface?.owner === fileOpenSequence && ${settled}`;
+  const ready = str => waitPage('settled Visual with exact draft',
+    `${visible} && window.CustomTabs.snapshotExactEditorContent() === ${q(str)}`, 30000);
+  const inGap = `document.activeElement?.matches('p.wysiwyg-gap') &&
+    getSelection().isCollapsed && getSelection().focusNode === document.activeElement`;
+  const inNeighbor = `document.activeElement === ${bodyAt(gap)} && getSelection().isCollapsed &&
+    getSelection().focusNode === document.activeElement.firstChild && getSelection().focusOffset === 0`;
+  const focus = (target, offset) => page(`(() => {
+    const el = ${target};
+    el.scrollIntoView({block:'center'});
+    el.focus({preventScroll:true});
+    getSelection().collapse(el.firstChild, ${offset});
+    return el === document.activeElement;
+  })()`);
+
+  async function setup(name) {
+    const file = path.join(evidence, `${name}.md`);
+    fs.writeFileSync(file, bytes);
+    await open(file, title);
+    assert.equal(await exact() === source, true);
+    assert.equal(await focus(bodyAt(start), paragraph.length), true);
+    await pointer(button('bullet'), { scroll: false });
+    await ready(list);
+    assert.equal(await focus(`(${bodyAt(start)}).firstElementChild`, paragraph.length), true);
+    shortcut('Enter');
+    await ready(list.slice(0, end + 2) + eol + '-' + list.slice(end + 2));
+    shortcut('Enter');
+    await ready(list);
+    assert.equal(await page(inGap), true, 'Native Enter reached a focused virtual Gap without source bytes');
+    assert.equal(await page(`${bodyAt(gap)}?.textContent`), paragraph, 'The same offset starts the untouched neighbor');
+    return file;
+  }
+
+  async function enterAdvanced() {
+    await pointer(button('advanced'), { scroll: false });
+    await waitPage('Advanced paint', `advancedSequence === fileOpenSequence && ${settled}`, 30000);
+    assert.deepEqual(await page('[markdownEditor.selectionStart, markdownEditor.selectionEnd]'), [rawGap, rawGap]);
+    assert.equal(await exact() === list, true, 'Advanced did not write the virtual Gap');
+  }
+
+  async function returnToVisual() {
+    await pointer('#exitEditBtn', { scroll: false });
+    await ready(list);
+    await waitPage('Visual position restored', `!contentWrapper.hasAttribute('data-presentation-placement')`);
+  }
+
+  async function close(file, saved) {
+    assert.equal(await page(`currentFilePath === ${q(file)} && ${visible} && !pendingSaves.size`), true);
+    const dirty = await page('hasUnsavedChanges');
+    await pointer(button('done'), { scroll: false });
+    if (dirty) {
+      const discard = '#appMessageButtons [data-dialog-choice="proceed"]';
+      await waitPage('disposable discard choice',
+        `document.querySelector(${q(discard)})?.textContent === 'Discard and leave edit mode'`);
+      await pointer(discard, { scroll: false });
+    }
+    await waitPage('disposable file returned to Reading', `!isEditMode && !hasUnsavedChanges && ${settled}`);
+    assert.deepEqual(fs.readFileSync(file), Buffer.from(saved));
+    await pointer('.tab.active .tab-close', { scroll: false });
+    await waitPage('disposable tab closed', `currentFilePath !== ${q(file)}`);
+  }
+
+  async function typeZ(expected) {
+    await win.webContents.insertText('Z');
+    await waitPage('native typing changes the draft', `${visible} &&
+      window.CustomTabs.snapshotExactEditorContent() !== ${q(list)}`, 30000);
+    assert.equal(await exact() === expected, true, 'Typing must change only the expected source span');
+  }
+
+  const results = [];
+  async function check(name, run) {
+    try {
+      await run();
+      console.log(`PASS ${name}`);
+      results.push(true);
+    } catch (error) {
+      console.log(`FAIL ${name}\n${error.stack}`);
+      results.push(false);
+    }
+  }
+
+  const file = await setup('virtual-list-exit-roundtrip');
+  await enterAdvanced();
+  await returnToVisual();
+  await check('Advanced restores the virtual list-exit Gap and typing inserts a separate paragraph', async () => {
+    const restored = await page(`({ gap: !!(${inGap}), neighbor: !!(${inNeighbor}) })`);
+    try {
+      if (restored.gap) {
+        await pointer(button('Image'), { scroll: false });
+        await waitPage('Insert image opened from the Gap', `!!document.querySelector('.wysiwyg-fields[open]')`);
+        shortcut('Escape');
+        await waitPage('Image cancellation leaves the Gap focused',
+          `!document.querySelector('.wysiwyg-fields[open]') && (${inGap})`);
+        await enterAdvanced();
+        await returnToVisual();
+        assert.equal(await page(inGap), true, 'Immaterial dialog cancellation keeps list-exit identity');
+      }
+      await typeZ(insertAtGap);
+      assert.deepEqual(restored, { gap: true, neighbor: false });
+    } finally { await screenshot('advanced-gap-after-typing.png'); }
+  });
+  if (results.at(-1)) {
+    await pointer(button('undo'), { scroll: false });
+    await ready(list);
+    await pointer(button('redo'), { scroll: false });
+    await ready(insertAtGap);
+    assert.deepEqual(fs.readFileSync(file), bytes, 'Round trip, typing and history never write the file');
+    await save(insertAtGap, file);
+  }
+  await close(file, results.at(-1) ? insertAtGap : source);
+
+  const neighborFile = await setup('neighboring-text-roundtrip');
+  assert.equal(await focus(bodyAt(gap), 0), true);
+  await enterAdvanced();
+  await returnToVisual();
+  await check('A literal text caret at the same offset remains in the neighboring paragraph', async () => {
+    assert.equal(await page(inNeighbor), true);
+    await typeZ(insertInText);
+  });
+  await close(neighborFile, source);
+
+  const rawFile = await setup('raw-caret-revokes-gap');
+  await enterAdvanced();
+  shortcut('Right');
+  await waitPage('raw caret moved into text', `markdownEditor.selectionStart === ${rawGap + 1} &&
+    markdownEditor.selectionEnd === ${rawGap + 1}`);
+  shortcut('Left');
+  await waitPage('raw caret moved back to the original offset', `markdownEditor.selectionStart === ${rawGap} &&
+    markdownEditor.selectionEnd === ${rawGap}`);
+  await returnToVisual();
+  await check('Raw caret movement revokes the Gap even when it returns to the same offset', async () => {
+    assert.equal(await page(inNeighbor), true);
+    await typeZ(insertInText);
+  });
+  await close(rawFile, source);
+
+  const clickFile = await setup('raw-click-revokes-gap');
+  await enterAdvanced();
+  // Disable wrapping only while picking the start of the already selected Raw line.
+  const rawLine = list.slice(0, gap).split(/\r\n?|\n/).length - 1;
+  const { x, y } = await page(`(() => {
+    const style = getComputedStyle(markdownEditor);
+    markdownEditor.style.whiteSpace = 'pre';
+    const line = ${rawLine} * parseFloat(style.lineHeight) + parseFloat(style.paddingTop);
+    markdownEditor.scrollTop = line;
+    const rect = markdownEditor.getBoundingClientRect();
+    return { x: Math.ceil(rect.left + markdownEditor.clientLeft + parseFloat(style.paddingLeft)),
+      y: Math.round(rect.top + markdownEditor.clientTop + line - markdownEditor.scrollTop + parseFloat(style.lineHeight) / 2) };
+  })()`);
+  await pointerAt(x, y);
+  assert.deepEqual(await page(`(() => {
+    markdownEditor.style.removeProperty('white-space');
+    return [document.activeElement === markdownEditor, markdownEditor.selectionStart, markdownEditor.selectionEnd];
+  })()`), [true, rawGap, rawGap], 'Native Raw click chose the literal caret without moving its offset');
+  await returnToVisual();
+  await check('A native Raw click at the unchanged offset chooses text instead of the Gap', async () => {
+    assert.equal(await page(inNeighbor), true);
+    await typeZ(insertInText);
+  });
+  await close(clickFile, source);
+  if (fixture) assert.deepEqual(fs.readFileSync(fixture), bytes);
+  console.log(`Evidence: ${evidence}`);
+  return results;
+};

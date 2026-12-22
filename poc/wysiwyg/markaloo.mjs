@@ -628,9 +628,15 @@ export function createSurface(viewer, callbacks) {
   function restorePresentationSelection(selection) {
     if (!current() || !selection) return;
     const savedGap = selection.gap;
-    if (savedGap && selection.anchor === selection.head && selection.head === savedGap.lines[savedGap.stop]) {
-      openGap(savedGap.at, null, savedGap.reuseGap, true, null, savedGap);
-      return;
+    if (savedGap && selection.anchor === selection.head) {
+      if (savedGap.listExit && selection.head === savedGap.at) {
+        openGap(savedGap.at, null, savedGap.reuseGap, true, null, null, savedGap);
+        return;
+      }
+      if (selection.head === savedGap.lines?.[savedGap.stop]) {
+        openGap(savedGap.at, null, savedGap.reuseGap, true, null, savedGap);
+        return;
+      }
     }
     const blockAt = at => mapping.blocks.find(block => block.from <= at && at <= block.to);
     const a = blockAt(selection.anchor), b = blockAt(selection.head);
@@ -858,7 +864,7 @@ export function createSurface(viewer, callbacks) {
         host.block.from === caret.endFrom && host.item === caret.endItem);
       place(host, caret.anchor, caret.head, endHost);
     } else if (caret.gapAfter != null) {
-      openGap(nextBoundary(caret.gapAfter), null, false, false, null, null, caret);
+      openGap(nextBoundary(caret.gapAfter), null, false, false, null, null, { ...caret, listExit: true });
     } else {
       const selection = session.state.selection;
       const hostAt = pos => [...hosts.values()].find(host => host.position <= pos &&
@@ -889,7 +895,7 @@ export function createSurface(viewer, callbacks) {
     const focus = document.activeElement;
     if (gap?.element === focus) return {
       gapAt: gap.at, gapItem: gap.interior?.item, reuseGap: gap.reuseGap,
-      listGapHistory: gap.listGapHistory, bulletExit: gap.bulletExit,
+      listGapHistory: gap.listGapHistory, bulletExit: gap.bulletExit, listExit: gap.listExit,
       lineCaret: gap.history ? { lines: gap.lines, stop: gapStop(document.getSelection()) ?? gap.stop } : null,
     };
     if (!viewer.contains(focus) && !toolbar.contains(focus)) return null;
@@ -1751,7 +1757,7 @@ export function createSurface(viewer, callbacks) {
   }
 
   function openGap(at, interior = null, reuseGap = false, preventScroll = false, slot = null, lineCaret = null,
-    { listGapHistory = false, bulletExit = false } = {}) {
+    { listGapHistory = false, bulletExit = false, listExit = false } = {}) {
     if (!current() || composing) return;
     const projection = mapping;
     const next = projection.blocks.find(entry => entry.from >= at);
@@ -1778,7 +1784,7 @@ export function createSurface(viewer, callbacks) {
     blockedImage = false;
     const stop = lineCaret?.stop ?? 0;
     gap = { at, element, interior, hadItemClass, reuseGap, lines: lineCaret?.lines, stop, history: !!lineCaret,
-      listGapHistory, bulletExit };
+      listGapHistory, bulletExit, listExit };
     gapRevision++;
     active = contextTarget = null;
     element.focus({ preventScroll });
@@ -2292,7 +2298,7 @@ export function createSurface(viewer, callbacks) {
       return generation => {
         if (!canRestore() || !ownsGap()) return false;
         if (caret) {
-          if (generation == null) openGap(caret.gapAt, null, caret.reuseGap, false, null, caret.lineCaret);
+          if (generation == null) openGap(caret.gapAt, null, caret.reuseGap, false, null, caret.lineCaret, caret);
           // The old binding is about to retire; only this repaint may restore the gap.
           else pendingCaret = { ...caret, owner, source: opened.source, focus: document.activeElement,
             repaintGeneration: generation, ownsGap };
@@ -2314,7 +2320,7 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     const placement = gap ?? (contextTarget || points?.start.block);
-    const gapCaret = gap && { gapAt: gap.at, reuseGap: gap.reuseGap,
+    const gapCaret = gap && { gapAt: gap.at, reuseGap: gap.reuseGap, listExit: gap.listExit,
       lineCaret: gap.history ? { lines: gap.lines, stop: gapStop(document.getSelection()) ?? gap.stop } : null };
     const at = gapCaret?.lineCaret?.lines?.[gapCaret.lineCaret.stop] ?? gapCaret?.gapAt ??
       (placement ? nextBoundary(placement.to) : session.renderedBlocks()[0]?.from ?? session.source.length);
@@ -3042,10 +3048,16 @@ export function createSurface(viewer, callbacks) {
       if (!current()) return null;
       const focus = document.activeElement;
       if (gap?.element === focus) {
-        const stop = gapStop(document.getSelection()) ?? gap.stop;
+        const caretStop = gapStop(document.getSelection());
+        const stop = caretStop ?? gap.stop;
         const at = gap.lines?.[stop] ?? gap.at;
-        return { anchor: at, head: at, gap: gap.lines && !gap.interior
-          ? { at: gap.at, lines: gap.lines, stop, reuseGap: gap.reuseGap } : null };
+        let receipt = null;
+        if (gap.lines && !gap.interior) receipt = { at: gap.at, lines: gap.lines, stop, reuseGap: gap.reuseGap };
+        // A virtual list exit can share its offset with the next text host.
+        else if (gap.listExit && caretStop != null) {
+          receipt = { at, reuseGap: gap.reuseGap, listExit: true, bulletExit: gap.bulletExit };
+        }
+        return { anchor: at, head: at, gap: receipt };
       }
       if (!viewer.contains(focus) && !toolbar.contains(focus)) return null;
       const { anchorNode, anchorOffset, focusNode, focusOffset } = document.getSelection();

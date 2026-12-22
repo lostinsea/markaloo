@@ -6613,6 +6613,7 @@ function positionAdvancedInput(source, saved, selection) {
   const fallback = anchor ? presentationPosition.positionTransfer(saved.source, source)(anchor.at, true) : 0;
   const offset = writeAdvancedSelection(source, selection, fallback);
   if (offset != null) editorScroll.positionPresentation(offset);
+  return offset;
 }
 
 function renderAdvancedPlacement(entry, releaseAnchor, forceMode = null, editorPreview = false) {
@@ -6632,8 +6633,9 @@ function renderAdvancedPlacement(entry, releaseAnchor, forceMode = null, editorP
 function startAdvancedPlacement(source, tab, revision, saved, selection, intent, releaseAnchor) {
   const sequence = fileOpenSequence;
   // The textarea must already own the new caret when it accepts native input.
-  positionAdvancedInput(source, saved, selection);
+  const offset = positionAdvancedInput(source, saved, selection);
   const entry = advancedPosition = { tab, sequence, revision, source, saved, intent, gap: selection?.gap,
+    gapOffset: selection?.gap?.listExit ? offset : null,
     selection: readAdvancedSelection(source),
     hadSelection: !!selection };
   renderAdvancedPlacement(entry, releaseAnchor, 'full');
@@ -8329,8 +8331,23 @@ markdownEditor.addEventListener('input', recordEditorInputHistory);
 
 markdownEditor.addEventListener('click', event => {
   const entry = currentAdvancedPosition(currentDocumentActionOwner());
-  if (event.isTrusted && entry) entry.hadSelection = true;
+  if (event.isTrusted && entry) {
+    entry.hadSelection = true;
+    // Clicking the text can choose the literal caret without moving its offset.
+    if (entry.gap?.listExit) entry.gap = null;
+  }
 });
+
+function retireMovedAdvancedGap() {
+  const entry = advancedPosition;
+  if (entry?.gap?.listExit &&
+      (markdownEditor.selectionStart !== entry.gapOffset || markdownEditor.selectionEnd !== entry.gapOffset)) {
+    entry.gap = null;
+  }
+}
+markdownEditor.addEventListener('selectionchange', retireMovedAdvancedGap);
+// Opposite native key presses can coalesce into one textarea selectionchange.
+markdownEditor.addEventListener('keyup', retireMovedAdvancedGap);
 
 // Live preview with fast debounce
 markdownEditor.addEventListener('input', () => {
@@ -8338,7 +8355,10 @@ markdownEditor.addEventListener('input', () => {
   if (!isEditMode) return;
 
   const placement = currentAdvancedPosition(currentDocumentActionOwner());
-  if (placement) placement.hadSelection = true;
+  if (placement) {
+    placement.hadSelection = true;
+    if (placement.gap?.listExit) placement.gap = null;
+  }
   noteActiveContentMutation({ preserveScrollOwner: !!placement && readingViewport.isIntentCurrent(placement.intent) });
   setDocumentDirtyState(window.CustomTabs.hasActiveEditorDraftChanges());
 
