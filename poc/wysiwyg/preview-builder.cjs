@@ -1,20 +1,40 @@
+const fs = require("node:fs");
+const path = require("node:path");
 const { build } = require("../../package.json");
+const {
+  ROOT, PRODUCT: productName, APP_ID: appId, PACKAGE_NAME, OUTPUT, PREVIEW_FILES,
+  checkFixture, sourceManifest, recordBuild,
+} = require("./preview-provenance.cjs");
 
-const productName = "Markaloo Visual Preview";
-const appId = "io.github.lostinsea.markaloo.visual-preview";
+const manifest = sourceManifest(ROOT, process.env.MARKALOO_PREVIEW_REVISION);
+const fixture = process.env.MARKALOO_PREVIEW_FIXTURE;
+if (!fixture || !path.isAbsolute(fixture)) {
+  throw new Error("MARKALOO_PREVIEW_FIXTURE must be the absolute path to the canonical fixture");
+}
+const output = path.join(ROOT, OUTPUT);
+// A retry must not relabel an earlier installer or leave an old receipt in play.
+fs.mkdirSync(output);
 
 module.exports = {
   ...build,
   productName,
   appId,
   publish: null,
-  directories: { ...build.directories, output: "dist-visual-preview" },
-  extraMetadata: { name: "markaloo-visual-preview", productName, markalooVisualPreviewAppId: appId },
+  directories: { ...build.directories, output },
+  extraMetadata: {
+    name: PACKAGE_NAME, productName, markalooVisualPreviewAppId: appId,
+    markalooPreviewProvenance: manifest,
+  },
+  beforePack: async () => {
+    await checkFixture(fixture, manifest.fixture);
+  },
+  afterAllArtifactBuild: async ({ artifactPaths }) => {
+    await recordBuild(output, artifactPaths, manifest, fixture);
+  },
   files: [
     ...build.files,
     "!dist-visual-preview/**/*",
-    "poc/wysiwyg/{markaloo,commands,source,images,contextual,opaque-guard,arrow-geometry,presentation-position}.mjs",
-    "poc/wysiwyg/markaloo.css",
+    ...PREVIEW_FILES,
     {
       from: "poc/wysiwyg/node_modules",
       to: "poc/wysiwyg/vendor",
