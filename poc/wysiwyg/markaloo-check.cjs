@@ -36,6 +36,7 @@ const listGapExitTyping = process.argv.find(arg => arg.startsWith('--list-gap-ex
 const headingFormat = process.argv.find(arg => /^--heading-format(?:-baseline|-stress)?$/.test(arg));
 const headingFoldsCheck = process.argv.find(arg => /^--heading-folds(?:-stress|-menu)?$/.test(arg));
 const listText = process.argv.find(arg => /^--list-(?:text(?:-stress|-perf|-final)?|toggle)$/.test(arg));
+const coldListText = process.argv.find(arg => /^--list-text-cold(?:=|$)/.test(arg));
 const enterSplitJoin = process.argv.includes('--enter-split-join');
 const advancedPositionCheck = process.argv.includes('--advanced-position');
 const advancedGapCheck = process.argv.includes('--advanced-list-exit-gap');
@@ -7591,6 +7592,9 @@ app.whenReady().then(async () => {
   if (headingFoldsCheck) return tableCheckResult(...await require('./heading-folds.cjs')({
     win, evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut, exact, save, screenshot,
     stress: headingFoldsCheck === '--heading-folds-stress', menu: headingFoldsCheck === '--heading-folds-menu',
+  }));
+  if (coldListText) return tableCheckResult(...await require('./list-text-cold.cjs')({
+    target: coldListText.slice('--list-text-cold='.length), win, evidence, open, page, frame, waitPage, exact,
   }));
   if (listText) return tableCheckResult(...await require('./list-text.cjs')({
     win, evidence, action, open, page, frame, waitPage, pointerAt, pointer, drag, click, shortcut, exact, save, screenshot,
