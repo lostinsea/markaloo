@@ -38,7 +38,7 @@
     "start-dev": "NODE_ENV=development electron .",
     "test:security": "node test/test-security-actor-contracts.js && electron test/test-render-security.js",
     "test:popups": "node test/test-mermaid-popup-contracts.js --companion && node --check src/main.js && node --check test/test-popup-security.js && electron test/test-popup-security.js",
-    "test:packaging": "node test/test-packaging.js",
+    "test:packaging": "node --test test/test-preview-provenance.cjs && node test/test-packaging.js",
     "test:profile": "node test/test-dev-profile.js",
     "test:profile-entry": "node test/run-profile-entry.js",
     "test:profile-entry-wrapper": "node test/test-profile-entry-wrapper.js",
