@@ -266,6 +266,101 @@ module.exports = async ({ evidence, win, page, open, waitPage, screenshot, point
 
   await setup('p', paragraph);
   await pointer(advancedButton, { scroll: false });
+  await advanced();
+  await waitPage('Advanced entry placement released before typing',
+    `!contentWrapper.hasAttribute('data-presentation-placement') && previewDebounceTimer === null`);
+  const rawAt = source.indexOf(paragraph);
+  const rawParagraph = /^[^\r\n]+/.exec(source.slice(rawAt))[0];
+  const rawDraft = source.slice(0, rawAt) + 'Z' + source.slice(rawAt);
+  const rawOffset = source.slice(0, rawAt).replace(/\r\n?/g, '\n').length;
+  await page(`(async () => {
+    const block = visualRendered.blocks.find(block => block.from === ${rawAt} && block.type === 'paragraph');
+    const node = block?.body, text = node?.firstChild;
+    const neighbor = visualRendered.blocks.find(candidate => candidate.from > ${rawAt})?.body;
+    if (!node || node.childNodes.length !== 1 || text?.nodeType !== Node.TEXT_NODE ||
+        text.data !== ${q(rawParagraph)} || !neighbor || !viewer.contains(neighbor)) {
+      throw new Error('Advanced Raw needs an exact mounted paragraph and neighbor');
+    }
+    const evidence = window.rawTypingTrace = { stages: [], lex: [], whole: [] };
+    const snapshot = window.rawTypingSnapshot = (phase, trusted) => {
+      evidence.stages.push({ phase, trusted, at: performance.now(),
+        exact: window.CustomTabs.snapshotExactEditorContent(), text: node.textContent,
+        selection: [markdownEditor.selectionStart, markdownEditor.selectionEnd],
+        nodes: [viewer.contains(node), node.firstChild === text, viewer.contains(neighbor)] });
+    };
+    const module = await import('marked');
+    const restoreLex = [...new Set([marked.Lexer, module.Lexer])].map(Lexer => {
+      const original = Lexer.prototype.lex;
+      Lexer.prototype.lex = function (value, ...args) {
+        evidence.lex.push(value.length);
+        return original.call(this, value, ...args);
+      };
+      return () => { Lexer.prototype.lex = original; };
+    });
+    const timeout = window.setTimeout, light = renderLightFormat, full = renderMarkdownFull;
+    window.setTimeout = (fn, delay, ...args) => {
+      if (delay !== TIMING.previewDebounceDelay || typeof fn !== 'function') return timeout(fn, delay, ...args);
+      const scheduled = performance.now();
+      const id = timeout((...values) => {
+        if (previewDebounceTimer === id) {
+          evidence.scheduled = scheduled;
+          snapshot('timer');
+          requestAnimationFrame(() => snapshot('timer-frame'));
+        }
+        return fn(...values);
+      }, delay, ...args);
+      return id;
+    };
+    renderLightFormat = (...args) => { evidence.whole.push('light'); return light(...args); };
+    renderMarkdownFull = (...args) => { evidence.whole.push('full'); return full(...args); };
+    const input = event => snapshot('input', event.isTrusted);
+    markdownEditor.addEventListener('input', input, { once: true });
+    window.stopRawTypingTrace = () => {
+      restoreLex.forEach(restore => restore());
+      window.setTimeout = timeout;
+      renderLightFormat = light;
+      renderMarkdownFull = full;
+      markdownEditor.removeEventListener('input', input);
+      delete window.rawTypingTrace;
+      delete window.rawTypingSnapshot;
+      delete window.stopRawTypingTrace;
+    };
+    markdownEditor.setSelectionRange(${rawOffset}, ${rawOffset});
+  })()`);
+  try {
+    await win.webContents.insertText('Z');
+    await waitPage('first Raw character painted its exact draft',
+      `previewDebounceTimer === null && !contentWrapper.hasAttribute('data-presentation-placement') &&
+       ${settled} && visualRendered?.source === ${q(rawDraft)} &&
+       visualRendered.blocks.find(block => block.from === ${rawAt})?.body.textContent === ${q('Z' + rawParagraph)}`);
+    await page(`window.rawTypingSnapshot('settled'); void 0`);
+    await frame();
+    const trace = await page(`window.rawTypingSnapshot('frame'); window.rawTypingTrace`);
+    fs.writeFileSync(path.join(evidence, 'advanced-raw-first-character.json'), JSON.stringify(trace));
+    assert.deepEqual(trace.stages.map(stage => stage.phase), ['input', 'timer', 'timer-frame', 'settled', 'frame']);
+    assert.equal(trace.stages[0].trusted, true);
+    assert.ok(trace.stages[1].at - trace.scheduled >= 398, 'The preview did not bypass the 400 ms debounce');
+    for (const stage of trace.stages) {
+      assert.equal(stage.exact, rawDraft, stage.phase);
+      assert.deepEqual(stage.selection, [rawOffset + 1, rawOffset + 1], stage.phase);
+      assert.deepEqual(stage.nodes, [true, true, true], stage.phase);
+      assert.equal(stage.text, (['input', 'timer'].includes(stage.phase) ? '' : 'Z') + rawParagraph, stage.phase);
+    }
+    assert.deepEqual(trace.whole, []);
+    assert.ok(trace.lex.length > 0 && trace.lex.every(length => length === trace.stages[2].text.length));
+  } finally {
+    await page('window.stopRawTypingTrace()');
+  }
+  await page('historyUndo()');
+  await waitPage('Raw Undo repainted the exact checkpoint',
+    `window.CustomTabs.snapshotExactEditorContent() === ${q(source)} && visualRendered?.source === ${q(source)} && ${settled}`);
+  assert.deepEqual(fs.readFileSync(file), bytes);
+  await pointer('#exitEditBtn', { scroll: false });
+  await visual();
+  report('First Advanced Raw character paints locally, retains the caret and rounds through Undo');
+
+  await setup('p', paragraph);
+  await pointer(advancedButton, { scroll: false });
   await win.webContents.insertText('EDIT');
   await advanced();
   source = source.replace('Passage 021', 'PassEDIT021');

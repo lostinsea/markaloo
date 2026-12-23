@@ -2387,6 +2387,118 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       gaps: Object.freeze(source.captureGaps.map(gap => Object.freeze({ ...gap }))) }));
     return true;
   }
+
+  const shiftedPreviewViews = new WeakMap();
+  function preparePlainPreviewUpdate(before, exact, body, from, to, text) {
+    const prior = committed, sealed = prior && sourceTextReceipts.get(prior);
+    if (!active() || frozen() || !sealed || prior.original !== before || prior.selection !== identity()) return null;
+    const next = new Source(exact);
+    if (next.source !== editor.value) return null;
+    const start = before.slice(0, from).replace(/\r\n?/g, '\n').length;
+    const end = start + to - from, delta = text.length - (end - start);
+    if (prior.source.slice(start, end) !== body.textContent ||
+        prior.source.slice(0, start) + text + prior.source.slice(end) !== next.source) return null;
+
+    // Shift only sealed spans outside the replacement. An overlap other than
+    // the known paragraph would make the local update ambiguous.
+    let overlaps = false;
+    const shift = (first, last) => {
+      if (last <= start) return 0;
+      if (first >= end) return delta;
+      overlaps = true;
+      return 0;
+    };
+    const span = (record, offset = shift(record.start, record.end)) => {
+      return offset ? { ...record, start: record.start + offset, end: record.end + offset } : record;
+    };
+    const view = { text, at: offset => start + offset, exact: offset => offset >= 0 && offset <= text.length };
+    const runs = [{ from: 0, display: text, view }];
+    const shiftView = (view, offset) => {
+      if (!view || !offset) return view;
+      // A typing session must not build a chain of nested offset functions.
+      const base = shiftedPreviewViews.get(view) || { view, offset: 0 };
+      const total = base.offset + offset;
+      const moved = { ...base.view, at: index => base.view.at(index) + total };
+      shiftedPreviewViews.set(moved, { view: base.view, offset: total });
+      return moved;
+    };
+    const rebaseRuns = group => group.runs.map(run => {
+      const offset = shift(run.view.at(0), run.view.at(run.display.length));
+      return offset ? { ...run, view: shiftView(run.view, offset) } : run;
+    });
+    let bound = false;
+    next.bindings = prior.bindings.map(binding => {
+      if (binding.root && binding.element === body && binding.kind === 'paragraph' &&
+          binding.start === start && binding.end === end && !binding.lines.length) {
+        bound = true;
+        return { ...binding, end: end + delta, view };
+      }
+      const offset = shift(binding.start, binding.end);
+      return offset ? { ...span(binding, offset), lines: binding.lines.map(line => line + offset),
+        codeLines: binding.codeLines?.map(line => ({ ...line, offset: line.offset + offset })) } : binding;
+    });
+    if (!bound) return null;
+    next.textGroups = prior.textGroups.map(group => group.element === body ? { ...group, text, runs }
+      : { ...group, runs: rebaseRuns(group) });
+    next.captureGaps = sealed.gaps.map(gap => span(gap));
+    next.editableTables = new Map(Array.from(prior.editableTables, ([table, receipt]) => [table, span(receipt)]));
+    next.warnings = prior.warnings;
+    const groups = sealed.groups.map(group => {
+      if (group.element === body) {
+        if (group.owners.length) overlaps = true;
+        return { ...group, text, runs };
+      }
+      return { ...group, runs: rebaseRuns(group),
+        owners: group.owners.map(entry => ({ ...span(entry), body: span(entry.body) })) };
+    });
+    const oldProofs = readingBodies.get(prior), newProofs = oldProofs && new Map();
+    let paragraphProof;
+    const bounds = record => {
+      const offset = shift(record.start, record.end);
+      return offset ? { ...span(record, offset), view: shiftView(record.view, offset) } : record;
+    };
+    for (const [fresh, proof] of oldProofs || []) {
+      if (proof.adopted === body) {
+        const oldRun = proof.specs.runs[0], root = proof.bindings[0];
+        if (paragraphProof || proof.tree.tag !== 'P' || proof.bindings.length !== 1 || root.node !== fresh ||
+            root.descriptor.kind !== 'paragraph' || readingBounds(root.descriptor) !== root.descriptor ||
+            root.descriptor.start !== start || root.descriptor.end !== end || proof.specs.text !== body.textContent ||
+            proof.specs.runs.length !== 1 || oldRun.from !== 0 || oldRun.display !== body.textContent ||
+            oldRun.view.at(0) !== start || oldRun.view.at(oldRun.display.length) !== end) return null;
+        paragraphProof = { ...proof,
+          specs: { ...proof.specs, text, runs: [{ ...oldRun, display: text, view }] },
+          bindings: [{ ...root, descriptor: { ...root.descriptor, end: end + delta, view } }] };
+        newProofs.set(fresh, paragraphProof);
+      } else {
+        newProofs.set(fresh, { ...proof, specs: { ...proof.specs, runs: rebaseRuns(proof.specs) },
+          bindings: proof.bindings.map(({ node, descriptor }) => {
+            const range = readingBounds(descriptor);
+            return { node, descriptor: range === descriptor ? bounds(descriptor)
+              : range ? { ...descriptor, readingSpan: bounds(range) } : descriptor };
+          }) });
+      }
+    }
+    if (overlaps) return null;
+
+    return canonical => {
+      next.editableText = groups.map(group => Object.freeze(group.element === body
+        ? { ...group, canonical: canonical.outerHTML, presented: body.innerHTML } : group));
+      for (const group of next.editableText) textReceipts.set(group.element, group);
+      // Keep the old table seal, rather than blessing current live markup.
+      // tableSource uses the rebased span and still verifies that seal.
+      sourceTextReceipts.set(next, Object.freeze({ groups: next.editableText, gaps: next.captureGaps }));
+      if (newProofs) {
+        if (paragraphProof) paragraphProof.tree = { ...readingTree(canonical), node: paragraphProof.fresh };
+        for (const [fresh, proof] of newProofs) next.readingTextSpecs.set(fresh, proof.specs);
+        readingBodies.set(next, newProofs);
+      }
+      committed = next;
+      pendingSource = false;
+      invalidate();
+      return { prior, source: next, end, delta };
+    };
+  }
+
   function normalizedRangeBoundary(node, offset, end) {
     while (node !== preview) {
       const length = node.nodeType === Node.TEXT_NODE ? node.length :
@@ -2986,6 +3098,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
   document.fonts?.addEventListener('loadingdone', invalidate);
   return {
     source: text => new Source(text),
+    preparePlainPreviewUpdate,
     bindReadingPresentation,
     publishTextSource,
     captureVisibleText, viewBookmarkText, viewBookmarkDiagram,

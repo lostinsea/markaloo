@@ -6622,7 +6622,7 @@ function positionAdvancedInput(source, saved, selection) {
 
 function renderAdvancedPlacement(entry, releaseAnchor, forceMode = null, editorPreview = false) {
   const { source, tab, revision, sequence, saved, intent } = entry;
-  const viewport = { preservePosition: true, editorPreview };
+  const viewport = { preservePosition: true, editorPreview, advancedTyping: !forceMode && entry };
   const initial = renderMarkdown(source, forceMode, viewport);
   const generation = renderGeneration;
   Promise.all([initial, viewport.completion]).then(() => {
@@ -6829,12 +6829,97 @@ function beginProjectedViewerMutation() {
   noteViewerMutation();
 }
 
+function plainTextCanonical(tag, text) {
+  const canonical = document.createElement(tag);
+  canonical.textContent = text;
+  canonical.dataset.blockHash = _blockHash(canonical.outerHTML);
+  return canonical;
+}
+
 function isCanonicalPlainText(body) {
   if (body.childNodes.length !== 1 || body.firstChild.nodeType !== Node.TEXT_NODE) return false;
-  const canonical = document.createElement(body.tagName);
-  canonical.textContent = body.firstChild.data;
-  canonical.dataset.blockHash = _blockHash(canonical.outerHTML);
+  const canonical = plainTextCanonical(body.tagName, body.firstChild.data);
   return visualCanonical.get(body) === canonical.outerHTML && body.dataset.blockHash === canonical.dataset.blockHash;
+}
+
+function advancedPlainParagraph(projection, source) {
+  const before = projection.source;
+  if (before === source) return null;
+  let left = 0;
+  while (left < before.length && left < source.length && before[left] === source[left]) left++;
+  // A deletion can end at the former end of the paragraph; the exact suffix
+  // check, not the common prefix alone, proves the edit fits this block.
+  const block = projection.blocks.find(({ type, from, to }) => type === 'paragraph' && from <= left && left <= to);
+  if (!block) return null;
+  const { from, to } = block, end = to + source.length - before.length;
+  const plain = /^[A-Za-z][A-Za-z0-9 ,.!?:;'()/-]*$/;
+  if (end <= from || Math.max(to, end) - from > 4096 ||
+      before.slice(to) !== source.slice(end)) return null;
+  const old = before.slice(from, to), text = source.slice(from, end);
+  if (!plain.test(old) || !plain.test(text) || old.endsWith(' ') || text.endsWith(' ') ||
+      parseEmojis(text) !== text) return null;
+  // The mounted root proves the old block; blank seams make this replacement
+  // independent of the rest of the block grammar and reference definitions.
+  const starts = from === Number(before.charCodeAt(0) === 0xfeff) ||
+    /\n\n$/.test(normaliseReloadSnapshot(before.slice(Math.max(0, from - 4), from)));
+  const tail = normaliseReloadSnapshot(before.slice(to, to + 4));
+  const ends = to === before.length || tail.startsWith('\n\n') ||
+    (tail === '\n' && before.length - to <= 2);
+  if (!starts || !ends) return null;
+  const tokens = marked.lexer(text);
+  if (tokens.length !== 1 || tokens[0].type !== 'paragraph' || tokens[0].raw !== text ||
+      tokens[0].tokens?.length !== 1 || tokens[0].tokens[0].type !== 'text' ||
+      tokens[0].tokens[0].raw !== text || tokens[0].tokens[0].text !== text) return null;
+  return { block, old, text };
+}
+
+function ownsAdvancedPreview(entry, owner) {
+  const { source, sequence, tab, revision } = entry;
+  return advancedPosition === entry && isEditMode && advancedSequence === sequence &&
+    fileOpenSequence === sequence && editorModeRevision === revision && currentDocumentActionOwner() === tab &&
+    !frozenForShutdown() && isVisualFieldOwnerCurrent(owner) &&
+    window.CustomTabs.snapshotExactEditorContent() === source;
+}
+
+function patchAdvancedPreview(entry, projection, generation, permit, owner) {
+  const { source, sequence, tab } = entry;
+  if (readingRenderCompletion || editorPreviewMermaidBusy() || !projection || projection !== visualRendered || projection.tab !== tab ||
+      projection.sequence !== sequence || projection.generation !== generation - 1 ||
+      notesPanel.classList.contains('visible') || searchPanel.classList.contains('visible')) return false;
+  const edit = advancedPlainParagraph(projection, source);
+  if (!edit) return false;
+  const { block, old, text } = edit, { body, from, to } = block;
+  const mounted = () => viewer.contains(body) && body.tagName === 'P' && body.textContent === old &&
+    isCanonicalPlainText(body);
+  if (!mounted()) return false;
+  const advanceScroll = editorScroll.preparePlainPreviewUpdate(projection.source, source, body, from, to, text);
+  if (!advanceScroll) return false;
+  const canonical = plainTextCanonical(body.tagName, text);
+  const display = readingDisplay?.finalized && readingDisplay.generation === generation - 1 && readingDisplay.tab === tab &&
+    readingDisplay.selection === sequence && readingDisplay.source.original === projection.source ? readingDisplay : null;
+  beginProjectedViewerMutation();
+  // Reading retirement synchronously notifies consumers and can admit a successor.
+  if (generation !== renderGeneration || projection !== visualRendered || !ownsAdvancedPreview(entry, owner)) return true;
+  if (!mounted()) return false;
+  body.firstChild.data = text;
+  body.dataset.blockHash = canonical.dataset.blockHash;
+  visualCanonical.set(body, canonical.outerHTML);
+  visualRendered = { ...admitVisualProjection(projection, block, body, block.type, source, true), generation };
+  const scroll = advanceScroll(canonical);
+  _lastRenderedContent = source;
+  rebindTableCopySources(scroll.prior, scroll.source);
+  tocTracking.invalidate();
+  resyncSearchAfterRender(permit);
+  if (display?.source === scroll.prior) {
+    const bookmarks = display.bookmarks.map(bookmark => bookmark.kind === 'diagram' && bookmark.start >= scroll.end
+      ? { ...bookmark, start: bookmark.start + scroll.delta, end: bookmark.end + scroll.delta } : bookmark);
+    const admission = captureReadingAdmission(scroll.source, generation);
+    if (admission && generation === renderGeneration && ownsAdvancedPreview(entry, owner)) {
+      admitReadingPresentation(scroll.source, display.associations, admission, bookmarks);
+      publishReadingPresentation(scroll.source);
+    }
+  }
+  return true;
 }
 
 function patchVisualPlainText(sequence, projection, body, from, to, text, source) {
@@ -6848,9 +6933,7 @@ function patchVisualPlainText(sequence, projection, body, from, to, text, source
     entry.type !== 'paragraph' || body.tagName !== 'P') return null;
   const row = heading && tocEntries.find(item => item.header === body);
   if (heading && !row) return null;
-  const canonical = document.createElement(body.tagName);
-  canonical.textContent = text;
-  canonical.dataset.blockHash = _blockHash(canonical.outerHTML);
+  const canonical = plainTextCanonical(body.tagName, text);
   beginProjectedViewerMutation();
   body.firstChild.data = text;
   body.dataset.blockHash = canonical.dataset.blockHash;
@@ -8369,17 +8452,19 @@ markdownEditor.addEventListener('input', () => {
   // Clear existing timer
   clearTimeout(previewDebounceTimer);
 
-  const sequence = fileOpenSequence, revision = editorModeRevision;
-  previewDebounceTimer = setTimeout(() => {
+  const sequence = fileOpenSequence, revision = editorModeRevision, tab = currentDocumentActionOwner();
+  const timer = previewDebounceTimer = setTimeout(() => {
+    if (previewDebounceTimer !== timer) return;
     previewDebounceTimer = null;
-    if (isEditMode && fileOpenSequence === sequence && editorModeRevision === revision) {
+    if (isEditMode && fileOpenSequence === sequence && editorModeRevision === revision &&
+        currentDocumentActionOwner() === tab && mayMutateRendererDocument('editor-preview-expiry')) {
       // The textarea normalizes newlines; the input history owns the exact
       // spelling used to decide whether a Mermaid fence actually changed.
       const value = markdownEditor.value;
       const editorPreview = /```mermaid/i.test(value) && typeof exactTypingSource === 'string' &&
         sameReloadDocument(exactTypingSource, value);
       if (advancedSequence === sequence && advancedPosition?.revision === revision &&
-          advancedPosition.tab === currentDocumentActionOwner()) {
+          advancedPosition.tab === tab) {
         const previous = advancedPosition;
         const keepingIntent = readingViewport.isIntentCurrent(previous.intent);
         const source = window.CustomTabs.snapshotExactEditorContent();
@@ -11019,6 +11104,12 @@ function detectRenderMode(oldContent, newContent) {
   return 'full';
 }
 
+function editorPreviewMermaidBusy() {
+  // Advancing renderGeneration cancels both theme batches. Use the full
+  // render to replace that work rather than leaving old-theme SVGs mounted.
+  return !!(visibleMermaidRedraw || mermaidSettleResolve);
+}
+
 // ---- Incremental DOM patching helpers ----
 
 // Lightweight hash for block identity (FNV-inspired)
@@ -11938,6 +12029,9 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
   initial.catch(() => {});
   let generation, rendered;
   try {
+    const typingOwner = viewport?.advancedTyping && captureVisualFieldOwner();
+    const typingProjection = typingOwner && visualRendered;
+    const typingGeneration = renderGeneration;
     // A contextual fallback may carry its anchor across this render's own
     // invalidation, not a newer viewport action dispatched during startup.
     let restorePermit = null;
@@ -11959,25 +12053,35 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
       resolveInitial();
       return initial;
     }
+    if (typingOwner && (typingGeneration !== renderGeneration || !ownsAdvancedPreview(viewport.advancedTyping, typingOwner))) {
+      viewport.completion = initial;
+      resolveInitial();
+      return initial;
+    }
     generation = ++renderGeneration;
     // A Visual form can veto before the mounted frame is touched.
     if (!window.markaloo?.wysiwygPocEnabled || !isEditMode || advancedSequence === fileOpenSequence) editorScroll.start();
     const previous = _lastRenderedContent;
-    const mermaidCount = !forceMode && viewport?.editorPreview === true && !readingRenderCompletion &&
-      readingDisplay?.finalized && readingDisplay.generation === generation - 1 &&
-      readingPresentationContext() && readingDisplay.source.original === previous
-      ? editorPreviewMermaidCount(previous, content) : 0;
-    const mode = forceMode || (mermaidCount ? 'light-format' : detectRenderMode(previous, content));
-
-    _lastRenderedContent = content;
-    if (mode === 'light-format' && previous !== null &&
-        renderLightFormat(content, generation, viewportPermit, viewport?.modeReading || null, mermaidCount,
-          viewport?.restoredFolds) !== false) {
+    if (typingOwner &&
+        patchAdvancedPreview(viewport.advancedTyping, typingProjection, generation, viewportPermit, typingOwner)) {
       rendered = Promise.resolve();
     } else {
-      rendered = renderMarkdownFull(content, generation, viewportPermit, viewport?.preservePosition === true,
-        viewport?.modeReading || null, resolveInitial, viewport?.visualEdit === true, viewport?.visualImageFallback === true,
-        viewport?.restoredFolds);
+      const mermaidCount = !forceMode && viewport?.editorPreview === true && (!typingOwner || !editorPreviewMermaidBusy()) &&
+        !readingRenderCompletion && readingDisplay?.finalized && readingDisplay.generation === generation - 1 &&
+        readingPresentationContext() && readingDisplay.source.original === previous
+        ? editorPreviewMermaidCount(previous, content) : 0;
+      const mode = forceMode || (mermaidCount ? 'light-format' : detectRenderMode(previous, content));
+
+      _lastRenderedContent = content;
+      if (mode === 'light-format' && previous !== null &&
+          renderLightFormat(content, generation, viewportPermit, viewport?.modeReading || null, mermaidCount,
+            viewport?.restoredFolds) !== false) {
+        rendered = Promise.resolve();
+      } else {
+        rendered = renderMarkdownFull(content, generation, viewportPermit, viewport?.preservePosition === true,
+          viewport?.modeReading || null, resolveInitial, viewport?.visualEdit === true, viewport?.visualImageFallback === true,
+          viewport?.restoredFolds);
+      }
     }
   } catch (error) {
     rendered = Promise.reject(error);
@@ -13899,6 +14003,16 @@ window.revealApprovedDocumentFolder = revealApprovedDocumentFolder;
 
 // Add copy buttons to code blocks
 const codeBlockCopySources = new WeakMap();
+function rebindTableCopySources(prior, source) {
+  if (!source.editableTables.size) return;
+  const reference = new WeakRef(source);
+  for (const table of source.editableTables.keys()) {
+    for (const pre of table.querySelectorAll('pre')) {
+      if (codeBlockCopySources.get(pre)?.deref() === prior) codeBlockCopySources.set(pre, reference);
+    }
+  }
+}
+
 function bindCodeBlockCopy(pre, table, copyBtn, codeElement) {
   const showCopied = copied => {
     const previous = table && editorScroll.captureTableDecoration(table);
