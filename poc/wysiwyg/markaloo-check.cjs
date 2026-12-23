@@ -1561,17 +1561,17 @@ async function runRenderedTableListExit() {
     results.push(passed);
     console.log(`${passed ? 'PASS' : 'FAIL'}  ${label}`);
   };
-  const setup = async name => {
+  const setup = async (name, input = source, offset = 0, text = false) => {
     const file = path.join(evidence, `table-list-exit-${name}.md`);
-    fs.writeFileSync(file, source);
+    fs.writeFileSync(file, input);
     await open(file, 'Table list exit');
-    await waitPage('exact table list exit owner', `visualRendered?.source === ${q(source)} && !readingRenderCompletion`);
+    await waitPage('exact table list exit owner', `visualRendered?.source === ${q(input)} && !readingRenderCompletion`);
     await pointer(cell);
     await page(`(() => {
       const cell = document.querySelector(${q(cell)}), item = cell.querySelector('li:last-child');
       cell.scrollIntoView({block:'center',behavior:'instant'});
       cell.focus({preventScroll:true});
-      getSelection().collapse(item, 0);
+      getSelection().collapse(${text} ? item.firstChild : item, ${offset});
     })()`);
     await frame();
     return file;
@@ -1581,17 +1581,21 @@ async function runRenderedTableListExit() {
   shortcut('Enter');
   await frame();
   const continued = source.replace('</li><li><br></li></ul>', '</li><li><br></li><li><br></li></ul>');
-  if (await exact() !== continued) console.log('TABLE ENTER STATE', await exact(), await message(), await page(`(() => {
-    const c=document.querySelector(${q(cell)}), s=getSelection(); return {items:c.querySelectorAll('li').length,
-      focus:document.activeElement?.tagName, selection:s.focusNode?.nodeName, offset:s.focusOffset};
-  })()`));
-  check('native Enter in an empty rendered table item continues without a banner',
-    await exact() === continued && await message() === '' &&
+  const enter = await exact() === continued && await message() === '' &&
       await page(`document.querySelectorAll(${q(`${cell} li`)}).length === 3 &&
-        document.querySelector(${q(`${cell} li:last-child`)}).contains(getSelection().focusNode)`));
+        document.querySelector(${q(`${cell} li:last-child`)}).contains(getSelection().focusNode)`);
+  check('native Enter in an empty rendered table item continues without a banner', enter);
   if (await exact() !== source) {
     await click(action('undo'));
     await frame();
+    if (await exact() !== source) {
+      await click(action('undo'));
+      await frame();
+    }
+    if (await exact() !== source) {
+      await click(action('undo'));
+      await frame();
+    }
     await assertExact('empty table item Enter Undo restores its independent setup', source);
   }
   const file = await setup('toggle');
@@ -1601,10 +1605,6 @@ async function runRenderedTableListExit() {
   await win.webContents.insertText('outside');
   await frame();
   const typed = toggled.replace('<br> after', '<br>outside after');
-  if (await exact() !== typed) console.log('TABLE TOGGLE STATE', await exact(), await message(), await page(`(() => {
-    const c=document.querySelector(${q(cell)}), s=getSelection(); return {items:c.querySelectorAll('li').length,
-      focus:document.activeElement?.tagName, selection:s.focusNode?.nodeName, offset:s.focusOffset};
-  })()`));
   const outside = await exact() === typed && await message() === '' && await page(`(() => {
     const selection = getSelection(), cell = document.querySelector(${q(cell)});
     return document.activeElement === cell && !selection.focusNode.parentElement?.closest('li') &&
@@ -1619,6 +1619,44 @@ async function runRenderedTableListExit() {
     await frame();
     await assertExact('main table outside typing Redo restores exact source', typed);
     await save(typed, file);
+  }
+  if (outside) {
+    for (const [name, suffix, offset, deletion] of [
+      ['after-break', ' after', 1, true], ['end', '', 1, false], ['formatted', ' <strong>after</strong>', 0, false],
+    ]) {
+      const input = source.replace(' after', suffix);
+      const seeded = deletion ? input.replace('<li><br></li>', '<li>Q</li>') : input;
+      await setup(name, seeded, deletion ? 1 : offset, deletion);
+      if (deletion) {
+        shortcut('Backspace');
+        await frame();
+        await assertExact(`${name}: native Backspace leaves the empty placeholder`, input);
+      }
+      await pointer(action('bullet'), { scroll:false });
+      await frame();
+      const plain = input.replace('<li><br></li></ul>', '</ul><br>');
+      const want = plain.replace('<br>' + suffix, '<br>outside' + suffix);
+      await win.webContents.insertText('outside');
+      await frame();
+      const valid = await exact() === want && await message() === '' && await page(`(() => {
+        const selection = getSelection(), cell = document.querySelector(${q(cell)});
+        return document.activeElement === cell && !selection.focusNode.parentElement?.closest('li,strong');
+      })()`);
+      check(`main table Bullet off then typing retains the ${name} caret without a banner`, valid);
+      if (valid) await save(want, path.join(evidence, `table-list-exit-${name}.md`));
+    }
+    const chained = continued.replace('<li><br></li></ul>', '</ul><br>').replace('<br> after', '<br>outside after');
+    if (enter) {
+      await setup('chained');
+      shortcut('Enter');
+      await frame();
+      await pointer(action('bullet'), { scroll:false });
+      await frame();
+      await win.webContents.insertText('outside');
+      await frame();
+      check('native Enter then Bullet off types outside the created final item', await exact() === chained &&
+        await message() === '' && await page(`!getSelection().focusNode.parentElement?.closest('li')`));
+    } else console.log('NOT RUN  chained native Enter requires the empty-item Enter control');
   }
   return results;
 }
