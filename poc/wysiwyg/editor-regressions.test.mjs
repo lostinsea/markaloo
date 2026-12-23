@@ -154,3 +154,19 @@ test('140 mid-cell Advanced edit includes the unchanged suffix', () => {
   const method = between(renderer, 'function advancedTableCellEdit(', 'function patchAdvancedPreview(');
   assert.match(method, /value = source\.slice\(left, right \+ source\.length - before\.length\)/);
 });
+
+test('140 gap insertion distinguishes an existing block at its boundary', () => {
+  assert.match(surface, /old\.from === from && to > from \? targetEnd/);
+  assert.match(renderer, /gap\.parentElement\?\.contains\(slot\?\.parent\)/);
+});
+
+test('140 mapped Enter and empty-item typing retain mounted list ownership', () => {
+  assert.match(surface, /session\.validation === 'local' && patchMappedListSplit\(host, result\)/);
+  assert.match(surface, /emptyPath, emptyIndex, emptyTag/);
+  assert.match(renderer, /function patchVisualMappedListSplit\(/);
+});
+
+test('140 Advanced hides bindings without tearing down mounted hosts', () => {
+  assert.match(surface, /if \(!keepListHosts\)/);
+  assert.match(renderer, /visualSurface\.hide\(true\)/);
+});

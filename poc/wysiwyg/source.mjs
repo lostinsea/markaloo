@@ -1674,7 +1674,7 @@ export function createSession(source, {
       const nextEnd = last + delta;
       // Only syntax that can open protected constructs or change run boundaries
       // needs the whole-source path; ordinary printable punctuation is literal.
-      const plainRun = value => /^[\x20-\x7e]+$/.test(value) && !/[<>&[\]\\`*_~@|]/.test(value);
+      const plainRun = value => /^[\x20-\x7e]*$/.test(value) && !/[<>&[\]\\`*_~@|]/.test(value);
       if (!fullValidation && !record.listText.split && !part.beforeLink && plainRun(part.text) && plainRun(text) &&
           blankBounded(source, at, last, true) && record.listLinks) {
         // Keep the real line ending so the isolated lexer trims terminal

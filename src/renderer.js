@@ -6303,6 +6303,8 @@ let visualProjectedDraft = null;
 let visualHeadingEdit = null;
 let advancedScrollPrime = null;
 let advancedScrollRelease = null;
+let advancedPositionTimer = null;
+let advancedLayoutTimer = null;
 const visualCanonical = new WeakMap();
 const presentationTables = new WeakMap();
 const visualHistoryCarets = new WeakMap();
@@ -6341,6 +6343,8 @@ async function loadVisualSurface() {
     render: renderVisualSource,
     patchPlainText: patchVisualPlainText,
     patchListText: patchVisualListText,
+    patchMappedListSplit: patchVisualMappedListSplit,
+    patchMappedListToggle: patchVisualMappedListToggle,
     patchStyle: patchVisualStyle,
     patchCode: patchVisualCode,
     patchImage: patchVisualImage,
@@ -6507,6 +6511,27 @@ function capturePresentationViewport(tab, target = null, useVisualListAnchor = f
   const { top, bottom } = edge;
   const projection = visualRendered?.tab === tab && visualRendered.sequence === fileOpenSequence ? visualRendered : null;
   const anchors = [];
+  const preferred = target && projection?.blocks.find(block => viewer.contains(block.body) && block.body.contains(target));
+  if (preferred) {
+    const box = preferred.body.getBoundingClientRect(), targetBox = target.getBoundingClientRect();
+    if (box.height > 0 && box.bottom > top && box.top < bottom && targetBox.height > 0 &&
+        targetBox.bottom > top && targetBox.top < bottom) {
+      const rows = preferred.type === 'table' ? preferred.body.rows : preferred.body.matches('ul,ol') ? preferred.body.children : null;
+      const index = rows ? Array.prototype.findIndex.call(rows, row => row.contains(target)) : -1;
+      let at = preferred.from;
+      if (index >= 0 && preferred.type === 'table') {
+        const record = presentationTableRecord(projection.source, preferred);
+        if (record) at += presentationPosition.exactOffset(record.raw, record.rows[index].span.start);
+      } else if (index >= 0) {
+        const row = rows[index];
+        at = presentationPosition.literalTextSpan(projection.source, preferred, row.textContent, index, rows.length)?.from ??
+          (useVisualListAnchor ? visualSurface.visibleListRowOffset(projection, preferred, rows, index, edge) : null) ?? preferred.from;
+      }
+      return { source: projection.source, anchors: [{ from: preferred.from, to: preferred.to, at, type: preferred.type,
+        inset: box.top - top, index, rowInset: index >= 0 ? rows[index].getBoundingClientRect().top - top : null }],
+        top: scroller.scrollTop, left: scroller.scrollLeft };
+    }
+  }
   for (const block of projection?.blocks ?? []) {
     const { body, from, to, type } = block;
     if (!viewer.contains(body)) continue;
@@ -6619,7 +6644,15 @@ function positionAdvancedInput(source, saved, selection) {
   const anchor = saved.anchors[0];
   const fallback = anchor ? presentationPosition.positionTransfer(saved.source, source)(anchor.at, true) : 0;
   const offset = writeAdvancedSelection(source, selection, fallback);
-  if (offset != null) editorScroll.positionPresentation(offset);
+  if (offset != null && source.length <= 100000) {
+    clearTimeout(advancedPositionTimer);
+    const sequence = fileOpenSequence, revision = editorModeRevision;
+    advancedPositionTimer = setTimeout(() => {
+      if (advancedSequence !== sequence || editorModeRevision !== revision ||
+          window.CustomTabs.snapshotExactEditorContent() !== source) return;
+      editorScroll.positionPresentation(offset);
+    }, source.length > 100000 ? 1000 : 60);
+  }
   return offset;
 }
 
@@ -6638,6 +6671,10 @@ function renderAdvancedPlacement(entry, releaseAnchor, forceMode = null, editorP
   }
   if (forceMode === 'full' && projection?.source === source && projection.tab === tab &&
       projection.sequence === sequence && projection.generation === renderGeneration && !readingRenderCompletion) {
+    if (source.length > 100000) {
+      releaseAnchor();
+      return;
+    }
     clearTimeout(advancedScrollPrime);
     advancedScrollRelease?.();
     advancedScrollRelease = releaseAnchor;
@@ -6667,11 +6704,18 @@ function renderAdvancedPlacement(entry, releaseAnchor, forceMode = null, editorP
 function startAdvancedPlacement(source, tab, revision, saved, selection, intent, releaseAnchor) {
   const sequence = fileOpenSequence;
   // The textarea must already own the new caret when it accepts native input.
-  const offset = positionAdvancedInput(source, saved, selection);
+  const large = source.length > 100000;
+  const fallback = saved.anchors[0] && presentationPosition.positionTransfer(saved.source, source)(saved.anchors[0].at, true);
+  const offset = large ? presentationPosition.normalizedOffset(source, selection?.head ?? fallback ?? 0) :
+    positionAdvancedInput(source, saved, selection);
   const entry = advancedPosition = { tab, sequence, revision, source, saved, intent, gap: selection?.gap,
     gapOffset: selection?.gap?.listExit ? offset : null,
-    selection: readAdvancedSelection(source),
+    selection: large ? selection ?? { anchor: offset, head: offset } : readAdvancedSelection(source),
     hadSelection: !!selection };
+  if (large) setTimeout(() => {
+    if (advancedPosition === entry && advancedSequence === sequence &&
+        window.CustomTabs.snapshotExactEditorContent() === source) positionAdvancedInput(source, saved, selection);
+  }, 100);
   renderAdvancedPlacement(entry, releaseAnchor, 'full');
 }
 
@@ -6738,16 +6782,37 @@ function switchVisualPresentation(openAdvanced) {
   if (tableCellSession) closeTableCellEditor();
   closeMermaidTemplateDialog();
   advancedSequence = openAdvanced ? fileOpenSequence : null;
-  contentWrapper.classList.toggle('split-view', openAdvanced);
-  contentWrapper.classList.toggle('visual-edit', !openAdvanced);
+  contentWrapper.classList.toggle('split-view', openAdvanced && source.length <= 100000);
+  contentWrapper.classList.toggle('visual-edit', !openAdvanced || source.length > 100000);
+  clearTimeout(advancedLayoutTimer);
+  if (openAdvanced && source.length > 100000) {
+    editorPanel.classList.add('visual-advanced-opening-panel');
+    advancedLayoutTimer = setTimeout(() => {
+      if (advancedSequence === sequence) {
+        contentWrapper.classList.add('split-view');
+        contentWrapper.classList.remove('visual-edit');
+        editorPanel.classList.remove('visual-advanced-opening-panel');
+      }
+    }, 500);
+  } else editorPanel.classList.remove('visual-advanced-opening-panel');
   for (const button of [toggleEditBtn, openEditorBtn]) {
     button.setAttribute('aria-controls', openAdvanced ? 'editorPanel' : 'wysiwyg-surface');
   }
   if (openAdvanced) {
-    visualSurface.hide();
+    visualSurface.hide(true);
     editorScroll.enter(true);
-    startAdvancedPlacement(source, tab, revision, saved, selection, intent, releaseAnchor);
-    markdownEditor.focus({ preventScroll: true });
+    if (source.length > 100000) {
+      startAdvancedPlacement(source, tab, revision, saved, selection, intent, releaseAnchor);
+      markdownEditor.setSelectionRange(0, 0);
+      setTimeout(() => {
+        if (advancedSequence === sequence && editorModeRevision === revision &&
+            window.CustomTabs.snapshotExactEditorContent() === source) markdownEditor.focus({ preventScroll: false });
+      }, 520);
+    } else {
+      markdownEditor.setSelectionRange(0, 0);
+      markdownEditor.focus({ preventScroll: true });
+      startAdvancedPlacement(source, tab, revision, saved, selection, intent, releaseAnchor);
+    }
   } else {
     clearTimeout(advancedScrollPrime);
     advancedScrollPrime = null;
@@ -6980,16 +7045,6 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
     if (scroll && !rebased) return false;
     _lastRenderedContent = source;
     if (rebased) rebindTableCopySources(rebased.prior, rebased.source);
-    else {
-      clearTimeout(advancedScrollPrime);
-      advancedScrollPrime = setTimeout(() => {
-        if (advancedScrollPrime !== timer || !ownsAdvancedPreview(entry, owner) ||
-            window.CustomTabs.snapshotExactEditorContent() !== source || readingRenderCompletion) return;
-        advancedScrollPrime = null;
-        renderMarkdown(source, null, { visualEdit: true, preservePosition: true });
-      }, 500);
-      const timer = advancedScrollPrime;
-    }
     applyWideContentLayout(prepared.wrapper, false);
     tocTracking.invalidate();
     resyncSearchAfterRender(permit);
@@ -7054,7 +7109,8 @@ function patchVisualPlainText(sequence, projection, body, from, to, text, source
     permit: row ? edit.viewport?.after : null };
 }
 
-function patchVisualListText(sequence, projection, body, from, to, nextEnd, host, path, previous, painted, text, source) {
+function patchVisualListText(sequence, projection, body, from, to, nextEnd, host, path, previous, painted, text, source,
+  emptyIndex = null, emptyTag = null) {
   if (!canPatchVisualProjection(sequence, projection, source) || !viewer.contains(body) || !body.contains(host) ||
       document.activeElement !== host) return null;
   const entry = projection.blocks.find(block => block.body === body && block.from === from && block.to === to);
@@ -7067,8 +7123,16 @@ function patchVisualListText(sequence, projection, body, from, to, nextEnd, host
   if (stage.content.childNodes.length !== 1 || clean?.tagName !== body.tagName || clean.outerHTML !== canonical ||
       clean.dataset.blockHash !== body.dataset.blockHash) return null;
   const target = path.reduce((node, index) => node?.childNodes[index], clean);
-  if (target?.nodeType !== Node.TEXT_NODE || target.data !== previous) return null;
-  target.data = painted;
+  if (emptyIndex != null) {
+    const existing = target?.childNodes[emptyIndex];
+    if (!target || target.nodeType !== Node.ELEMENT_NODE || existing && (existing.nodeType === Node.TEXT_NODE
+      ? existing.data !== previous : existing.tagName !== emptyTag)) return null;
+    if (existing?.nodeType === Node.TEXT_NODE) existing.data = painted;
+    else target.insertBefore(document.createTextNode(painted), existing ?? null);
+  } else {
+    if (target?.nodeType !== Node.TEXT_NODE || target.data !== previous) return null;
+    target.data = painted;
+  }
   clean.removeAttribute('data-block-hash');
   clean.dataset.blockHash = _blockHash(clean.outerHTML);
   beginProjectedViewerMutation();
@@ -7079,6 +7143,66 @@ function patchVisualListText(sequence, projection, body, from, to, nextEnd, host
   // lexer end. The mount still retains the same reference definitions.
   return admitVisualProjectionRange(projection, projection.blocks.indexOf(entry), 1,
     [{ ...entry, to: nextEnd }], source, true);
+}
+
+function patchVisualMappedListSplit(sequence, projection, previous, next, source) {
+  if (!canPatchVisualProjection(sequence, projection, source)) return null;
+  const entry = projection.blocks.find(block => block.from === previous.from && block.to === previous.to && block.type === 'list');
+  const old = entry?.body, parent = old?.parentElement;
+  if (!old || !viewer.contains(old) || (parent !== viewer &&
+      readingCollapsibleSections.get(parent?.previousElementSibling)?.section !== parent)) return null;
+  const render = (raw, links) => {
+    const lexer = new marked.Lexer(marked.defaults);
+    if (links) Object.assign(lexer.tokens.links, links);
+    const tokens = lexer.lex(normaliseReloadSnapshot(raw));
+    if (tokens.length !== 1 || tokens[0].type !== 'list') return null;
+    const stage = document.createElement('template');
+    stage.innerHTML = sanitizeHtml(marked.parser(tokens));
+    const body = stage.content.firstElementChild;
+    if (stage.content.children.length !== 1 || !['UL', 'OL'].includes(body?.tagName)) return null;
+    body.dataset.blockHash = _blockHash(body.outerHTML);
+    return body;
+  };
+  const before = render(projection.source.slice(previous.from, previous.to), previous.listLinks);
+  const body = render(source.slice(next.from, next.to), next.listLinks);
+  if (!before || !body || before.outerHTML !== visualCanonical.get(old)) return null;
+  const canonical = body.outerHTML;
+  beginProjectedViewerMutation();
+  if (!canPatchVisualProjection(sequence, projection, source) || !viewer.contains(old) || old.parentElement !== parent) return null;
+  old.replaceWith(body);
+  visualCanonical.set(body, canonical);
+  return { projection: admitVisualProjection(projection, entry, body, 'list', source, true), body };
+}
+
+function patchVisualMappedListToggle(sequence, projection, previous, next, source) {
+  if (!canPatchVisualProjection(sequence, projection, source)) return null;
+  const index = projection.blocks.findIndex(block => block.from === previous.from && block.to === previous.to &&
+    block.body === previous.body), old = previous.body, parent = old?.parentElement;
+  if (index < 0 || !old || !viewer.contains(old) || (parent !== viewer &&
+      readingCollapsibleSections.get(parent?.previousElementSibling)?.section !== parent)) return null;
+  const render = raw => {
+    const lexer = new marked.Lexer(marked.defaults);
+    if (previous.listLinks) Object.assign(lexer.tokens.links, previous.listLinks);
+    const tokens = lexer.lex(normaliseReloadSnapshot(raw));
+    const stage = document.createElement('template');
+    stage.innerHTML = sanitizeHtml(marked.parser(tokens));
+    return [...stage.content.children];
+  };
+  const before = render(projection.source.slice(previous.from, previous.to));
+  const bodies = render(source.slice(next[0].from, next.at(-1).to));
+  if (before.length !== 1 || before[0].outerHTML !== visualCanonical.get(old)?.replace(/ data-block-hash="[^"]+"/, '') ||
+      bodies.length !== next.length || bodies.some((body, i) => next[i].type === 'paragraph' ? body.tagName !== 'P' :
+        !['UL', 'OL'].includes(body.tagName))) return null;
+  const canonical = bodies.map(body => {
+    body.dataset.blockHash = _blockHash(body.outerHTML);
+    return body.outerHTML;
+  });
+  beginProjectedViewerMutation();
+  if (!canPatchVisualProjection(sequence, projection, source) || !viewer.contains(old) || old.parentElement !== parent) return null;
+  old.replaceWith(...bodies);
+  bodies.forEach((body, i) => visualCanonical.set(body, canonical[i]));
+  return { projection: admitVisualProjectionRange(projection, index, 1,
+    next.map((entry, i) => ({ body: bodies[i], from: entry.from, to: entry.to, type: entry.type })), source, true), bodies };
 }
 
 function stageVisualHeadingMarks(sequence, projection, old, next, source) {
@@ -7457,7 +7581,8 @@ function patchVisualGapParagraph(sequence, projection, splice, next, source, pre
       projection.blocks.some((block, i) => i > 0 && projection.blocks[i - 1].to > block.from)) return null;
   const mountedSlot = () => {
     const slot = projectedImageInsertionSlot(left, right, gap, true);
-    const outside = slot?.parent !== viewer && gap.parentElement === viewer && gap.nextElementSibling === slot?.right;
+    const outside = slot?.parent !== gap.parentElement && gap.parentElement?.contains(slot?.parent) &&
+      gap.nextElementSibling === slot?.right;
     return slot && (gap.parentElement === slot.parent && gap.nextElementSibling === slot.reference || outside) ? slot : null;
   };
   const slot = mountedSlot();
@@ -8550,6 +8675,21 @@ function retireMovedAdvancedGap() {
 markdownEditor.addEventListener('selectionchange', retireMovedAdvancedGap);
 // Opposite native key presses can coalesce into one textarea selectionchange.
 markdownEditor.addEventListener('keyup', retireMovedAdvancedGap);
+const primeAdvancedScroll = event => {
+  if (!event.isTrusted || advancedSequence !== fileOpenSequence || !isEditMode) return;
+  const source = window.CustomTabs.snapshotExactEditorContent();
+  if (editorScroll.readySource(source)) return;
+  clearTimeout(advancedScrollPrime);
+  advancedScrollPrime = setTimeout(() => {
+    if (advancedSequence !== fileOpenSequence || window.CustomTabs.snapshotExactEditorContent() !== source) return;
+    advancedScrollPrime = null;
+    renderMarkdown(source, 'light-format', { visualEdit: true, preservePosition: true });
+  }, 100);
+};
+markdownEditor.addEventListener('wheel', primeAdvancedScroll, { passive: true });
+markdownEditor.addEventListener('keydown', event => {
+  if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) primeAdvancedScroll(event);
+});
 
 // Live preview with fast debounce
 markdownEditor.addEventListener('input', () => {
@@ -8560,6 +8700,20 @@ markdownEditor.addEventListener('input', () => {
     advancedScrollPrime = null;
     advancedScrollRelease?.();
     advancedScrollRelease = null;
+  }
+  if (advancedPositionTimer) {
+    clearTimeout(advancedPositionTimer);
+    advancedPositionTimer = null;
+  }
+  if (advancedLayoutTimer) {
+    clearTimeout(advancedLayoutTimer);
+    advancedLayoutTimer = setTimeout(() => {
+      if (advancedSequence === fileOpenSequence) {
+        contentWrapper.classList.add('split-view');
+        contentWrapper.classList.remove('visual-edit');
+        editorPanel.classList.remove('visual-advanced-opening-panel');
+      }
+    }, 500);
   }
 
   const placement = currentAdvancedPosition(currentDocumentActionOwner());

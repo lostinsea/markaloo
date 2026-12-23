@@ -7719,6 +7719,10 @@ app.whenReady().then(async () => {
   if (process.argv.includes('--editor-140')) return tableCheckResult(...await require('./editor-140.cjs')({
     win, evidence, action, open, page, frame, waitPage, pointer, click, shortcut, exact, screenshot,
   }));
+  if (process.argv.includes('--perf-140')) return tableCheckResult(...await require('./perf-140.cjs')({
+    win, evidence, fixture: process.env.MARKALOO_INSTALLED_140_FIXTURE, action, open, page, frame, waitPage,
+    pointer, click, shortcut, exact, screenshot,
+  }));
   if (enterSplitJoin) return tableCheckResult(...await require('./enter-split-join.cjs')({
     win, evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut, exact, save, screenshot,
     fixture: process.env.MARKALOO_VISUAL_MANUAL_STRESS,

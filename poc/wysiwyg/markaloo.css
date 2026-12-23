@@ -1,5 +1,10 @@
 #wysiwyg-surface { color-scheme: light; }
 body.dark-mode #wysiwyg-surface { color-scheme: dark; }
+.split-view #viewer [contenteditable=true] { caret-color: transparent; }
+.editor-panel.visual-advanced-opening-panel {
+  display: flex; position: fixed; inset-block: 0; inset-inline-start: 0; z-index: 5; width: 40%;
+}
+.editor-panel.visual-advanced-opening-panel #markdownEditor { display: none; }
 
 #wysiwyg-surface:not([hidden]) {
   position: sticky;

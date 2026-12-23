@@ -347,6 +347,7 @@ function matchesProse(element, node) {
     }
     return true;
   }
+
   return read(element, 0) && node.childCount === runs.length && runs.every(({ text, marks }, i) => {
     const part = node.child(i);
     return part.text === text && part.marks.reduce((bits, mark) =>
@@ -503,7 +504,7 @@ export function createSurface(viewer, callbacks) {
     }
   }
 
-  function retireBindings(failed = false, canRetire = null) {
+  function retireBindings(failed = false, canRetire = null, keepListHosts = false) {
     const lostField = fieldDialog.retire(failed, true);
     if (lostField === null || (canRetire && !canRetire())) return false;
     verticalArrow = null;
@@ -521,11 +522,16 @@ export function createSurface(viewer, callbacks) {
     }
     imageHosts.clear();
     for (const element of hosts.keys()) {
-      element.removeAttribute('contenteditable');
-      callbacks.noteAttribute(element, 'contenteditable');
+      if (!keepListHosts) {
+        element.removeAttribute('contenteditable');
+        callbacks.noteAttribute(element, 'contenteditable');
+      }
     }
     hosts.clear();
     for (const [element, { original, spacing }] of listTextHosts) {
+      if (keepListHosts) {
+        continue;
+      }
       if (original) element.replaceWith(original);
       else element.remove();
       spacing?.remove();
@@ -716,6 +722,7 @@ export function createSurface(viewer, callbacks) {
         }
         for (const [i, part] of parts.entries()) {
           const node = children.shift();
+          const reused = node?.matches?.('span[data-wysiwyg-list-host]');
           if (part.run == null) {
             if (node?.tagName !== 'A' || !node.hasAttribute('href') ||
                 node.href !== URL.parse(part.href, node.baseURI)?.href || node.textContent !== part.label) return false;
@@ -725,16 +732,21 @@ export function createSurface(viewer, callbacks) {
             const painted = prefix + (part.painted ?? part.text);
             if (!painted) {
               if (node) children.unshift(node);
+              if (reused) {
+                pending.push({ node, part, reuse: true, empty: true, item: wrapper ?? item, before: null });
+                children.shift();
+              }
               // A link-leading row can receive the split caret before the
               // link without making the link or its label editable.
-              if (!part.beforeLink || caret && ownsListTextCaret(caret) &&
+              else if (!part.beforeLink || caret && ownsListTextCaret(caret) &&
                   (caret.from === block.from && [caret.listTextRun, caret.endListTextRun].includes(part.run) ||
                     pendingLinkStarts.includes(wrapper ?? item))) {
                 pending.push({ item: wrapper ?? item, before: node ?? null, part });
               }
             } else {
-              if (node?.nodeType !== Node.TEXT_NODE || node.data !== painted) return false;
-              pending.push({ node, prefix, part });
+              const text = reused ? node.firstChild : node;
+              if (text?.nodeType !== Node.TEXT_NODE || text.data !== (reused ? part.text : painted)) return false;
+              pending.push({ node, prefix, part, reuse: !!reused });
             }
           }
         }
@@ -750,22 +762,53 @@ export function createSurface(viewer, callbacks) {
     if (!match(root, block.listText)) return;
     // Record the undecorated path before any run is split into a host and task spacing.
     for (const entry of pending) {
-      if (!entry.node) continue;
+      if (entry.empty) {
+        const path = [];
+        for (let node = entry.item; node !== root; node = node.parentNode) {
+          path.unshift(Array.prototype.indexOf.call(node.parentNode.childNodes, node));
+        }
+        entry.emptyPath = path;
+        entry.emptyIndex = [...entry.item.childNodes].indexOf(entry.node);
+        continue;
+      }
+      if (!entry.node) {
+        const path = [];
+        for (let node = entry.item; node !== root; node = node.parentNode) {
+          path.unshift(Array.prototype.indexOf.call(node.parentNode.childNodes, node));
+        }
+        entry.emptyPath = path;
+        entry.emptyIndex = entry.before ? [...entry.item.childNodes].indexOf(entry.before) : entry.item.childNodes.length;
+        entry.emptyTag = entry.before?.tagName ?? null;
+        continue;
+      }
       const path = [];
       for (let node = entry.node; node !== root; node = node.parentNode) {
         path.unshift(Array.prototype.indexOf.call(node.parentNode.childNodes, node));
       }
       entry.path = path;
     }
-    for (const { node, prefix, part, item, before, path } of pending) {
-      const element = document.createElement('span');
+    for (const { node, prefix, part, item, before, path, emptyPath, emptyIndex, emptyTag, reuse } of pending) {
+      const element = reuse ? node : document.createElement('span');
       element.contentEditable = 'true';
+      element.dataset.wysiwygListHost = '';
       if (part.beforeLink) element.dataset.listLinkStart = '';
-      element.append(document.createTextNode(part.text));
-      const spacing = prefix ? document.createTextNode(prefix) : null;
-      if (node) node.replaceWith(...(spacing ? [spacing, element] : [element]));
+      if (!reuse) element.append(document.createTextNode(part.text));
+      const spacing = prefix && !reuse ? document.createTextNode(prefix) : null;
+      if (node && !reuse) node.replaceWith(...(spacing ? [spacing, element] : [element]));
+      else if (reuse && !emptyPath) {
+        if (path) {
+          const original = document.createTextNode(node.firstChild.data);
+          listTextHosts.set(element, { element, block, run: part.run, text: part.text, original, spacing, root, path });
+        }
+        continue;
+      } else if (reuse) {
+        listTextHosts.set(element, { element, block, run: part.run, text: part.text, original: null, spacing, root,
+          emptyPath, emptyIndex, emptyTag });
+        continue;
+      }
       else item.insertBefore(element, before);
-      listTextHosts.set(element, { element, block, run: part.run, text: part.text, original: node, spacing, root, path });
+      listTextHosts.set(element, { element, block, run: part.run, text: part.text, original: node, spacing, root, path,
+        emptyPath, emptyIndex, emptyTag });
     }
   }
 
@@ -1000,7 +1043,59 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     const result = session.splitListText(caret.from, host.run, caret.head);
+    if (result.status === 'changed' && session.validation === 'local' && patchMappedListSplit(host, result)) return;
     presentResult(result, result.caret);
+  }
+
+  function patchMappedListSplit(host, result) {
+    const old = host.block, focus = document.activeElement;
+    if (!mapping || mapping.source === session.source || !result.splice || result.splice.from < old.from ||
+        result.splice.to > old.to || listTextHosts.get(host.element) !== host) return false;
+    const blocks = session.renderedBlocks(), next = blocks.find(block => block.from === old.from);
+    if (!next?.listText) return false;
+    const updates = bindingUpdates(new Map(blocks.map(block => [block.from, block])), old.from, old.to,
+      session.source.length - mapping.source.length, true, next.to);
+    if (!updates) return false;
+    const projected = callbacks.patchMappedListSplit(owner, mapping, old, next, session.source);
+    if (!projected) return false;
+    mapping = projected.projection;
+    for (const [element, binding] of listTextHosts) if (binding.root === host.root) listTextHosts.delete(element);
+    rebaseBindings(updates);
+    pendingCaret = { ...result.caret, owner, source: session.source, focus };
+    bindListText(projected.body, next);
+    restoreCaret(pendingCaret);
+    pendingCaret = null;
+    status.dataset.validation = session.validation;
+    notify('');
+    return true;
+  }
+
+  function patchMappedListToggle(mapped, result) {
+    const focus = document.activeElement, old = mapping.blocks.find(block => block.from === mapped.from);
+    const block = [...listTextHosts.values()].find(host => host.block.from === mapped.from)?.block;
+    if (!old || !block || !result.splice || result.splice.from < old.from || result.splice.to > old.to) return false;
+    const blocks = session.renderedBlocks(), delta = session.source.length - mapping.source.length;
+    const next = blocks.filter(entry => entry.from >= old.from && entry.from < old.to + delta);
+    if (next[0]?.from !== old.from || next.at(-1)?.to !== old.to + delta) return false;
+    const updates = bindingUpdates(new Map(blocks.map(entry => [entry.from, entry])), old.from, old.to, delta, true,
+      next.at(-1).to);
+    if (!updates) return false;
+    const projected = callbacks.patchMappedListToggle(owner, mapping, { ...old, listLinks: block.listLinks }, next, session.source);
+    if (!projected) return false;
+    mapping = projected.projection;
+    for (const [element, binding] of listTextHosts) if (binding.root === old.body) listTextHosts.delete(element);
+    rebaseBindings(updates);
+    pendingCaret = { ...result.caret, owner, source: session.source, focus };
+    for (const [i, entry] of next.entries()) {
+      const body = projected.bodies[i];
+      if (entry.node && entry.type === 'paragraph') addHost(body, entry.position + 1, entry.node, entry);
+      else if (entry.listText) bindListText(body, entry);
+    }
+    restoreCaret(pendingCaret);
+    pendingCaret = null;
+    status.dataset.validation = session.validation;
+    notify('');
+    return true;
   }
 
   function submitListText(host, type, data) {
@@ -1445,7 +1540,7 @@ export function createSurface(viewer, callbacks) {
       if (dropTarget && old.from >= from && old.to <= to) continue;
       const following = old.from >= to;
       const replacement = blocks.get(old.from + (following ? delta : 0));
-      if (!replacement || replacement.to !== (old.from === from ? targetEnd : old.to + (following ? delta : 0)) ||
+      if (!replacement || replacement.to !== (old.from === from && to > from ? targetEnd : old.to + (following ? delta : 0)) ||
           replacement.type !== old.type || replacement.kind !== old.kind ||
           binding.run != null && !replacement.listText) return null;
       updates.push([binding, replacement]);
@@ -1462,13 +1557,13 @@ export function createSurface(viewer, callbacks) {
   }
 
   function patchMountedListText(host, splice, caret) {
-    const { element, block: { from, to }, original, root, path, spacing } = host;
+    const { element, block: { from, to }, original, root, path, emptyPath, emptyIndex, emptyTag, spacing } = host;
     const text = element.firstChild;
     if (!mapping || mapping.source === session.source || splice.from < from ||
         splice.to > to && !/^ +$/.test(mapping.source.slice(to, splice.to)) ||
         listTextHosts.get(element) !== host || element !== document.activeElement ||
         element.childNodes.length !== 1 || text?.nodeType !== Node.TEXT_NODE ||
-        text.data !== host.text || !path || !original || original.parentNode) return false;
+        text.data !== host.text || (!path && !emptyPath) || original?.parentNode) return false;
     const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
     const next = blocks.get(from);
     const after = next?.listText && listTextLocation(next.listText, host.run)?.part;
@@ -1476,12 +1571,13 @@ export function createSurface(viewer, callbacks) {
     const updates = bindingUpdates(blocks, from, to, session.source.length - mapping.source.length, false, next.to);
     if (!updates) return false;
     const painted = (spacing?.data ?? '') + (after.painted ?? after.text);
-    const projection = callbacks.patchListText(owner, mapping, root, from, to, next.to, element, path,
-      original.data, painted, after.text, session.source);
+    const projection = callbacks.patchListText(owner, mapping, root, from, to, next.to, element, path ?? emptyPath,
+      original?.data ?? host.painted ?? '', painted, after.text, session.source, original ? null : emptyIndex, emptyTag);
     if (!projection) return false;
     mapping = projection;
     rebaseBindings(updates);
-    original.data = painted;
+    if (original) original.data = painted;
+    host.painted = painted;
     host.text = after.text;
     document.getSelection().collapse(text, caret.head);
     revealCaret(element);
@@ -1973,6 +2069,7 @@ export function createSurface(viewer, callbacks) {
       if (mapped && (action === 'bullet' || action === 'ordered')) {
         const result = session.toggleMappedList(mapped.from, { run: mapped.listTextRun, offset: mapped.anchor },
           { run: mapped.endListTextRun ?? mapped.listTextRun, offset: mapped.head }, action === 'ordered');
+        if (result.status === 'changed' && patchMappedListToggle(mapped, result)) return;
         presentResult(result, result.caret);
         return;
       }
@@ -2608,7 +2705,8 @@ export function createSurface(viewer, callbacks) {
     }
   });
   viewer.addEventListener('beforeinput', event => {
-    if (shell.hidden || !session) return;
+    if (shell.hidden) { if (event.cancelable) event.preventDefault(); return; }
+    if (!session) return;
     event.preventDefault();
     if (!current() || !event.isTrusted) return;
     const type = event.inputType;
@@ -3185,8 +3283,17 @@ export function createSurface(viewer, callbacks) {
       }
       if (needsFocus()) viewer.focus({ preventScroll: true });
     },
-    hide() {
-      if (!retireBindings()) return;
+    hide(keepHosts = false) {
+      if (!retireBindings(false, null, keepHosts)) return;
+      if (!keepHosts) {
+        for (const element of viewer.querySelectorAll('[contenteditable=true]')) {
+          element.removeAttribute('contenteditable');
+          callbacks.noteAttribute(element, 'contenteditable');
+        }
+        for (const element of viewer.querySelectorAll('[data-wysiwyg-list-host]')) {
+          element.replaceWith(document.createTextNode(element.textContent));
+        }
+      }
       shell.hidden = true;
       notify('');
       viewer.removeAttribute('tabindex');

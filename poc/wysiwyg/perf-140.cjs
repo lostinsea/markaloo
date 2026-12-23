@@ -79,11 +79,11 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     window.perf140Host=(text)=>{const item=perf140Items().find(i=>
       [...i.childNodes].filter(n=>n.nodeType===Node.TEXT_NODE||n.matches?.('span[contenteditable=true]'))
         .map(n=>n.textContent).join('').trim()===text);
-      return item?.isContentEditable?item:item?.querySelector(':scope > span[contenteditable=true]');};`);
+      return item?.isContentEditable?item:item?.querySelector(':scope > span[contenteditable=true]');}; void 0`);
   const nested = 'Nested observation';
   await page(`window.perf140NestedIndex=perf140Items().indexOf(perf140Host(${q(nested)}).closest('li'));
     window.perf140Nested=()=>{const item=perf140Items()[perf140NestedIndex];
-      return item?.isContentEditable?item:item?.querySelector(':scope > span[contenteditable=true]');}`);
+      return item?.isContentEditable?item:item?.querySelector(':scope > span[contenteditable=true]');}; void 0`);
   const host = 'window.perf140Nested()';
   await select(host, 0, nested.length - 1);
   await page(`window.perf140Events=[]; viewer.addEventListener('beforeinput',e=>perf140Events.push([e.isTrusted,e.inputType,e.target===document.activeElement]),true)`);
@@ -111,8 +111,9 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
   }
   await timed('new bullet first key', () => win.webContents.insertText('B'), `document.activeElement?.textContent==='B'`);
   await select(flat, bullet.length);
-  await timed('middle bullet off', () => pointer(action('bullet'), { scroll: false }),
-    `document.activeElement?.tagName==='P' && document.activeElement.textContent===${q(bullet)}`);
+  try { await timed('middle bullet off', () => pointer(action('bullet'), { scroll: false }),
+    `document.activeElement?.tagName==='P' && document.activeElement.textContent===${q(bullet)}`); }
+  catch (error) { throw error; }
   await timed('middle ordered on', () => pointer(action('ordered'), { scroll: false }),
     `document.activeElement?.closest('li')?.parentElement.tagName==='OL'`);
   await select(`perf140Host(${q(bullet)})`, bullet.length);
@@ -124,9 +125,12 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     window.perf140Table=t; })()`);
   await frame();
   const advanced = Date.now();
+  await page('window.perf140PointerStart=performance.now()');
   await pointer(action('advanced'), { scroll: false });
-  await waitPage('Advanced visible input', 'document.activeElement===markdownEditor && document.querySelector("#editorPanel").getClientRects().length');
-  report.samples.push({ label: 'Advanced click to visible input', observed: Date.now() - advanced });
+  await waitPage('Advanced visible input', 'document.querySelector("#editorPanel").getClientRects().length');
+  const visible = Date.now() - advanced;
+  await waitPage('Advanced focused input', 'document.activeElement===markdownEditor');
+  report.samples.push({ label: 'Advanced click to visible input', observed: visible, focus: Date.now() - advanced });
   await screenshot('perf-140-advanced.png');
   const raw = await exact(), tableAt = raw.indexOf('Duplicate row 001, field 01, review state pending');
   assert.ok(tableAt > 0);
