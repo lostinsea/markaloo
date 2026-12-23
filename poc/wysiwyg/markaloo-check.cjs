@@ -1623,6 +1623,7 @@ async function runRenderedTableListExit() {
   if (outside) {
     for (const [name, suffix, offset, deletion] of [
       ['after-break', ' after', 1, true], ['end', '', 1, false], ['formatted', ' <strong>after</strong>', 0, false],
+      ['trailing-break', '<br>', 0, false], ['markdown', '__after__', 0, false],
     ]) {
       const input = source.replace(' after', suffix);
       const seeded = deletion ? input.replace('<li><br></li>', '<li>Q</li>') : input;
@@ -1635,7 +1636,8 @@ async function runRenderedTableListExit() {
       await pointer(action('bullet'), { scroll:false });
       await frame();
       const plain = input.replace('<li><br></li></ul>', '</ul><br>');
-      const want = plain.replace('<br>' + suffix, '<br>outside' + suffix);
+      const spelling = name === 'markdown' ? 'outsid&#101;' : 'outside';
+      const want = plain.replace('<br>' + suffix, '<br>' + spelling + suffix);
       await win.webContents.insertText('outside');
       await frame();
       const valid = await exact() === want && await message() === '' && await page(`(() => {
@@ -1645,6 +1647,17 @@ async function runRenderedTableListExit() {
       check(`main table Bullet off then typing retains the ${name} caret without a banner`, valid);
       if (valid) await save(want, path.join(evidence, `table-list-exit-${name}.md`));
     }
+    const nested = source.replace('<ul><li>selected</li><li><br></li></ul>',
+      '<ul><li>before<strong><br></strong>after</li></ul>');
+    await setup('nested', nested);
+    await page(`(() => {
+      const strong=document.querySelector(${q(`${cell} li strong`)});
+      getSelection().collapse(strong, 0);
+    })()`);
+    shortcut('Enter');
+    await frame();
+    check('native Enter refuses an interior formatted break without appending a list item',
+      await exact() === nested && await page(`document.querySelectorAll(${q(`${cell} li`)}).length === 1`));
     const chained = continued.replace('<li><br></li></ul>', '</ul><br>').replace('<br> after', '<br>outside after');
     if (enter) {
       await setup('chained');
