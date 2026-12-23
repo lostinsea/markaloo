@@ -1646,6 +1646,15 @@ async function runRenderedTableListExit() {
       })()`);
       check(`main table Bullet off then typing retains the ${name} caret without a banner`, valid);
       if (valid) await save(want, path.join(evidence, `table-list-exit-${name}.md`));
+      else if (await exact() !== input) {
+        await click(action('undo'));
+        await frame();
+        if (await exact() !== input) {
+          await click(action('undo'));
+          await frame();
+        }
+        await assertExact(`${name}: independent setup reset after refusal`, input);
+      }
     }
     const nested = source.replace('<ul><li>selected</li><li><br></li></ul>',
       '<ul><li>before<strong><br></strong>after</li></ul>');
@@ -1658,6 +1667,11 @@ async function runRenderedTableListExit() {
     await frame();
     check('native Enter refuses an interior formatted break without appending a list item',
       await exact() === nested && await page(`document.querySelectorAll(${q(`${cell} li`)}).length === 1`));
+    if (await exact() !== nested) {
+      await click(action('undo'));
+      await frame();
+      await assertExact('interior formatted break reset after mutation', nested);
+    }
     const chained = continued.replace('<li><br></li></ul>', '</ul><br>').replace('<br> after', '<br>outside after');
     if (enter) {
       await setup('chained');
