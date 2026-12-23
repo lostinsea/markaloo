@@ -4727,8 +4727,8 @@ const REVERTS = [
     what: "refuse native Enter in an already empty rendered table list item",
     file: path.join(ROOT, "src", "inline-formatting.js"),
     suite: "test:visual-table-keys",
-    from: "if (placeholder && start === end && (start === br.start || start === br.end) && type === 'insertParagraph') {",
-    to: "if (false && placeholder && start === end && (start === br.start || start === br.end) && type === 'insertParagraph') {",
+    from: "if (placeholder && group === item && start === end && (start === br.start || start === br.end) &&",
+    to: "if (false && placeholder && group === item && start === end && (start === br.start || start === br.end) &&",
     expect: [/^native Enter in an empty rendered table item continues without a banner$/],
     mustPass: [/^main Visual Enter continues the list inside the cell$/,
       /^main table Bullet off then typing stays outside the list without a banner$/],
@@ -4744,6 +4744,39 @@ const REVERTS = [
     expect: [/^main table Bullet off then typing stays outside the list without a banner$/],
     mustPass: [/^main Visual Enter continues the list inside the cell$/,
       /^native Enter in an empty rendered table item continues without a banner$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-TABLE-LIST-TRAILING-BREAK",
+    what: "choose the next break instead of the break immediately before the plain caret",
+    file: path.join(ROOT, "src", "inline-formatting.js"), suite: "test:visual-table-keys",
+    from: "const boundary = group === top && group.children.find(child =>\n      child.copy.nodeName === 'BR' && child.end === start && child.fragment?.opening === '<br>');",
+    to: "const boundary = group === top && group.children.findLast(child =>\n      child.copy.nodeName === 'BR' && (child.end === start || child.start === start) && child.fragment?.opening === '<br>');",
+    expect: [/^main table Bullet off then typing retains the trailing-break caret without a banner$/],
+    mustPass: [/^main table Bullet off then typing stays outside the list without a banner$/,
+      /^main table Bullet off then typing retains the formatted caret without a banner$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-TABLE-LIST-MARKDOWN-SUFFIX",
+    what: "refuse an inserted word that would absorb an adjacent Markdown suffix",
+    file: path.join(ROOT, "src", "inline-formatting.js"), suite: "test:visual-table-keys",
+    from: "if (edge && /[\\p{L}\\p{N}]/u.test(edge)) {",
+    to: "if (false && edge && /[\\p{L}\\p{N}]/u.test(edge)) {",
+    expect: [/^main table Bullet off then typing retains the markdown caret without a banner$/],
+    mustPass: [/^main table Bullet off then typing stays outside the list without a banner$/,
+      /^main table Bullet off then typing retains the formatted caret without a banner$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-TABLE-LIST-NESTED-ENTER",
+    what: "append a new item from an interior formatted break in a nonempty item",
+    file: path.join(ROOT, "src", "inline-formatting.js"), suite: "test:visual-table-keys",
+    from: "if (placeholder && group === item && start === end && (start === br.start || start === br.end) &&",
+    to: "if (placeholder && (group === item || group !== item) && start === end && (start === br.start || start === br.end) &&",
+    expect: [/^native Enter refuses an interior formatted break without appending a list item$/],
+    mustPass: [/^native Enter in an empty rendered table item continues without a banner$/,
+      /^main table Bullet off then typing stays outside the list without a banner$/],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
@@ -37120,7 +37153,7 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-LIST-FINAL-GRAPHEME,VISUAL-LIST-FINAL-GRAPHEME-EOF,VISUAL-MAPPED-LIST-TOGGLE,VISUAL-ADVANCED-POSITION-OFFSET,VISUAL-ADVANCED-POSITION-REPLACEMENT," +
         "VISUAL-LIST-TEXT-HOST,VISUAL-LIST-TEXT-MOUNTED-PATCH,VISUAL-LIST-TEXT-LOCAL-LEX," +
         "VISUAL-HEADING-MARKS-SOURCE,VISUAL-HEADING-MARKS-PROJECTION," +
-        "R1680,R1636,VISUAL-TABLE-EMPTY-ITEM-ENTER,VISUAL-TABLE-EMPTY-ITEM-PLAIN-CARET,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
+        "R1680,R1636,VISUAL-TABLE-EMPTY-ITEM-ENTER,VISUAL-TABLE-EMPTY-ITEM-PLAIN-CARET,VISUAL-TABLE-LIST-TRAILING-BREAK,VISUAL-TABLE-LIST-MARKDOWN-SUFFIX,VISUAL-TABLE-LIST-NESTED-ENTER,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +

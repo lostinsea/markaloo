@@ -1358,11 +1358,13 @@ window.MarkalooInlineFormatting = (() => {
     const tail = group.children.at(-1);
     const br = tail?.copy.nodeName === 'BR' && tail;
     const placeholder = !!(br && item && group.children.length === 1 && br.fragment?.opening === '<br>');
-    const boundary = br || group === top && group.children.find(child =>
+    const boundary = group === top && group.children.find(child =>
       child.copy.nodeName === 'BR' && child.end === start && child.fragment?.opening === '<br>');
+    const insertionBreak = boundary || br;
     if (type === 'insertText' && (!data || !data.isWellFormed() || /[\r\n]/.test(data))) return null;
     let node, from, to, newSource, caretNode, caretOffset;
-    if (placeholder && start === end && (start === br.start || start === br.end) && type === 'insertParagraph') {
+    if (placeholder && group === item && start === end && (start === br.start || start === br.end) &&
+        type === 'insertParagraph') {
       // Keep the current empty item and give the next item its own placeholder.
       from = to = visualFrameSource(item.fragment).bodyTo;
       const next = root.ownerDocument.createElement('li');
@@ -1377,14 +1379,14 @@ window.MarkalooInlineFormatting = (() => {
       root.append(caretNode);
       newSource = encode(data, from, to);
       caretOffset = data.length;
-    } else if (boundary && start === end && type === 'insertText' &&
-        (start === boundary.end || placeholder && start === boundary.start)) {
-      ({ from, to } = visualFrameSource(boundary.fragment));
+    } else if (insertionBreak && start === end && type === 'insertText' &&
+        (start === insertionBreak.end || placeholder && start === insertionBreak.start)) {
+      ({ from, to } = visualFrameSource(insertionBreak.fragment));
       caretNode = root.ownerDocument.createTextNode(data);
-      if (placeholder) boundary.copy.replaceWith(caretNode);
+      if (placeholder) insertionBreak.copy.replaceWith(caretNode);
       else {
         from = to;
-        boundary.copy.after(caretNode);
+        insertionBreak.copy.after(caretNode);
       }
       newSource = encode(data, from, to);
       caretOffset = data.length;
@@ -1762,7 +1764,15 @@ window.MarkalooInlineFormatting = (() => {
           if (match.startsWith(':')) return aliases.has(match) ? '&#58;' + match.slice(1) : match;
           return match.replace(/[:.]/, char => char === ':' ? '&#58;' : '&#46;');
         });
-        return literal !== next && matches(literal) ? { source: literal, caret: plan.caret } : null;
+        if (literal !== next && matches(literal)) return { source: literal, caret: plan.caret };
+        const edge = Array.from(plan.newSource).at(-1);
+        if (edge && /[\p{L}\p{N}]/u.test(edge)) {
+          // A Markdown delimiter can join the inserted word; escape only our edge, not the suffix.
+          const escaped = plan.newSource.slice(0, -edge.length) + '&#' + edge.codePointAt(0) + ';';
+          const alternate = candidate(plan.from, plan.to, escaped);
+          if (matches(alternate)) return { source: alternate, caret: plan.caret };
+        }
+        return null;
       }
       const frameEdge = (frame, point, first, canDescend) => {
         while (frame) {
