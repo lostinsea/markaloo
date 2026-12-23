@@ -6302,6 +6302,7 @@ let visualRepaintReservation = null;
 let visualProjectedDraft = null;
 let visualHeadingEdit = null;
 let advancedScrollPrime = null;
+let advancedScrollRelease = null;
 const visualCanonical = new WeakMap();
 const presentationTables = new WeakMap();
 const visualHistoryCarets = new WeakMap();
@@ -6637,7 +6638,19 @@ function renderAdvancedPlacement(entry, releaseAnchor, forceMode = null, editorP
   }
   if (forceMode === 'full' && projection?.source === source && projection.tab === tab &&
       projection.sequence === sequence && projection.generation === renderGeneration && !readingRenderCompletion) {
-    forceMode = 'light-format';
+    clearTimeout(advancedScrollPrime);
+    advancedScrollRelease?.();
+    advancedScrollRelease = releaseAnchor;
+    advancedScrollPrime = setTimeout(() => {
+      advancedScrollPrime = null;
+      advancedScrollRelease = null;
+      if (advancedPosition !== entry || advancedSequence !== sequence) {
+        releaseAnchor();
+        return;
+      }
+      renderAdvancedPlacement(entry, releaseAnchor, 'light-format');
+    }, 60);
+    return;
   }
   const viewport = { preservePosition: true, editorPreview, advancedTyping: !forceMode && entry };
   const initial = renderMarkdown(source, forceMode, viewport);
@@ -7444,7 +7457,8 @@ function patchVisualGapParagraph(sequence, projection, splice, next, source, pre
       projection.blocks.some((block, i) => i > 0 && projection.blocks[i - 1].to > block.from)) return null;
   const mountedSlot = () => {
     const slot = projectedImageInsertionSlot(left, right, gap, true);
-    return slot && gap.parentElement === slot.parent && gap.nextElementSibling === slot.reference ? slot : null;
+    const outside = slot?.parent !== viewer && gap.parentElement === viewer && gap.nextElementSibling === slot?.right;
+    return slot && (gap.parentElement === slot.parent && gap.nextElementSibling === slot.reference || outside) ? slot : null;
   };
   const slot = mountedSlot();
   if (!slot) return null;
@@ -7475,7 +7489,8 @@ function patchVisualGapParagraph(sequence, projection, splice, next, source, pre
   if (!current() || !finalSlot || ['parent', 'reference', 'left', 'right'].some(key => finalSlot[key] !== slot[key]) ||
       ['leftPads', 'rightPads'].some(key => finalSlot[key]?.before !== slot[key]?.before ||
         finalSlot[key]?.after !== slot[key]?.after)) return null;
-  slot.parent.insertBefore(body, gap);
+  slot.parent.insertBefore(body, gap.parentElement === slot.parent ? gap :
+    slot.reference?.parentElement === slot.parent ? slot.reference : null);
   visualCanonical.set(body, canonical);
   const entry = { body, from: next.from, to: next.to, type: 'paragraph' };
   return { projection: admitVisualProjectionRange(projection, at, 0, [entry], source, true), body };
@@ -8540,6 +8555,12 @@ markdownEditor.addEventListener('keyup', retireMovedAdvancedGap);
 markdownEditor.addEventListener('input', () => {
   if (!mayMutateRendererDocument('editor-input-preview')) return;
   if (!isEditMode) return;
+  if (advancedScrollPrime) {
+    clearTimeout(advancedScrollPrime);
+    advancedScrollPrime = null;
+    advancedScrollRelease?.();
+    advancedScrollRelease = null;
+  }
 
   const placement = currentAdvancedPosition(currentDocumentActionOwner());
   if (placement) {

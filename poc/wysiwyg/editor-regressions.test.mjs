@@ -142,6 +142,8 @@ test('140 stale Advanced scroll map takes light-format priming instead of reuse'
     advancedPosition: entry, editorModeRevision: 1, advancedSequence: 1, fileOpenSequence: 1,
     currentDocumentActionOwner: () => entry.tab, frozenForShutdown: () => false,
     window: { CustomTabs: { snapshotExactEditorContent: () => 'same' } }, console,
+    clearTimeout() {}, setTimeout(fn) { fn(); return 1; }, advancedScrollPrime: null, advancedScrollRelease: null,
+    ownsVisualSource: () => false,
   });
   vm.runInContext(`${advanced}\nglobalThis.run=renderAdvancedPlacement;`, context);
   context.run(entry, () => {}, 'full');

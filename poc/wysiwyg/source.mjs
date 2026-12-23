@@ -722,6 +722,15 @@ function rebaseSingleRecord(records, first, delta, type = records[first].type) {
       { ...record, from: record.from + delta, to: record.to + delta });
 }
 
+function adjacentList(source, record, neighbor) {
+  if (neighbor?.type !== 'list') return false;
+  const marker = entry => {
+    const raw = source.slice(entry.from, entry.to);
+    return /^ {0,3}[-+*](?: |$)/.test(raw) ? 'bullet' : 'ordered';
+  };
+  return marker(record) === marker(neighbor);
+}
+
 function validateLocal(current, owner, changed, original, replacement) {
   const { source, records } = current;
   const { from, to, first, count } = owner;
@@ -772,7 +781,7 @@ function validateLocalList(current, { from, to, first, count }, changed, origina
   const following = records[first + 1];
   if (count !== 1 || records[first].type !== 'list' || changed.childCount !== 1 ||
       ![nodes.bullet_list, nodes.ordered_list].includes(changed.firstChild.type) ||
-      records[first - 1]?.type === 'list' || following?.type === 'list' ||
+      adjacentList(source, records[first], records[first - 1]) || adjacentList(source, records[first], following) ||
       !blankBounded(source, from, to, true)) return null;
   // Filling an empty marker can pull in an indented block across a blank line.
   if (following && (following.from - to > 4096 ||
@@ -1756,6 +1765,7 @@ export function createSession(source, {
       const delta = insert.length - (to - from);
       const last = listLineEnd(source, record.to), nextEnd = last + delta;
       const local = !fullValidation && !record.listText.split && blankBounded(source, at, last, true) &&
+        !adjacentList(source, record, records[first - 1]) && !adjacentList(source, record, records[first + 1]) &&
         scan(candidate.slice(at, nextEnd) + (/^(?:\r\n|[\r\n])/.exec(candidate.slice(nextEnd))?.[0] ?? ''), record.listLinks);
       const parsed = local?.length === 1 && local[0].from === 0 &&
         listLineEnd(candidate, at + local[0].to) === nextEnd ? local : scan(candidate);
