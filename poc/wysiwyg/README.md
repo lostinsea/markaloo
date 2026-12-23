@@ -244,6 +244,9 @@ the exact clicked caret at `beforeinput`, the exact draft splice, mounted
 element and text-node identity, and that neither full-document lexing nor a
 render was needed. `list-text-cold-<target>.json` separates time to exact
 DOM/caret from time to the following animation-frame callback (not paint).
+`node --test test/test-visual-cold-authority.js` from the repository root
+checks the exact-source reads on first focus and selection handling without
+Electron. It does not measure native input latency.
 
 For the manual feedback checks, run the same entry point separately with
 `--manual-feedback=toolbar`, `notes`, `toc`, `space`, `selection`, and
