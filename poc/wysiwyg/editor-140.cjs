@@ -157,6 +157,13 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
   check('Advanced table-cell edit retains the mounted table and avoids a document render',
     await page('viewer.querySelector("table") === window.editor140Table') && Boolean(table));
   await screenshot('editor-140-advanced-table.png');
+  const paragraphStart = (await exact()).indexOf('\nT\n');
+  await page(`markdownEditor.setSelectionRange(${paragraphStart + 2},${paragraphStart + 2}); markdownEditor.focus()`);
+  await win.webContents.insertText('V');
+  await waitPage('paragraph after local Advanced table edit', `visualRendered?.source === window.CustomTabs.snapshotExactEditorContent() &&
+    [...viewer.querySelectorAll('p')].some(p=>p.textContent==='TV')`);
+  check('a paragraph edit after a local Advanced table edit keeps its preview and scroll receipts',
+    await page('viewer.querySelector("table") === window.editor140Table'));
   fs.writeFileSync(path.join(evidence, 'editor-140-timings.json'), JSON.stringify(times, null, 2));
   return results;
 };
