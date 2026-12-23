@@ -7716,6 +7716,9 @@ app.whenReady().then(async () => {
   await waitPage('renderer startup', '!!window.CustomTabs && !!document.querySelector("#openFile")');
   if (!seeded) console.log(`Evidence: ${evidence}`);
   console.log(`Runtime: Electron ${process.versions.electron}; Chromium ${process.versions.chrome}; ${os.release()}`);
+  if (process.argv.includes('--editor-140')) return tableCheckResult(...await require('./editor-140.cjs')({
+    win, evidence, action, open, page, frame, waitPage, pointer, click, shortcut, exact, screenshot,
+  }));
   if (enterSplitJoin) return tableCheckResult(...await require('./enter-split-join.cjs')({
     win, evidence, action, open, page, frame, wait, waitPage, pointer, click, shortcut, exact, save, screenshot,
     fixture: process.env.MARKALOO_VISUAL_MANUAL_STRESS,

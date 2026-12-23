@@ -61,7 +61,8 @@ function listLineEnd(source, end) {
 // separate one-line prose blocks (read-only) and multiple child list runs.
 function listTextPlan(token, raw, split = false) {
   if (token.type !== 'list' ||
-      !split && !token.items.some(item => item.task || item.tokens.some(t => t.type === 'list')) &&
+      !split && !token.items.some(item => item.task || item.tokens.some(t => t.type === 'list' ||
+        t.type === 'text' && t.tokens?.some(child => child.type === 'link'))) &&
       !token.items.some(item => /^(?: {1,3}\S|(?:[+*]|\d{1,9}\))(?: |$))/.test(item.raw))) return null;
   const lines = raw.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g);
   let run = 0, separated = false;
@@ -704,7 +705,7 @@ function minimalSplice(from, original, replacement) {
 const plainLine = /^(?:&#32;)*[A-Za-z0-9][A-Za-z0-9 ,'.:;?()/-]*(?:&#32;)*$/;
 const blankBefore = /(?:\r\n|\r(?!\n)|\n){2}$/;
 const blankAfter = /^(?:\r\n|\r(?!\n)|\n){2}/;
-const flatListLine = /^(?:[-+*]|\d{1,9}[.)])(?: [A-Za-z0-9][A-Za-z0-9 ,.!?:;'-]*(?:&#32;)*)?$/;
+const flatListLine = /^(?:[-+*]|\d{1,9}[.)])(?: [\p{L}\p{N}][\p{L}\p{N} ,.!?:;'()-]*(?:&#32;)*)?$/u;
 const literalList = raw => raw.length <= 4096 &&
   raw.split(/\r\n?|\n/).every(line => !line.endsWith(' ') && flatListLine.test(line));
 
@@ -1440,17 +1441,13 @@ export function createSession(source, {
     const base = current;
     const { source, records } = base;
     const left = records[first - 1], right = records[first];
-    if (!left || !right || right.type !== 'paragraph' || right.from !== at || at - left.from > 1024 ||
-        before || !/^(?:\r\n|\r(?!\n)|\n){2}$/.test(after) || !/^[A-Za-z0-9]$/.test(raw) ||
-        !blankBounded(source, left.from, left.to) ||
-        !/^(?:\r\n|\r(?!\n)|\n){2,}$/.test(source.slice(left.to, at)) ||
-        !/^[A-Za-z]/.test(source[at])) return null;
-    // A known root paragraph after a literal, blank-bounded predecessor can
-    // neither consume this new line nor be consumed by it.
-    const previous = source.slice(left.from, left.to);
-    const literal = left.type === 'heading' ? /^#{1,6} ([A-Za-z][A-Za-z0-9 ]*)$/.exec(previous)?.[1] :
-      left.type === 'paragraph' && plainLine.test(previous) ? previous : null;
-    if (!literal || literal.endsWith(' ')) return null;
+    if (before || !/^[\p{L}\p{N}]$/u.test(raw) || !left && !right ||
+        left && (!blankBounded(source, left.from, left.to, true) ||
+          !/^(?:\r\n|\r(?!\n)|\n){2,}$/.test(source.slice(left.to, at))) ||
+        right && (right.from !== at || !/^(?:\r\n|\r(?!\n)|\n){2}$/.test(after)) ||
+        !right && at !== source.length) return null;
+    // A single literal cannot open Markdown. The neighboring root records and
+    // both blank seams prove it cannot consume or be consumed by either side.
     return buildLiteralGap(base, first, at, raw + after, paragraph, 'local');
   }
   function buildLiteralGap(base, first, at, insert, paragraph, validation, guard) {
@@ -1747,23 +1744,30 @@ export function createSession(source, {
       const insert = emptyLeft + source.slice(at + line.to, at + end.to) +
         ending + line.indent + marker + (right || task ? ' ' : '') + (task ? '[ ] ' : '') + body(right) + suffix;
       const candidate = source.slice(0, from) + insert + source.slice(to);
-      const parsed = scan(candidate);
       const delta = insert.length - (to - from);
-      if (parsed?.length !== records.length || !sameRecords(records, parsed, 0, 0, first, 0) ||
+      const last = listLineEnd(source, record.to), nextEnd = last + delta;
+      const local = !fullValidation && !record.listText.split && blankBounded(source, at, last, true) &&
+        scan(candidate.slice(at, nextEnd) + (/^(?:\r\n|[\r\n])/.exec(candidate.slice(nextEnd))?.[0] ?? ''), record.listLinks);
+      const parsed = local?.length === 1 && local[0].from === 0 &&
+        listLineEnd(candidate, at + local[0].to) === nextEnd ? local : scan(candidate);
+      if (parsed?.length !== (parsed === local ? 1 : records.length) || parsed !== local &&
+          (!sameRecords(records, parsed, 0, 0, first, 0) ||
           !sameRecords(records, parsed, first + 1, first + 1, records.length - first - 1, delta) ||
-          parsed[first].from !== at || !parsed[first].listText ||
-          listLineEnd(candidate, parsed[first].to) !== listLineEnd(source, record.to) + delta) return ambiguous();
+          parsed[first].from !== at) ||
+          !parsed[parsed === local ? 0 : first].listText ||
+          listLineEnd(candidate, (parsed === local ? at : 0) + parsed[parsed === local ? 0 : first].to) !== nextEnd) return ambiguous();
+      const nextRecord = parsed[parsed === local ? 0 : first];
       const partIndex = item.parts.indexOf(part);
       const shape = listTextShape(record.listText, row => row === item ? [
         { ...item, parts: [...item.parts.slice(0, partIndex), { ...part, text: part.text.slice(0, offset) }] },
         { checked: task ? false : null, parts: [{ ...part, text: part.text.slice(offset) }, ...item.parts.slice(partIndex + 1)],
           nested: null, ...(item.following && { following: [] }) },
       ] : null);
-      if (JSON.stringify(listTextShape(parsed[first].listText)) !== JSON.stringify(shape)) return ambiguous();
+      if (JSON.stringify(listTextShape(nextRecord.listText)) !== JSON.stringify(shape)) return ambiguous();
       // A split list may have several child lists under one parent. The
       // newly painted run follows the last authored byte of the old subtree.
       const nextPlan = !record.listText.split &&
-        path.reduce((list, parent) => list.items[parent].nested, parsed[first].listText);
+        path.reduce((list, parent) => list.items[parent].nested, nextRecord.listText);
       const findNext = list => {
         for (const row of list.items) {
           if (row.line.from === end.to - right.length + emptyLeft.length + ending.length) return row.parts[0];
@@ -1773,8 +1777,27 @@ export function createSession(source, {
           }
         }
       };
-      const next = nextPlan ? nextPlan.items[index + 1].parts[0] : findNext(parsed[first].listText);
+      const next = nextPlan ? nextPlan.items[index + 1].parts[0] : findNext(nextRecord.listText);
       if (next?.run == null) return ambiguous();
+      if (parsed === local) {
+        const { state, owners } = base;
+        let recordOffset = 0, position = null;
+        state.doc.forEach((node, offset, i) => {
+          if (recordOffset === first && node.attrs.label === 'Unsupported list') position = offset;
+          recordOffset += owners[i]?.count ?? 1;
+        });
+        if (position == null) return ambiguous();
+        const replacement = opaque('Unsupported list', candidate.slice(at, at + nextRecord.to));
+        const updated = state.apply(state.tr.setNodeMarkup(position, undefined, replacement.attrs));
+        const nextRecords = rebaseSingleRecord(records, first, delta).slice();
+        nextRecords[first] = { ...nextRecords[first], to: at + nextRecord.to, listText: nextRecord.listText,
+          listLinks: nextRecord.listLinks };
+        const nextOwners = !delta ? owners : owners.map(owner => owner?.first > first ?
+          { ...owner, from: owner.from + delta, to: owner.to + delta } : owner);
+        const result = admit({ source: candidate, records: nextRecords, owners: nextOwners, validation: 'local' },
+          { from, to, insert }, updated, undefined, undefined, base);
+        return { ...result, caret: { from: at, listTextRun: next.run, anchor: 0, head: 0, reveal: true } };
+      }
       const update = open(candidate, opaqueRanges, parsed);
       if (update.state.doc.child(first).attrs.label !== 'Unsupported list') return ambiguous();
       const result = admit({ ...update, validation: 'whole' }, { from, to, insert }, update.state, undefined, undefined, base);

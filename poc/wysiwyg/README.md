@@ -88,8 +88,9 @@ Code**, or a bulleted or numbered list from the main toolbar. Inline Code
 works on part or all of one editable cell's text. Block insertion and paragraph styles are
 unavailable for selected cell text; cross-cell or unsupported selections leave
 the source untouched. With a caret in the clicked table instead, **Image** and
-**Text** insert after that table. Use its Table button or double-click a cell
-to open the existing structural Table editor.
+**Text** insert after that table. Use its Table button or double-click cell
+padding to open the existing structural Table editor. Double-clicking a word
+selects it without opening the editor.
 
 In that dialog, **Cell formatting** is separate from row and column tools.
 The controls format selected text; typed Markdown delimiters stay literal.
@@ -103,7 +104,9 @@ its break, so subsequent typing stays outside the list without a warning.
 
 Direct rendered-cell input is intentionally narrower than the dialog. Use
 Undo to remove an inserted break, or use Edit Table for paste, selections
-spanning escaped and ordinary text, and clearing some formatted runs. When
+spanning escaped and ordinary text, and clearing some formatted runs. Selecting
+all of a cell's content and pressing Delete or Backspace clears that cell.
+When
 a direct edit is refused, it leaves the exact source unchanged.
 
 Undo and Redo for an eligible typed paragraph, flat-list or standard table

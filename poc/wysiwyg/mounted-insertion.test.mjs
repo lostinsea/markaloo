@@ -164,7 +164,7 @@ function harness(before = 'Alpha\n\n\n\nOmega', from = 7, insert = 'New') {
     currentDocumentActionOwner: () => state.tab,
     currentSaveDocumentIdentity: () => state.identity, saveDocumentIdentityKey: value => value.key,
     notesPanel: { classList: { contains: () => false } }, searchPanel: { classList: { contains: () => false } },
-    readingDisplay: false, noteViewerMutation: () => state.flush(), viewer,
+    readingDisplay: false, noteViewerMutation: () => state.flush(), projectHeadingFolds() {}, viewer,
     readingCollapsibleSections: new WeakMap(), readingDiagramWrappers: new WeakMap(),
     readingGeneratedContainers: new WeakMap(), diagramFenceBodies: new WeakMap(),
     document: { createElement: tag => { assert.equal(tag, 'template'); return state.stage = template(); } },
@@ -291,6 +291,7 @@ test('trusted list Enter and printable input project only the list and place the
         return { nextNode: () => nodes.shift() };
       } },
       current: () => true, notify: reason => assert.equal(reason, ''), selectedTableCell: () => null,
+      mappedSelection: () => null, mappedPoint: () => null,
       cellCommands: new Map(), selectionPoints: () => null, hostFor: element => hosts.get(element),
       readSelection: host => host, cancelMouseDrag() {}, selectImage() {}, revealCaret() {},
       place() { return true; }, redraw() { redraws++; },

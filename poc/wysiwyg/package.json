@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test source.test.mjs integration.test.mjs mounted-insertion.test.mjs seeded-deck.test.cjs typing-performance.test.mjs",
+    "test": "node --test source.test.mjs integration.test.mjs mounted-insertion.test.mjs seeded-deck.test.cjs typing-performance.test.mjs editor-regressions.test.mjs",
     "browser": "node browser-check.mjs",
     "bench": "node browser-check.mjs --bench"
   },

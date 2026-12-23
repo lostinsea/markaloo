@@ -156,6 +156,39 @@ test('a digit at a new paragraph boundary and its next keystroke stay local', ()
   assert.equal(edit.source, '# Heading\r\n\r\n72\r\n\r\nFormatted **paragraph**\r\n');
 });
 
+test('the first literal in a gap stays local beside tables, lists and headings', () => {
+  for (const [left, right] of [
+    ['# Heading', '| A |\n| - |\n| B |'], ['| A |\n| - |\n| B |', '## Next'],
+    ['- Before', '## Next'], ['# Heading', '- After'],
+  ]) {
+    const source = `${left}\n\n${right}`;
+    const edit = createSession(source);
+    const at = edit.renderedBlocks()[1].from;
+    const result = edit.insertParagraph(at, 'Q');
+    assert.equal(result.status, 'changed');
+    assert.equal(edit.validation, 'local');
+    assert.equal(edit.source, `${left}\n\nQ\n\n${right}`);
+  }
+});
+
+test('a flat dash list with a link maps literal typing and Enter without a whole-source parse', () => {
+  const source = '# Before\n\n- First\n- [link](https://example.test) Tail\n- Last\n\n## After';
+  const edit = createSession(source);
+  const list = edit.renderedBlocks()[1];
+  assert.equal(list.kind, 'Unsupported list');
+  const part = list.listText.items[2].parts[0];
+  assert.equal(part.text, 'Last');
+  const split = edit.splitListText(list.from, part.run, 2);
+  assert.equal(split.status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.equal(edit.source, source.replace('- Last', '- La\n- st'));
+  const next = edit.renderedBlocks()[1].listText.items[3].parts[0];
+  const typed = edit.replaceListText(list.from, next.run, 0, 0, 'Q');
+  assert.equal(typed.status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.equal(edit.source, source.replace('- Last', '- La\n- Qst'));
+});
+
 test('host history stages one admitted block without a new whole-source parse or history entry', () => {
   const tail = '\n\n<div>Keep raw HTML</div>\r\n\r\n' + 'Unchanged paragraph.\n\n'.repeat(250);
   for (const [raw, type, beforeText, afterText] of [

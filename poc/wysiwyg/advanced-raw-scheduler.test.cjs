@@ -234,7 +234,7 @@ function harness(initial = basis) {
       for (const listener of listeners.get('input')) listener();
       preview = context.previewDebounceTimer;
       record('input');
-      assert.equal(timers.get(preview).delay, 400);
+      assert.equal(timers.get(preview).delay, 100);
       return preview;
     },
     cancel() { vm.runInContext('cancelEditorDeferredWork(); editorModeRevision++', context); },

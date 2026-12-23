@@ -311,6 +311,26 @@ function pointAt(element, offset, preferNext = false, countBreaks = false) {
   return offset ? null : boundary ?? [element, 0];
 }
 
+function tableWordDoubleClick(event, cell, selection) {
+  if (event.detail !== 2 || !cell || selection.rangeCount !== 1) return false;
+  const range = selection.getRangeAt(0);
+  if (range.collapsed || !cell.contains(range.startContainer) || !cell.contains(range.endContainer) ||
+      !range.toString().trim()) return false;
+  const hit = (rect, tolerance) => rect.width > 0 && rect.height > 0 &&
+    event.clientX >= rect.left - tolerance && event.clientX <= rect.right + tolerance &&
+    event.clientY >= rect.top - tolerance && event.clientY <= rect.bottom + tolerance;
+  // Blink already selected the word before click(detail=2). A range may span
+  // several runs at zoom; test its painted glyphs, not the cell's padding.
+  if ([...range.getClientRects()].some(rect => hit(rect, 2))) return true;
+  const position = document.caretPositionFromPoint?.(event.clientX, event.clientY);
+  if (position?.offsetNode.nodeType !== Node.TEXT_NODE || !cell.contains(position.offsetNode)) return false;
+  const node = position.offsetNode, offset = position.offset;
+  const glyph = document.createRange();
+  glyph.setStart(node, Math.max(0, offset - 1));
+  glyph.setEnd(node, Math.min(node.length, offset + 1));
+  return [...glyph.getClientRects()].some(rect => hit(rect, 0)) && range.intersectsNode(node);
+}
+
 function matchesProse(element, node) {
   const runs = [];
   function read(parent, marks) {
@@ -1043,8 +1063,10 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     const { start, end, anchor, head } = points;
-    const range = project && !gap && start.block.type === 'paragraph' && end.block.type === 'paragraph' ?
-      { from: Math.min(start.block.from, end.block.from), to: Math.max(start.block.to, end.block.to) } : null;
+    const range = project && !gap && start.block.type === end.block.type &&
+      (start.block.type === 'paragraph' || start.block.type === 'list' && start.block === end.block) ?
+      { from: Math.min(start.block.from, end.block.from), to: Math.max(start.block.to, end.block.to),
+        ...(start.block.type === 'list' && { flatList: true, listConversion: true }) } : null;
     const listType = action === 'bullet' ? schema.nodes.bullet_list : action === 'number' ? schema.nodes.ordered_list : null;
     const result = session.submitRange(start.position + anchor, end.position + head, command, undefined, listType);
     return presentResult(action ? formatResult(result, action) : result, undefined, undefined, range);
@@ -1739,7 +1761,8 @@ export function createSurface(viewer, callbacks) {
       } else if (proseRange) {
         const patched = proseRange.headingHost ?
           session.validation === 'local' && patchHeadingMarks(result.splice, proseRange.headingHost) :
-          (!proseRange.flatList || session.validation === 'local') && patchProseRange(result.splice, proseRange);
+          (!proseRange.flatList || session.validation === 'local' || proseRange.listConversion) &&
+          patchProseRange(result.splice, proseRange);
         if (!patched) redraw(caret);
       } else if (caret || session.validation !== 'local' || !result.splice || !patchPlainText(result.splice)) redraw(caret);
     }
@@ -2921,9 +2944,12 @@ export function createSurface(viewer, callbacks) {
       contextTarget = block ?? null;
       active = null;
       syncTableToolbar();
-      // A native double-click selects a word before dispatching click. Use the
-      // clicked table's exact range, without enabling insertion for that range.
-      if (event.detail === 2 && block?.kind === 'Table') callbacks.contextual('Table', owner, session.source, block);
+      // Selecting a word is an editing gesture, not an instruction to open
+      // the structural editor. Its Table button still opens the exact owner.
+      if (event.detail === 2 && block?.kind === 'Table' &&
+          !tableWordDoubleClick(event, event.target.closest('td,th'), document.getSelection())) {
+        callbacks.contextual('Table', owner, session.source, block);
+      }
       else if (event.detail === 2 && block?.kind === 'Mermaid') run(block.kind);
       return;
     }

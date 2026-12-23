@@ -1076,6 +1076,7 @@ function i18n(key, params) {
 
 const TIMING = {
   previewDebounceDelay: 400,   // Editor input debounce (was 3000ms)
+  visualPreviewDebounceDelay: 100,
   previewRenderDelay: 400,     // Preview render debounce
   // PERF-02: highlightSearchTerm() walks and rewrites the whole rendered tree.
   // On a 2MB / 2001-heading document a common term measured 316ms, which was
@@ -6300,6 +6301,7 @@ let visualRendered = null;
 let visualRepaintReservation = null;
 let visualProjectedDraft = null;
 let visualHeadingEdit = null;
+let advancedScrollPrime = null;
 const visualCanonical = new WeakMap();
 const presentationTables = new WeakMap();
 const visualHistoryCarets = new WeakMap();
@@ -6622,6 +6624,17 @@ function positionAdvancedInput(source, saved, selection) {
 
 function renderAdvancedPlacement(entry, releaseAnchor, forceMode = null, editorPreview = false) {
   const { source, tab, revision, sequence, saved, intent } = entry;
+  const projection = visualRendered;
+  if (forceMode === 'full' && projection?.source === source && projection.tab === tab &&
+      projection.sequence === sequence && projection.generation === renderGeneration && !readingRenderCompletion &&
+      !editorPreviewMermaidBusy() && !notesPanel.classList.contains('visible') &&
+      !searchPanel.classList.contains('visible')) {
+    // The mounted Visual frame is already the exact Advanced preview. Switching
+    // presentations only changes the input surface and placement, not the DOM.
+    positionPresentationViewport(saved, tab, source);
+    releaseAnchor();
+    return;
+  }
   const viewport = { preservePosition: true, editorPreview, advancedTyping: !forceMode && entry };
   const initial = renderMarkdown(source, forceMode, viewport);
   const generation = renderGeneration;
@@ -6719,6 +6732,8 @@ function switchVisualPresentation(openAdvanced) {
     startAdvancedPlacement(source, tab, revision, saved, selection, intent, releaseAnchor);
     markdownEditor.focus({ preventScroll: true });
   } else {
+    clearTimeout(advancedScrollPrime);
+    advancedScrollPrime = null;
     editorScroll.leave();
     applyTableBreakout();
     const focus = document.activeElement;
@@ -6881,13 +6896,88 @@ function ownsAdvancedPreview(entry, owner) {
     window.CustomTabs.snapshotExactEditorContent() === source;
 }
 
+function advancedTableCellEdit(projection, before, source) {
+  if (before === source) return null;
+  let start = 0, end = 0;
+  while (start < before.length && start < source.length && before[start] === source[start]) start++;
+  while (end < before.length - start && end < source.length - start &&
+      before[before.length - end - 1] === source[source.length - end - 1]) end++;
+  const from = start, to = before.length - end, nextEnd = source.length - end;
+  const entry = projection.blocks.find(block => block.type === 'table' && block.from <= from && to <= block.to);
+  if (!entry || !Number.isInteger(entry.from) || !Number.isInteger(entry.to)) return null;
+  const raw = before.slice(entry.from, entry.to), candidate = source.slice(entry.from, entry.to + source.length - before.length);
+  const model = MarkalooTableCells.index(raw, marked, protectTableSource), record = model.tables[0];
+  if (model.tables.length !== 1 || !record?.writable || record.start !== 0 || record.syntax?.value?.hasRaw ||
+      raw.slice(model.view.offsets[record.end]).trim()) return null;
+  const changed = [];
+  for (const [row, line] of record.rows.entries()) for (const [column, cell] of line.cells.entries()) {
+    const left = entry.from + model.view.offsets[cell.start], right = entry.from + model.view.offsets[cell.end];
+    if (left <= from && to <= right) changed.push({ row, column, cell, left, right });
+  }
+  if (changed.length !== 1) return null;
+  const { row, column, cell, left, right } = changed[0];
+  if (!entry.body.rows[row] || entry.body.rows[row].cells.length !== record.rows[row].cells.length) return null;
+  const target = entry.body.rows[row].cells[column], value = source.slice(left, nextEnd);
+  if (!target || target !== entry.body.rows[row]?.cells[column]) return null;
+  let checked;
+  try {
+    checked = MarkalooTableCells.replaceCells({ mode: TableCellMode.UPDATE_TABLE, model, table: record, rows: record.rows },
+      [{ cell, text: value }], marked, protectTableSource);
+  } catch (error) {
+    if (!error.message?.startsWith('tableCells.')) throw error;
+    return null;
+  }
+  if (checked !== candidate) return null;
+  return { entry, target, row, column, candidate, from, to, insert: source.slice(from, nextEnd) };
+}
+
 function patchAdvancedPreview(entry, projection, generation, permit, owner) {
   const { source, sequence, tab } = entry;
   if (readingRenderCompletion || editorPreviewMermaidBusy() || !projection || projection !== visualRendered || projection.tab !== tab ||
       projection.sequence !== sequence || projection.generation !== generation - 1 ||
       notesPanel.classList.contains('visible') || searchPanel.classList.contains('visible')) return false;
   const edit = advancedPlainParagraph(projection, source);
-  if (!edit) return false;
+  if (!edit) {
+    const table = advancedTableCellEdit(projection, projection.source, source);
+    if (!table) return false;
+    const { entry: block, target, row, column, candidate, from, to, insert } = table;
+    const prepared = prepareVisualTableProjection(projection, projection.source, source, block.from,
+      { row, column, cell: target, input: true, links: projection.tableLinks });
+    if (!prepared || !prepared.mounted() || prepared.next?.tagName !== target.tagName) return false;
+    if (target.querySelector('pre') || !candidate || projection.tableLinks == null && /[\[]/.test(candidate)) return false;
+    if ([target, prepared.next].some(cell => [...cell.childNodes].some(node => node.nodeType !== Node.TEXT_NODE))) return false;
+    const scroll = editorScroll.rebaseTablePreview(projection.source, source, block.body, row, column, from, to, insert,
+      block.from, block.to, prepared.previous.innerHTML);
+    const stale = !scroll && !editorScroll.matchesSource(projection.source);
+    if (!scroll && !stale) return false;
+    beginProjectedViewerMutation();
+    if (generation !== renderGeneration || projection !== visualRendered || !ownsAdvancedPreview(entry, owner)) return true;
+    if (!prepared.mounted() || target !== block.body.rows[row]?.cells[column]) return false;
+    const presentation = editorScroll.captureTableDecoration(block.body);
+    target.replaceChildren(...prepared.next.childNodes);
+    block.body.dataset.blockHash = prepared.body.dataset.blockHash;
+    visualCanonical.set(block.body, prepared.canonical);
+    editorScroll.noteTableProjection(block.body, prepared.inner, presentation);
+    visualRendered = { ...admitVisualProjection(projection, block, block.body, block.type, source, true), generation };
+    const rebased = scroll?.();
+    if (scroll && !rebased) return false;
+    _lastRenderedContent = source;
+    if (rebased) rebindTableCopySources(rebased.prior, rebased.source);
+    else {
+      clearTimeout(advancedScrollPrime);
+      advancedScrollPrime = setTimeout(() => {
+        if (advancedScrollPrime !== timer || !ownsAdvancedPreview(entry, owner) ||
+            window.CustomTabs.snapshotExactEditorContent() !== source || readingRenderCompletion) return;
+        advancedScrollPrime = null;
+        renderMarkdown(source, null, { visualEdit: true, preservePosition: true });
+      }, 500);
+      const timer = advancedScrollPrime;
+    }
+    applyWideContentLayout(prepared.wrapper, false);
+    tocTracking.invalidate();
+    resyncSearchAfterRender(permit);
+    return true;
+  }
   const { block, old, text } = edit, { body, from, to } = block;
   const mounted = () => viewer.contains(body) && body.tagName === 'P' && body.textContent === old &&
     isCanonicalPlainText(body);
@@ -7337,7 +7427,7 @@ function patchVisualGapParagraph(sequence, projection, splice, next, source, pre
   const raw = source.slice(next.from, next.to);
   const leading = insert.slice(0, next.from - from), trailing = insert.slice(next.to - from);
   if (next.type !== 'paragraph' || raw !== next.node.textContent || raw.trim() !== raw ||
-      !/^[A-Za-z0-9][A-Za-z0-9 .,!]*$/.test(raw) ||
+      !/^[\p{L}\p{N}][\p{L}\p{N} .,!]*$/u.test(raw) ||
       /[^\r\n]/.test(leading) || /[^\r\n]/.test(trailing) ||
       (next.from !== bom && !normaliseReloadSnapshot(source.slice(Math.max(bom, next.from - 4), next.from)).endsWith('\n\n')) ||
       (next.to !== source.length && !/^(?:\n\n|\n$)/.test(normaliseReloadSnapshot(source.slice(next.to, next.to + 4))))) return null;
@@ -7360,9 +7450,9 @@ function patchVisualGapParagraph(sequence, projection, splice, next, source, pre
       // The source session proved isolation at a literal root boundary. The
       // retained renderer must independently own that same boundary.
       const separator = normaliseReloadSnapshot(before.slice(left?.to, from));
-      if (!left || !right || !['heading', 'paragraph'].includes(left.type) || right.type !== 'paragraph' ||
-          right.from !== from || next.from !== from || !/^[A-Za-z0-9]$/.test(raw) ||
-          !/^\n{2,}$/.test(separator) || normaliseReloadSnapshot(trailing) !== '\n\n') return null;
+      if ((!left && !right) || left && !/^\n{2,}$/.test(separator) ||
+          right && (right.from !== from || normaliseReloadSnapshot(trailing) !== '\n\n') ||
+          next.from !== from || !/^[\p{L}\p{N}]$/u.test(raw)) return null;
     } else if (!provesVisualGapParagraph(before, source, from, insert, next.from, raw)) return null;
     stage.innerHTML = sanitizeHtml(marked.parse(raw));
   } catch (error) {
@@ -7440,11 +7530,15 @@ function stageVisualProseRange(sequence, projection, from, to, next, source, inl
   const old = entries.map(block => block.body);
   const sameList = entries.length === 1 && entries[0].type === 'list' &&
     next.length === 1 && next[0].type === 'list' && ['UL', 'OL'].includes(old[0].tagName);
+  const listConversion = entries.length === 1 && entries[0].type === 'list' &&
+    ['UL', 'OL'].includes(old[0].tagName) && next.length > 1 &&
+    next.every(block => ['list', 'paragraph'].includes(block.type)) &&
+    next.some(block => block.type === 'list') && next.some(block => block.type === 'paragraph');
   const isSplit = listGap && listGap !== true;
   const split = blocks => /^(?:list,)?paragraph,list$/.test(blocks.map(block => block.type).join(','));
   if (isSplit ? entries.length !== 1 || entries[0].type !== 'list' || !split(next) :
     listGap ? !split(entries) || next.length !== 1 || next[0].type !== 'list' :
-      flatList && !sameList) return null;
+      flatList && !sameList && !listConversion) return null;
   const parent = old[0].parentElement;
   if (parent !== viewer && readingCollapsibleSections.get(parent?.previousElementSibling)?.section !== parent) return null;
   const focus = flatList && !history ? document.activeElement : null;
@@ -7504,7 +7598,7 @@ function stageVisualProseRange(sequence, projection, from, to, next, source, inl
   // A multiline reference title can cross blank lines after renderer preprocessing.
   // Don't project a span that could change where such a title or definition ends.
   // A proved flat list starts each line with a marker, not a title delimiter.
-  const referenceSyntax = flatList ? /[\[\]"()\\]/ : /[\[\]"'()\\]/;
+  const referenceSyntax = flatList ? /[\[\]\\]/ : /[\[\]"'()\\]/;
   const referenceSafe = !referenceSyntax.test(previous) && !referenceSyntax.test(raw) &&
     (from === bom || prefix.endsWith('\n\n')) &&
     (atEnd || suffix.startsWith('\n\n'));
@@ -7620,7 +7714,7 @@ function prepareVisualTableProjection(projection, before, candidate, from, cellT
             (r !== row || c !== column) && prior.outerHTML !== cells[c].outerHTML);
         })) return null;
   }
-  return { entry, old, wrapper, mounted, range, body, canonical, next };
+  return { entry, old, wrapper, mounted, range, body, canonical, inner: body.innerHTML, next, previous };
 }
 
 function stageVisualTable(sequence, before, candidate, from, cellTarget = null, onRefusal) {
@@ -7657,9 +7751,11 @@ function stageVisualTable(sequence, before, candidate, from, cellTarget = null, 
         if (!canPatchVisualProjection(sequence, projection, candidate) || !mounted() ||
             old.rows[row]?.cells[column] !== cell) return null;
         beginProjectedViewerMutation();
+        const presentation = editorScroll.captureTableDecoration(old);
         cell.replaceChildren(...next.childNodes);
         old.dataset.blockHash = body.dataset.blockHash;
         visualCanonical.set(old, canonical);
+        editorScroll.noteTableProjection(old, prepared.inner, presentation);
         // The admitted cell splice cannot alter definitions outside this table.
         return admitVisualProjection(projection, entry, old, entry.type, candidate, true);
       },
@@ -8478,7 +8574,8 @@ markdownEditor.addEventListener('input', () => {
         renderMarkdown(value);
       }
     }
-  }, TIMING.previewDebounceDelay);
+  }, advancedSequence === sequence && window.markaloo?.wysiwygPocEnabled ?
+    TIMING.visualPreviewDebounceDelay : TIMING.previewDebounceDelay);
 });
 
 // Sync editor textarea content with originalMarkdown after external changes (e.g. delete operations)
