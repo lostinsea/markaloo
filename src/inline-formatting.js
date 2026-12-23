@@ -1360,7 +1360,16 @@ window.MarkalooInlineFormatting = (() => {
     const placeholder = !!(br && item && group.children.length === 1 && br.fragment?.opening === '<br>');
     if (type === 'insertText' && (!data || !data.isWellFormed() || /[\r\n]/.test(data))) return null;
     let node, from, to, newSource, caretNode, caretOffset;
-    if (!group.children.length && group === top && start === 0 && end === 0 && type === 'insertText') {
+    if (placeholder && start === end && (start === br.start || start === br.end) && type === 'insertParagraph') {
+      // Keep the current empty item and give the next item its own placeholder.
+      from = to = visualFrameSource(item.fragment).bodyTo;
+      const next = root.ownerDocument.createElement('li');
+      next.append(root.ownerDocument.createElement('br'));
+      item.copy.after(next);
+      caretNode = next;
+      caretOffset = 0;
+      newSource = '</li><li><br>';
+    } else if (!group.children.length && group === top && start === 0 && end === 0 && type === 'insertText') {
       from = to = 0;
       caretNode = root.ownerDocument.createTextNode(data);
       root.append(caretNode);
@@ -1559,7 +1568,10 @@ window.MarkalooInlineFormatting = (() => {
     const translate = (index, point) => {
       const item = items[index];
       const node = unwrap ? starts[index - first] : item.copy;
-      const base = unwrap ? updated.point(node.parentNode, [...node.parentNode.childNodes].indexOf(node)) :
+      // An empty unwrapped item becomes a break; the following text must stay writable.
+      const afterEmpty = unwrap && start === end && node?.nodeName === 'BR' &&
+        item.children.length === 1 && item.copy.textContent === '';
+      const base = unwrap ? updated.point(node.parentNode, [...node.parentNode.childNodes].indexOf(node) + Number(afterEmpty)) :
         updated.point(node, 0);
       return base + Math.max(0, Math.min(point, item.innerEnd) - item.innerStart);
     };

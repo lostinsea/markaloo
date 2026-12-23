@@ -97,6 +97,9 @@ Shift+Enter inserts a line break in a supported cell. Enter continues a
 supported cell list in either Visual surface; elsewhere in the dialog it
 moves to the next row. The dialog keeps all edits in its draft until Update.
 Legacy table editing in Advanced retains its existing input behavior.
+In a rendered cell, Enter on an empty list item adds another empty item.
+Toggling the active list button off on that item restores a plain caret after
+its break, so subsequent typing stays outside the list without a warning.
 
 Direct rendered-cell input is intentionally narrower than the dialog. Use
 Undo to remove an inserted break, or use Edit Table for paste, selections
