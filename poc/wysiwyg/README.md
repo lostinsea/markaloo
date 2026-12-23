@@ -167,6 +167,10 @@ Backspace on a mapped empty item preserves the marker and caret. The checks
 cover nesting, numbering, checkboxes, protected links, exact Undo/Redo,
 Save/reopen, IME cancellation, and continuing the refilled list;
 `list-text-final.json` records each case.
+The source suite also covers a mapped final row at EOF without a newline.
+An empty plain row there keeps its bare marker unless it needs a blank payload
+to stay separate from a preceding paragraph or table. Typing restores the
+original separator.
 
 `--list-toggle` uses the same pinned fixture in Electron. It checks both list
 buttons against every mapped row and records exact UTF-8 splice coordinates

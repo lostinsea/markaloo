@@ -66,6 +66,7 @@ const LIST_FINAL_INPUT_SUITE = "visual:list-final-input";
 const listFinalChecks = [
   /^explicit final list grapheme deletion preserves the exact item and its editable empty slot$/,
   /^final list deletion does not authorize protected or non-Backspace edits$/,
+  /^final list deletion keeps a mapped row at EOF without adding a newline$/,
 ];
 const LIST_TOGGLE_SUITE = "visual:mapped-list-toggle";
 const listToggleChecks = [
@@ -4558,7 +4559,16 @@ const REVERTS = [
     file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: LIST_FINAL_INPUT_SUITE,
     from: "!text.trim() && !emptying",
     to: "!text.trim()",
-    expect: [listFinalChecks[0]], mustPass: [listFinalChecks[1]],
+    expect: [listFinalChecks[0], listFinalChecks[2]], mustPass: [listFinalChecks[1]],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 2,
+  },
+  {
+    id: "VISUAL-LIST-FINAL-GRAPHEME-EOF",
+    what: "leave a lone separator after the final empty list marker at EOF",
+    file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: LIST_FINAL_INPUT_SUITE,
+    from: "      else if (emptying && to === source.length && source[from - 1] === ' ') {",
+    to: "      else if (false) {",
+    expect: [listFinalChecks[2]], mustPass: listFinalChecks.slice(0, 2),
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
@@ -37012,7 +37022,7 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-EMPTY-BLOCK-INSERT,VISUAL-EMPTY-BLOCK-FOCUS,VISUAL-MOUNTED-INPUT-COLLABORATOR," +
         "VISUAL-FULL-CELL-CODE-TOOLBAR,VISUAL-FULL-CELL-CODE-SOURCE," +
         "TABLE-POPUP-FULL-CELL-CODE,TABLE-POPUP-INLINE-CODE-STYLE,TABLE-POPUP-FULL-CODE-DIRECTION," +
-        "VISUAL-LIST-FINAL-GRAPHEME,VISUAL-MAPPED-LIST-TOGGLE,VISUAL-ADVANCED-POSITION-OFFSET,VISUAL-ADVANCED-POSITION-REPLACEMENT," +
+        "VISUAL-LIST-FINAL-GRAPHEME,VISUAL-LIST-FINAL-GRAPHEME-EOF,VISUAL-MAPPED-LIST-TOGGLE,VISUAL-ADVANCED-POSITION-OFFSET,VISUAL-ADVANCED-POSITION-REPLACEMENT," +
         "VISUAL-LIST-TEXT-HOST,VISUAL-LIST-TEXT-MOUNTED-PATCH,VISUAL-LIST-TEXT-LOCAL-LEX," +
         "VISUAL-HEADING-MARKS-SOURCE,VISUAL-HEADING-MARKS-PROJECTION," +
         "R1680,R1636,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
