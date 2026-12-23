@@ -356,6 +356,16 @@ list run or table row when available, and returning without a Raw edit or
 caret change keeps the Visual viewport without inventing a caret. A wrapped
 line can move when the pane width changes.
 
+Advanced Raw coalesces typing for 400 ms. A literal, isolated paragraph edit
+can update its mounted text node and rebase the paired editor bindings without
+parsing the rest of the document. Structural edits, changed fences and
+unproved mappings still use the existing renderer. The position probe records
+the exact draft, selection, node identity and lexer/render calls at input,
+timer expiry, settled DOM and the next frame. Native paint is a separate gate.
+`node --test poc/wysiwyg/advanced-raw-scheduler.test.cjs` runs the app-free VM
+controls for the local edit, burst, stale callbacks and fallback; it does not
+launch Electron or qualify native input, layout or paint.
+
 `npm run test:visual-advanced-gap` checks a virtual list exit that shares its
 source offset with the next paragraph. An unchanged round trip restores the
 Gap so typing creates its own paragraph. Choosing a raw caret or editing the
