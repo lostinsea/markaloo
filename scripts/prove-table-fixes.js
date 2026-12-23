@@ -34945,8 +34945,12 @@ const REVERTS = [
           from: "  cancelEditorDeferredWork();\n  editorModeRevision++;\n  tableCellSession?.sizing?.refresh();\n  editorScroll.reset();",
           to: "  editorModeRevision++;\n  tableCellSession?.sizing?.refresh();\n  editorScroll.reset();",
           also: [{
-            from: "    if (isEditMode && fileOpenSequence === sequence && editorModeRevision === revision) {",
-            to: "    if (isEditMode) {",
+            from: "    if (previewDebounceTimer !== timer) return;\n" +
+              "    previewDebounceTimer = null;\n" +
+              "    if (isEditMode && fileOpenSequence === sequence && editorModeRevision === revision &&\n" +
+              "        currentDocumentActionOwner() === tab && mayMutateRendererDocument('editor-preview-expiry')) {",
+            to: "    previewDebounceTimer = null;\n" +
+              "    if (isEditMode && mayMutateRendererDocument('editor-preview-expiry')) {",
           }],
           suite: "test:document-editor-deferred",
           expect: [/^pending editor callbacks cannot re-render or change the newly selected document$/],
