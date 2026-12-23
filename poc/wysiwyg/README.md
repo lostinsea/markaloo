@@ -13,15 +13,60 @@ Add Note and Find Note are Reading actions, not Visual or Advanced commands.
 source and preview panes; **Visual** returns without discarding. Use Save in
 either presentation, and **Exit Edit** to return to Reading.
 The standard installer does not include this experiment or its dependencies.
-For a separate, private Windows Sandbox installer, use the same two `npm ci`
-steps and run `npm run build-installer -- --config poc/wysiwyg/preview-builder.cjs`.
-The installer is written to `dist-visual-preview`. It uses a separate app and
-profile identity and does not check for Markaloo updates. Do not publish it as
-a Markaloo release.
+For a separate, private installer, follow [Preview package handoff](#preview-package-handoff).
 Visual refusals appear in a red-tinted banner with an error icon in both light
 and dark themes. Use **Dismiss Visual edit warning** to clear a refusal without
 changing the document. A successful edit or history operation, or leaving the
 document, also clears the old warning.
+
+### Preview package handoff
+
+Build and verify in Windows Sandbox with Git available and a clean checkout
+of the **independently selected full source commit**, including the required
+fix history. Do not copy the revision from the installer or its receipt.
+After the two `npm ci` steps above, set `MARKALOO_PREVIEW_REVISION` to that
+commit and `MARKALOO_PREVIEW_FIXTURE` to the absolute path of the original
+526,366-byte stress Markdown (`BA45A048...66300`). Move any previous
+`dist-visual-preview` out of the way before invoking:
+
+```powershell
+npm run build-installer -- --x64 --config poc/wysiwyg/preview-builder.cjs
+```
+
+The private installer uses a separate app and profile identity and does not
+check for Markaloo updates. Do not publish it as a Markaloo release. The build
+embeds the source commit/tree, required fix commits/trees, and Git blob and
+SHA-256 witnesses for the checked-in runtime files in `app.asar`. The output
+directory also contains `preview-build-provenance.json` with the installer,
+unpacked ASAR and EXE hashes. The whole ASAR hash covers generated and vendored
+dependencies too, but the Git witnesses do not independently verify them.
+This record is **not** a handoff receipt.
+
+Install this exact installer into a fresh Sandbox installation directory,
+then verify the actual installed files and the exact fixture being handed
+off. The installed ASAR and EXE must be separate files, not junction,
+symlink, or hard-link aliases. Pass the original package directory (keep
+`win-unpacked` and the build record alongside the installer) and a new receipt
+path outside the checkout:
+
+```powershell
+node poc\wysiwyg\preview-provenance.cjs `
+  --revision $env:MARKALOO_PREVIEW_REVISION `
+  --package-dir .\dist-visual-preview `
+  --installed-dir "<actual install directory>" `
+  --fixture $env:MARKALOO_PREVIEW_FIXTURE `
+  --receipt "<new absolute receipt path>"
+```
+
+Hand off only after this command exits zero and writes the new
+`installed-verified` receipt. Copy the receipt out to the host with the
+handoff evidence. It links the exact source, fixture, installer, packaged
+ASAR and EXE, and installed ASAR and EXE. A nonzero exit, missing input, or
+receipt from a previous invocation is not a pass. The verifier checks the files
+from the installation you performed; it does not run the installer, prove
+runtime behavior, or authenticate code signing.
+
+### Visual editing
 
 Visual reuses the POC 1 source validator and the real tab's edit-session
 owner, exact draft, undo/redo and Save. Markaloo's ordinary viewer renders
