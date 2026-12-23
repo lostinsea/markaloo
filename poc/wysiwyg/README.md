@@ -191,6 +191,15 @@ ordinary/newly created list controls in `list-text-perf.json`. Set
 `MARKALOO_LIST_PERF_REPORT=1` records a baseline without applying the performance gate.
 `--list-gap-timing=<fixture path>` is the separate NO_BULLET control.
 
+Run `markaloo-check.cjs --list-text-cold=paragraph` and
+`markaloo-check.cjs --list-text-cold=bullet` in separate Electron launches in the
+Sandbox. Each opens a fresh copy of the checked-in C07 fixture and sends one
+native mouse down/up followed immediately by one character. The probe checks
+the exact clicked caret at `beforeinput`, the exact draft splice, mounted
+element and text-node identity, and that neither full-document lexing nor a
+render was needed. `list-text-cold-<target>.json` separates time to exact
+DOM/caret from time to the following animation-frame callback (not paint).
+
 For the manual feedback checks, run the same entry point separately with
 `--manual-feedback=toolbar`, `notes`, `toc`, `space`, `selection`, and
 `backspace` as the option value. These check actual icon size and contrast
