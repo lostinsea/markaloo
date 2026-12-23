@@ -1624,21 +1624,30 @@ async function runRenderedTableListExit() {
     for (const [name, suffix, offset, deletion] of [
       ['after-break', ' after', 1, true], ['end', '', 1, false], ['formatted', ' <strong>after</strong>', 0, false],
       ['trailing-break', '<br>', 0, false], ['markdown', '__after__', 0, false],
+      ['spelled-break', '<strong>after</strong>', 0, false],
+      ['markdown-combining', '**(after)**', 0, false], ['markdown-separate', '**(after)**', 0, false],
     ]) {
       const input = source.replace(' after', suffix);
-      const seeded = deletion ? input.replace('<li><br></li>', '<li>Q</li>') : input;
+      const breakText = name === 'spelled-break' ? '<br />' : '<br>';
+      const authored = name === 'spelled-break' ? input.replace('<li><br></li>', '<li><br /></li>') : input;
+      const seeded = deletion ? authored.replace('<li><br></li>', '<li>Q</li>') : authored;
       await setup(name, seeded, deletion ? 1 : offset, deletion);
       if (deletion) {
         shortcut('Backspace');
         await frame();
-        await assertExact(`${name}: native Backspace leaves the empty placeholder`, input);
+        await assertExact(`${name}: native Backspace leaves the empty placeholder`, authored);
       }
       await pointer(action('bullet'), { scroll:false });
       await frame();
-      const plain = input.replace('<li><br></li></ul>', '</ul><br>');
-      const spelling = name === 'markdown' ? 'outsid&#101;' : 'outside';
-      const want = plain.replace('<br>' + suffix, '<br>' + spelling + suffix);
-      await win.webContents.insertText('outside');
+      const plain = authored.replace('<li>' + breakText + '</li></ul>', '</ul>' + breakText);
+      const spelling = name === 'markdown' ? 'outsid&#101;' :
+        name === 'markdown-combining' ? 'क&#2367;' : name === 'markdown-separate' ? '&#2325;&#2367;' : 'outside';
+      const want = plain.replace(breakText + suffix, breakText + spelling + suffix);
+      if (name === 'markdown-separate') {
+        await win.webContents.insertText('क');
+        await frame();
+        await win.webContents.insertText('ि');
+      } else await win.webContents.insertText(name === 'markdown-combining' ? 'कि' : 'outside');
       await frame();
       const valid = await exact() === want && await message() === '' && await page(`(() => {
         const selection = getSelection(), cell = document.querySelector(${q(cell)});
@@ -1646,14 +1655,14 @@ async function runRenderedTableListExit() {
       })()`);
       check(`main table Bullet off then typing retains the ${name} caret without a banner`, valid);
       if (valid) await save(want, path.join(evidence, `table-list-exit-${name}.md`));
-      else if (await exact() !== input) {
+      else if (await exact() !== authored) {
         await click(action('undo'));
         await frame();
-        if (await exact() !== input) {
+        if (await exact() !== authored) {
           await click(action('undo'));
           await frame();
         }
-        await assertExact(`${name}: independent setup reset after refusal`, input);
+        await assertExact(`${name}: independent setup reset after refusal`, authored);
       }
     }
     const nested = source.replace('<ul><li>selected</li><li><br></li></ul>',

@@ -1357,9 +1357,9 @@ window.MarkalooInlineFormatting = (() => {
     const group = inline || container;
     const tail = group.children.at(-1);
     const br = tail?.copy.nodeName === 'BR' && tail;
-    const placeholder = !!(br && item && group.children.length === 1 && br.fragment?.opening === '<br>');
+    const placeholder = !!(br && item && group.children.length === 1 && cellBreak(br.fragment));
     const boundary = group === top && group.children.find(child =>
-      child.copy.nodeName === 'BR' && child.end === start && child.fragment?.opening === '<br>');
+      child.copy.nodeName === 'BR' && child.end === start && cellBreak(child.fragment));
     const insertionBreak = boundary || br;
     if (type === 'insertText' && (!data || !data.isWellFormed() || /[\r\n]/.test(data))) return null;
     let node, from, to, newSource, caretNode, caretOffset;
@@ -1473,6 +1473,8 @@ window.MarkalooInlineFormatting = (() => {
   }
 
   const cellListCommand = command => command === 'bullet' || command === 'number';
+  const cellBreak = fragment => fragment?.kind === 'html' && fragment.tag === 'BR' &&
+    /^<br(?: ?\/)?>$/i.test(fragment.opening);
 
   function cellListState(cell, range) {
     if (!cell || !range || !cell.contains(range.commonAncestorContainer)) return null;
@@ -1766,7 +1768,7 @@ window.MarkalooInlineFormatting = (() => {
         });
         if (literal !== next && matches(literal)) return { source: literal, caret: plan.caret };
         const edge = Array.from(plan.newSource).at(-1);
-        if (edge && /[\p{L}\p{N}]/u.test(edge)) {
+        if (edge && !/[;\s]/u.test(edge)) {
           // A Markdown delimiter can join the inserted word; escape only our edge, not the suffix.
           const escaped = plan.newSource.slice(0, -edge.length) + '&#' + edge.codePointAt(0) + ';';
           const alternate = candidate(plan.from, plan.to, escaped);
