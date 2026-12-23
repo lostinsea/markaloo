@@ -7,12 +7,16 @@ const scenario = require('./editor-140.cjs');
 
 const executable = process.env.MARKALOO_PREVIEW_EXE;
 const evidence = process.env.MARKALOO_INSTALLED_140_EVIDENCE;
+const fixture = process.env.MARKALOO_INSTALLED_140_FIXTURE;
 if (!executable || !evidence || !path.isAbsolute(executable) || !path.isAbsolute(evidence)) {
   throw new Error('Set MARKALOO_PREVIEW_EXE and MARKALOO_INSTALLED_140_EVIDENCE to absolute paths');
 }
 fs.mkdirSync(evidence, { recursive: true });
-const file = path.join(evidence, 'editor-140.md');
-fs.writeFileSync(file, scenario.fixture);
+const file = fixture || path.join(evidence, 'editor-140.md');
+if (fixture) {
+  const profile = path.join(process.env.APPDATA, 'Markaloo Visual Preview');
+  if (fs.existsSync(profile)) fs.renameSync(profile, path.join(evidence, `profile-before-${Date.now()}`));
+} else fs.writeFileSync(file, scenario.fixture);
 const port = 9237, endpoint = `http://127.0.0.1:${port}`;
 const child = spawn(executable, ['--no-sandbox', '--force-device-scale-factor=1.4',
   `--remote-debugging-port=${port}`, file], { stdio: 'ignore' });
@@ -104,9 +108,10 @@ async function open(name, heading) {
   };
   await command('Page.enable');
   await command('Runtime.enable');
-  await waitPage('installed product runtime', '!!window.markaloo && window.markaloo.visualPreviewPackaged === true &&
-    !!window.CustomTabs && typeof currentFilePath !== "undefined"');
-  const results = await scenario({ win, evidence, action, open, page, frame, waitPage, pointer, click, shortcut,
+  await waitPage('installed product runtime', `!!window.markaloo && window.markaloo.visualPreviewPackaged === true &&
+    !!window.CustomTabs && typeof currentFilePath !== "undefined"`);
+  const run = fixture ? require('./perf-140.cjs') : scenario;
+  const results = await run({ win, evidence, fixture, action, open, page, frame, waitPage, pointer, click, shortcut,
     exact: () => page('window.CustomTabs.snapshotExactEditorContent()'), screenshot });
   assert.ok(results.every(Boolean));
   console.log(`INSTALLED 140: ${results.length} passed`);
