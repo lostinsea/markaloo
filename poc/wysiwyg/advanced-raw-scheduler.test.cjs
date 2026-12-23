@@ -56,20 +56,21 @@ function paragraph(text = '') {
   return element;
 }
 
-function harness() {
+function harness(initial = basis) {
+  const at = initial.indexOf(target);
   const targetNode = paragraph(target), neighborNode = paragraph(neighbor), diagram = {};
   const mounted = [targetNode, neighborNode, diagram];
   const listeners = new Map(), timers = new Map(), frames = [], trace = [], lex = [], wholeRenders = [], undo = [];
   const tab = {}, replacementTab = {};
   const editor = {
-    value: normalize(basis), selectionStart: normalize(basis.slice(0, at)).length,
+    value: normalize(initial), selectionStart: normalize(initial.slice(0, at)).length,
     get selectionEnd() { return this.selectionStart; },
     addEventListener(type, listener) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(listener);
     },
   };
-  let exact = basis, owner = tab, frozen = false, onRetire = null;
+  let exact = initial, owner = tab, frozen = false, onRetire = null;
   const pre = {}, foreignPre = {};
   const canonical = new WeakMap(), seals = new WeakMap(), readingBodies = new WeakMap();
   const table = { querySelectorAll: () => [pre, foreignPre] };
@@ -80,9 +81,9 @@ function harness() {
     phase, draft, caret: settle(), text: mounted[0].textContent,
     nodes: [mounted[0], mounted[0].firstChild, ...mounted.slice(1)],
   });
-  const block = (body, raw) => ({ body, type: 'paragraph', from: basis.indexOf(raw), to: basis.indexOf(raw) + raw.length });
-  const span = raw => ({ start: normalize(basis.slice(0, basis.indexOf(raw))).length,
-    end: normalize(basis.slice(0, basis.indexOf(raw) + raw.length)).length });
+  const block = (body, raw) => ({ body, type: 'paragraph', from: initial.indexOf(raw), to: initial.indexOf(raw) + raw.length });
+  const span = raw => ({ start: normalize(initial.slice(0, initial.indexOf(raw))).length,
+    end: normalize(initial.slice(0, initial.indexOf(raw) + raw.length)).length });
   const run = (display, start) => ({ from: 0, display, view: { text: display, at: i => start + i, exact: () => true } });
   const group = (element, text) => ({ element, text, runs: [run(text, span(text).start)],
     tag: element.tagName, canonical: null, presented: text, owners: [] });
@@ -107,13 +108,13 @@ function harness() {
     notesPanel: hidden, searchPanel: hidden, visualCanonical: canonical, marked: { lexer }, mermaidSvgCache: new Map(),
     window: { markaloo: { wysiwygPocEnabled: true }, CustomTabs: {
       snapshotExactEditorContent: () => exact, adoptExactEditorContent: text => (exact = text, true),
-      hasActiveEditorDraftChanges: () => exact !== basis,
+      hasActiveEditorDraftChanges: () => exact !== initial,
     } },
     currentDocumentActionOwner: () => owner, captureVisualFieldOwner: () => owner,
     isVisualFieldOwnerCurrent: captured => captured === owner,
     isEditMode: true, advancedSequence: 1, fileOpenSequence: 1, editorModeRevision: 1, frozenForShutdown: () => frozen,
-    advancedPosition: { tab, revision: 1, sequence: 1, source: basis, saved: {}, intent: {} },
-    visualRendered: { tab, sequence: 1, generation: 1, source: basis, blocks: [
+    advancedPosition: { tab, revision: 1, sequence: 1, source: initial, saved: {}, intent: {} },
+    visualRendered: { tab, sequence: 1, generation: 1, source: initial, blocks: [
       block(targetNode, target), block(neighborNode, neighbor),
     ] },
     renderGeneration: 1, readingRenderCompletion: null, readingDisplay: null,
@@ -186,7 +187,7 @@ function harness() {
     }
   `].join('\n'), context);
   committed = {
-    original: basis, source: normalize(basis), selection: 1, warnings: new Set(),
+    original: initial, source: normalize(initial), selection: 1, warnings: new Set(),
     bindings: [[targetNode, target], [neighborNode, neighbor]].map(([element, raw]) =>
       ({ element, root: true, kind: 'paragraph', ...span(raw), lines: [] })),
     textGroups: [group(targetNode, target), group(neighborNode, neighbor)],
@@ -364,6 +365,25 @@ test('prose defers to the full render while either Mermaid theme batch is outsta
     assert.deepEqual(h.wholeRenders, [{ mode: 'full', text: h.readSource() }], kind);
   }
 });
+
+for (const kind of ['visibleMermaidRedraw', 'mermaidSettleResolve']) {
+  test(`HTML Mermaid forces the full renderer during ${kind}`, async () => {
+    const html = basis.replace('```mermaid\r\ngraph TD\r\n```', '<pre class="mermaid">graph TD</pre>');
+    assert.ok(html.includes('<pre class="mermaid">graph TD</pre>'));
+    assert.doesNotMatch(html, /```mermaid/i);
+    const idle = harness(html);
+    idle.disableLocalPatch();
+    idle.edit(at, at, 'Z');
+    await idle.fire();
+    assert.deepEqual(idle.wholeRenders, [{ mode: 'light', text: idle.readSource() }]);
+
+    const busy = harness(html);
+    busy.markThemeBusy(kind);
+    busy.edit(at, at, 'Z');
+    await busy.fire();
+    assert.deepEqual(busy.wholeRenders, [{ mode: 'full', text: busy.readSource() }]);
+  });
+}
 
 test('completing an emoji shortcode falls back to the preprocessing renderer', async () => {
   const h = harness();

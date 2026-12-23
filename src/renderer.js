@@ -12066,11 +12066,13 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
         patchAdvancedPreview(viewport.advancedTyping, typingProjection, generation, viewportPermit, typingOwner)) {
       rendered = Promise.resolve();
     } else {
-      const mermaidCount = !forceMode && viewport?.editorPreview === true && (!typingOwner || !editorPreviewMermaidBusy()) &&
+      // HTML-authored diagrams can be re-theming without a Markdown fence.
+      const replaceThemeWork = typingOwner && editorPreviewMermaidBusy();
+      const mermaidCount = !forceMode && !replaceThemeWork && viewport?.editorPreview === true &&
         !readingRenderCompletion && readingDisplay?.finalized && readingDisplay.generation === generation - 1 &&
         readingPresentationContext() && readingDisplay.source.original === previous
         ? editorPreviewMermaidCount(previous, content) : 0;
-      const mode = forceMode || (mermaidCount ? 'light-format' : detectRenderMode(previous, content));
+      const mode = forceMode || (replaceThemeWork ? 'full' : mermaidCount ? 'light-format' : detectRenderMode(previous, content));
 
       _lastRenderedContent = content;
       if (mode === 'light-format' && previous !== null &&
