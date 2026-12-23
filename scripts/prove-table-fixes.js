@@ -61,6 +61,20 @@ const MOUNTED_INPUT_TEST = path.join(ROOT, "poc", "wysiwyg", "mounted-insertion.
 const MOUNTED_INPUT_FIXTURE_SUITE = "visual:mounted-input-fixture";
 const SPLIT_JOIN_INPUT_TEST = path.join(ROOT, "test", "test-visual-split-join.js");
 const SPLIT_JOIN_INPUT_SUITE = "visual:split-join-input";
+const COLD_AUTHORITY_TEST = path.join(ROOT, "test", "test-visual-cold-authority.js");
+const COLD_AUTHORITY_SUITE = "visual:cold-authority";
+const coldAuthorityChecks = [
+  /^Non-table paragraph caret classification skips the exact-source read$/,
+  /^Non-table bullet caret classification skips the exact-source read$/,
+  /^Visual toolbar checks paragraph selection authority once$/,
+  /^Visual toolbar checks bullet selection authority once$/,
+  /^First focus on paragraph text skips an idle contextual authority check$/,
+  /^First focus on bullet text skips an idle contextual authority check$/,
+];
+const coldAuthorityControls = [
+  /^Table caret and row selections still require current authority and no IME$/,
+  /^Contextual focus still admits only current table, image and context actions$/,
+];
 const LIST_FINAL_INPUT_TEST = path.join(ROOT, "poc", "wysiwyg", "source.test.mjs");
 const LIST_FINAL_INPUT_SUITE = "visual:list-final-input";
 const listFinalChecks = [
@@ -6636,6 +6650,55 @@ const REVERTS = [
     expect: [splitJoinChecks.listEnter],
     mustPass: [splitJoinChecks.listEnterGuard, splitJoinChecks.join],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-COLD-AUTHORITY", what: "restore eager exact-draft reads during Visual focus and selection",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: COLD_AUTHORITY_SUITE,
+    from: "  function selectedTableCell() {\n    if (composing) return null;",
+    to: "  function selectedTableCell() {\n    if (!current() || composing) return null;",
+    also: [
+      {
+        from: "    // Click and history-caret capture also ask about non-table selections.\n    if (!current()) return null;\n",
+        to: "",
+      },
+      {
+        from: "    const textSelectionAllowed = !selected && current();\n" +
+          "    const points = textSelectionAllowed ? selectionPoints() : null;\n" +
+          "    const mapped = textSelectionAllowed && mappedSelection();",
+        to: "    const points = !selected && current() ? selectionPoints() : null;\n" +
+          "    const mapped = !selected && current() && mappedSelection();",
+      },
+      {
+        from: [
+          "  viewer.addEventListener('focusin', event => {",
+          "    if (composing) return;",
+          "    const target = event.target;",
+          "    const cell = target.matches('td,th') && target !== tableInput;",
+          "    const image = imageHosts.has(target);",
+          "    const clearContext = !image && (activeImage || blockedImage || (contextTarget && hostFor(target)));",
+          "    // Ordinary typing focus has no contextual state to update.",
+          "    if ((!cell && !image && !clearContext) || !current()) return;",
+          "    if (cell && isTableInput(target)) {",
+          "      focusTableInput(target);",
+          "      document.getSelection().collapse(target, 0);",
+          "    }",
+          "    if (image) selectImage(target);",
+          "    else if (clearContext) {",
+        ].join("\n"),
+        to: [
+          "  viewer.addEventListener('focusin', event => {",
+          "    if (!current() || composing) return;",
+          "    if (event.target.matches('td,th') && event.target !== tableInput && isTableInput(event.target)) {",
+          "      focusTableInput(event.target);",
+          "      document.getSelection().collapse(event.target, 0);",
+          "    }",
+          "    if (imageHosts.has(event.target)) selectImage(event.target);",
+          "    else if (activeImage || blockedImage || hostFor(event.target)) {",
+        ].join("\n"),
+      },
+    ],
+    expect: coldAuthorityChecks, mustPass: coldAuthorityControls,
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 6,
   },
   {
     id: "VISUAL-BODY-LIST-RUN", what: "refuse toolbar list conversion on a proved body list run",
@@ -35888,6 +35951,10 @@ function runSuite(suite) {
     const checks = Object.values(splitJoinChecks);
     return runNodeFixtureProofs(SPLIT_JOIN_INPUT_TEST, checks.map(check => check.source).join("|"), checks);
   }
+  if (suite === COLD_AUTHORITY_SUITE) {
+    const checks = [...coldAuthorityChecks, ...coldAuthorityControls];
+    return runNodeFixtureProofs(COLD_AUTHORITY_TEST, checks.map(check => check.source).join("|"), checks);
+  }
   if (suite === LIST_FINAL_INPUT_SUITE) {
     return runNodeFixtureProofs(LIST_FINAL_INPUT_TEST, listFinalChecks.map(check => check.source).join("|"), listFinalChecks);
   }
@@ -37023,7 +37090,7 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-CROSS-BLOCK-ARROWS,VISUAL-ARROW-NESTED-LIST-SPANS,VISUAL-ARROW-NESTED-LIST-ROW,VISUAL-ARROW-COLUMN,VISUAL-ARROW-WRAP-AFFINITY,VISUAL-ARROW-CODE-END," +
         "VISUAL-ARROW-DESTINATION-AFFINITY,VISUAL-ARROW-PREFERRED-COLUMN,VISUAL-ARROW-RTL-EDGE,VISUAL-ARROW-CODE-ENTRY-SCROLL," +
         "VISUAL-LIST-GAP-ADVANCED-FEEDBACK,VISUAL-NO-BULLET-INSERTION,VISUAL-LIST-EXIT-GAP-BULLET,VISUAL-NO-BULLET-TYPING,VISUAL-LIST-GAP-HISTORY,VISUAL-LIST-GAP-RECEIPT-PUNCTUATION,VISUAL-LIST-GAP-RECEIPT-FALLBACK,VISUAL-LIST-GAP-RECEIPT-SECTION,VISUAL-LIST-GAP-RECEIPT-LETTER,VISUAL-LIST-GAP-RECEIPT-ORDINARY," +
-        "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-ENTER-SPLIT-JOIN,VISUAL-MAPPED-LIST-ENTER,VISUAL-BODY-LIST-RUN,VISUAL-LIST-CONVERSION-EOLS,VISUAL-CELL-LIST-RUN," +
+        "VISUAL-LIST-GAP-RECEIPT-REBASE,VISUAL-LIST-GAP-RECEIPT-SIMULTANEOUS,VISUAL-LIST-GAP-RECEIPT-INTERIOR,VISUAL-REPEATED-BLANK-LINES,VISUAL-ENTER-SPLIT-JOIN,VISUAL-MAPPED-LIST-ENTER,VISUAL-COLD-AUTHORITY,VISUAL-BODY-LIST-RUN,VISUAL-LIST-CONVERSION-EOLS,VISUAL-CELL-LIST-RUN," +
         "VISUAL-CELL-LIST-UNWRAP-EDGES,VISUAL-CELL-LIST-UNWRAP-SEAM,VISUAL-CELL-LIST-UNWRAP-INTERIOR,VISUAL-CELL-LIST-ROW-GUARD,TABLE-CELL-LIST-GUTTER,TABLE-CELL-RECOVERY-REVEAL,0140-EDITOR-CELL-HIT," +
         "0140-EDITOR-ROW-SEPARATORS,0140-EDITOR-COLUMN-SOURCE,0140-EDITOR-ROW-UPDATE,0140-EDITOR-EDGE-RESIZE,TABLE-CELL-EDGE-CLAMP,0140-EDITOR-EDGE-RELEASE,0140-EDITOR-INITIAL-WIDTH," +
         "0140-SEARCH-READABLE-VIEWPORT,0140-SEARCH-COMPACT-PADDING,0140-SEARCH-INITIAL-INERT,0140-SEARCH-TOGGLE-FOCUS," +
@@ -37706,6 +37773,7 @@ function proveSuiteNames() {
       REVERTS.filter((r) => {
         if (!r.suite) return false;
         return r.suite !== PROFILE_FIXTURE_SUITE && r.suite !== MOUNTED_INPUT_FIXTURE_SUITE && r.suite !== SPLIT_JOIN_INPUT_SUITE &&
+          r.suite !== COLD_AUTHORITY_SUITE &&
           r.suite !== LIST_FINAL_INPUT_SUITE && r.suite !== LIST_TOGGLE_SUITE && r.suite !== PRESENTATION_POSITION_SUITE &&
           r.suite !== STARTUP_CONSOLE_SUITE &&
           !declared.has(r.suite) && !VIRTUAL_SUITES[r.suite];

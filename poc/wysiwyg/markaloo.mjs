@@ -2134,7 +2134,7 @@ export function createSurface(viewer, callbacks) {
   }
 
   function selectedTableCell() {
-    if (!current() || composing) return null;
+    if (composing) return null;
     const selection = document.getSelection();
     if (selection.rangeCount !== 1) return null;
     const range = selection.getRangeAt(0);
@@ -2149,6 +2149,8 @@ export function createSurface(viewer, callbacks) {
       const table = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('table');
       if (!table || !viewer.contains(table)) return null;
     }
+    // Click and history-caret capture also ask about non-table selections.
+    if (!current()) return null;
     const cell = a === b ? a : null;
     return { cell, selection, range };
   }
@@ -2228,8 +2230,9 @@ export function createSurface(viewer, callbacks) {
 
   function syncTableToolbar() {
     const selected = selectedTableCell();
-    const points = !selected && current() ? selectionPoints() : null;
-    const mapped = !selected && current() && mappedSelection();
+    const textSelectionAllowed = !selected && current();
+    const points = textSelectionAllowed ? selectionPoints() : null;
+    const mapped = textSelectionAllowed && mappedSelection();
     const host = mapped && mappedPoint(document.getSelection().anchorNode, mapped.anchor);
     const location = host && listTextLocation(host.block.listText, host.run);
     const end = location && listTextLocation(host.block.listText, mapped.endListTextRun ?? host.run);
@@ -2563,13 +2566,19 @@ export function createSurface(viewer, callbacks) {
     else clearGap();
   });
   viewer.addEventListener('focusin', event => {
-    if (!current() || composing) return;
-    if (event.target.matches('td,th') && event.target !== tableInput && isTableInput(event.target)) {
-      focusTableInput(event.target);
-      document.getSelection().collapse(event.target, 0);
+    if (composing) return;
+    const target = event.target;
+    const cell = target.matches('td,th') && target !== tableInput;
+    const image = imageHosts.has(target);
+    const clearContext = !image && (activeImage || blockedImage || (contextTarget && hostFor(target)));
+    // Ordinary typing focus has no contextual state to update.
+    if ((!cell && !image && !clearContext) || !current()) return;
+    if (cell && isTableInput(target)) {
+      focusTableInput(target);
+      document.getSelection().collapse(target, 0);
     }
-    if (imageHosts.has(event.target)) selectImage(event.target);
-    else if (activeImage || blockedImage || hostFor(event.target)) {
+    if (image) selectImage(target);
+    else if (clearContext) {
       selectImage(null);
       contextTarget = null;
       blockedImage = false;
