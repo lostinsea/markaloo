@@ -1358,6 +1358,8 @@ window.MarkalooInlineFormatting = (() => {
     const tail = group.children.at(-1);
     const br = tail?.copy.nodeName === 'BR' && tail;
     const placeholder = !!(br && item && group.children.length === 1 && br.fragment?.opening === '<br>');
+    const boundary = br || group === top && group.children.find(child =>
+      child.copy.nodeName === 'BR' && child.end === start && child.fragment?.opening === '<br>');
     if (type === 'insertText' && (!data || !data.isWellFormed() || /[\r\n]/.test(data))) return null;
     let node, from, to, newSource, caretNode, caretOffset;
     if (placeholder && start === end && (start === br.start || start === br.end) && type === 'insertParagraph') {
@@ -1375,13 +1377,14 @@ window.MarkalooInlineFormatting = (() => {
       root.append(caretNode);
       newSource = encode(data, from, to);
       caretOffset = data.length;
-    } else if (br && start === end && type === 'insertText' && (start === br.end || placeholder && start === br.start)) {
-      ({ from, to } = visualFrameSource(br.fragment));
+    } else if (boundary && start === end && type === 'insertText' &&
+        (start === boundary.end || placeholder && start === boundary.start)) {
+      ({ from, to } = visualFrameSource(boundary.fragment));
       caretNode = root.ownerDocument.createTextNode(data);
-      if (placeholder) br.copy.replaceWith(caretNode);
+      if (placeholder) boundary.copy.replaceWith(caretNode);
       else {
         from = to;
-        br.copy.after(caretNode);
+        boundary.copy.after(caretNode);
       }
       newSource = encode(data, from, to);
       caretOffset = data.length;
@@ -1573,6 +1576,7 @@ window.MarkalooInlineFormatting = (() => {
         item.children.length === 1 && item.copy.textContent === '';
       const base = unwrap ? updated.point(node.parentNode, [...node.parentNode.childNodes].indexOf(node) + Number(afterEmpty)) :
         updated.point(node, 0);
+      if (afterEmpty) return base;
       return base + Math.max(0, Math.min(point, item.innerEnd) - item.innerStart);
     };
     const spell = edges => {
