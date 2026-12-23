@@ -1352,8 +1352,7 @@ window.MarkalooInlineFormatting = (() => {
       function collect(group) {
         for (const child of group.children) {
           if (child.children?.length) collect(child);
-          else if (child.copy.nodeType === Node.TEXT_NODE ? child.copy.data : child.copy.nodeType !== Node.ELEMENT_NODE ||
-              ['BR', 'IMG'].includes(child.copy.nodeName)) text.push(child);
+          else if (child.copy.nodeType === Node.TEXT_NODE ? child.copy.data : true) text.push(child);
         }
       }
       collect(top);

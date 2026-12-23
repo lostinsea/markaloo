@@ -6628,7 +6628,7 @@ function renderAdvancedPlacement(entry, releaseAnchor, forceMode = null, editorP
   if (forceMode === 'full' && projection?.source === source && projection.tab === tab &&
       projection.sequence === sequence && projection.generation === renderGeneration && !readingRenderCompletion &&
       !editorPreviewMermaidBusy() && !notesPanel.classList.contains('visible') &&
-      !searchPanel.classList.contains('visible') && editorScroll.matchesSource(source)) {
+      !searchPanel.classList.contains('visible') && editorScroll.readySource(source)) {
     // The mounted Visual frame is already the exact Advanced preview. Switching
     // presentations only changes the input surface and placement, not the DOM.
     positionPresentationViewport(saved, tab, source);
@@ -6921,7 +6921,7 @@ function advancedTableCellEdit(projection, before, source) {
   if (changed.length !== 1) return null;
   const { row, column, cell, left, right } = changed[0];
   if (!entry.body.rows[row] || entry.body.rows[row].cells.length !== record.rows[row].cells.length) return null;
-  const target = entry.body.rows[row].cells[column], value = source.slice(left, nextEnd);
+  const target = entry.body.rows[row].cells[column], value = source.slice(left, right + source.length - before.length);
   if (!target || target !== entry.body.rows[row]?.cells[column]) return null;
   let checked;
   try {
