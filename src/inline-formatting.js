@@ -1351,12 +1351,16 @@ window.MarkalooInlineFormatting = (() => {
       const text = [];
       function collect(group) {
         for (const child of group.children) {
-          if (child.copy.nodeType === Node.TEXT_NODE && child.copy.data) text.push(child);
-          else if (child.children) collect(child);
+          if (child.children?.length) collect(child);
+          else if (child.copy.nodeType === Node.TEXT_NODE ? child.copy.data : child.copy.nodeType !== Node.ELEMENT_NODE ||
+              ['BR', 'IMG'].includes(child.copy.nodeName)) text.push(child);
         }
       }
       collect(top);
-      if (text.length ? start <= text[0].start && end >= text.at(-1).end : start === 0 && end === top.end) {
+      const soleList = top.children.length === 1 && isCellList(top.children[0].copy) &&
+        top.children[0].children.length === 1;
+      if ((text.length ? start <= text[0].start && end >= text.at(-1).end : start === 0 && end === top.end) &&
+          (!soleList || start === 0 && end === top.end)) {
         // A whole-cell selection can start/end inside its first/last item.
         // Clear the exact cell body, including list frames, not each text run.
         root.replaceChildren();

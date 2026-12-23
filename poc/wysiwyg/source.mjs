@@ -1441,16 +1441,18 @@ export function createSession(source, {
     const base = current;
     const { source, records } = base;
     const left = records[first - 1], right = records[first];
-    if (before || !/^[\p{L}\p{N}]$/u.test(raw) || !left && !right ||
+    if (before && (right || at !== source.length || !/^(?:\r\n|\r(?!\n)|\n)$/.test(before)) ||
+        !/^[\p{L}\p{N}]$/u.test(raw) || !left && !right ||
         left && (!blankBounded(source, left.from, left.to, true) ||
-          !/^(?:\r\n|\r(?!\n)|\n){2,}$/.test(source.slice(left.to, at))) ||
+          !/^(?:\r\n|\r(?!\n)|\n){2,}$/.test(source.slice(left.to, at)) &&
+          !(!right && at === source.length && /^(?:\r\n|\r(?!\n)|\n)$/.test(source.slice(left.to, at)))) ||
         right && (right.from !== at || !/^(?:\r\n|\r(?!\n)|\n){2}$/.test(after)) ||
         !right && at !== source.length) return null;
     // A single literal cannot open Markdown. The neighboring root records and
     // both blank seams prove it cannot consume or be consumed by either side.
-    return buildLiteralGap(base, first, at, raw + after, paragraph, 'local');
+    return buildLiteralGap(base, first, at, before + raw + after, paragraph, 'local', undefined, before.length);
   }
-  function buildLiteralGap(base, first, at, insert, paragraph, validation, guard) {
+  function buildLiteralGap(base, first, at, insert, paragraph, validation, guard, leading = 0) {
     const { source, records, owners, state: { doc } } = base;
     if (doc.childCount !== records.length) return null;
     const shift = insert.length;
@@ -1462,8 +1464,8 @@ export function createSession(source, {
       if (owner && (owner.first !== i || owner.count !== 1 || owner.from !== from || owner.to !== to ||
           section.type !== nodes.section || section.attrs.id !== i)) return null;
       if (i === first) {
-        nextRecords.push({ from: at, to: at + 1, type: 'paragraph' });
-        nextOwners[first] = { from: at, to: at + 1, first, count: 1 };
+        nextRecords.push({ from: at + leading, to: at + leading + 1, type: 'paragraph' });
+        nextOwners[first] = { from: at + leading, to: at + leading + 1, first, count: 1 };
         children.push(nodes.section.create({ id: first }, paragraph));
       }
       const ordinal = children.length;
@@ -1472,10 +1474,15 @@ export function createSession(source, {
         { from: from + shift, to: to + shift, first: ordinal, count: 1 };
       children.push(owner && ordinal !== i ? nodes.section.create({ id: ordinal }, section.content) : section);
     }
+    if (first === records.length) {
+      nextRecords.push({ from: at + leading, to: at + leading + 1, type: 'paragraph' });
+      nextOwners[first] = { from: at + leading, to: at + leading + 1, first, count: 1 };
+      children.push(nodes.section.create({ id: first }, paragraph));
+    }
     const state = EditorState.create({ doc: nodes.doc.create(null, children) });
     const result = admit({ source: candidate, records: nextRecords, owners: nextOwners, validation },
       { from: at, to: at, insert }, state, guard, undefined, base);
-    return { ...result, paragraphStart: at };
+    return { ...result, paragraphStart: at + leading };
   }
   function insertionBoundary(at, reuseGap) {
     const { source, records } = current;

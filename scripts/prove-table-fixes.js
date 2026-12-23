@@ -102,6 +102,10 @@ const editor140SourceChecks = [
   /^140 whole-cell deletion clears list frames and keeps an empty-root caret$/,
   /^140 middle list conversion requests a mounted flat-list projection$/,
   /^140 Advanced entry reuses an exact mounted preview without rendering again$/,
+  /^140 whole-cell deletion preserves unselected images, comments and breaks$/,
+  /^140 terminal paragraph insertion owns its editor node before typing$/,
+  /^140 local Advanced table scroll rebases sealed text owners and their bodies$/,
+  /^140 stale Advanced scroll map takes light-format priming instead of reuse$/,
 ];
 const splitJoinChecks = {
   join: /^Visual boundary Backspace presents the trusted split join$/,
@@ -4754,8 +4758,21 @@ const REVERTS = [
       path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), "flatList: true, listConversion: true",
       "flatList: true, listConversion: false", 3],
     ["VISUAL-140-ADVANCED-ENTRY", "force a full render when Advanced already owns the mounted frame",
-      RENDERER, "if (forceMode === 'full' && projection?.source === source && projection.tab === tab &&",
-      "if (false && forceMode === 'full' && projection?.source === source && projection.tab === tab &&", 4],
+      RENDERER, "if (forceMode === 'full' && projection?.source === source && projection.tab === tab &&\n      projection.sequence === sequence && projection.generation === renderGeneration && !readingRenderCompletion &&",
+      "if (false && forceMode === 'full' && projection?.source === source && projection.tab === tab &&\n      projection.sequence === sequence && projection.generation === renderGeneration && !readingRenderCompletion &&", 4],
+    ["VISUAL-140-CELL-LEAVES", "erase unselected void leaves when all text in a cell is selected",
+      path.join(ROOT, "src", "inline-formatting.js"),
+      "else if (child.copy.nodeType === Node.TEXT_NODE ? child.copy.data : child.copy.nodeType !== Node.ELEMENT_NODE ||\n              ['BR', 'IMG'].includes(child.copy.nodeName)) text.push(child);",
+      "else if (child.copy.nodeType === Node.TEXT_NODE && child.copy.data) text.push(child);", 5],
+    ["VISUAL-140-EOF-PARAGRAPH", "commit an EOF paragraph without adding its editor node",
+      path.join(ROOT, "poc", "wysiwyg", "source.mjs"), "if (first === records.length) {",
+      "if (false && first === records.length) {", 6],
+    ["VISUAL-140-SEALED-TEXT", "publish unsealed text groups after an Advanced table edit",
+      path.join(ROOT, "src", "editor-scroll.js"), "const sealed = prior && sourceTextReceipts.get(prior);",
+      "const sealed = prior && null;", 7],
+    ["VISUAL-140-STALE-ADVANCED", "reuse a stale Advanced scroll map after a local Visual edit",
+      RENDERER, "!searchPanel.classList.contains('visible') && editorScroll.matchesSource(source)) {",
+      "!searchPanel.classList.contains('visible') && (editorScroll.matchesSource(source) || true)) {", 8],
   ].map(([id, what, file, from, to, index]) => ({
     id, what, file, from, to, suite: EDITOR_140_SOURCE_SUITE,
     expect: [editor140SourceChecks[index]], mustPass: [editor140SourceChecks[0]],
@@ -37196,7 +37213,7 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-LIST-FINAL-GRAPHEME,VISUAL-LIST-FINAL-GRAPHEME-EOF,VISUAL-MAPPED-LIST-TOGGLE,VISUAL-ADVANCED-POSITION-OFFSET,VISUAL-ADVANCED-POSITION-REPLACEMENT," +
         "VISUAL-LIST-TEXT-HOST,VISUAL-LIST-TEXT-MOUNTED-PATCH,VISUAL-LIST-TEXT-LOCAL-LEX," +
         "VISUAL-HEADING-MARKS-SOURCE,VISUAL-HEADING-MARKS-PROJECTION," +
-        "R1680,R1636,VISUAL-TABLE-EMPTY-ITEM-ENTER,VISUAL-140-TABLE-WORD,VISUAL-140-WHOLE-CELL,VISUAL-140-LIST-CONVERSION,VISUAL-140-ADVANCED-ENTRY,VISUAL-TABLE-EMPTY-ITEM-PLAIN-CARET,VISUAL-TABLE-LIST-TRAILING-BREAK,VISUAL-TABLE-LIST-MARKDOWN-SUFFIX,VISUAL-TABLE-LIST-NESTED-ENTER,VISUAL-TABLE-LIST-BREAK-SPELLING,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
+        "R1680,R1636,VISUAL-TABLE-EMPTY-ITEM-ENTER,VISUAL-140-TABLE-WORD,VISUAL-140-WHOLE-CELL,VISUAL-140-LIST-CONVERSION,VISUAL-140-ADVANCED-ENTRY,VISUAL-140-CELL-LEAVES,VISUAL-140-EOF-PARAGRAPH,VISUAL-140-SEALED-TEXT,VISUAL-140-STALE-ADVANCED,VISUAL-TABLE-EMPTY-ITEM-PLAIN-CARET,VISUAL-TABLE-LIST-TRAILING-BREAK,VISUAL-TABLE-LIST-MARKDOWN-SUFFIX,VISUAL-TABLE-LIST-NESTED-ENTER,VISUAL-TABLE-LIST-BREAK-SPELLING,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +

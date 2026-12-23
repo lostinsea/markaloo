@@ -171,6 +171,22 @@ test('the first literal in a gap stays local beside tables, lists and headings',
   }
 });
 
+test('the first literal in a terminal gap adds an editable paragraph at EOF', () => {
+  for (const ending of ['', '\n', '\n\n', '\r\n']) {
+    const source = 'Existing paragraph.' + ending;
+    const edit = createSession(source);
+    const result = edit.insertParagraph(source.length, 'Q');
+    assert.equal(result.status, 'changed');
+    assert.equal(edit.validation, ending ? 'local' : 'whole');
+    const paragraph = edit.renderedBlocks().find(block => block.from === result.paragraphStart);
+    assert.equal(paragraph.node.textContent, 'Q');
+    edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, paragraph.position + 2)));
+    assert.equal(edit.submit(insertVisualText(edit.state.tr, 'R')).status, 'changed');
+    assert.equal(edit.source, 'Existing paragraph.' + (ending === '\n' || ending === '\r\n' ? ending + ending :
+      ending || '\n\n') + 'QR');
+  }
+});
+
 test('a flat dash list with a link maps literal typing and Enter without a whole-source parse', () => {
   const source = '# Before\n\n- First\n- [link](https://example.test) Tail\n- Last\n\n## After';
   const edit = createSession(source);

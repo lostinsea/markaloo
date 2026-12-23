@@ -6628,12 +6628,16 @@ function renderAdvancedPlacement(entry, releaseAnchor, forceMode = null, editorP
   if (forceMode === 'full' && projection?.source === source && projection.tab === tab &&
       projection.sequence === sequence && projection.generation === renderGeneration && !readingRenderCompletion &&
       !editorPreviewMermaidBusy() && !notesPanel.classList.contains('visible') &&
-      !searchPanel.classList.contains('visible')) {
+      !searchPanel.classList.contains('visible') && editorScroll.matchesSource(source)) {
     // The mounted Visual frame is already the exact Advanced preview. Switching
     // presentations only changes the input surface and placement, not the DOM.
     positionPresentationViewport(saved, tab, source);
     releaseAnchor();
     return;
+  }
+  if (forceMode === 'full' && projection?.source === source && projection.tab === tab &&
+      projection.sequence === sequence && projection.generation === renderGeneration && !readingRenderCompletion) {
+    forceMode = 'light-format';
   }
   const viewport = { preservePosition: true, editorPreview, advancedTyping: !forceMode && entry };
   const initial = renderMarkdown(source, forceMode, viewport);

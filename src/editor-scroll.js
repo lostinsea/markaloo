@@ -2399,9 +2399,11 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
   function rebaseTablePreview(before, exact, table, row, column, start, end, insert, tableFrom, tableTo, canonicalBefore) {
     const refuse = reason => { tablePreviewRefusal = reason; return null; };
     const prior = committed, known = tableReceipts.get(table);
+    const sealed = prior && sourceTextReceipts.get(prior);
     const receipt = prior?.editableTables.get(table) ?? (known?.canonical === canonicalBefore ? known : null);
     if (!active() || frozen() || !prior || prior.original !== before || prior.selection !== identity()) return refuse('source');
     if (!receipt || !known) return refuse('receipt');
+    if (!sealed) return refuse('text-seal');
     if (!table.isConnected || !preview.contains(table)) return refuse('mounted');
     if (!/^[A-Za-z0-9 .,!()/-]*$/.test(before.slice(start, end)) ||
         !/^[A-Za-z0-9 .,!()/-]*$/.test(insert) || /[\r\n]/.test(before.slice(start, end) + insert)) return refuse('literal');
@@ -2436,7 +2438,11 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     const rebaseGroup = group => {
       if (group.element === table || table.contains(group.element)) return null;
       const runs = group.runs.map(rebaseRun);
-      return runs.includes(null) ? null : { ...group, runs };
+      const owners = group.owners?.map(entry => {
+        const moved = span(entry), body = entry.body && span(entry.body);
+        return moved && (!entry.body || body) ? { ...moved, ...(entry.body && { body }) } : null;
+      });
+      return runs.includes(null) || owners?.includes(null) ? null : { ...group, runs, ...(owners && { owners }) };
     };
     next.text = prior.text.slice(0, a) + insert + prior.text.slice(b);
     next.segments = [];
@@ -2471,7 +2477,10 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     });
     if (next.bindings.includes(null)) return refuse('bindings');
     next.textGroups = prior.textGroups.map(rebaseGroup).filter(Boolean);
-    next.editableText = prior.editableText.map(rebaseGroup).filter(Boolean);
+    const editable = sealed.groups.map(rebaseGroup);
+    if (editable.includes(null) && sealed.groups.some((group, i) => !editable[i] &&
+        group.element !== table && !table.contains(group.element))) return refuse('text-groups');
+    next.editableText = editable.filter(Boolean);
     next.captureOwners = prior.captureOwners.map(binding => span(binding));
     if (next.captureOwners.includes(null)) return refuse('owners');
     next.captureGaps = prior.captureGaps.map(span);

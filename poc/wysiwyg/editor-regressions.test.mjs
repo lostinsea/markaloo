@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { TextSelection } from 'prosemirror-state';
+import { createSession } from './source.mjs';
 
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
 function between(source, start, end) {
@@ -10,6 +12,7 @@ function between(source, start, end) {
   return source.slice(from, to);
 }
 const surface = read('./markaloo.mjs'), formatting = read('../../src/inline-formatting.js'), renderer = read('../../src/renderer.js');
+const scroll = read('../../src/editor-scroll.js');
 const doubleClick = between(surface, 'function tableWordDoubleClick(', 'function matchesProse(');
 const whole = between(formatting, '  function planVisualCellInput(', '  function visualFrameSource(');
 const submit = between(surface, '  function submitRange(', '  const projectsProse');
@@ -38,7 +41,7 @@ test('140 whole-cell deletion clears list frames and keeps an empty-root caret',
   let cleared = false;
   const child = { copy: { nodeType: 3, data: 'Beta' }, start: 1, end: 5 };
   const shape = { top: { children: [child], end: 8 }, root: { replaceChildren() { cleared = true; } }, groups: [] };
-  const context = vm.createContext({ Node: { TEXT_NODE: 3 } });
+  const context = vm.createContext({ Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 }, isCellList: () => false });
   vm.runInContext(`${whole}\nglobalThis.run=planVisualCellInput;`, context);
   const result = context.run(shape, 0, 8, 'deleteContentForward', null, () => assert.fail('whole deletion must not encode text'));
   assert.equal(result.whole, true);
@@ -46,6 +49,23 @@ test('140 whole-cell deletion clears list frames and keeps an empty-root caret',
   assert.deepEqual(Array.from(result.caret.path), []);
   assert.equal(result.caret.offset, 0);
   assert.equal(cleared, true);
+});
+
+test('140 whole-cell deletion preserves unselected images, comments and breaks', () => {
+  const context = vm.createContext({ Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 }, isCellList: () => false });
+  vm.runInContext(`${whole}\nglobalThis.run=planVisualCellInput;`, context);
+  for (const leaf of [
+    { copy: { nodeType: 1, nodeName: 'IMG' }, start: 0, end: 2 },
+    { copy: { nodeType: 8 }, start: 0, end: 1 },
+    { copy: { nodeType: 1, nodeName: 'BR' }, start: 5, end: 7 },
+  ]) {
+    const text = { copy: { nodeType: 3, data: 'Beta' }, start: 2, end: 6 };
+    const children = leaf.start < 2 ? [leaf, text] : [text, leaf];
+    const shape = { top: { children, end: 8 }, root: {}, groups: [] };
+    // The early whole-cell branch must fall through; this fake has no text
+    // unit provenance, so the ordinary ranged-delete path returns null.
+    assert.equal(context.run(shape, 2, 6, 'deleteContentBackward', null, () => null), null);
+  }
 });
 
 test('140 middle list conversion requests a mounted flat-list projection', () => {
@@ -71,8 +91,44 @@ test('140 Advanced entry reuses an exact mounted preview without rendering again
     renderGeneration: 1, readingRenderCompletion: null, editorPreviewMermaidBusy: () => false,
     notesPanel: { classList: { contains: () => false } }, searchPanel: { classList: { contains: () => false } },
     positionPresentationViewport: () => positioned++, renderMarkdown: () => rendered++,
+    editorScroll: { matchesSource: () => true },
   });
   vm.runInContext(`${advanced}\nglobalThis.run=renderAdvancedPlacement;`, context);
   context.run(entry, () => released++, 'full');
   assert.deepEqual([positioned, released, rendered], [1, 1, 0]);
+});
+
+test('140 terminal paragraph insertion owns its editor node before typing', () => {
+  const edit = createSession('Existing paragraph.\n\n');
+  const result = edit.insertParagraph(edit.source.length, 'Q');
+  assert.equal(result.status, 'changed');
+  const paragraph = edit.renderedBlocks().find(block => block.from === result.paragraphStart);
+  assert.equal(paragraph.node.textContent, 'Q');
+  edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, paragraph.position + 2)));
+  assert.equal(edit.state.selection.$cursor.parent.textContent, 'Q');
+});
+
+test('140 local Advanced table scroll rebases sealed text owners and their bodies', () => {
+  const method = between(scroll, '  function rebaseTablePreview(', '  function preparePlainPreviewUpdate(');
+  assert.match(method, /const sealed = prior && sourceTextReceipts\.get\(prior\)/);
+  assert.match(method, /sealed\.groups\.map\(rebaseGroup\)/);
+  assert.match(method, /body = entry\.body && span\(entry\.body\)/);
+});
+
+test('140 stale Advanced scroll map takes light-format priming instead of reuse', () => {
+  const entry = { source: 'same', tab: {}, revision: 1, sequence: 1, saved: {}, intent: {} };
+  const calls = [];
+  const context = vm.createContext({
+    visualRendered: { source: 'same', tab: entry.tab, sequence: 1, generation: 1 },
+    renderGeneration: 1, readingRenderCompletion: null, editorPreviewMermaidBusy: () => false,
+    notesPanel: { classList: { contains: () => false } }, searchPanel: { classList: { contains: () => false } },
+    positionPresentationViewport() {}, renderMarkdown: (source, mode) => { calls.push(mode); return Promise.resolve(); },
+    editorScroll: { matchesSource: () => false }, readingViewport: { isPermitCurrent: () => true, isIntentCurrent: () => true },
+    advancedPosition: entry, editorModeRevision: 1, advancedSequence: 1, fileOpenSequence: 1,
+    currentDocumentActionOwner: () => entry.tab, frozenForShutdown: () => false,
+    window: { CustomTabs: { snapshotExactEditorContent: () => 'same' } }, console,
+  });
+  vm.runInContext(`${advanced}\nglobalThis.run=renderAdvancedPlacement;`, context);
+  context.run(entry, () => {}, 'full');
+  assert.deepEqual(calls, ['light-format']);
 });
