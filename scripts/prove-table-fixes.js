@@ -94,6 +94,15 @@ const presentationPositionChecks = [
   /^replacement keeps offsets outside the edit and falls back near a removed anchor$/,
   /^a clipped list row uses the visible registered run, not the list start or duplicate text$/,
 ];
+const EDITOR_140_SOURCE_TEST = path.join(ROOT, "poc", "wysiwyg", "editor-regressions.test.mjs");
+const EDITOR_140_SOURCE_SUITE = "visual:editor-140-source";
+const editor140SourceChecks = [
+  /^140 editor source controls remain independently executable$/,
+  /^140 word double-click selects painted text but not table padding$/,
+  /^140 whole-cell deletion clears list frames and keeps an empty-root caret$/,
+  /^140 middle list conversion requests a mounted flat-list projection$/,
+  /^140 Advanced entry reuses an exact mounted preview without rendering again$/,
+];
 const splitJoinChecks = {
   join: /^Visual boundary Backspace presents the trusted split join$/,
   noReceipt: /^Visual boundary Backspace leaves an unproved start alone$/,
@@ -4734,6 +4743,24 @@ const REVERTS = [
       /^main table Bullet off then typing stays outside the list without a banner$/],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
+  ...[
+    ["VISUAL-140-TABLE-WORD", "open the table popup when a native double-click selects a word",
+      path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), "if (event.detail !== 2 || !cell || selection.rangeCount !== 1) return false;",
+      "if (event.detail === 2 || !cell || selection.rangeCount !== 1) return false;", 1],
+    ["VISUAL-140-WHOLE-CELL", "refuse whole-cell deletion when the selection includes list frames",
+      path.join(ROOT, "src", "inline-formatting.js"), "if ((type === 'deleteContentBackward' || type === 'deleteContentForward') && start < end) {",
+      "if (false && (type === 'deleteContentBackward' || type === 'deleteContentForward') && start < end) {", 2],
+    ["VISUAL-140-LIST-CONVERSION", "redraw the document after a middle-list conversion",
+      path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), "flatList: true, listConversion: true",
+      "flatList: true, listConversion: false", 3],
+    ["VISUAL-140-ADVANCED-ENTRY", "force a full render when Advanced already owns the mounted frame",
+      RENDERER, "if (forceMode === 'full' && projection?.source === source && projection.tab === tab &&",
+      "if (false && forceMode === 'full' && projection?.source === source && projection.tab === tab &&", 4],
+  ].map(([id, what, file, from, to, index]) => ({
+    id, what, file, from, to, suite: EDITOR_140_SOURCE_SUITE,
+    expect: [editor140SourceChecks[index]], mustPass: [editor140SourceChecks[0]],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  })),
   {
     id: "VISUAL-TABLE-EMPTY-ITEM-PLAIN-CARET",
     what: "restore the caret before the break when toggling off an empty final table list item",
@@ -36049,6 +36076,9 @@ function runSuite(suite) {
     return runNodeFixtureProofs(LIST_FINAL_INPUT_TEST, presentationPositionChecks.map(check => check.source).join("|"),
       presentationPositionChecks);
   }
+  if (suite === EDITOR_140_SOURCE_SUITE) {
+    return runNodeFixtureProofs(EDITOR_140_SOURCE_TEST, editor140SourceChecks.map(check => check.source).join("|"), editor140SourceChecks);
+  }
   const virtual = VIRTUAL_SUITES[suite];
   const npmScript = virtual ? virtual.npmScript : suite || "test:tables";
   if (virtual?.environment.SEC08_OWNED_METADATA_FOCUSED_HARNESS === "1") {
@@ -37166,7 +37196,7 @@ function proveCompanionTranscriptRoles() {
         "VISUAL-LIST-FINAL-GRAPHEME,VISUAL-LIST-FINAL-GRAPHEME-EOF,VISUAL-MAPPED-LIST-TOGGLE,VISUAL-ADVANCED-POSITION-OFFSET,VISUAL-ADVANCED-POSITION-REPLACEMENT," +
         "VISUAL-LIST-TEXT-HOST,VISUAL-LIST-TEXT-MOUNTED-PATCH,VISUAL-LIST-TEXT-LOCAL-LEX," +
         "VISUAL-HEADING-MARKS-SOURCE,VISUAL-HEADING-MARKS-PROJECTION," +
-        "R1680,R1636,VISUAL-TABLE-EMPTY-ITEM-ENTER,VISUAL-TABLE-EMPTY-ITEM-PLAIN-CARET,VISUAL-TABLE-LIST-TRAILING-BREAK,VISUAL-TABLE-LIST-MARKDOWN-SUFFIX,VISUAL-TABLE-LIST-NESTED-ENTER,VISUAL-TABLE-LIST-BREAK-SPELLING,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
+        "R1680,R1636,VISUAL-TABLE-EMPTY-ITEM-ENTER,VISUAL-140-TABLE-WORD,VISUAL-140-WHOLE-CELL,VISUAL-140-LIST-CONVERSION,VISUAL-140-ADVANCED-ENTRY,VISUAL-TABLE-EMPTY-ITEM-PLAIN-CARET,VISUAL-TABLE-LIST-TRAILING-BREAK,VISUAL-TABLE-LIST-MARKDOWN-SUFFIX,VISUAL-TABLE-LIST-NESTED-ENTER,VISUAL-TABLE-LIST-BREAK-SPELLING,R1635,R1634,R1633,R1632,R1631,R1630,R1629,R1628,R1627,R1626,R1625,R1624,R1604,R1605,R1602,R1603,R1600,R1601,R1844,R1845,R1846,R1847,R1595,R1594,R1593,CORPUS-REQUIRED-CELL,CORPUS-REQUIRED-REMEASUREMENT," +
         "TABLE-INSERT-CLICK-CARET,TABLE-INSERT-LIVE-LINE,TABLE-INSERT-CLOSED-FENCE-GAP,TABLE-PROTECTED-RANGE-PREFLIGHT,TABLE-PROTECTED-RANGE-LONE-CR,TABLE-INSERT-QUOTED-FENCE,TABLE-INSERT-TERMINAL-LIST-FENCE,TABLE-INSERT-LIST-TABS,TABLE-INSERT-BLANK-TAB-MARKER,TABLE-INSERT-CLOSER-SPACES,TABLE-INSERT-RAW-HTML-SCAN,TABLE-INSERT-NESTED-HTML-SCAN,TABLE-INSERT-RAW-HTML-OPENER-BOUND,TABLE-INSERT-MOVED-CLICK,TABLE-INSERT-BOTTOM-PADDING,TABLE-INSERT-LATE-WARNING,TABLE-INSERT-EMPTY-DEFAULTS," +
         "WINDOWS-SETUP-HIDDEN-CLIENT,WINDOWS-UPDATER-GUI-VISIBILITY,WINDOWS-SETUP-FOLIA-WARNING,WINDOWS-UPDATE-SCOPE-CHOOSER,HEADING-MOUSE-SELECTION," +
         "0140-RENDER-HIGHLIGHT,0140-RENDER-SEARCH-RUNS,0140-RENDER-TABLE-RECEIPT,0140-RENDER-SEAL,0140-RENDER-STALE-SEAL,0140-RENDER-PRE-WHITESPACE,0140-RENDER-AUTHORED-MARKER," +
@@ -37859,6 +37889,7 @@ function proveSuiteNames() {
         return r.suite !== PROFILE_FIXTURE_SUITE && r.suite !== MOUNTED_INPUT_FIXTURE_SUITE && r.suite !== SPLIT_JOIN_INPUT_SUITE &&
           r.suite !== COLD_AUTHORITY_SUITE &&
           r.suite !== LIST_FINAL_INPUT_SUITE && r.suite !== LIST_TOGGLE_SUITE && r.suite !== PRESENTATION_POSITION_SUITE &&
+          r.suite !== EDITOR_140_SOURCE_SUITE &&
           r.suite !== STARTUP_CONSOLE_SUITE &&
           !declared.has(r.suite) && !VIRTUAL_SUITES[r.suite];
       }).map((r) => `${r.id} -> ${r.suite}`),

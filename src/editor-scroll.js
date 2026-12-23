@@ -20,6 +20,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
   let lastReadingCaptureFailure = null;
   let pendingSource = false, lastEditor = 0, lastPreview = 0;
   let pendingNestedWheel = null;
+  let tablePreviewRefusal = null;
   const stats = { builds: 0, scrolls: 0, writes: 0, callbacks: [] };
 
   function clearGeometry() {
@@ -1229,11 +1230,17 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
   }
   function tablePresentation(table) {
     const selector = 'span.search-highlight';
-    if (!table.querySelector(selector)) return table.innerHTML;
+    const editor = 'td[contenteditable],th[contenteditable],td[tabindex],th[tabindex]';
+    if (!table.querySelector(selector) && !table.querySelector(editor)) return table.innerHTML;
     const copy = table.cloneNode(true);
     // Search wrappers are presentation only, including before deferred Prism runs.
     for (const span of copy.querySelectorAll(selector)) {
       if (readingHighlight(span)) span.replaceWith(...span.childNodes);
+    }
+    // Visual's caret and keyboard bindings are not authored table markup.
+    for (const cell of copy.querySelectorAll(editor)) {
+      if (cell.getAttribute('contenteditable') === 'true') cell.removeAttribute('contenteditable');
+      if (cell.getAttribute('tabindex') === '0') cell.removeAttribute('tabindex');
     }
     return copy.innerHTML;
   }
@@ -2389,6 +2396,118 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
   }
 
   const shiftedPreviewViews = new WeakMap();
+  function rebaseTablePreview(before, exact, table, row, column, start, end, insert, tableFrom, tableTo, canonicalBefore) {
+    const refuse = reason => { tablePreviewRefusal = reason; return null; };
+    const prior = committed, known = tableReceipts.get(table);
+    const receipt = prior?.editableTables.get(table) ?? (known?.canonical === canonicalBefore ? known : null);
+    if (!active() || frozen() || !prior || prior.original !== before || prior.selection !== identity()) return refuse('source');
+    if (!receipt || !known) return refuse('receipt');
+    if (!table.isConnected || !preview.contains(table)) return refuse('mounted');
+    if (!/^[A-Za-z0-9 .,!()/-]*$/.test(before.slice(start, end)) ||
+        !/^[A-Za-z0-9 .,!()/-]*$/.test(insert) || /[\r\n]/.test(before.slice(start, end) + insert)) return refuse('literal');
+    const next = new Source(exact);
+    if (next.source !== editor.value) return refuse('editor');
+    const segment = prior.segments.find(item => item.linear && item.start <= start && end <= item.end &&
+      (start !== item.start || item.exactStart) && (end !== item.end || item.exactEnd));
+    if (!segment) return refuse('segment');
+    const a = segment.from + start - segment.start, b = segment.from + end - segment.start;
+    if (prior.text.slice(a, b) !== before.slice(start, end)) return refuse('text');
+    const delta = insert.length - (end - start);
+    const normalized = position => before.slice(0, position).replace(/\r\n?/g, '\n').length;
+    const left = normalized(start), right = normalized(end);
+    const shift = position => position >= right ? position + delta : position;
+    const span = item => {
+      if (item.start >= right) return { ...item, start: item.start + delta, end: item.end + delta };
+      if (item.end <= left) return item;
+      if (item.start <= left && right <= item.end) return { ...item, end: item.end + delta };
+      return null;
+    };
+    const shiftView = view => {
+      if (!view) return view;
+      const first = view.at(0), last = view.at(view.text.length);
+      if (first >= right) return { ...view, at: offset => view.at(offset) + delta };
+      if (last <= left) return view;
+      return null;
+    };
+    const rebaseRun = run => {
+      const view = shiftView(run.view);
+      return view ? { ...run, view } : null;
+    };
+    const rebaseGroup = group => {
+      if (group.element === table || table.contains(group.element)) return null;
+      const runs = group.runs.map(rebaseRun);
+      return runs.includes(null) ? null : { ...group, runs };
+    };
+    next.text = prior.text.slice(0, a) + insert + prior.text.slice(b);
+    next.segments = [];
+    for (const item of prior.segments) {
+      if (item.to <= a) next.segments.push(item);
+      else if (item.from >= b) next.segments.push({ ...item, from: item.from + delta, to: item.to + delta,
+        start: item.start + delta, end: item.end + delta });
+      else if (item === segment) {
+        if (a > item.from) next.segments.push({ ...item, to: a, end: start, exactEnd: true });
+        if (insert.length) next.segments.push({ from: a, to: a + insert.length, start, end: start + insert.length,
+          linear: true, exactStart: true, exactEnd: true });
+        if (b < item.to) next.segments.push({ ...item, from: a + insert.length, to: item.to + delta,
+          start: start + insert.length, end: item.end + delta, exactStart: true });
+      } else return refuse('split-segment');
+    }
+    if (!next.segments.length) return refuse('segments');
+    next.protected = prior.protected.map(item => {
+      if (item.start >= b) return { start: item.start + delta, end: item.end + delta };
+      if (item.end <= a) return item;
+      return null;
+    });
+    if (next.protected.includes(null)) return refuse('protected');
+    next.specials = Object.fromEntries(Object.entries(prior.specials).map(([kind, entries]) =>
+      [kind, entries.map(item => ({ ...item, start: shift(item.start), end: shift(item.end),
+        lines: item.lines.map(shift) }))]));
+    next.warnings = new Set(prior.warnings);
+    next.visualTableLinks = prior.visualTableLinks;
+    next.bindings = prior.bindings.map(binding => {
+      const moved = span(binding);
+      return moved && { ...moved, lines: binding.lines.map(shift),
+        ...(binding.codeLines && { codeLines: binding.codeLines.map(line => ({ ...line, offset: shift(line.offset) })) }) };
+    });
+    if (next.bindings.includes(null)) return refuse('bindings');
+    next.textGroups = prior.textGroups.map(rebaseGroup).filter(Boolean);
+    next.editableText = prior.editableText.map(rebaseGroup).filter(Boolean);
+    next.captureOwners = prior.captureOwners.map(binding => span(binding));
+    if (next.captureOwners.includes(null)) return refuse('owners');
+    next.captureGaps = prior.captureGaps.map(span);
+    if (next.captureGaps.includes(null)) return refuse('gaps');
+    next.editableTables = new Map();
+    for (const [item, value] of prior.editableTables) {
+      const moved = span(value);
+      if (!moved) return refuse('tables');
+      next.editableTables.set(item, moved);
+    }
+    if (!next.editableTables.has(table)) {
+      const start = before.slice(0, tableFrom).replace(/\r\n?/g, '\n').length;
+      const end = before.slice(0, tableTo).replace(/\r\n?/g, '\n').length;
+      next.editableTables.set(table, { ...receipt, start, end: end + delta });
+    }
+    const canonical = document.createElement('template');
+    canonical.innerHTML = receipt.canonical;
+    const original = canonical.content.querySelector('tr');
+    if (!original || !canonical.content.querySelectorAll('tr')[row]?.children[column]) return refuse('canonical');
+    const cell = canonical.content.querySelectorAll('tr')[row].children[column];
+    return () => {
+      if (committed !== prior || prior.selection !== identity() || !table.isConnected || !preview.contains(table) ||
+          !table.rows[row]?.cells[column]) return refuse('mounted');
+      cell.innerHTML = table.rows[row].cells[column].innerHTML;
+      const value = { ...next.editableTables.get(table), canonical: canonical.innerHTML };
+      next.editableTables.set(table, value);
+      committed = next;
+      pendingSource = false;
+      tableReceipts.set(table, { ...value, presented: tablePresentation(table) });
+      sourceTextReceipts.set(next, Object.freeze({ groups: next.editableText, gaps: next.captureGaps }));
+      for (const group of next.editableText) textReceipts.set(group.element, group);
+      invalidate();
+      tablePreviewRefusal = null;
+      return { prior, source: next };
+    };
+  }
   function preparePlainPreviewUpdate(before, exact, body, from, to, text) {
     const prior = committed, sealed = prior && sourceTextReceipts.get(prior);
     if (!active() || frozen() || !sealed || prior.original !== before || prior.selection !== identity()) return null;
@@ -3099,6 +3218,8 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
   return {
     source: text => new Source(text),
     preparePlainPreviewUpdate,
+    rebaseTablePreview,
+    matchesSource(text) { return committed?.original === text && committed.selection === identity(); },
     bindReadingPresentation,
     publishTextSource,
     captureVisibleText, viewBookmarkText, viewBookmarkDiagram,
@@ -3166,6 +3287,12 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     captureTextRange,
     sealTextSource,
     captureTableDecoration(table) { return tablePresentation(table); },
+    noteTableProjection(table, canonical, before) {
+      const receipt = tableReceipts.get(table);
+      if (!receipt || !table.isConnected || !preview.contains(table)) return false;
+      tableReceipts.set(table, { ...receipt, canonical, presented: tablePresentation(table) });
+      return true;
+    },
     sealTableDecoration(source, table, before) {
       const receipt = source?.editableTables.get(table), sealed = tableReceipts.get(table);
       if (!receipt || source !== committed || source.selection !== identity() || source.source !== editor.value ||
@@ -3185,7 +3312,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     invalidate,
     diagnostics() {
       return { ready: !!usable() && anchors.length > 0, pendingGeometry: dirty || !!frame, owner, anchors: anchors.length,
-        lastReadingCaptureFailure,
+        lastReadingCaptureFailure, tablePreviewRefusal,
         pendingSource, builds: stats.builds, scrolls: stats.scrolls, writes: stats.writes,
         matchesSource: committed?.source === editor.value, selection: identity(),
         mappedSelection: committed?.selection ?? null,

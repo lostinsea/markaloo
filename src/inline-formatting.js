@@ -1347,6 +1347,22 @@ window.MarkalooInlineFormatting = (() => {
 
   function planVisualCellInput(shape, start, end, type, data, encode) {
     const { top, root, groups } = shape;
+    if ((type === 'deleteContentBackward' || type === 'deleteContentForward') && start < end) {
+      const text = [];
+      function collect(group) {
+        for (const child of group.children) {
+          if (child.copy.nodeType === Node.TEXT_NODE && child.copy.data) text.push(child);
+          else if (child.children) collect(child);
+        }
+      }
+      collect(top);
+      if (text.length ? start <= text[0].start && end >= text.at(-1).end : start === 0 && end === top.end) {
+        // A whole-cell selection can start/end inside its first/last item.
+        // Clear the exact cell body, including list frames, not each text run.
+        root.replaceChildren();
+        return { from: 0, to: 0, newSource: '', caret: { path: [], offset: 0 }, whole: true };
+      }
+    }
     const items = groups.filter(group => group.copy.nodeName === 'LI' &&
       isCellList(group.copy.parentElement) && group.copy.parentElement.parentNode === root &&
       cellListOrder(group.copy.parentElement) != null && group.copy.attributes.length === 0);
@@ -1752,7 +1768,7 @@ window.MarkalooInlineFormatting = (() => {
               '&#32;'.repeat(spaces.length) : spaces);
         });
         if (!plan) return null;
-        const next = candidate(plan.from, plan.to, plan.newSource);
+        const next = plan.whole ? '' : candidate(plan.from, plan.to, plan.newSource);
         if (matches(next)) return { source: next, caret: plan.caret };
         if (input.type !== 'insertText') return null;
         const from = offsets[plan.from], to = from + plan.newSource.length;

@@ -277,7 +277,7 @@ test('a mounted last-letter removal keeps both owned Mermaid wrappers and rebase
       _blockHash: text => text, isCanonicalPlainText: body => body === letter && body.canonical !== false,
       canPatchVisualProjection: (owner, value, text) => owner === 1 && value === liveProjection && text === after,
       beginProjectedViewerMutation() { if (change === 'focus-during-mutation') document.activeElement = null; },
-      visualProjectedDraft: null, visualRendered: projection,
+      visualProjectedDraft: null, visualRendered: projection, projectHeadingFolds() {},
       block: { ...blocks[1], node: { textContent: 'x' } },
     });
     assert.equal(source[16], 'x');
