@@ -1549,7 +1549,78 @@ async function runTableCellKeys() {
   console.log(`${literalTyped ? 'PASS' : 'FAIL'}  live Table types autolinks and emoji shortcodes literally`);
   if (literalTyped) await save(literalSource, file);
   else console.log('NOT RUN  exact disk Save requires admission of the literal text');
-  return tableCheckResult(true, true, repaired, literalTyped);
+  return tableCheckResult(true, true, repaired, literalTyped, ...await runRenderedTableListExit());
+}
+
+async function runRenderedTableListExit() {
+  const source = '# Table list exit\r\n\r\n| A | B |\r\n| --- | --- |\r\n' +
+    '| Before <ul><li>selected</li><li><br></li></ul> after | Keep |';
+  const cell = '#viewer tbody td:first-child', status = '#wysiwyg-surface [role=status]';
+  const results = [];
+  const check = (label, passed) => {
+    results.push(passed);
+    console.log(`${passed ? 'PASS' : 'FAIL'}  ${label}`);
+  };
+  const setup = async name => {
+    const file = path.join(evidence, `table-list-exit-${name}.md`);
+    fs.writeFileSync(file, source);
+    await open(file, 'Table list exit');
+    await waitPage('exact table list exit owner', `visualRendered?.source === ${q(source)} && !readingRenderCompletion`);
+    await pointer(cell);
+    await page(`(() => {
+      const cell = document.querySelector(${q(cell)}), item = cell.querySelector('li:last-child');
+      cell.scrollIntoView({block:'center',behavior:'instant'});
+      cell.focus({preventScroll:true});
+      getSelection().collapse(item, 0);
+    })()`);
+    await frame();
+    return file;
+  };
+  const message = () => page(`document.querySelector(${q(status)}).textContent`);
+  await setup('enter');
+  shortcut('Enter');
+  await frame();
+  const continued = source.replace('</li><li><br></li></ul>', '</li><li><br></li><li><br></li></ul>');
+  if (await exact() !== continued) console.log('TABLE ENTER STATE', await exact(), await message(), await page(`(() => {
+    const c=document.querySelector(${q(cell)}), s=getSelection(); return {items:c.querySelectorAll('li').length,
+      focus:document.activeElement?.tagName, selection:s.focusNode?.nodeName, offset:s.focusOffset};
+  })()`));
+  check('native Enter in an empty rendered table item continues without a banner',
+    await exact() === continued && await message() === '' &&
+      await page(`document.querySelectorAll(${q(`${cell} li`)}).length === 3 &&
+        document.querySelector(${q(`${cell} li:last-child`)}).contains(getSelection().focusNode)`));
+  if (await exact() !== source) {
+    await click(action('undo'));
+    await frame();
+    await assertExact('empty table item Enter Undo restores its independent setup', source);
+  }
+  const file = await setup('toggle');
+  await pointer(action('bullet'), { scroll:false });
+  await frame();
+  const toggled = source.replace('<li><br></li></ul>', '</ul><br>');
+  await win.webContents.insertText('outside');
+  await frame();
+  const typed = toggled.replace('<br> after', '<br>outside after');
+  if (await exact() !== typed) console.log('TABLE TOGGLE STATE', await exact(), await message(), await page(`(() => {
+    const c=document.querySelector(${q(cell)}), s=getSelection(); return {items:c.querySelectorAll('li').length,
+      focus:document.activeElement?.tagName, selection:s.focusNode?.nodeName, offset:s.focusOffset};
+  })()`));
+  const outside = await exact() === typed && await message() === '' && await page(`(() => {
+    const selection = getSelection(), cell = document.querySelector(${q(cell)});
+    return document.activeElement === cell && !selection.focusNode.parentElement?.closest('li') &&
+      cell.textContent.includes('outside');
+  })()`);
+  check('main table Bullet off then typing stays outside the list without a banner', outside);
+  if (outside) {
+    await click(action('undo'));
+    await frame();
+    await assertExact('main table outside typing Undo restores the plain caret', toggled);
+    await click(action('redo'));
+    await frame();
+    await assertExact('main table outside typing Redo restores exact source', typed);
+    await save(typed, file);
+  }
+  return results;
 }
 
 async function runEmptyBlockActions() {
