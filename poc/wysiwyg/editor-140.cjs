@@ -3,12 +3,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const q = JSON.stringify;
-
+const fixture = '# Editor 140\n\n' +
+  '| Name | Value |\n| --- | --- |\n| Alpha <ul><li>Beta</li><li>Gamma</li></ul> Omega | Keep |\n\n' +
+  'Start prose here.\n\n## Middle\n\n- First\n- Second\n- Third\n\n## Tail\n\nLast paragraph.\n';
 module.exports = async ({ win, evidence, action, open, page, frame, waitPage, pointer, click, shortcut, exact, screenshot }) => {
   const file = path.join(evidence, 'editor-140.md');
-  const source = '# Editor 140\n\n' +
-    '| Name | Value |\n| --- | --- |\n| Alpha <ul><li>Beta</li><li>Gamma</li></ul> Omega | Keep |\n\n' +
-    'Start prose here.\n\n## Middle\n\n- First\n- Second\n- Third\n\n## Tail\n\nLast paragraph.\n';
+  const source = fixture;
   fs.writeFileSync(file, source);
   await open(file, 'Editor 140');
   await page('zoomLevel = 140; updateZoom()');
@@ -19,6 +19,8 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
   assert.equal(scale.zoom, 140);
   assert.equal(scale.css, '1.4');
   assert.ok(Math.abs(scale.dpr - 1.4) < 0.02, `physical/browser scale: ${q(scale)}`);
+  scale.compositor = 'not measured; DOM/RAF and screenshots only';
+  fs.writeFileSync(path.join(evidence, 'editor-140-scale.json'), JSON.stringify(scale, null, 2));
   const results = [], times = [];
   const check = (name, passed) => { results.push(passed); console.log(`${passed ? 'PASS' : 'FAIL'} ${name}`); };
   const ready = () => waitPage('exact Visual projection', 'visualRendered?.source === window.CustomTabs.snapshotExactEditorContent() && !readingRenderCompletion');
@@ -157,6 +159,13 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
   check('Advanced table-cell edit retains the mounted table and avoids a document render',
     await page('viewer.querySelector("table") === window.editor140Table') && Boolean(table));
   await screenshot('editor-140-advanced-table.png');
+  const mid = (await exact()).indexOf('| Fast |') + 3;
+  await page(`markdownEditor.setSelectionRange(${mid},${mid}); markdownEditor.focus()`);
+  await win.webContents.insertText('X');
+  await waitPage('mid-cell Advanced input retains the suffix', `visualRendered?.source === window.CustomTabs.snapshotExactEditorContent() &&
+    viewer.querySelector('td:last-child')?.textContent === 'FXast' && viewer.querySelector('table') === window.editor140Table`);
+  check('mid-cell Advanced typing retains the unchanged suffix without replacing the table',
+    await page('viewer.querySelector("table") === window.editor140Table'));
   const paragraphStart = (await exact()).indexOf('\nT\n');
   await page(`markdownEditor.setSelectionRange(${paragraphStart + 2},${paragraphStart + 2}); markdownEditor.focus()`);
   await win.webContents.insertText('V');
@@ -167,3 +176,4 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
   fs.writeFileSync(path.join(evidence, 'editor-140-timings.json'), JSON.stringify(times, null, 2));
   return results;
 };
+module.exports.fixture = fixture;

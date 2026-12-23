@@ -58,6 +58,8 @@ test('140 whole-cell deletion preserves unselected images, comments and breaks',
     { copy: { nodeType: 1, nodeName: 'IMG' }, start: 0, end: 2 },
     { copy: { nodeType: 8 }, start: 0, end: 1 },
     { copy: { nodeType: 1, nodeName: 'BR' }, start: 5, end: 7 },
+    { copy: { nodeType: 1, nodeName: 'SPAN' }, start: 0, end: 2 },
+    { copy: { nodeType: 1, nodeName: 'A' }, start: 0, end: 2 },
   ]) {
     const text = { copy: { nodeType: 3, data: 'Beta' }, start: 2, end: 6 };
     const children = leaf.start < 2 ? [leaf, text] : [text, leaf];
@@ -91,7 +93,7 @@ test('140 Advanced entry reuses an exact mounted preview without rendering again
     renderGeneration: 1, readingRenderCompletion: null, editorPreviewMermaidBusy: () => false,
     notesPanel: { classList: { contains: () => false } }, searchPanel: { classList: { contains: () => false } },
     positionPresentationViewport: () => positioned++, renderMarkdown: () => rendered++,
-    editorScroll: { matchesSource: () => true },
+    editorScroll: { readySource: () => true },
   });
   vm.runInContext(`${advanced}\nglobalThis.run=renderAdvancedPlacement;`, context);
   context.run(entry, () => released++, 'full');
@@ -106,6 +108,19 @@ test('140 terminal paragraph insertion owns its editor node before typing', () =
   assert.equal(paragraph.node.textContent, 'Q');
   edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, paragraph.position + 2)));
   assert.equal(edit.state.selection.$cursor.parent.textContent, 'Q');
+  const unicode = createSession('Existing paragraph.\n\n');
+  const inserted = unicode.insertParagraph(unicode.source.length, '𐐀');
+  const record = unicode.renderedBlocks().find(block => block.from === inserted.paragraphStart);
+  assert.equal(record.to - record.from, 2);
+  assert.equal(record.node.textContent, '𐐀');
+});
+
+test('140 EOF local insertion refuses unclosed fenced and HTML blocks', () => {
+  for (const source of ['```\ncode\n', '<!--\nopen\n', '<pre>\nx\n']) {
+    const edit = createSession(source);
+    assert.equal(edit.insertParagraph(source.length, 'Q').status, 'rejected');
+    assert.equal(edit.source, source);
+  }
 });
 
 test('140 local Advanced table scroll rebases sealed text owners and their bodies', () => {
@@ -123,7 +138,7 @@ test('140 stale Advanced scroll map takes light-format priming instead of reuse'
     renderGeneration: 1, readingRenderCompletion: null, editorPreviewMermaidBusy: () => false,
     notesPanel: { classList: { contains: () => false } }, searchPanel: { classList: { contains: () => false } },
     positionPresentationViewport() {}, renderMarkdown: (source, mode) => { calls.push(mode); return Promise.resolve(); },
-    editorScroll: { matchesSource: () => false }, readingViewport: { isPermitCurrent: () => true, isIntentCurrent: () => true },
+    editorScroll: { readySource: () => false }, readingViewport: { isPermitCurrent: () => true, isIntentCurrent: () => true },
     advancedPosition: entry, editorModeRevision: 1, advancedSequence: 1, fileOpenSequence: 1,
     currentDocumentActionOwner: () => entry.tab, frozenForShutdown: () => false,
     window: { CustomTabs: { snapshotExactEditorContent: () => 'same' } }, console,
@@ -131,4 +146,9 @@ test('140 stale Advanced scroll map takes light-format priming instead of reuse'
   vm.runInContext(`${advanced}\nglobalThis.run=renderAdvancedPlacement;`, context);
   context.run(entry, () => {}, 'full');
   assert.deepEqual(calls, ['light-format']);
+});
+
+test('140 mid-cell Advanced edit includes the unchanged suffix', () => {
+  const method = between(renderer, 'function advancedTableCellEdit(', 'function patchAdvancedPreview(');
+  assert.match(method, /value = source\.slice\(left, right \+ source\.length - before\.length\)/);
 });

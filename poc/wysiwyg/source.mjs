@@ -1443,6 +1443,7 @@ export function createSession(source, {
     const left = records[first - 1], right = records[first];
     if (before && (right || at !== source.length || !/^(?:\r\n|\r(?!\n)|\n)$/.test(before)) ||
         !/^[\p{L}\p{N}]$/u.test(raw) || !left && !right ||
+        !right && !['paragraph', 'heading'].includes(left?.type) ||
         left && (!blankBounded(source, left.from, left.to, true) ||
           !/^(?:\r\n|\r(?!\n)|\n){2,}$/.test(source.slice(left.to, at)) &&
           !(!right && at === source.length && /^(?:\r\n|\r(?!\n)|\n)$/.test(source.slice(left.to, at)))) ||
@@ -1456,6 +1457,7 @@ export function createSession(source, {
     const { source, records, owners, state: { doc } } = base;
     if (doc.childCount !== records.length) return null;
     const shift = insert.length;
+    const width = paragraph.content.size;
     const candidate = source.slice(0, at) + insert + source.slice(at);
     const nextRecords = records.slice(0, first), nextOwners = [], children = [];
     for (let i = 0; i < records.length; i++) {
@@ -1464,8 +1466,8 @@ export function createSession(source, {
       if (owner && (owner.first !== i || owner.count !== 1 || owner.from !== from || owner.to !== to ||
           section.type !== nodes.section || section.attrs.id !== i)) return null;
       if (i === first) {
-        nextRecords.push({ from: at + leading, to: at + leading + 1, type: 'paragraph' });
-        nextOwners[first] = { from: at + leading, to: at + leading + 1, first, count: 1 };
+        nextRecords.push({ from: at + leading, to: at + leading + width, type: 'paragraph' });
+        nextOwners[first] = { from: at + leading, to: at + leading + width, first, count: 1 };
         children.push(nodes.section.create({ id: first }, paragraph));
       }
       const ordinal = children.length;
@@ -1475,8 +1477,8 @@ export function createSession(source, {
       children.push(owner && ordinal !== i ? nodes.section.create({ id: ordinal }, section.content) : section);
     }
     if (first === records.length) {
-      nextRecords.push({ from: at + leading, to: at + leading + 1, type: 'paragraph' });
-      nextOwners[first] = { from: at + leading, to: at + leading + 1, first, count: 1 };
+      nextRecords.push({ from: at + leading, to: at + leading + width, type: 'paragraph' });
+      nextOwners[first] = { from: at + leading, to: at + leading + width, first, count: 1 };
       children.push(nodes.section.create({ id: first }, paragraph));
     }
     const state = EditorState.create({ doc: nodes.doc.create(null, children) });

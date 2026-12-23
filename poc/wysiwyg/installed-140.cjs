@@ -1,0 +1,116 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const scenario = require('./editor-140.cjs');
+
+const executable = process.env.MARKALOO_PREVIEW_EXE;
+const evidence = process.env.MARKALOO_INSTALLED_140_EVIDENCE;
+if (!executable || !evidence || !path.isAbsolute(executable) || !path.isAbsolute(evidence)) {
+  throw new Error('Set MARKALOO_PREVIEW_EXE and MARKALOO_INSTALLED_140_EVIDENCE to absolute paths');
+}
+fs.mkdirSync(evidence, { recursive: true });
+const file = path.join(evidence, 'editor-140.md');
+fs.writeFileSync(file, scenario.fixture);
+const port = 9237, endpoint = `http://127.0.0.1:${port}`;
+const child = spawn(executable, ['--no-sandbox', '--force-device-scale-factor=1.4',
+  `--remote-debugging-port=${port}`, file], { stdio: 'ignore' });
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const q = JSON.stringify;
+let socket, next = 0;
+const pending = new Map();
+async function command(method, params = {}) {
+  const id = ++next;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+}
+async function target() {
+  for (let i = 0; i < 100; i++) {
+    try {
+      const response = await fetch(`${endpoint}/json/list`);
+      const entry = (await response.json()).find(item => item.type === 'page' && item.webSocketDebuggerUrl);
+      if (entry) return entry;
+    } catch (error) { if (child.exitCode !== null) throw error; }
+    await delay(100);
+  }
+  throw new Error('Installed application did not expose its native page');
+}
+async function page(expression) {
+  const response = await command('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+  if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text);
+  return response.result.value;
+}
+const frame = () => page('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+async function waitPage(label, expression, timeout = 12000) {
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    if (await page(expression)) return;
+    await delay(35);
+  }
+  throw new Error(`Timed out: ${label}`);
+}
+const action = name => `#wysiwyg-surface [data-action="${name}"]`;
+const click = selector => page(`(() => { const el=document.querySelector(${q(selector)});
+  if (!el || el.disabled) throw new Error('Missing control'); el.click(); })()`);
+async function pointer(selector, { scroll = true } = {}) {
+  const point = await page(`(() => { const el=document.querySelector(${q(selector)});
+    if (${scroll}) el.scrollIntoView({block:'center'}); const r=el.getBoundingClientRect();
+    return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()`);
+  await win.webContents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 });
+  await win.webContents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 });
+  await frame();
+}
+const keys = { Enter: [13, 'Enter'], Backspace: [8, 'Backspace'], Delete: [46, 'Delete'] };
+const win = { webContents: {
+  async sendInputEvent(event) {
+    if (event.type === 'mouseDown' || event.type === 'mouseUp') {
+      await command('Input.dispatchMouseEvent', { type: event.type === 'mouseDown' ? 'mousePressed' : 'mouseReleased',
+        x: event.x, y: event.y, button: event.button, clickCount: event.clickCount });
+    } else {
+      const [windowsVirtualKeyCode, key] = keys[event.keyCode] || [0, event.keyCode];
+      await command('Input.dispatchKeyEvent', { type: event.type === 'keyDown' ? 'keyDown' : 'keyUp',
+        key, code: key, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode });
+    }
+  },
+  async insertText(text) { await command('Input.insertText', { text }); },
+} };
+async function shortcut(key) {
+  await win.webContents.sendInputEvent({ type: 'keyDown', keyCode: key });
+  await win.webContents.sendInputEvent({ type: 'keyUp', keyCode: key });
+}
+async function screenshot(name) {
+  const shot = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+  fs.writeFileSync(path.join(evidence, name), Buffer.from(shot.data, 'base64'));
+}
+async function open(name, heading) {
+  assert.equal(name, file);
+  await waitPage(`installed ${heading}`, `currentFilePath === ${q(file)} && document.querySelector('#viewer h1')?.textContent === ${q(heading)}`);
+  if (!await page('!!document.querySelector("#wysiwyg-surface")?.getClientRects().length')) await click('#openEditorBtn');
+  await waitPage('installed Visual owner', '!!document.querySelector("#wysiwyg-surface")?.getClientRects().length');
+}
+(async () => {
+  const entry = await target();
+  socket = new WebSocket(entry.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  socket.onmessage = event => {
+    const message = JSON.parse(event.data), request = pending.get(message.id);
+    if (!request) return;
+    pending.delete(message.id);
+    if (message.error) request.reject(new Error(message.error.message));
+    else request.resolve(message.result);
+  };
+  await command('Page.enable');
+  await command('Runtime.enable');
+  await waitPage('installed product runtime', '!!window.markaloo && window.markaloo.visualPreviewPackaged === true &&
+    !!window.CustomTabs && typeof currentFilePath !== "undefined"');
+  const results = await scenario({ win, evidence, action, open, page, frame, waitPage, pointer, click, shortcut,
+    exact: () => page('window.CustomTabs.snapshotExactEditorContent()'), screenshot });
+  assert.ok(results.every(Boolean));
+  console.log(`INSTALLED 140: ${results.length} passed`);
+})().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
+  socket?.close();
+  if (child.exitCode === null) child.kill();
+});

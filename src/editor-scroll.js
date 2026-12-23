@@ -3229,6 +3229,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     preparePlainPreviewUpdate,
     rebaseTablePreview,
     matchesSource(text) { return committed?.original === text && committed.selection === identity(); },
+    readySource(text) { return !!usable() && committed.original === text; },
     bindReadingPresentation,
     publishTextSource,
     captureVisibleText, viewBookmarkText, viewBookmarkDiagram,
