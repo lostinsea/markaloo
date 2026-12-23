@@ -62,7 +62,7 @@ function listLineEnd(source, end) {
 function listTextPlan(token, raw, split = false) {
   if (token.type !== 'list' ||
       !split && !token.items.some(item => item.task || item.tokens.some(t => t.type === 'list')) &&
-      !token.items.some(item => /^(?: {1,3}\S|[+*] |\d{1,9}\) )/.test(item.raw))) return null;
+      !token.items.some(item => /^(?: {1,3}\S|(?:[+*]|\d{1,9}\))(?: |$))/.test(item.raw))) return null;
   const lines = raw.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g);
   let run = 0, separated = false;
   function nextLine() {
@@ -95,9 +95,9 @@ function listTextPlan(token, raw, split = false) {
       const [child, extra] = tokens;
       if ((!split && (extra || child && child.type !== 'list')) || !lineText.startsWith(body?.text ?? '', from)) return null;
       const parts = [];
-      // An empty task needs a payload to remain a checkbox. An empty nested
-      // dash can otherwise become a Setext underline for its parent.
-      const emptySpace = box || marker[2] === '-' && marker[1];
+      // A payload preserves checkboxes, nested dashes and one-line lists that
+      // would merge into the preceding block as bare markers.
+      const emptySpace = box || marker[2] === '-' && marker[1] || !line.index && lineText.length === raw.length;
       const placeholder = emptySpace && lineText.slice(content) === emptyListSpace ? emptyListSpace : '';
       if (placeholder) from = lineText.length;
       for (const part of placeholder ? [] : body?.tokens ?? []) {
@@ -1629,13 +1629,24 @@ export function createSession(source, {
         !part.leading && part.from + part.text.length === item.line.to && part.text.trim() &&
         listGraphemes.segment(part.text).containing(0)?.segment === part.text;
       if (!text.isWellFormed() || !text.trim() && !emptying || expandShortcodes && expandShortcodes(text) !== text) return ambiguous();
-      const from = at + listTextOffset(part, part.leading ? 0 : start);
+      let from = at + listTextOffset(part, part.leading ? 0 : start);
       const to = at + listTextOffset(part, part.leading ? part.text.length : end) + (part.placeholder?.length ?? 0);
       if (part.leading) insert = encodeListLeadingSpaces(text);
       if (part.fill) insert = part.fill + insert;
       // Use the same empty spelling as Enter so checkboxes and nested dashes
       // reparse as the same item, not as plain text or a Setext underline.
       if (emptying && (item.checked !== null || path.length && item.line.marker === '-')) insert = emptyListSpace;
+      else if (emptying && to === source.length && source[from - 1] === ' ') {
+        const prior = records[first - 1];
+        if (!item.line.from && (prior?.type === 'paragraph' || prior?.type === 'table') &&
+            /^(?:\r\n?|\n)$/.test(source.slice(prior.to, at))) {
+          insert = emptyListSpace;
+        } else {
+          // Marked mistakes a lone terminal separator for a newline. The bare
+          // marker stays mapped and its fill restores the space on typing.
+          from--;
+        }
+      }
       const candidate = source.slice(0, from) + insert + source.slice(to);
       const delta = insert.length - (to - from);
       // Compare all runs, not just the new string: nesting, checkbox state,

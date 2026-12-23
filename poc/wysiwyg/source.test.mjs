@@ -354,6 +354,43 @@ test('final list deletion does not authorize protected or non-Backspace edits', 
   }
 });
 
+test('final list deletion keeps a mapped row at EOF without adding a newline', () => {
+  const cases = [
+    ['- Parent\r\n  - Child\r\n-', 'Q'],
+    ['7. Parent\n   - Child\n8.', 'e\u0301'],
+    ['+', 'Q'],
+    ['3)', 'Q'],
+    ['+', 'Q', 'Intro\r\n'],
+    ['+', 'Q', '| A | B |\n| --- | --- |\n'],
+  ];
+  for (const [marker, grapheme, prefix = ''] of cases) {
+    const source = `${prefix}${marker} ${grapheme}`;
+    const expected = prefix ? `${prefix}${marker} &#x20;` : marker;
+    const run = edit => {
+      const block = edit.renderedBlocks().find(block => block.from === prefix.length);
+      assert.equal(block.kind, 'Unsupported list');
+      return block.listText.items.at(-1).parts[0];
+    };
+    const session = createSession(source);
+    const before = run(session);
+    assert.equal(before.text, grapheme);
+    assert.deepEqual(session.replaceListText(prefix.length, before.run, 0, grapheme.length, '', true), {
+      status: 'changed', splice: { from: prefix.length + marker.length + Number(!!prefix),
+        to: source.length, insert: prefix ? '&#x20;' : '' },
+    });
+    assert.deepEqual(Buffer.from(session.save()), Buffer.from(expected));
+    assert.equal(session.history('undo'), true);
+    assert.equal(session.source, source);
+    assert.equal(session.history('redo'), true);
+    const reopened = createSession(decodeMarkdown(session.save()));
+    const after = run(reopened);
+    assert.equal(after.run, before.run);
+    assert.equal(after.text, '');
+    assert.equal(reopened.replaceListText(prefix.length, after.run, 0, 0, grapheme).status, 'changed');
+    assert.equal(reopened.source, source);
+  }
+});
+
 test('completing an HTML entity cannot replace the rendered list text or retire its caret host', () => {
   const source = '- [x] Type &amp\n- [ ] Keep this sibling';
   const session = createSession(source);
