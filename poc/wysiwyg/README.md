@@ -368,9 +368,11 @@ line can move when the pane width changes.
 Advanced Raw coalesces typing for 400 ms. A literal, isolated paragraph edit
 can update its mounted text node and rebase the paired editor bindings without
 parsing the rest of the document. Structural edits, changed fences and
-unproved mappings still use the existing renderer. The position probe records
-the exact draft, selection, node identity and lexer/render calls at input,
-timer expiry, settled DOM and the next frame. Native paint is a separate gate.
+unproved mappings still use the existing renderer. If a Mermaid theme update
+is in flight, Advanced Raw uses the full renderer even for HTML-authored
+diagrams without a Markdown fence. The position probe records the exact draft,
+selection, node identity and lexer/render calls at input, timer expiry, settled
+DOM and the next frame. Native paint is a separate gate.
 `node --test poc/wysiwyg/advanced-raw-scheduler.test.cjs` runs the app-free VM
 controls for the local edit, burst, stale callbacks and fallback; it does not
 launch Electron or qualify native input, layout or paint.
