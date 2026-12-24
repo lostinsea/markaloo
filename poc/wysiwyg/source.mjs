@@ -341,7 +341,23 @@ function planListToggle(source, at, record, token, anchor, head, ordered, marker
       }
     } else {
       if (!parent && left && !index) separate(line);
-      replace(line, afterMarker, ordered ? `${index + 1}${marker}` : marker);
+      const next = ordered ? `${index + 1}${marker}` : marker;
+      replace(line, afterMarker, next);
+      const child = row.blocks.slice(1).find(block => block.rows);
+      const childLine = child?.rows[0]?.item.line;
+      const shift = childLine && Math.max(0, line.indent.length + next.length + 1 - childLine.indent.length);
+      if (shift) {
+        const indent = block => {
+          if (!block.rows) return;
+          for (const nested of block.rows) {
+            const line = nested.item.line;
+            edits.set(line.from, { from: line.from, to: line.from, insert: ' '.repeat(shift) });
+            for (const deeper of nested.blocks.slice(1)) indent(deeper);
+          }
+        };
+        // A wider ordered marker must not turn authored nested rows into siblings.
+        for (const block of row.blocks.slice(1)) indent(block);
+      }
     }
   }
   if (!unwrap) middle.push({ ordered, start: ordered ? 1 : '', rows: selected });

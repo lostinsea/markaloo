@@ -396,3 +396,13 @@ test('140 backward cross-host selection focuses the viewer rather than clamping 
   assert.equal(focused, 'viewer');
   assert.equal(selection[0], a.element); assert.equal(selection[2], b.element);
 });
+
+test('140 backward list conversion preserves nesting under wider ordered markers', () => {
+  const source = '- Before\n- Parent\n  - Child\n    - Grandchild\n- After\n- Suffix\n';
+  const session = createSession(source);
+  const list = session.renderedBlocks().find(block => block.listText);
+  const result = session.toggleMappedList(list.from, { run: 4, offset: 5 }, { run: 1, offset: 0 }, true);
+  assert.equal(result.status, 'changed');
+  assert.equal(new TextDecoder().decode(session.save()),
+    '- Before\n\n1. Parent\n   - Child\n     - Grandchild\n2. After\n\n- Suffix\n');
+});
