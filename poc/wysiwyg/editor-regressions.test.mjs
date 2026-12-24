@@ -336,6 +336,7 @@ test('140 split preserves edge spaces and refuses newly exposed preprocessing', 
 test('140 middle ordered list Enter remains mounted and local', () => {
   assert.equal(read('./source.mjs').includes('\n    validateLocalListInSection(current, owner, before, changed, original, replacement));'), true);
   assert.equal(surface.includes('flatList && !listConversion && !listGap ?'), true);
+  assert.equal(surface.includes('const continuation = flatList && !listConversion && !listGap'), true);
   const edit = createSession('Before\n\n- QA140 left\n\n1. QA140 middle\n\n- QA140 right\n\nAfter');
   const block = edit.renderedBlocks().find(entry => entry.type === 'list' && entry.node?.type.name === 'ordered_list');
   const at = block.position + 3 + block.node.firstChild.firstChild.content.size;

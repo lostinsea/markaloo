@@ -1723,7 +1723,11 @@ export function createSurface(viewer, callbacks) {
 
   function patchProseRange(splice, { from, to, inlineCode = false, flatList = false, listGap = false,
     listConversion = false }, history = false) {
-    if (!splice || splice.from < from || splice.to > to || !mapping || mapping.source === session.source) return false;
+    const continuation = flatList && !listConversion && !listGap && splice?.from === splice?.to &&
+      splice.from >= to && /^(?:\r\n|\r|\n)$/.test(mapping?.source.slice(to, splice.from) ?? '') &&
+      /^(?:[-+*]|\d{1,9}[.)])(?:\r\n|\r|\n|$)/.test(splice.insert);
+    if (!splice || splice.from < from || (splice.to > to && !continuation) || !mapping ||
+        mapping.source === session.source) return false;
     const delta = session.source.length - mapping.source.length;
     const blocks = session.renderedBlocks();
     const next = flatList && !listConversion && !listGap ?
