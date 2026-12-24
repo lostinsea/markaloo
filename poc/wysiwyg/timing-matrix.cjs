@@ -188,6 +188,11 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
   };
   const setupAdvanced = async () => {
     if (!await page(visible)) {
+      if (id === 'R4-raw') {
+        await page(`(()=>{const c=${cell};if(!c)throw new Error('Missing R4 raw table');
+          c.scrollIntoView({block:'center',behavior:'instant'});})()`);
+        await frame();
+      }
       await pointer(action('advanced'), { scroll: false });
     }
     if (id === 'R4-raw' && !await page(advancedFocus)) await page('markdownEditor.focus()');
