@@ -335,8 +335,63 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     assert.equal(await page('document.querySelector("#aboutDialog")?.textContent.includes("Markaloo")'), true);
     await page(`document.querySelector('#aboutDialog .reload-document-close')?.click()`);
   });
-  const remaining = ['E2', 'E4', 'E5', 'E8', 'E10', 'E11',
-    'S1', 'S2', 'S3', 'S4', 'S8', 'S12', 'S14', 'S15', 'S17'];
+  await check('E5', async () => {
+    await ready(); await heading('Tables');
+    const before = await exact();
+    const point = await page(`(()=>{const c=viewer.querySelectorAll('table')[1].querySelector('td');
+      c.scrollIntoView({block:'center',behavior:'instant'});const r=document.createRange();r.setStart(c.firstChild,2);r.collapse(true);
+      const b=r.getBoundingClientRect();return {x:b.left,y:b.top+b.height/2};})()`);
+    await mouse(point); await frame(); await pointer(action('Table'), { scroll: false });
+    await waitPage('E5 exact Table', 'tableCellDialog.open');
+    const rows = await page('tableCellGrid.querySelectorAll("tr").length');
+    await pointer('#tableCellInsertAbove', { scroll: false });
+    await waitPage('E5 row inserted', `tableCellGrid.querySelectorAll('tr').length>${rows}`);
+    await pointer('#tableCellCancel', { scroll: false });
+    await waitPage('E5 cancel', '!tableCellDialog.open');
+    assert.equal(await exact(), before);
+  });
+  await check('E8', async () => {
+    await ready(); await heading('Code and prose');
+    const before = await exact();
+    await pointer('#viewer pre > code.language-javascript');
+    await frame(); await pointer(action('code'), { scroll: false });
+    await waitPage('E8 code chooser', 'document.querySelector(".wysiwyg-fields[open] select[name=language]")');
+    await page(`(()=>{const s=document.querySelector('.wysiwyg-fields[open] select[name=language]');
+      s.value='python';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await pointer('.wysiwyg-fields[open] button[type=submit]', { scroll: false });
+    await waitPage('E8 code relabel', 'document.querySelector("#viewer pre > code.language-python")');
+    assert.notEqual(await exact(), before);
+    await click(action('undo')); await ready();
+    assert.equal(await exact(), before);
+  });
+  await check('E10', async () => {
+    await ready(); await heading('Code and prose');
+    const before = await exact();
+    const host = `([...viewer.querySelectorAll('p[contenteditable=true]')].find(n=>n.textContent.startsWith('Passage 059, checkpoint 01')))`;
+    await page(`(()=>{const h=${host};h.scrollIntoView({block:'center',behavior:'instant'});h.focus({preventScroll:true});
+      getSelection().collapse(h.firstChild,h.firstChild.length);})()`);
+    await shortcut('Enter'); await ready();
+    await pointer(action('Mermaid'), { scroll: false });
+    await waitPage('E10 Mermaid dialog', 'mermaidTemplateOverlay.classList.contains("visible")');
+    await pointer('[data-tpl=flowchart]', { scroll: false });
+    await page(`mermaidTemplateCode.value='flowchart LR\\n  QA --> Native'`);
+    await pointer('#mermaidTemplateInsertBtn', { scroll: false });
+    await waitPage('E10 Mermaid inserted', `window.CustomTabs.snapshotExactEditorContent()!==${q(before)}`);
+    assert.equal((await exact()).includes('QA --> Native'), true);
+    await click(action('undo')); await ready();
+    assert.equal(await exact(), before);
+  });
+  await check('S8', async () => {
+    await ready(); await heading('Code and prose');
+    const host = `([...viewer.querySelectorAll('p[contenteditable=true]')].find(n=>n.textContent.startsWith('Passage 060, checkpoint 01')))`;
+    await page(`(()=>{const h=${host};h.scrollIntoView({block:'center',behavior:'instant'});h.focus({preventScroll:true});
+      getSelection().setBaseAndExtent(h.firstChild,0,h.firstChild,7);})()`);
+    await frame(); await shortcut('B', ['ctrl']); await ready();
+    assert.equal((await exact()).includes('**Passage** 060, checkpoint 01'), true);
+    await shortcut('Z', ['ctrl']); await ready();
+    assert.equal((await exact()).includes('**Passage** 060, checkpoint 01'), false);
+  });
+  const remaining = ['E2', 'E4', 'E11', 'S1', 'S2', 'S3', 'S4', 'S12', 'S14', 'S15', 'S17'];
   for (const id of remaining) receipt.cases.push({ id, zoom, status: 'UNVERIFIED', reason: 'Not executed by this bounded native route' });
   save();
   return receipt.cases.filter(row => row.status !== 'UNVERIFIED').map(row => row.status === 'PASS');
