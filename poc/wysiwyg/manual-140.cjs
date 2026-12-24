@@ -120,6 +120,8 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await waitPage('R3 immediate line', `viewer.querySelectorAll('table')[1].querySelectorAll('td')[3].textContent.includes('Q')`);
     assert.equal(await page(`(()=>{const c=viewer.querySelectorAll('table')[1].querySelectorAll('td')[3]; return c.textContent.includes('Q') &&
       !getSelection().focusNode.parentElement?.closest('li');})()`), true);
+    await page(`viewer.querySelectorAll('table')[1].querySelectorAll('td')[3].scrollIntoView({block:'center',behavior:'instant'})`);
+    await screenshot(`manual-R3-immediate-${zoom}.png`);
     await click(action('undo')); await ready();
   });
   await check('R4', async () => {
@@ -134,6 +136,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await win.webContents.insertText('Changed');
     await waitPage('R4 exact cell', 'viewer.querySelectorAll("table")[1].querySelector("td")?.textContent.startsWith("Changed")');
     assert.equal(await page('viewer.querySelectorAll("table")[1].querySelector("td")?.textContent'), 'Changed row 001, field 01, review state pending');
+    await page(`markdownEditor.blur();markdownEditor.focus();viewer.querySelectorAll('table')[1].scrollIntoView({block:'center',behavior:'instant'})`);
     await screenshot(`manual-R4-raw-${zoom}.png`);
     await click('#exitEditBtn'); await ready();
   });
@@ -167,6 +170,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await shortcut('Enter'); await ready(); await win.webContents.insertText('Q');
     await waitPage('R7 ordered key', 'document.activeElement?.textContent==="Q"');
     assert.equal(await page('document.activeElement?.textContent'), 'Q');
+    await page(`document.activeElement.scrollIntoView({block:'center',behavior:'instant'})`);
   });
   await check('R6', async () => {
     await ready(); await heading('Code and prose');
