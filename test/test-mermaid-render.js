@@ -2488,7 +2488,7 @@ async function run(win) {
           'initial.catch(() => {});',
           'let generation, rendered;',
           'try {',
-          'const typingOwner = viewport?.advancedTyping && captureVisualFieldOwner();',
+          "const typingOwner = forceMode !== 'full' && viewport?.advancedTyping && captureVisualFieldOwner();",
           'const typingProjection = typingOwner && visualRendered;',
           'const typingGeneration = renderGeneration;',
           'let restorePermit = null;',
