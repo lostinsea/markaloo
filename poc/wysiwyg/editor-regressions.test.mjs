@@ -206,8 +206,9 @@ test('140 single terminal newline can mount its inserted paragraph', () => {
 });
 
 test('140 raw focus is scheduled without the old 520 ms delay', () => {
-  assert.equal(renderer.replace(/\r\n/g, '\n').includes('markdownEditor.focus({ preventScroll: true });\n      }, 100);'), true);
-  assert.equal(renderer.replace(/\r\n/g, '\n').includes("editorPanel.classList.add('visual-advanced-input-ready');\n    }, 80);"), true);
+  assert.equal(renderer.includes("editorPanel.classList.add('visual-advanced-opening-panel', 'visual-advanced-input-ready');"), true);
+  assert.equal(renderer.replace(/\r\n/g, '\n').includes('startAdvancedPlacement(source, tab, revision, saved, selection, intent, releaseAnchor);\n      markdownEditor.focus({ preventScroll: true });'), true);
+  assert.equal(renderer.includes('if (large) positionAdvancedInput(source, saved, selection);'), true);
 });
 
 test('140 Advanced raw preview debounce leaves headroom below 200 ms', () => {
@@ -411,4 +412,10 @@ test('140 list conversion restores cross-host endpoints without clamping to the 
   const restore = between(surface, '  function restoreListToggle(', '  function splitMappedListText(');
   assert.equal(restore.includes('const anchorHost = hostFor(a[0]) ?? mappedPoint(...a);'), true);
   assert.equal(restore.includes('const element = host && anchorHost && host.element !== anchorHost.element ? viewer : host?.element ?? viewer;'), true);
+});
+
+test('140 Advanced roundtrip restores cross-host endpoints without clamping to the head', () => {
+  const restore = between(surface, '  function restorePresentationSelection(', '  function bindListText(');
+  assert.equal(restore.includes('if (anchor.element !== head.element) viewer.focus({ preventScroll: true });'), true);
+  assert.equal(restore.includes('else head.element.focus({ preventScroll: true });'), true);
 });

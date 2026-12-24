@@ -6722,10 +6722,7 @@ function startAdvancedPlacement(source, tab, revision, saved, selection, intent,
     gapOffset: selection?.gap?.listExit ? offset : null,
     selection: large ? selection ?? { anchor: offset, head: offset } : readAdvancedSelection(source),
     hadSelection: !!selection };
-  if (large) setTimeout(() => {
-    if (advancedPosition === entry && advancedSequence === sequence &&
-        window.CustomTabs.snapshotExactEditorContent() === source) positionAdvancedInput(source, saved, selection);
-  }, 100);
+  if (large) positionAdvancedInput(source, saved, selection);
   renderAdvancedPlacement(entry, releaseAnchor, 'full');
 }
 
@@ -6802,10 +6799,7 @@ function switchVisualPresentation(openAdvanced) {
   contentWrapper.classList.toggle('visual-edit', !openAdvanced || source.length > 100000);
   clearTimeout(advancedLayoutTimer);
   if (openAdvanced && source.length > 100000) {
-    editorPanel.classList.add('visual-advanced-opening-panel');
-    setTimeout(() => {
-      if (advancedSequence === sequence) editorPanel.classList.add('visual-advanced-input-ready');
-    }, 80);
+    editorPanel.classList.add('visual-advanced-opening-panel', 'visual-advanced-input-ready');
     advancedLayoutTimer = setTimeout(() => {
       if (advancedSequence === sequence) {
         contentWrapper.classList.add('split-view');
@@ -6827,11 +6821,7 @@ function switchVisualPresentation(openAdvanced) {
     editorScroll.enter(true);
     if (source.length > 100000) {
       startAdvancedPlacement(source, tab, revision, saved, selection, intent, releaseAnchor);
-      markdownEditor.setSelectionRange(0, 0);
-      setTimeout(() => {
-        if (advancedSequence === sequence && editorModeRevision === revision &&
-            window.CustomTabs.snapshotExactEditorContent() === source) markdownEditor.focus({ preventScroll: true });
-      }, 100);
+      markdownEditor.focus({ preventScroll: true });
     } else {
       markdownEditor.setSelectionRange(0, 0);
       markdownEditor.focus({ preventScroll: true });

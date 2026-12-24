@@ -271,7 +271,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       const observer=new MutationObserver(tick);
       observer.observe(document,{subtree:true,childList:true,characterData:true,attributes:true});
       const listen=event=>{
-        const row={type:event.type,trusted:event.isTrusted,target:event.target?.id??event.target?.tagName??null,
+        const row={type:event.type,trusted:event.isTrusted,at:performance.now()-state.start,target:event.target?.id??event.target?.tagName??null,
           key:event.key??null,inputType:event.inputType??null,data:event.data??null};
         state.events.push(row);
         if(event.isTrusted && state.eventStart==null &&
@@ -279,7 +279,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
         if(row.type==='beforeinput') queueMicrotask(()=>{row.prevented=event.defaultPrevented;});
         if(row.type!=='mousemove' && row.type!=='mouseover' && row.type!=='mouseout') queueMicrotask(tick);
       };
-      const eventNames=['mousedown','mouseup','click','keydown','keyup','beforeinput','input'];
+      const eventNames=['mousedown','mouseup','click','keydown','keyup','beforeinput','input','focusin'];
       for(const name of eventNames) document.addEventListener(name,listen,true);
       state.result=()=>({domMs:state.dom,rafMs:state.raf,settledMs:state.settled,milestones:state.milestones,
         eventStartMs:state.eventStart,domFromEventMs:state.dom!=null&&state.eventStart!=null?state.dom-state.eventStart:null,
@@ -295,6 +295,18 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     row.armed = true;
   };
   const timed = async (row, operation, predicate, milestones) => {
+    if (id === 'R4-entry') await page(`(()=>{if(window.r4Wrapped)return;window.r4Wrapped=true;window.r4Timings=[];
+      const timer=window.setTimeout;window.setTimeout=function(callback,delay,...args){const start=performance.now();
+        if(![80,100,700].includes(delay))return timer.call(this,callback,delay,...args);
+        return timer.call(this,(...values)=>{window.r4Timings.push({name:'timer',delay,ms:performance.now()-start});return callback(...values);},delay,...args);};
+      for(const name of ['switchVisualPresentation','startAdvancedPlacement','renderAdvancedPlacement','positionPresentationViewport']){
+        const fn=window[name];if(typeof fn!=='function')continue;window[name]=function(...args){const start=performance.now();
+          try{return fn.apply(this,args);}finally{window.r4Timings.push({name,ms:performance.now()-start});}};
+      }
+      for(const [object,name] of [[visualSurface,'hide'],[editorScroll,'enter']]){
+        const fn=object[name];object[name]=function(...args){const start=performance.now();
+          try{return fn.apply(this,args);}finally{window.r4Timings.push({name,ms:performance.now()-start});}};
+      }})()`);
     await arm(row, predicate, milestones);
     row.wall = { start: Date.now() };
     try {
@@ -309,6 +321,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       assert.ok(timing.events.some(event => event.trusted), 'trusted native action did not reach the renderer');
       Object.assign(row, timing, { dom: timing.domMs, raf: timing.rafMs, observed: row.wall.completionMs,
         generation: timing.generationDelta });
+      if (id === 'R4-entry') row.r4 = await page('window.r4Timings');
       const state = await data();
       row.state = state;
       assert.equal(await page(predicate), true, 'action predicate did not hold');

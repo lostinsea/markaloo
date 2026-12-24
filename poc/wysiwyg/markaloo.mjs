@@ -705,7 +705,8 @@ export function createSurface(viewer, callbacks) {
     if (!anchor || !head || ((anchor.cell || head.cell) && anchor.element !== head.element)) return;
     if (head.cell) focusTableInput(head.element);
     active = hosts.get(head.element) ?? null;
-    head.element.focus({ preventScroll: true });
+    if (anchor.element !== head.element) viewer.focus({ preventScroll: true });
+    else head.element.focus({ preventScroll: true });
     document.getSelection().setBaseAndExtent(...anchor.dom, ...head.dom);
     if (head.cell) syncTableToolbar();
   }

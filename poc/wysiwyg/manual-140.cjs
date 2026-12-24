@@ -524,6 +524,14 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     assert.ok(source.includes(`1. ${first}`) && source.includes(`2. ${last}`), receipt.e2.source);
     assert.ok(source.includes('Nested observation') && source.includes('Deeper observation'), receipt.e2.source);
     await screenshot(`manual-E2-converted-${zoom}.png`);
+    await pointer(action('advanced'), { scroll: false });
+    await waitPage('E2 Advanced roundtrip', 'document.activeElement===markdownEditor');
+    await click('#exitEditBtn'); await ready();
+    const roundtrip = await page(`(()=>{const s=getSelection();return {anchor:s.anchorNode?.parentElement?.textContent,
+      focus:s.focusNode?.parentElement?.textContent,offsets:[s.anchorOffset,s.focusOffset]};})()`);
+    receipt.e2.roundtrip = roundtrip;
+    assert.equal(roundtrip.anchor, last); assert.equal(roundtrip.focus, first);
+    assert.deepEqual(roundtrip.offsets, [last.length, 0]);
     await click(action('undo')); await ready();
   });
   const remaining = ['S1', 'S2', 'S3', 'S14'];
