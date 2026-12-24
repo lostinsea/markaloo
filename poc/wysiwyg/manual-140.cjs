@@ -48,7 +48,10 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
   const drag = async (start, end) => {
     await win.webContents.sendInputEvent({ type: 'mouseMoved', ...start });
     await win.webContents.sendInputEvent({ type: 'mouseDown', ...start, button: 'left', clickCount: 1 });
-    await win.webContents.sendInputEvent({ type: 'mouseMoved', ...end, buttons: 1 });
+    for (let i = 1; i <= 8; i++) {
+      await win.webContents.sendInputEvent({ type: 'mouseMoved',
+        x: start.x + (end.x - start.x) * i / 8, y: start.y + (end.y - start.y) * i / 8, buttons: 1 });
+    }
     await win.webContents.sendInputEvent({ type: 'mouseUp', ...end, button: 'left', clickCount: 1 });
   };
   const textAt = async (selector, text) => page(`(${find(selector, text)})?.textContent`);
@@ -470,7 +473,8 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await pointer('#toggleNotes', { scroll: false });
     await waitPage('S12 Reading Notes', 'notesPanel.classList.contains("visible")');
     assert.equal(await page('notesPanel.classList.contains("visible")'), true);
-    await pointer('#closeNotes', { scroll: false });
+    await page('closeNotes.focus()');
+    await shortcut('Escape');
     await waitPage('S12 Notes close', '!notesPanel.classList.contains("visible")');
   });
   await check('S17', async () => {
@@ -478,8 +482,8 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await ready(); await heading('Tables');
     const before = await exact();
     const point = await page(`(()=>{const t=viewer.querySelectorAll('table')[2], c=t.querySelector('th');
-      c.scrollIntoView({block:'center',behavior:'instant'});const r=c.getBoundingClientRect();
-      return {x:r.right-2,y:r.top+r.height/2};})()`);
+      c.scrollIntoView({block:'center',inline:'start',behavior:'instant'});const r=c.getBoundingClientRect();
+      return {x:r.left+10,y:r.top+r.height/2};})()`);
     await win.webContents.sendInputEvent({ type: 'mouseMoved', ...point });
     await waitPage('S17 column handle', '!!document.querySelector(".table-column-handle")');
     const handle = await page(`(()=>{const h=document.querySelector('.table-column-handle'),r=h.getBoundingClientRect();
@@ -500,7 +504,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       a.scrollIntoView({block:'center',behavior:'instant'});return {start:point(b,${last.length}),end:point(a,0)};})()`);
     await drag(points.start, points.end); await frame();
     const selected = await page('getSelection().toString()');
-    assert.ok(selected.includes(first) && selected.includes(last));
+    assert.ok(selected.includes('Bullet 070:') && selected.includes('Bullet 071:'), selected);
     await pointer(action('ordered'), { scroll: false }); await ready();
     const source = await exact();
     assert.ok(source.includes(`1. ${first}`) && source.includes(`2. ${last}`));

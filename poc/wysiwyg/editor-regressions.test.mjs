@@ -378,3 +378,20 @@ test('140 middle ordered list Enter remains mounted and local', () => {
     { childCount: 2, child: i => node(i ? 'bullet' : 'paragraph') },
     { childCount: 2, child: i => node(i ? 'ordered' : 'paragraph') }, '', ''), null);
 });
+
+test('140 backward cross-host selection focuses the viewer rather than clamping to one host', () => {
+  const method = between(surface, '  function place(', '  function revealCaret(');
+  let focused = '', selection;
+  const a = { element: { focus() { focused = 'a'; } } }, b = { element: { focus() { focused = 'b'; } } };
+  const context = vm.createContext({
+    viewer: { contains: () => true, focus() { focused = 'viewer'; } },
+    pointAt: element => [element, 0], verticalArrow: null, active: null, selectImage() {},
+    blockedImage: false, contextTarget: null, document: { getSelection: () => ({
+      setBaseAndExtent(...args) { selection = args; },
+    }) },
+  });
+  vm.runInContext(`${method}\nglobalThis.run=place;`, context);
+  assert.equal(context.run(a, 0, 0, b), true);
+  assert.equal(focused, 'viewer');
+  assert.equal(selection[0], a.element); assert.equal(selection[2], b.element);
+});

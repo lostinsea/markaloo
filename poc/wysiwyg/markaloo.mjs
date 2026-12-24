@@ -562,7 +562,8 @@ export function createSurface(viewer, callbacks) {
     selectImage(null);
     blockedImage = false;
     contextTarget = null;
-    endHost.element.focus({ preventScroll: true });
+    if (host.element !== endHost.element) viewer.focus({ preventScroll: true });
+    else endHost.element.focus({ preventScroll: true });
     document.getSelection().setBaseAndExtent(...a, ...b);
     return true;
   }
