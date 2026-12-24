@@ -54,6 +54,15 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     const frame = await page('({raf:window.perf140Raf,after:window.perf140Paint})');
     const detail = await page(`({generation:renderGeneration-${generation},lex:window.perf140Lex,
       validation:document.querySelector('#wysiwyg-surface [role=status]')?.dataset.validation})`);
+    if (label !== 'Advanced table raw edit') {
+      assert.equal(detail.generation, 0, `${label} must not render the document`);
+      if (!['middle bullet off', 'middle ordered on'].includes(label)) {
+        assert.ok(detail.lex.every(length => length < bytes.length * 0.95), `${label} must not lex the whole document`);
+      }
+    } else {
+      assert.equal(detail.generation, 1, 'a local Advanced raw edit advances its generation without replacing the table');
+      assert.ok(detail.lex.every(length => length < 10000), 'Advanced table raw edit must lex only its table');
+    }
     const screenshotStart = Date.now();
     await screenshot(`perf-140-${label.replaceAll(' ', '-')}.png`);
     report.samples.push({ label, observed, ...frame, ...detail, screenshot: Date.now() - screenshotStart });
@@ -131,7 +140,10 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
   await waitPage('Advanced visible input', 'document.querySelector("#editorPanel").getClientRects().length');
   const visible = Date.now() - advanced;
   await waitPage('Advanced focused input', 'document.activeElement===markdownEditor');
-  report.samples.push({ label: 'Advanced click to visible input', observed: visible, focus: Date.now() - advanced });
+  const focus = Date.now() - advanced;
+  assert.ok(focus < 1500, `raw focus exceeded the 140% budget: ${focus}ms`);
+  assert.equal(await page('markdownEditor.getClientRects().length > 0'), true);
+  report.samples.push({ label: 'Advanced click to visible input', observed: visible, focus });
   await screenshot('perf-140-advanced.png');
   assert.equal(await page(`(()=>{const item=perf140Host(${q(bullet)})?.closest('li'), r=item?.getBoundingClientRect(),
     v=viewer.getBoundingClientRect(); return !!r&&r.bottom>v.top&&r.top<v.bottom;})()`), true,

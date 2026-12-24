@@ -5,7 +5,7 @@ const path = require('node:path');
 const q = JSON.stringify;
 const fixture = '# Editor 140\n\n' +
   '| Name | Value |\n| --- | --- |\n| Alpha <ul><li>Beta</li><li>Gamma</li></ul> Omega | Keep |\n\n' +
-  'Start prose here.\n\n## Middle\n\n- First\n- Second\n- Third\n\n## Tail\n\nLast paragraph.\n';
+  'Start prose here.\n\n## Middle\n\n- First\n- Second\n- Third\n\n## Tail\n\n- [ ] Task\n\nLast paragraph.\n';
 module.exports = async ({ win, evidence, action, open, page, frame, waitPage, pointer, click, shortcut, exact, screenshot }) => {
   const file = path.join(evidence, 'editor-140.md');
   const source = fixture;
@@ -173,6 +173,13 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
     [...viewer.querySelectorAll('p')].some(p=>p.textContent==='TV')`);
   check('a paragraph edit after a local Advanced table edit keeps its preview and scroll receipts',
     await page('viewer.querySelector("table") === window.editor140Table'));
+  await click('#exitEditBtn');
+  await ready();
+  await select('#viewer li input + span[contenteditable=true]', 0);
+  await win.webContents.insertText('Z');
+  await ready();
+  check('task list text remains editable after Advanced roundtrip',
+    await page(`viewer.querySelector('li input + span[contenteditable=true]')?.textContent === 'ZTask'`));
   fs.writeFileSync(path.join(evidence, 'editor-140-timings.json'), JSON.stringify(times, null, 2));
   return results;
 };

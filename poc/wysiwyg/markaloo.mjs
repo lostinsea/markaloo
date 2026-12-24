@@ -529,7 +529,7 @@ export function createSurface(viewer, callbacks) {
     }
     hosts.clear();
     for (const [element, { original, spacing }] of listTextHosts) {
-      if (keepListHosts) {
+      if (keepListHosts && !spacing) {
         continue;
       }
       if (original) element.replaceWith(original);

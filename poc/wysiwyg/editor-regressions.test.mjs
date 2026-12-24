@@ -175,3 +175,20 @@ test('140 Advanced restores its saved anchor after the large split settles', () 
   assert.equal(renderer.replace(/\r\n/g, '\n').includes('if (entry?.sequence === sequence) requestAnimationFrame(() =>\n' +
     '          positionPresentationViewport(entry.saved, entry.tab, entry.source))'), true);
 });
+
+test('140 task spacing is restored before Advanced roundtrip rebinding', () => {
+  assert.equal(surface.includes('if (keepListHosts && !spacing)'), true);
+});
+
+test('140 Advanced opening cleanup retires a tab-owned panel', () => {
+  assert.equal(renderer.includes('clearTimeout(advancedLayoutTimer);'), true);
+  assert.equal(renderer.includes("editorPanel.classList.remove('visual-advanced-opening-panel', 'visual-advanced-input-ready')"), true);
+});
+
+test('140 single terminal newline can mount its inserted paragraph', () => {
+  assert.equal(renderer.includes('!(!right && /^\\n$/.test(separator) && /^\\n$/.test(normaliseReloadSnapshot(leading)))'), true);
+});
+
+test('140 raw focus is scheduled without the old 520 ms delay', () => {
+  assert.equal(renderer.replace(/\r\n/g, '\n').includes('markdownEditor.focus({ preventScroll: true });\n      }, 170);'), true);
+});

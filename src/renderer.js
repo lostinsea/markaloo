@@ -6253,6 +6253,9 @@ function retainCurrentDocumentEditor() {
 
 function clearDocumentEditor() {
   if (!mayMutateRendererDocument('clear-document-editor')) return;
+  clearTimeout(advancedLayoutTimer);
+  advancedLayoutTimer = null;
+  editorPanel.classList.remove('visual-advanced-opening-panel', 'visual-advanced-input-ready');
   if (window.markaloo?.wysiwygPocEnabled) {
     visualRepaintReservation = null;
     visualSurface?.hide();
@@ -6793,6 +6796,9 @@ function switchVisualPresentation(openAdvanced) {
   clearTimeout(advancedLayoutTimer);
   if (openAdvanced && source.length > 100000) {
     editorPanel.classList.add('visual-advanced-opening-panel');
+    setTimeout(() => {
+      if (advancedSequence === sequence) editorPanel.classList.add('visual-advanced-input-ready');
+    }, 150);
     advancedLayoutTimer = setTimeout(() => {
       if (advancedSequence === sequence) {
         contentWrapper.classList.add('split-view');
@@ -6801,9 +6807,11 @@ function switchVisualPresentation(openAdvanced) {
         const entry = advancedPosition;
         if (entry?.sequence === sequence) requestAnimationFrame(() =>
           positionPresentationViewport(entry.saved, entry.tab, entry.source));
-      }
-    }, 500);
-  } else editorPanel.classList.remove('visual-advanced-opening-panel');
+      } else editorPanel.classList.remove('visual-advanced-opening-panel', 'visual-advanced-input-ready');
+    }, 700);
+  } else {
+    editorPanel.classList.remove('visual-advanced-opening-panel', 'visual-advanced-input-ready');
+  }
   for (const button of [toggleEditBtn, openEditorBtn]) {
     button.setAttribute('aria-controls', openAdvanced ? 'editorPanel' : 'wysiwyg-surface');
   }
@@ -6816,7 +6824,7 @@ function switchVisualPresentation(openAdvanced) {
       setTimeout(() => {
         if (advancedSequence === sequence && editorModeRevision === revision &&
             window.CustomTabs.snapshotExactEditorContent() === source) markdownEditor.focus({ preventScroll: true });
-      }, 520);
+      }, 170);
     } else {
       markdownEditor.setSelectionRange(0, 0);
       markdownEditor.focus({ preventScroll: true });
@@ -7602,9 +7610,10 @@ function patchVisualGapParagraph(sequence, projection, splice, next, source, pre
       // The source session proved isolation at a literal root boundary. The
       // retained renderer must independently own that same boundary.
       const separator = normaliseReloadSnapshot(before.slice(left?.to, from));
-      if ((!left && !right) || left && !/^\n{2,}$/.test(separator) ||
+      if ((!left && !right) || left && !/^\n{2,}$/.test(separator) &&
+          !(!right && /^\n$/.test(separator) && /^\n$/.test(normaliseReloadSnapshot(leading))) ||
           right && (right.from !== from || normaliseReloadSnapshot(trailing) !== '\n\n') ||
-          next.from !== from || !/^[\p{L}\p{N}]$/u.test(raw)) return null;
+          next.from !== from + (right ? 0 : leading.length) || !/^[\p{L}\p{N}]$/u.test(raw)) return null;
     } else if (!provesVisualGapParagraph(before, source, from, insert, next.from, raw)) return null;
     stage.innerHTML = sanitizeHtml(marked.parse(raw));
   } catch (error) {
@@ -8693,9 +8702,14 @@ const primeAdvancedScroll = event => {
     if (advancedSequence !== fileOpenSequence || window.CustomTabs.snapshotExactEditorContent() !== source) return;
     advancedScrollPrime = null;
     renderMarkdown(source, 'light-format', { visualEdit: true, preservePosition: true });
-  }, 100);
+  }, 170);
 };
 markdownEditor.addEventListener('wheel', primeAdvancedScroll, { passive: true });
+viewer.addEventListener('wheel', primeAdvancedScroll, { passive: true });
+for (const pane of [markdownEditor, viewer]) pane.addEventListener('pointerdown', event => {
+  const rect = pane.getBoundingClientRect();
+  if (event.clientX >= rect.right - 18) primeAdvancedScroll(event);
+}, { passive: true });
 markdownEditor.addEventListener('keydown', event => {
   if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) primeAdvancedScroll(event);
 });
@@ -8724,7 +8738,7 @@ markdownEditor.addEventListener('input', () => {
         const entry = advancedPosition;
         if (entry) requestAnimationFrame(() => positionPresentationViewport(entry.saved, entry.tab, entry.source));
       }
-    }, 500);
+    }, 700);
   }
 
   const placement = currentAdvancedPosition(currentDocumentActionOwner());
