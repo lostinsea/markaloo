@@ -274,11 +274,31 @@ test('140 mid-paragraph Enter validates only the split paragraph', () => {
   const result = edit.submitSplit(tr);
   assert.equal(result.status, 'changed');
   assert.equal(edit.validation, 'local');
-  assert.equal(edit.source, 'Before\n\nPassage \n\n054, checkpoint 01: ordinary text.\n\nAfter');
+  assert.equal(edit.source, 'Before\n\nPassage&#32;\n\n054, checkpoint 01: ordinary text.\n\nAfter');
   const second = edit.renderedBlocks().find(block => block.type === 'paragraph' && block.from > paragraph.from);
   edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, second.position + 1)));
   const typed = edit.submit(edit.state.tr.insertText('Q'));
   assert.equal(typed.status, 'changed');
   assert.equal(edit.validation, 'local');
-  assert.equal(edit.source, 'Before\n\nPassage \n\nQ054, checkpoint 01: ordinary text.\n\nAfter');
+  assert.equal(edit.source, 'Before\n\nPassage&#32;\n\nQ054, checkpoint 01: ordinary text.\n\nAfter');
+});
+
+test('140 split preserves edge spaces and refuses newly exposed preprocessing', () => {
+  for (const [source, offset, expected] of [
+    ['Hello world', 5, 'Hello\n\n&#32;world'],
+    ['Hello world', 6, 'Hello&#32;\n\nworld'],
+  ]) {
+    const edit = createSession(source), paragraph = edit.renderedBlocks()[0], at = paragraph.position + 1 + offset;
+    edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, at)));
+    const tr = edit.state.tr.split(at); tr.setSelection(TextSelection.create(tr.doc, at + 2));
+    assert.equal(edit.submitSplit(tr).status, 'changed');
+    assert.equal(edit.validation, 'local');
+    assert.equal(edit.source, expected);
+  }
+  const unsafe = createSession('Alpha @@@htmlharmless\n\n@@@', { opaqueRanges: source =>
+    source.includes('@@@html\n\n') ? [{ from: 6, to: 13 }] : [] });
+  const paragraph = unsafe.renderedBlocks()[0], at = paragraph.position + 1 + 13;
+  unsafe.submit(unsafe.state.tr.setSelection(TextSelection.create(unsafe.state.doc, at)));
+  const tr = unsafe.state.tr.split(at); tr.setSelection(TextSelection.create(tr.doc, at + 2));
+  assert.notEqual(unsafe.submitSplit(tr).status, 'changed');
 });

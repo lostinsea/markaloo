@@ -768,7 +768,8 @@ function validateLocalParagraphInSection(current, { from, to, first, count }, be
       next.childCount !== 1 || !next.firstChild.isText || next.firstChild.marks.length) return null;
   const delta = replacement.length - original.length, start = record.from - from, end = record.to - from;
   const prior = original.slice(start, end), edited = replacement.slice(start, end + delta);
-  if (prior !== old.textContent || edited !== next.textContent || !plainLine.test(prior) || !plainLine.test(edited) ||
+  if (prior.replace(/&#32;/g, ' ') !== old.textContent || edited.replace(/&#32;/g, ' ') !== next.textContent ||
+      !plainLine.test(prior) || !plainLine.test(edited) ||
       !blankBounded(current.source, record.from, record.to, true)) return null;
   const local = scan(edited);
   if (local?.length !== 1 || local[0].token.type !== 'paragraph' || local[0].from !== 0 ||
@@ -2320,14 +2321,18 @@ export function createSession(source, {
         if (owner?.count === 1 && record?.type === 'paragraph' && raw === before.parent.textContent &&
             !raw.includes('\n') && !raw.includes('\r') && blankBounded(base.source, record.from, record.to, true)) {
           const ending = base.source.slice(record.to).match(eols)?.[0] ?? base.source.match(eols)?.[0] ?? '\n';
-          const separator = ending.repeat(2), at = record.from + before.parentOffset;
-          const replacement = raw.slice(0, before.parentOffset) + separator + raw.slice(before.parentOffset);
+          const separator = ending.repeat(2);
+          const left = canonicalParagraph(raw.slice(0, before.parentOffset));
+          const right = canonicalParagraph(raw.slice(before.parentOffset));
+          const replacement = left + separator + right;
+          if (replacement.includes('@@@')) return reject('This split would expose protected Markdown. Use Advanced.');
+          if (expandShortcodes && expandShortcodes(replacement) !== replacement) return rejectShortcode();
           const local = scan(replacement);
           const section = tr.doc.child(before.index(0));
           if (local?.length === 2 && section.childCount === 2 &&
               local.every((entry, index) => entry.token.type === 'paragraph' &&
                 block(entry.token)?.eq(section.child(index)))) {
-            const delta = separator.length, first = owner.first;
+            const delta = replacement.length - raw.length, first = owner.first;
             const records = base.records.slice();
             records.splice(first, 1, ...recordIndex(local).map(entry => ({
               ...entry, from: record.from + entry.from, to: record.from + entry.to,
@@ -2338,15 +2343,16 @@ export function createSession(source, {
             const owners = base.owners.map(entry => entry && entry.first > first ?
               { ...entry, from: entry.from + delta, to: entry.to + delta, first: entry.first + 1 } : entry);
             owners[before.index(0)] = { ...owner, to: owner.to + delta, count: 2 };
-            const candidate = base.source.slice(0, at) + separator + base.source.slice(at);
-            const splice = { from: at, to: at, insert: separator };
+            const splice = minimalSplice(record.from, raw, replacement);
+            const candidate = base.source.slice(0, splice.from) + splice.insert + base.source.slice(splice.to);
             const result = admit({ source: candidate, records, owners, validation: 'local' },
               splice, base.state.apply(tr), undefined, undefined, base);
             if (result.status === 'changed') {
               const right = splitPoint(current, after);
               if (right) {
                 const receipt = Object.freeze({ source: current.source });
-                splitReceipts.set(receipt, { left, right, inverse: { from: at, to: at + separator.length, insert: '' } });
+                splitReceipts.set(receipt, { left, right, inverse: { from: splice.from, to: splice.from + splice.insert.length,
+                  insert: base.source.slice(splice.from, splice.to) } });
                 return { ...result, splitReceipt: receipt };
               }
             }
