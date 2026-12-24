@@ -77,7 +77,10 @@ const keys = { Enter: [13, 'Enter'], Backspace: [8, 'Backspace'], Delete: [46, '
   ArrowLeft: [37, 'ArrowLeft'], ArrowRight: [39, 'ArrowRight'] };
 const win = { webContents: {
   async sendInputEvent(event) {
-    if (event.type === 'mouseDown' || event.type === 'mouseUp' || event.type === 'mouseMoved') {
+    if (event.type === 'mouseWheel') {
+      await command('Input.dispatchMouseEvent', { type: 'mouseWheel', x: event.x, y: event.y,
+        deltaX: event.deltaX || 0, deltaY: event.deltaY || 0 });
+    } else if (event.type === 'mouseDown' || event.type === 'mouseUp' || event.type === 'mouseMoved') {
       await command('Input.dispatchMouseEvent', { type: event.type === 'mouseDown' ? 'mousePressed' :
         event.type === 'mouseUp' ? 'mouseReleased' : 'mouseMoved',
         x: event.x, y: event.y, ...(event.type === 'mouseMoved' ? { buttons: event.buttons || 0 } :

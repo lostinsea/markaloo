@@ -191,6 +191,11 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       await pointer(action('advanced'), { scroll: false });
     }
     await wait('Advanced native input', `${visible} && ${advancedFocus}`, 24000);
+    if (id === 'R4-raw' && !await page('editorScroll.readySource(window.CustomTabs.snapshotExactEditorContent())')) {
+      const point = await page(`(()=>{const r=markdownEditor.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+      await win.webContents.sendInputEvent({ type: 'mouseWheel', ...point, deltaY: 1 });
+      await wait('R4 ready raw map', 'editorScroll.readySource(window.CustomTabs.snapshotExactEditorContent())', 24000);
+    }
   };
   const setupR7 = async level => {
     const host = prose.replace(q('PASSAGE'), String(passageAt));
@@ -336,8 +341,8 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       await wait('reset Visual owner', 'true', 24000);
     }
     assert.equal(await exact(), fixtureSource, 'reset did not restore exact fixture');
-    if (await page(visible)) await pointer('#exitEditBtn', { scroll: false });
-    await wait('reset Visual presentation', `!${visible}`, 24000);
+    if (await page(visible) && id !== 'R4-raw') await pointer('#exitEditBtn', { scroll: false });
+    if (id !== 'R4-raw') await wait('reset Visual presentation', `!${visible}`, 24000);
     await page(`getSelection().removeAllRanges(); if(document.activeElement instanceof HTMLElement) document.activeElement.blur(); void 0`);
     await frame();
     assert.equal(await page('hasUnsavedChanges'), false, 'reset must leave the canonical fixture clean');
