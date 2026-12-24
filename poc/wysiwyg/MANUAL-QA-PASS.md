@@ -113,9 +113,10 @@ unmodified disk hash and correct active tab before timing or editing.
 2. Run **every** R1-R7 at **140%** and **100%** on fresh copies, using
    the complete five-round cold/warm schedule in section 3 (not a
    two-sample replacement). Add E1-E11, N1-N6 and the H1-H6 history matrix
-   below, cross-mode, and the baseline matrix. Repeat all seven and the
-   latest N/H reports after a material fix; do not report a previously green
-   result as current.
+   below, cross-mode, and the baseline matrix. Section 9 is the growing
+   issue-to-test register: append rows there and use affected-ID reruns for
+   triage. After a material fix repeat all R1-R7 and latest N/H cases before
+   accepting the updated candidate; do not report a prior green as current.
 3. **PASS**: exact behavior and all required evidence were observed; timing
    passes its applicable gate. **FAIL**: reproducible mismatch, source loss,
    wrong target, warning, hang, visible stutter or timing threshold breach;
@@ -758,6 +759,14 @@ different spelling is used. Keep the screenshot alongside the trial evidence.
    against the section-3 cross-zoom gate. Keep `user-visible / DOM / RAF /
    compositor` distinct; record `renderGeneration` and whole-lexer/render
    counts if observable. Mark missing native/paint evidence UNVERIFIED.
+4. Add a separate mandatory trial at **both 140% and 100%**: make the
+   trusted mixed drag (`Bullet 006` through ordered `sdfsdf`), press Delete
+   **without clicking elsewhere**, record whether it is refused and the
+   exact banner/selection/source, and start the 1/5/10/20s probes from that
+   attempt. Keep selection-only and successful Delete controls separate;
+   neither can clear the refusal-triggered variant. In an exact `U526386`
+   trial, preserve the original; if adding screenshot items changes bytes,
+   label that separate `S-MIX` derivative and retain its diff/hash.
 
 ### N5 - Empty table cells: double-click and list creation, main and popup
 
@@ -828,3 +837,152 @@ candidate and fixture; a prior pass is not evidence for this follow-up.
 No product fix is implied by this document. The native owner should send
 fresh failure evidence to the coordinator, not classify a historical
 receipt, a DOM-only check or a screenshot as acceptance.
+
+## 9. Growing issue-to-test and performance matrix
+
+This is the durable register for new reports. Preserve prior sections and
+append rows; never renumber an issue or overwrite a previous verdict. IDs
+`1`-`8` are stable issue numbers from the user reports; `R1`-`R7`,
+`N1`-`N6` and `H1`-`H6` remain the detailed manual procedures. `G9.x` is
+the growing register's scenario ID for new reports, not a new issue number.
+The current native owner is `5da56641-1eaa-4901-bd03-a7ddd9cedc3f`.
+An owner-supplied command is labeled **owner branch** until it is present in
+the checkout being tested; absence in a particular checkout is not a failed
+product test and must not be reported as execution.
+
+### Fixture states and command inventory
+
+| State | Exact fixture / setup | Use |
+| --- | --- | --- |
+| `C526366` | `wysiwyg-stress.md`, 526366 bytes, SHA-256 `BA45A0489FAA969F040E7B33D0699ADD357F4680438586E255F0A81BE2966300`, plus the four-file manifest in section 1 | Mandatory unchanged canonical baseline for all issue IDs; never overwrite. |
+| `U526386` | `user-modified-526386.md`, 526386 bytes, SHA-256 `94AF357AB9FB0F5736FC4C52344160A48FE7CF7D8170A1CF864124F307D8164E`; owner host file `C:\Users\madhu\.copilot\session-state\5da56641-1eaa-4901-bd03-a7ddd9cedc3f\files\user-modified-526386.md`. Use the same three verified adjacent media. | Exact user-modified state, distinct from canonical; mandatory for the failed-selection stall and useful for regressions that depend on the user's state. Preserve the original; copy before editing. |
+| `S-MIX` | Start from a disposable copy of `U526386` when available, otherwise explicitly label reconstructed state from `C526366`; add `Bindana`, `rsDfsadf`, `sdfsdf` as ordered items 1-3 immediately after `Bullet 006`. Record exact setup source, resulting hash, selection endpoints and owner. | Screenshot reproduction only; never claim the reconstructed state equals `U526386`. The screenshot is `1cadfe2d-2436-4b6c-b7b7-07939dd0d07a-clipboard.png` (hash in section 8). |
+| `D-EDGE` | Disposable derivative of `C526366` (empty cell, ordinary prose, gap or setup explicitly named by the row); save the setup source, diff and resulting SHA. | Feature control or isolation only; never use a derivative as a substitute for canonical performance. |
+
+The native owner supplied the following current owner-branch route; these
+commands do not imply it is merged, packaged or run by the documentation
+author. Run in the owner checkout only after confirming the harness exists.
+Use a disposable guest profile and working copy; preserve originals.
+
+```powershell
+$candidate = 'C:\qa\candidate'
+$env:MARKALOO_WYSIWYG_POC = '1'
+$env:MARKALOO_VISUAL_MANUAL_STRESS = 'C:\qa\canonical\wysiwyg-stress.md'
+$env:MARKALOO_USER_MODIFIED = 'C:\qa\canonical\user-modified-526386.md'
+Push-Location $candidate
+$env:MARKALOO_FOLLOWUP_ZOOM = '140'
+node_modules\.bin\electron.cmd --no-sandbox --force-device-scale-factor=1 poc/wysiwyg/markaloo-check.cjs --followup-140
+$env:MARKALOO_FOLLOWUP_ZOOM = '100'
+node_modules\.bin\electron.cmd --no-sandbox --force-device-scale-factor=1 poc/wysiwyg/markaloo-check.cjs --followup-140
+Pop-Location
+```
+
+`--followup-140` is in `poc/wysiwyg/followup-140.cjs` on the owner branch
+at the time of this handoff; it is not in this documentation checkout.
+If unavailable, mark owner-branch/native scenarios UNVERIFIED and ask the
+owner for the committed route; do not silently replace it with a small
+fixture. The flags above are app zoom plus Electron scale: record both
+explicitly and verify app 140%/100%. The comparison holds Electron scale at
+1; if combined device 1.4 × app 140 is also needed, label it separately as
+the owner’s 196% combined diagnostic, never mix it with 100% comparison
+samples. The `--no-sandbox` flag is the guest launcher option, not
+permission to launch from the documentation child.
+
+| Native ID / route | Current command or selector | Scope and limit |
+| --- | --- | --- |
+| `E140-SMALL` | `npm run test:visual-editor-140` | Checked-in source/native probe `editor-140.cjs`; small synthetic fixture, feature/edge control only. App 140 × Electron 1.4 = 196% combined diagnostic, never a 140/100 matched-scale sample. |
+| `E140-SOURCE` | `npm run test:visual-editor-source` | Checked-in source/VM regression controls; never native timing or compositor acceptance. |
+| `E140-INSTALLED` | Set absolute `MARKALOO_PREVIEW_EXE` and `MARKALOO_INSTALLED_140_EVIDENCE`; explicitly clear `MARKALOO_INSTALLED_140_FIXTURE` (`Remove-Item Env:MARKALOO_INSTALLED_140_FIXTURE -ErrorAction SilentlyContinue`); run `npm run test:visual-editor-installed-140`. | Checked-in installed wrapper; without fixture variable it uses the small control. App 140 × Electron 1.4 = 196% combined diagnostic only; not canonical performance or a matched-scale sample. |
+| `P140-CANON` | Set `MARKALOO_PREVIEW_EXE` and `MARKALOO_INSTALLED_140_EVIDENCE` to absolute paths and `MARKALOO_INSTALLED_140_FIXTURE` to `C:\qa\canonical\wysiwyg-stress.md`; run `npm run test:visual-editor-perf-140`. | Checked-in installed route `installed-140.cjs` -> `perf-140.cjs`. Pins canonical bytes but is app 140 × Electron 1.4 = 196% combined diagnostic only and one scripted sequence, not five cold/five warm samples. Never populate matched 140/100 cells from it; it does not qualify compositor or a 526386 derivative. |
+| `FOLLOW-N2` | Owner `--followup-140`: `N2 ordinary empty Bullet and ordered`; `N2 mapped empty tail` | Literal lookup ID includes “ordered”, but owner harness currently exercises ordinary **Bullet only** and mapped empty tail; ordered list variants stay UNVERIFIED. |
+| `FOLLOW-N5` | Owner `--followup-140`: `N5 empty main and popup list` | Current owner harness exercises Bullet in one main data cell and popup, manually repositioning main caret before the first key; Numbered, headers, direct first key without repositioning and empty double-click stay UNVERIFIED. |
+| `FOLLOW-N3` | Owner `--followup-140`: `N3 mixed mapped selection` | Current harness checks only `Bindana`/Bullet 006 gone and Bullet 007 present after forward Delete; exact removal of `rsDfsadf`/`sdfsdf`, unchanged rest of source, backward drag, Backspace, Undo/Redo and Save/reopen stay UNVERIFIED. |
+| `FOLLOW-N1-H` | Owner `--followup-140`: `N1 Advanced list and N6 generic code history` | Current toolbar Undo only checks source differs from the post-code state; exact restoration to pre-code source stays UNVERIFIED. `Ctrl+Z`/`Ctrl+Y`, rapid/queued history, table edit and Save/reopen also stay UNVERIFIED. |
+| `FOLLOW-MEDIA` | Owner `--followup-140`: `N1 Advanced image and Mermaid locality` | Current harness edits image alt text only; image path, explicit rendered `alt`/resolved `src` and Mermaid edit stay UNVERIFIED. Do not infer success from unchanged bytes alone. |
+| `FOLLOW-N4` | Owner `--followup-140`: `N4 post-selection global stall on user-modified state` | Current harness verifies `U526386` hash, then inserts ordered items/appends a paragraph and monitors a collapsed caret plus scripted typing elsewhere; it never drags the mixed range or attempts failed Delete. This is a derivative caret/typing control, not the exact failed-selection trigger: 8c remains UNVERIFIED. No 20s stall in that monitor does not clear ~2.4-3.1s typing failures. |
+| `LIST-PERF` | `node_modules\.bin\electron.cmd poc/wysiwyg/markaloo-check.cjs --list-text-perf`, with `MARKALOO_VISUAL_MANUAL_STRESS` set to `C:\qa\canonical\wysiwyg-stress.md` | Checked-in native list matrix; use full representative/ordinary controls, not just a warm row. |
+| `HISTORY-STRESS` | `node_modules\.bin\electron.cmd poc/wysiwyg/markaloo-check.cjs --history-stress=<canonical path>`; baseline/compare procedure in section 3 | Checked-in history comparator; candidate native behavior still needs separate rapid/queued and manual proof. |
+| `LIST-EDGE` | Set `MARKALOO_VISUAL_MANUAL_STRESS` to `C:\qa\canonical\wysiwyg-stress.md` (required for `--list-text-final`); run `node_modules\.bin\electron.cmd poc/wysiwyg/markaloo-check.cjs --list-enter`, `--list-text-final`, or `--list-gap-exit-typing=<canonical path>` separately. | Checked-in native edge routes; not substitutes for `FOLLOW-N2/N3`. |
+| `CELL-EDGE` | `npm run test:visual-table-keys`; `npm run test:visual-full-cell-code`; `npm run test:visual-table-popup` | Checked-in native cell controls; do not infer empty main/popup list or empty double-click from existing nonempty tests. |
+
+### Stable issue IDs and mandatory scenario rows
+
+Each row below is mandatory, with a separate verdict per zoom and cold/warm
+variant. A source test or small native route may establish an edge, but it
+never closes a canonical/modified performance row on its own. Where multiple
+native routes are listed, record each result separately, not only the last.
+
+| Issue / scenario | Report and exact target | Native IDs / current coverage boundary | State, repeats and expected evidence |
+| --- | --- | --- | --- |
+| `1 / R1` | Double-click selects table word; must not open structural popup | `E140-SMALL`, `E140-SOURCE`; `E140-INSTALLED` for small native control | `C526366`, second duplicate table row 001/field 01, plus wrapped Intake; 100/140, five cold/five warm native repeats; exact word selection, no popup, padding/explicit Table positive control. |
+| `2 / R2` | Select entire cell list plus neighboring text; Delete/Backspace must clear exactly that cell | `E140-SMALL`, `E140-SOURCE`, `CELL-EDGE` | `C526366` plus `D-EDGE` exact `Alpha <ul><li>Beta</li><li>Gamma</li></ul> Omega`; forward/backward drag and Shift+arrows separately; exact empty cell, unchanged adjacent occurrence, Undo/Redo and Save/reopen. |
+| `3 / R3` | Bullet off after empty list item; type on immediate line without click | `E140-SMALL`, `E140-SOURCE`, `LIST-EDGE` | `C526366` at B; 100/140, cold/warm; direct first key, no warning, prior bullets and exact caret retained; separate click controls. |
+| `4 / R4-N1` | Advanced entry and Raw edits inside table, Lists and Links, between/within tables, pictures and Mermaid | `E140-SMALL`, `E140-SOURCE`, `P140-CANON`, `FOLLOW-N1-H`, `FOLLOW-MEDIA` | `C526366` (plus `D-EDGE` for authored gaps); 100/140, cold/warm; Raw key and Preview separate; mounted target/unrelated identities, `renderGeneration` and whole lex/render; eligible local edits no full redraw; image alt/src and second Mermaid label/neighbor; exact Save/reopen. |
+| `5 / R5` | Lists and Links: new bullet, final Backspace, first key | `E140-SMALL`, `E140-SOURCE`, `P140-CANON`, `LIST-PERF`, `LIST-EDGE`, `FOLLOW-N2` | `C526366`: `Bullet 008`, `Bullet 100`, `Step 008`, task and mapped nested row; 100/140, independently cold/warm; insert/last Backspace/first key and forward Delete; exact caret, mounted row, no whole lex/render for eligible mapped paths. |
+| `6 / R6` | First character after Enter in paragraph | `E140-SMALL`, `E140-SOURCE`, `P140-CANON`, `LIST-EDGE` | `C526366`: `Passage 054` boundary/middle and `Passage 107` near EOF; 100/140, cold/warm; Enter and first key separately, exact split/caret, Undo/Redo and Save/reopen. |
+| `7 / R7` | Middle bullet off -> Numbered -> Enter -> slow typing | `E140-SMALL`, `E140-SOURCE`, `P140-CANON` | `C526366` plus disposable R7 setup; 100/140, cold/warm, direct toolbar handoff without reselection; each action and first key separately; mounted conversion and exact suffix/neighbor preservation. |
+| `8a / N2` | Empty bullet/ordered line: Enter then toolbar; mapped tail and ordinary control | `FOLLOW-N2`, `LIST-EDGE` | `C526366` plus `D-EDGE` as needed; 100/140, cold/warm; record ordinary and mapped separately, direct typing/no click, marker/caret, source and Save/reopen. |
+| `8b / N3` | Mixed new bullet/ordered deletion: ordinary prose and mapped screenshot | `FOLLOW-N3` | `C526366` ordinary setup plus `U526386`/`S-MIX` for screenshot; `Bullet 006` + `1. Bindana`, `2. rsDfsadf`, `3. sdfsdf`, exclude `Bullet 007`; forward/backward and Delete/Backspace separately; preserve exact source on refusal, desired selected-only deletion, neighbors, Undo/Redo and Save/reopen. |
+| `8c / N4` | Global ~20s stall after failed mixed selection | `FOLLOW-N4` | `U526386` mandatory for exact modified state; `S-MIX` screenshot setup separately; 100/140, cold/warm; capture 25s from selection, probe at 1/5/10/20s and record visible/DOM/RAF/compositor and queued action order. A no-stall monitor alone does not clear ~2.4-3.1s typing failures; record them separately. |
+| `8d / N5-main-empty` | Empty main table double-click must not open popup | `CELL-EDGE` (edge control only); owner native route for empty double-click not yet confirmed | `C526366` plus `D-EDGE` empty main data/header cells, first/second duplicate and wrapped table; 100/140 cold/warm; interior and padding double-click separately, no popup, explicit Table positive control. |
+| `8e / N5-main-list` | Main empty data/header cell inserts Bullet/ordered without typing | `FOLLOW-N5` (combined main/popup ID); add per-surface native IDs when supplied | `C526366` plus `D-EDGE`; 100/140 cold/warm; empty marker, exact caret, first key, neighbors, no popup; Undo/Redo and exact Save/reopen. |
+| `8f / N5-popup-list` | Popup empty data/header cell inserts Bullet/ordered without typing | `FOLLOW-N5` (combined main/popup ID); add per-surface native IDs when supplied | `C526366` plus `D-EDGE`; separately record data/header, Update vs Cancel, no draft mutation before Update, exact history and disk. |
+| `8g / N5-controls` | Empty-cell explicit Table opening, Undo/Update/Cancel, native list boundaries | `CELL-EDGE`, `FOLLOW-N5` | `C526366` plus `D-EDGE`; 100/140; distinguish explicit opening from prohibited empty double-click, and popup native history from document history. |
+| `8h / N6-H1` | Generic Code picker -> Undo/Redo, toolbar and keyboard | `FOLLOW-N1-H`, `HISTORY-STRESS` | `C526366`; 100/140 cold/warm; Apply, toolbar Undo/Redo, `Ctrl+Z`/`Ctrl+Y`, exact unlabeled fence/caret/scroll, two independent Save/reopen copies. |
+| `8i / N6-H2-H6` | Rapid repeated clicks; queued toolbar/keyboard; inline/list/structural and selection history | `HISTORY-STRESS` (eligible comparator only); owner rapid/keyboard matrix still expanding | `C526366`; 100/140, cold/warm; three seeded steps for three rapid Undo/Redo clicks, distinct boundary controls, mixed toolbar/keyboard order, queue and per-action response, exact draft/caret/scroll and separate Save/reopen copies. |
+
+The three `E140-SMALL` / `E140-INSTALLED` / `P140-CANON` IDs above are
+196% combined diagnostics only. They never fill a 140% cell in the matched
+140/100 comparison: obtain matched-scale evidence from the `--followup-140`
+scale-1 route or manual execution, or leave that cell UNVERIFIED.
+
+The table contains **coverage intent**, not a statement that every native
+route already exists or passed. The owner reported 140% observations for
+`FOLLOW-N5` main/popup Bullet, ordinary `FOLLOW-N2` Bullet, `FOLLOW-N3`
+forward Delete, mapped `FOLLOW-N1-H` and generic toolbar history; mapped
+empty-tail typing was reported fixed after a caret change. These limited
+observations do not close ordered, header, backward, Backspace, keyboard,
+rapid/queued or Save/reopen variants. Image locality was reported failing
+(target image old at 600ms); N4's derivative caret/typing monitor did not
+reproduce the stall, and typing was ~2.4-3.1s. These are owner reports, not
+this document's acceptance; refresh against the final candidate and retain
+per-case evidence. Mark missing native IDs/commands **UNVERIFIED**. For N4
+have the owner add trusted mixed drag/selection and failed Delete before
+the 1/5/10/20s probes, separately for exact `U526386` and `S-MIX`.
+
+### Append a scenario and preserve repeatability
+
+1. Use the next `G9.<n>` ID and a stable issue reference (`1`-`8` or a new
+   explicitly numbered user report); keep the old row unchanged. Supply a
+   concise symptom, exact anchor/occurrence, fixture state and setup hash,
+   native ID/command/owner branch, manual section, and required screenshot.
+2. For a timed row, repeat 140% and 100% in the section-3 five-round order;
+   each independently cold action gets a fresh profile/process and each
+   warm repeat resets to the same exact baseline outside timing. Record
+   `n=5 cold / n=5 warm` at each zoom (or UNVERIFIED if not collected).
+   For a chain, label later actions `cold process, post-setup`; do not mix
+   them with independently cold samples. Record canonical and modified
+   states separately; a derivative is never substituted for `C526366`.
+3. Per run retain: candidate SHA, package/driver revision, owner/native ID,
+   zoom and OS scale, fixture name/size/SHA (plus media), setup diff/hash,
+   input method/trusted gesture, exact target/selection direction, raw
+   samples, `p50/p95`, user-visible first response/completion, DOM/caret,
+   next RAF, compositor (explicitly UNVERIFIED if not tied to input),
+   `renderGeneration`, mounted nodes, whole lexer/render counts, queue
+   order, exact draft/disk before/after Undo/Redo/Save/reopen, and paths to
+   screenshots/video actually viewed. A screenshot or RAF alone is not paint.
+   When a native ID is a group, also record the exact assertion/variant
+   within it; a green group label does not close unexercised subcases.
+4. Use a verdict per native/manual/zoom/cold-warm combination, not an
+   aggregate green row. `PASS` requires exact behavior and all required
+   evidence; `FAIL` keeps the first failing action and original evidence;
+   `UNVERIFIED` names the missing route/fixture/endpoint. Do not overwrite
+   an earlier result when adding a new candidate; append a receipt row.
+
+```text
+G9.<n> | issue <n> | manual <R/N/H> | native <ID/command> | revision
+fixture <C526366/U526386/S-MIX/D-EDGE> | setup/hash | zoom | cold/warm | n
+expected / actual | visible / DOM / RAF / compositor | lex / render / mounted
+source before/after | Undo/Redo | Save/reopen | screenshot/video viewed
+verdict <PASS/FAIL/UNVERIFIED> | evidence path | failure first seen/repeat
+```
