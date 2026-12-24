@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { TextSelection } from 'prosemirror-state';
 import { createSession } from './source.mjs';
+import { commands } from './commands.mjs';
 
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
 function between(source, start, end) {
@@ -309,7 +310,7 @@ test('140 split preserves edge spaces and refuses newly exposed preprocessing', 
     return prefix + '⭐';
   });
   const kept = createSession('Hello :star: world', { expandShortcodes: expand });
-  const keptParagraph = kept.renderedBlocks()[0], keptAt = keptParagraph.position + 1 + 5;
+  const keptParagraph = kept.renderedBlocks()[0], keptAt = keptParagraph.position + 1 + 12;
   kept.submit(kept.state.tr.setSelection(TextSelection.create(kept.state.doc, keptAt)));
   const keptTr = kept.state.tr.split(keptAt); keptTr.setSelection(TextSelection.create(keptTr.doc, keptAt + 2));
   assert.equal(kept.submitSplit(keptTr).status, 'changed');
@@ -330,4 +331,17 @@ test('140 split preserves edge spaces and refuses newly exposed preprocessing', 
   lost.submit(lost.state.tr.setSelection(TextSelection.create(lost.state.doc, lostAt)));
   const lostTr = lost.state.tr.split(lostAt); lostTr.setSelection(TextSelection.create(lostTr.doc, lostAt + 2));
   assert.equal(lost.submitSplit(lostTr).status, 'rejected');
+});
+
+test('140 middle ordered list Enter remains mounted and local', () => {
+  assert.equal(read('./source.mjs').includes('\n    validateLocalListInSection(current, owner, before, changed, original, replacement));'), true);
+  const edit = createSession('Before\n\n- QA140 left\n\n1. QA140 middle\n\n- QA140 right\n\nAfter');
+  const block = edit.renderedBlocks().find(entry => entry.type === 'list' && entry.node?.type.name === 'ordered_list');
+  const at = block.position + 3 + block.node.firstChild.firstChild.content.size;
+  edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, at)));
+  let transaction;
+  assert.equal(commands.get('enter')(edit.state, tr => { transaction = tr; }), true);
+  const result = edit.submitSplit(transaction);
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.validation, 'local');
 });

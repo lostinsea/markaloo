@@ -820,6 +820,32 @@ function validateLocalList(current, { from, to, first, count }, changed, origina
   return rebaseSingleRecord(records, first, replacement.length - original.length);
 }
 
+function validateLocalListInSection(current, { from, to, first, count }, before, changed, original, replacement) {
+  if (count < 2 || before.childCount !== count || changed.childCount !== count) return null;
+  let index = -1;
+  for (let i = 0; i < count; i++) {
+    if (before.child(i).eq(changed.child(i))) continue;
+    if (index !== -1) return null;
+    index = i;
+  }
+  if (index < 0) return null;
+  const record = current.records[first + index], following = current.records[first + index + 1];
+  const next = changed.child(index);
+  if (record?.type !== 'list' || ![nodes.bullet_list, nodes.ordered_list].includes(next.type) ||
+      adjacentList(current.source, record, current.records[first + index - 1]) ||
+      adjacentList(current.source, record, following) || !blankBounded(current.source, record.from, record.to, true)) return null;
+  if (following && (following.from - record.to > 4096 ||
+      !/^(?:\r\n|\r(?!\n)|\n){2,}[^ \t\r\n]$/.test(current.source.slice(record.to, following.from + 1)))) return null;
+  const delta = replacement.length - original.length, start = record.from - from, end = record.to - from;
+  const prior = original.slice(start, end), edited = replacement.slice(start, end + delta);
+  if (!literalList(prior) || !literalList(edited)) return null;
+  const local = scan(edited);
+  if (local?.length !== 1 || local[0].from !== 0 || local[0].to !== edited.length ||
+      !block(local[0].token)?.eq(next)) return null;
+  return current.records.map((entry, i) => i === first + index ? { ...entry, to: entry.to + delta } :
+    i > first + index ? { ...entry, from: entry.from + delta, to: entry.to + delta } : entry);
+}
+
 function plainTokenOffset(token, offset) {
   if (token.type === 'escape') return offset === 0 ? 0 : offset === token.text.length ? token.raw.length : null;
   if (token.type !== 'text' || token.raw !== token.text) return null;
@@ -1208,7 +1234,8 @@ function rewrite(current, owner, before, changed, fullValidation, expandShortcod
   const local = !fullValidation && (validateLocal(current, owner, changed, original, replacement) ||
     validateLocalParagraphInSection(current, owner, before, changed, original, replacement) ||
     validateLocalHeadingMarks(current, owner, before, changed, original, replacement) ||
-    validateLocalList(current, owner, changed, original, replacement));
+    validateLocalList(current, owner, changed, original, replacement) ||
+    validateLocalListInSection(current, owner, before, changed, original, replacement));
   let validated = local ? { records: local, count } :
     validateWhole(current, owner, changed, candidate, replacement, delta, leading, trailing);
   if (!validated && listConversion?.unwrap) {

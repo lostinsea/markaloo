@@ -66,7 +66,10 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     validation:document.querySelector('#wysiwyg-surface [role=status]')?.dataset.validation??null,
     warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent??null,
     focus:document.activeElement?.tagName??null,focusText:document.activeElement?.textContent?.slice(0,150)??null,
-    selection:getSelection().toString().slice(0,150),advanced:!!document.querySelector('#editorPanel')?.getClientRects().length})`);
+    selection:getSelection().toString().slice(0,150),advanced:!!document.querySelector('#editorPanel')?.getClientRects().length,
+    r7:window.CustomTabs.snapshotExactEditorContent().includes('QA140')?
+      window.CustomTabs.snapshotExactEditorContent().slice(window.CustomTabs.snapshotExactEditorContent().indexOf('QA140')-30,
+        window.CustomTabs.snapshotExactEditorContent().indexOf('QA140')+100):null})`);
   const sourceState = async () => {
     const source = await exact();
     return { sourceHash: hash(source), sourceBytes: Buffer.byteLength(source),
