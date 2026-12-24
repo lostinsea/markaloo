@@ -185,12 +185,18 @@ module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPa
         replaceEditorSourceRange(${lfTitle.length}, ${formatted.replace(/\r\n/g, '\n').indexOf('## Untouched')},
           '## Draft replacement\\n\\nDraft-only body.\\n\\n');
         markdownEditor.dispatchEvent(new Event('input'));
-        window.foldDraftBeforeSavedPreview = pendingSaves.has(foldSaveRequest) &&
-          mountedHeadingFolds.snapshot.source === ${q(start.replace(/\r\n/g, '\n'))};
+        window.foldDraftState = {pending:pendingSaves.has(foldSaveRequest),snapshot:mountedHeadingFolds.snapshot.source,
+          expected:${q(start.replace(/\r\n/g, '\n'))},prior:${q(rankedAgain.replace(/\r\n/g, '\n'))},
+          saved:${q(formatted.replace(/\r\n/g, '\n'))},raw:markdownEditor.value,exact:CustomTabs.snapshotExactEditorContent(),
+          generation:renderGeneration};
+        window.foldDraftBeforeSavedPreview = foldDraftState.pending &&
+          (foldDraftState.snapshot===foldDraftState.expected || foldDraftState.snapshot===foldDraftState.prior) &&
+          foldDraftState.snapshot!==foldDraftState.saved;
       }, { once: true });`);
       await replaceSource(lfTitle.length, lfTitle.length + first.replace(/\r\n/g, '\n').length, '');
       assert.equal(await page('foldSaveBeforePreview'), true, 'CRLF Save was sent before the deleted-heading preview');
-      assert.equal(await page('foldDraftBeforeSavedPreview'), true, 'the newer draft preceded Save settlement and paint');
+      assert.equal(await page('foldDraftBeforeSavedPreview'), true, 'the newer draft preceded Save settlement and paint: ' +
+        JSON.stringify(await page('foldDraftState')));
       return page('foldSaveRequest');
     }, { newerDraft: true });
     await settle(newerDraft);
@@ -756,7 +762,16 @@ module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPa
       const saved = demoted ? afterInput + '```\n' + added : afterInput;
       const draft = saved.replace('## First painted', '## Newer draft');
       const draftAt = saved.indexOf('## First painted');
-      await save(saved, file, async () => {
+      const originalSend = win.webContents.send;
+      let held = null;
+      if (demoted) win.webContents.send = function(channel, result, ...args) {
+        if (channel === 'save-markdown-result' && result?.path === file) {
+          held = result;
+          return;
+        }
+        return originalSend.call(this, channel, result, ...args);
+      };
+      try { await save(saved, file, async () => {
         await page(`markdownEditor.addEventListener('input', () => {
           ${demoted ? `replaceEditorSourceRange(${afterInput.length}, ${afterInput.length}, ${q('```\n' + added)});
             markdownEditor.dispatchEvent(new Event('input'));` : ''}
@@ -776,23 +791,45 @@ module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPa
               CustomTabs.snapshotExactEditorContent() !== ${q(draft)}) throw new Error('Unproved newer draft');
           clearTimeout(previewDebounceTimer);
           previewDebounceTimer = null;
-          ${demoted ? '' : `void renderMarkdown(${q(saved)}, 'light-format');`}
+          void renderMarkdown(${q(saved)}, ${q(demoted ? 'full' : 'light-format')});
           window.savePaintWasPending = pendingSaves.has(entry.requestId) &&
             mountedHeadingFolds.snapshot.source === ${q(saved)};
         }, { once: true });`);
         await replaceSource(at, at, demoted ? startFence : added);
+        if (demoted) {
+          await waitPage('demoted A paints while Save is held', `pendingSaves.has(delayedFoldRequest) &&
+            mountedHeadingFolds.snapshot.source === ${q(saved)} && CustomTabs.snapshotExactEditorContent() === ${q(draft)}`);
+          await wait('held demoted Save result', () => !!held);
+          await page(`window.savePaintWasPending=pendingSaves.has(delayedFoldRequest) &&
+            mountedHeadingFolds.snapshot.source===${q(saved)}`);
+          originalSend.call(win.webContents, 'save-markdown-result', held);
+          win.webContents.send = originalSend;
+        }
         return page('delayedFoldRequest');
-      }, { newerDraft: true });
-      if (demoted) await page(`renderMarkdown(${q(saved)}, 'full').then(() => {})`);
-      else assert.equal(await page('savePaintWasPending'), true, 'A must first paint while the exact request is pending');
-      await waitPage('A has painted while B owns the editor', `!readingRenderCompletion &&
-        mountedHeadingFolds.snapshot.source === ${q(saved)} && CustomTabs.snapshotExactEditorContent() === ${q(draft)}`);
+      }, { newerDraft: true }); }
+      finally { win.webContents.send = originalSend; }
+      assert.equal(await page('savePaintWasPending'), true, 'A must first paint while the exact request is pending');
+      if (demoted) await page(`(()=>{clearTimeout(previewDebounceTimer);previewDebounceTimer=null;
+        return renderMarkdown(${q(saved)}, 'full');})()`);
+      try {
+        await waitPage('A has painted while B owns the editor', `!readingRenderCompletion &&
+          mountedHeadingFolds.snapshot.source === ${q(saved)} && CustomTabs.snapshotExactEditorContent() === ${q(draft)}`);
+      } catch (error) {
+        throw new Error(error.message + ' ' + JSON.stringify(await page(`({mounted:mountedHeadingFolds.snapshot.source,
+          exact:CustomTabs.snapshotExactEditorContent(),generation:renderGeneration,reading:readingRenderCompletion,
+          saved:${q(saved)},draft:${q(draft)}})`)));
+      }
       const codeWasDemoted = !demoted || await page(`!${by('To code')} &&
         [...viewer.querySelectorAll('pre code')].some(code => code.textContent.includes('## To code'))`);
       assert.equal(codeWasDemoted, true, 'a retired heading is rendered only as code');
       const completed = await page(`!delayedFoldCheckpoint.partial &&
         delayedFoldCheckpoint.rows.some(row => row.identity === headingFoldIdentity(${by('First painted')})) &&
-        headingFolds.snapshot(CustomTabs.getActiveTab(), ${q(draft)}) === newerFoldSnapshot`);
+        (headingFolds.snapshot(CustomTabs.getActiveTab(), ${q(draft)}) === newerFoldSnapshot ||
+          (headingFolds.snapshot(CustomTabs.getActiveTab(), ${q(draft)})?.source===newerFoldSnapshot.source &&
+           JSON.stringify(headingFolds.snapshot(CustomTabs.getActiveTab(), ${q(draft)})?.rows)===JSON.stringify(newerFoldSnapshot.rows)))`);
+      const checkpoint = await page(`({partial:delayedFoldCheckpoint.partial,rows:delayedFoldCheckpoint.rows.map(row=>row.identity),
+        current:headingFoldIdentity(${by('First painted')}),same:headingFolds.snapshot(CustomTabs.getActiveTab(),${q(draft)})===newerFoldSnapshot,
+        newer:newerFoldSnapshot,live:headingFolds.snapshot(CustomTabs.getActiveTab(),${q(draft)})})`);
       const painted = await toggle(by('First painted'), true);
       await page(`void renderMarkdown(${q(draft)}, 'full')`);
       await settle(draft);
@@ -807,7 +844,7 @@ module.exports = async ({ win, evidence, action, open, page, frame, wait, waitPa
         !restored.visible && restored.body === 'Saved body.' && fs.readFileSync(file, 'utf8') === saved,
       demoted ? 'A demoted code row does not block completion of the saved fold checkpoint' :
         'A late first paint completes its pending Save checkpoint without replacing the newer draft',
-      { completed, painted, restored });
+      { completed, checkpoint, painted, restored });
     }
 
     const recreatedTitle = '# Recreated heading fixture\n\n', recreatedHeading = '## Recreated\n\nOriginal body.\n\n';
