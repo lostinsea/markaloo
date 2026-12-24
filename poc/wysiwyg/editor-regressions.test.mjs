@@ -182,7 +182,8 @@ test('140 task spacing is restored before Advanced roundtrip rebinding', () => {
 
 test('140 Advanced opening cleanup retires a tab-owned panel', () => {
   assert.equal(renderer.includes('clearTimeout(advancedLayoutTimer);'), true);
-  assert.equal(renderer.includes("editorPanel.classList.remove('visual-advanced-opening-panel', 'visual-advanced-input-ready')"), true);
+  assert.equal(renderer.replace(/\r\n/g, '\n').includes("advancedLayoutTimer = null;\n  editorPanel.classList.remove(" +
+    "'visual-advanced-opening-panel', 'visual-advanced-input-ready')"), true);
 });
 
 test('140 single terminal newline can mount its inserted paragraph', () => {
