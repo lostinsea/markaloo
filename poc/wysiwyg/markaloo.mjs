@@ -1593,6 +1593,10 @@ export function createSurface(viewer, callbacks) {
       host.emptyPath = path.slice(0, -1);
       host.emptyIndex = path.at(-1);
       host.emptyTag = element.nextSibling?.tagName ?? null;
+    } else if (after.text && emptyPath) {
+      host.original = document.createTextNode(painted);
+      host.path = [...emptyPath, emptyIndex];
+      host.emptyPath = host.emptyIndex = host.emptyTag = null;
     }
     document.getSelection().collapse(text, caret.head);
     revealCaret(element);

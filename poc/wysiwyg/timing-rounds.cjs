@@ -24,6 +24,9 @@ const hashes = [
 fs.mkdirSync(evidence, { recursive: true });
 const receipt = { cases: selected, rounds: 5, runs: [] };
 const write = () => fs.writeFileSync(path.join(evidence, 'timing-rounds.json'), JSON.stringify(receipt, null, 2));
+const aggregate = path.join(evidence, 'timing-rounds.json');
+if (fs.existsSync(aggregate)) fs.renameSync(aggregate, path.join(evidence, `timing-rounds-prior-${Date.now()}.json`));
+write();
 for (const id of selected) {
   for (let round = 1; round <= 5; round++) {
     for (const zoom of round % 2 ? [100, 140] : [140, 100]) {

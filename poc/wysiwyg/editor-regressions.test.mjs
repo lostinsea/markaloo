@@ -238,12 +238,15 @@ test('140 ordinary empty list host retains its canonical insertion slot', () => 
   const host = { element, block: { from: 10, to: 20 }, original: { data: 'Q', parentNode: null },
     root: {}, path: [1, 0], text: 'Q', run: 4 };
   const bindings = new Map([[element, host]]);
+  let part = { text: '', painted: '' };
   const context = vm.createContext({
     Node: { TEXT_NODE: 3 }, mapping: { source: 'before' }, session: { source: 'after',
       renderedBlocks: () => [{ from: 10, to: 20, listText: {} }] },
-    listTextHosts: bindings, document: { activeElement: element, getSelection: () => ({ collapse() {} }) },
-    listTextLocation: () => ({ part: { text: '', painted: '' } }), bindingUpdates: () => [],
-    callbacks: { patchListText: () => ({ source: 'after' }) }, owner: 1, rebaseBindings() {}, revealCaret() {},
+    listTextHosts: bindings, document: { activeElement: element, getSelection: () => ({ collapse() {} }),
+      createTextNode: data => ({ nodeType: 3, data }) },
+    listTextLocation: () => ({ part }), bindingUpdates: () => [],
+    callbacks: { patchListText: (...args) => { text.data = args[10]; return { source: context.session.source }; } },
+    owner: 1, rebaseBindings() {}, revealCaret() {},
   });
   vm.runInContext(`${method}\nglobalThis.run=patchMountedListText;`, context);
   assert.equal(context.run(host, { from: 11, to: 12 }, { head: 0 }), true);
@@ -251,4 +254,10 @@ test('140 ordinary empty list host retains its canonical insertion slot', () => 
   assert.deepEqual(host.emptyPath, [1]);
   assert.equal(host.emptyIndex, 0);
   assert.equal(host.emptyTag, 'UL');
+  part = { text: 'X', painted: 'X' };
+  context.session.source = 'third';
+  assert.equal(context.run(host, { from: 11, to: 11 }, { head: 1 }), true);
+  assert.equal(host.original.data, 'X');
+  assert.deepEqual(host.path, [1, 0]);
+  assert.equal(host.emptyPath, null);
 });
