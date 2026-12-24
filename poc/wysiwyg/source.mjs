@@ -832,6 +832,7 @@ function validateLocalListInSection(current, { from, to, first, count }, before,
   const record = current.records[first + index], following = current.records[first + index + 1];
   const next = changed.child(index);
   if (record?.type !== 'list' || ![nodes.bullet_list, nodes.ordered_list].includes(next.type) ||
+      before.child(index).type !== next.type ||
       adjacentList(current.source, record, current.records[first + index - 1]) ||
       adjacentList(current.source, record, following) || !blankBounded(current.source, record.from, record.to, true)) return null;
   if (following && (following.from - record.to > 4096 ||

@@ -337,13 +337,39 @@ test('140 middle ordered list Enter remains mounted and local', () => {
   assert.equal(read('./source.mjs').includes('\n    validateLocalListInSection(current, owner, before, changed, original, replacement));'), true);
   assert.equal(surface.includes('flatList && !listConversion && !listGap ?'), true);
   assert.equal(surface.includes('const continuation = flatList && !listConversion && !listGap'), true);
-  const edit = createSession('Before\n\n- QA140 left\n\n1. QA140 middle\n\n- QA140 right\n\nAfter');
-  const block = edit.renderedBlocks().find(entry => entry.type === 'list' && entry.node?.type.name === 'ordered_list');
-  const at = block.position + 3 + block.node.firstChild.firstChild.content.size;
-  edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, at)));
+  const edit = createSession('Before\n\n- QA140 left\n- QA140 middle\n- QA140 right\n\nAfter');
+  const select = (text, offset) => {
+    let at;
+    edit.state.doc.descendants((node, position) => { if (node.isText && node.text === text) at = position; });
+    assert.notEqual(at, undefined);
+    edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, at + offset)));
+  };
+  select('QA140 middle', 5);
+  assert.equal(commands.get('bullet')(edit.state, tr => edit.submit(tr)), true);
+  select('QA140 middle', 5);
+  assert.equal(commands.get('ordered')(edit.state, tr => edit.submit(tr)), true);
+  select('QA140 middle', 'QA140 middle'.length);
   let transaction;
   assert.equal(commands.get('enter')(edit.state, tr => { transaction = tr; }), true);
   const result = edit.submitSplit(transaction);
   assert.equal(result.status, 'changed');
   assert.equal(edit.validation, 'local');
+  const method = between(surface, '  function patchProseRange(', '  function patchImage(');
+  let staged = false;
+  const context = vm.createContext({
+    mapping: { source: '0123456789\n\nright' }, session: { source: 'x'.repeat(20),
+      renderedBlocks: () => [{ from: 0, to: 13, type: 'list', node: {} }] },
+    bindingUpdates: () => [], callbacks: { stageProseRange() { staged = true; return null; } },
+  });
+  vm.runInContext(`${method}\nglobalThis.run=patchProseRange;`, context);
+  assert.equal(context.run({ from: 11, to: 11, insert: '2.\n' }, { from: 0, to: 10, flatList: true }), false);
+  assert.equal(staged, true);
+  const grouped = between(read('./source.mjs'), 'function validateLocalListInSection(', 'function plainTokenOffset(');
+  const node = type => ({ type, eq: other => other.type === type });
+  const groupedContext = vm.createContext({ nodes: { bullet_list: 'bullet', ordered_list: 'ordered' } });
+  vm.runInContext(`${grouped}\nglobalThis.run=validateLocalListInSection;`, groupedContext);
+  assert.equal(groupedContext.run({ source: '', records: [{ type: 'paragraph' }, { type: 'list' }] },
+    { from: 0, to: 1, first: 0, count: 2 },
+    { childCount: 2, child: i => node(i ? 'bullet' : 'paragraph') },
+    { childCount: 2, child: i => node(i ? 'ordered' : 'paragraph') }, '', ''), null);
 });
