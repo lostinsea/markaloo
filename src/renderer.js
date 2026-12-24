@@ -7050,12 +7050,14 @@ function advancedListTextEdit(projection, before, source) {
   const index = oldLines.indexOf(line), changed = newLines[index];
   if (line[1] !== changed[1] || line[2] !== changed[2] || line[4] !== changed[4] ||
       !/^[A-Za-z0-9 ,.!?:;'()/-]+$/.test(line[3]) || !/^[A-Za-z0-9 ,.!?:;'()/-]+$/.test(changed[3]) ||
+      /(?:https?|ftp):\/\/|www\./i.test(changed[3]) ||
       oldLines.some((old, i) => i !== index && old[0] !== newLines[i][0])) return null;
   const list = entry.body;
   const rows = [...list.querySelectorAll('li')];
-  const row = rows.find(item => item !== list && [...item.childNodes].some(node =>
+  const row = rows[index];
+  if (!row || ![...row.childNodes].some(node =>
     node.nodeType === Node.TEXT_NODE && node.data === line[3] ||
-    node.matches?.('[data-wysiwyg-list-host]') && node.textContent === line[3]));
+    node.matches?.('[data-wysiwyg-list-host]') && node.textContent === line[3])) return null;
   if (!row || row.closest('ul,ol') !== list && line[1].length === 0) return null;
   const node = [...row.childNodes].find(child => child.nodeType === Node.TEXT_NODE && child.data === line[3] ||
     child.matches?.('[data-wysiwyg-list-host]') && child.textContent === line[3]);
@@ -7074,14 +7076,11 @@ function advancedImageEdit(projection, before, source) {
       before[before.length - suffix - 1] === source[source.length - suffix - 1]) suffix++;
   const from = start, to = before.length - suffix, end = source.length - suffix;
   const entry = projection.blocks.find(block => block.from <= from && to <= block.to && block.type === 'paragraph');
-  if (window.visualAdvancedImageDebug) window.visualAdvancedImageDebug.entry = entry && { from:entry.from,to:entry.to,children:entry.body.childNodes.length,tag:entry.body.tagName };
   if (!entry || !entry.body.matches('p') || entry.body.childNodes.length !== 1) return null;
   const old = before.slice(entry.from, entry.to), raw = source.slice(entry.from, entry.to + source.length - before.length);
   const standalone = /^!\[[^\]\r\n]*\]\([^\s<>()]+\s*(?:"[^"\r\n]*")?\)$/;
-  if (window.visualAdvancedImageDebug) window.visualAdvancedImageDebug.raw = { old, raw, oldMatch: standalone.test(old), newMatch: standalone.test(raw), suffix: before.slice(entry.to) === source.slice(end + (entry.to - to)) };
   if (!standalone.test(old) || !standalone.test(raw) || before.slice(entry.to) !== source.slice(end + (entry.to - to))) return null;
   const image = entry.body.querySelector('img');
-  if (window.visualAdvancedImageDebug) window.visualAdvancedImageDebug.image = { found:!!image,text:entry.body.textContent };
   if (!image || entry.body.textContent.trim()) return null;
   return { entry, image, next: { from: entry.from, to: entry.to + source.length - before.length } };
 }
@@ -7089,11 +7088,9 @@ function advancedImageEdit(projection, before, source) {
 function patchAdvancedImage(sequence, projection, edit, source) {
   const current = () => projection === visualRendered && projection.sequence === sequence &&
     projection.generation === renderGeneration - 1 && advancedSequence === sequence && isEditMode;
-  if (window.visualAdvancedImageDebug) window.visualAdvancedImageDebug.current = { same:projection===visualRendered, projection:projection.generation, generation:renderGeneration, sequence, advanced:advancedSequence, edit:isEditMode };
   if (!current()) return null;
   const { entry, image, next } = edit;
   const staged = stageVisualImage(source.slice(next.from, next.to));
-  if (window.visualAdvancedImageDebug) window.visualAdvancedImageDebug.stage = staged && { raw:staged.image.getAttribute('src'), canonical:staged.canonical };
   if (!staged || !viewer.contains(image) || entry.body.querySelector('img') !== image) return null;
   const raw = staged.image.getAttribute('src'), resolved = resolveDocumentRelativeImageSrc(raw, currentFilePath) ?? raw;
   if (!raw || !resolved) return null;
@@ -7977,6 +7974,7 @@ function patchVisualListDeletion(sequence, projection, rows, next, source, splic
   const remaining = new Map(roots.map(root => [root, [...root.children].filter(row => !removed.has(row))]));
   const records = next.filter(block => block.type === 'list');
   const mapped = new Map();
+  const merged = new Set();
   for (const root of roots) {
     const old = projection.blocks.find(block => block.body === root);
     if (!remaining.get(root).length) continue;
@@ -7984,9 +7982,26 @@ function patchVisualListDeletion(sequence, projection, rows, next, source, splic
     if (!target) return null;
     mapped.set(root, target);
   }
+  for (const block of projection.blocks) {
+    if (block.type !== 'list' || roots.includes(block.body) || block.from < splice.to) continue;
+    const shifted = block.from + delta;
+    const target = records.find(record => record.from <= shifted && shifted < record.to);
+    if (!target || target.from === shifted) continue;
+    const owner = [...mapped].find(([, record]) => record === target || record.from === target.from && record.to === target.to)?.[0];
+    if (!owner || owner.tagName !== block.body.tagName) return null;
+    mapped.set(block.body, target); merged.add(block.body);
+  }
   beginProjectedViewerMutation();
   if (!canPatchVisualProjection(sequence, projection, source) || rows.some(row => !viewer.contains(row))) return null;
   for (const row of rows) row.remove();
+  for (const root of merged) {
+    const target = mapped.get(root);
+    const owner = [...mapped].find(([candidate, record]) => candidate !== root && !merged.has(candidate) &&
+      record.from === target.from && record.to === target.to)?.[0];
+    if (!owner) return null;
+    owner.append(...root.children);
+    root.remove();
+  }
   for (const root of roots) {
     if (!remaining.get(root).length) { root.remove(); continue; }
     const clone = root.cloneNode(true);
@@ -7997,14 +8012,14 @@ function patchVisualListDeletion(sequence, projection, rows, next, source, splic
     visualCanonical.set(root, clone.outerHTML);
   }
   const blocks = projection.blocks.flatMap(block => {
-    if (roots.includes(block.body) && !remaining.get(block.body).length) return [];
+    if (roots.includes(block.body) && !remaining.get(block.body).length || merged.has(block.body)) return [];
     const target = mapped.get(block.body);
     if (target) return [{ ...block, to: target.to }];
     const shift = block.from >= splice.to ? delta : 0;
     return shift ? [{ ...block, from: block.from + shift, to: block.to + shift }] : [block];
   });
   visualProjectedDraft = { sequence };
-  return visualRendered = { ...projection, source, blocks };
+  return { projection: visualRendered = { ...projection, source, blocks }, roots: [...roots, ...merged] };
 }
 
 function prepareVisualTableProjection(projection, before, candidate, from, cellTarget, markupDocument = document) {

@@ -515,3 +515,19 @@ test('140 empty table padding never opens a structural editor', () => {
   assert.equal(surface.includes("if (event.target.closest('td,th') && tableWordDoubleClick"), true);
   assert.equal(surface.includes("range.collapsed && !callbacks.cellListState(cell, range) && cell.textContent.trim()"), true);
 });
+
+test('140 mixed deletion preserves an unselected duplicate', () => {
+  const source = '# H\n\n- Same\n- Other\n- Same\n';
+  const edit = createSession(source);
+  const from = source.indexOf('- Same'), to = source.indexOf('Other') + 'Other'.length;
+  const result = edit.deleteListSelection({ from, to: from + 6, text: 'Same', count: 2 },
+    { from: source.indexOf('- Other'), to, text: 'Other', count: 1 });
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.source, '# H\n\n- Same\n');
+});
+
+test('140 cross-host deletion only consumes handled list keys', () => {
+  assert.equal(surface.includes("!viewer.contains(event.target) || !['Delete', 'Backspace'].includes(event.key) ||"), true);
+  assert.equal(surface.includes('!deleteSelectedLists(true)) return;'), true);
+  assert.equal(surface.includes("target.type === 'code' ? addCodeHost(projected.body, target)"), true);
+});

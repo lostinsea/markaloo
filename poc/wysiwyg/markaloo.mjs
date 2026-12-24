@@ -429,9 +429,17 @@ export function createSurface(viewer, callbacks) {
   document.addEventListener('mousedown', event => {
     if (!viewer.contains(event.target)) clearHeldCross();
   }, true);
+  document.addEventListener('focusin', event => {
+    if (heldCross && !viewer.contains(event.target)) clearHeldCross();
+  }, true);
   window.addEventListener('keydown', event => {
     if (!heldCross || heldCross.source !== session?.source || !current() || shell.hidden ||
-        event.ctrlKey || event.altKey || event.metaKey || !['Delete', 'Backspace'].includes(event.key)) return;
+        event.ctrlKey || event.altKey || event.metaKey) return;
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Tab', 'Escape'].includes(event.key)) {
+      clearHeldCross(); return;
+    }
+    if (!viewer.contains(event.target) || !['Delete', 'Backspace'].includes(event.key) ||
+        !deleteSelectedLists(true)) return;
     event.preventDefault();
     event.stopPropagation();
     deleteSelectedLists();
@@ -1213,7 +1221,7 @@ export function createSurface(viewer, callbacks) {
     return exact(host.block.from + match.index);
   }
 
-  function deleteSelectedLists() {
+  function deleteSelectedLists(preview = false) {
     const selection = document.getSelection();
     const held = heldCross?.source === session.source && heldCross;
     if (selection.isCollapsed && !held) return false;
@@ -1228,6 +1236,7 @@ export function createSurface(viewer, callbacks) {
     const rows = session.source.slice(left.from, right.to).split(/\r\n?|\n/);
     if (rows.some(row => row && !/^ *(?:[-+*]|\d{1,9}[.)]) +[^`<>\[\]#]+$/.test(row))) return false;
     left.count = rows.filter(Boolean).length;
+    if (preview) return true;
     const result = session.deleteListSelection(left, right);
     if (result.status === 'changed') {
       clearHeldCross();
@@ -1240,8 +1249,31 @@ export function createSurface(viewer, callbacks) {
           (end & Node.DOCUMENT_POSITION_PRECEDING);
       }) : [];
       const projected = rows.length && callbacks.patchListDeletion(owner, mapping, rows, session.renderedBlocks(), session.source, result.splice);
-      if (projected) mapping = projected;
-      else redraw();
+      if (projected) {
+        const delta = result.splice.insert.length - (result.splice.to - result.splice.from);
+        mapping = projected.projection;
+        for (const root of projected.roots) {
+          for (const [element, host] of hosts) if (root.contains(element) || !viewer.contains(element)) hosts.delete(element);
+          for (const [element, host] of listTextHosts) if (root.contains(element) || !viewer.contains(element)) listTextHosts.delete(element);
+          const block = session.renderedBlocks().find(entry => entry.type === 'list' && mapping.blocks.some(item =>
+            item.body === root && item.from === entry.from && item.to === entry.to));
+          if (!block) continue;
+          if (block.node) block.node.forEach((item, offset, index) => {
+            const row = root.children[index];
+            if (row) addHost(row, block.position + offset + 3, item.firstChild, block, '', index);
+          });
+          else if (block.listText) bindListText(root, block);
+        }
+        for (const [element, host] of hosts) {
+          if (projected.roots.some(root => root.contains(element))) continue;
+          const block = session.renderedBlocks().find(entry => entry.from === host.block.from +
+            (host.block.from >= result.splice.to ? delta : 0));
+          if (block && block.type === host.block.type) {
+            host.position += block.position - host.block.position;
+            host.block = block;
+          }
+        }
+      } else redraw();
       return true;
     }
     if (result.status === 'rejected') notify(result.reason);
@@ -2211,7 +2243,7 @@ export function createSurface(viewer, callbacks) {
             presentResult(result, result.caret);
             const source = session.source, sequence = owner;
             const waitMappedGap = () => {
-              if (!current() || owner !== sequence || session.source !== source) return;
+              if (owner !== sequence || session.source !== source || shell.hidden) return;
               if (mapping?.source !== source) { setTimeout(waitMappedGap, 10); return; }
               showMappedGap();
             };
@@ -3290,7 +3322,8 @@ export function createSurface(viewer, callbacks) {
             const projected = target && old && callbacks.patchHistoryCode(owner, mapping, { ...old, node: previous.node }, target, source);
             if (!projected) return false;
             mapping = projected.projection;
-            const host = target.node && addHost(projected.body, target.position + 1, target.node, target);
+            const host = target.type === 'code' ? addCodeHost(projected.body, target) :
+              target.node && addHost(projected.body, target.position + 1, target.node, target);
             if (host) active = host;
           } else if (!patchProseRange(edge.splice, { from, to, flatList: type === 'list' }, true)) return false;
           const caret = pendingCaret;

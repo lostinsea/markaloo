@@ -1770,9 +1770,7 @@ export function createSession(source, {
       if (!parsed || !records || !parsed.length && candidate.trim()) return reject('Use Advanced to edit across protected Markdown.');
       const inventory = text => [...text.matchAll(/^ *(?:[-+*]|\d{1,9}[.)]) +(.*?)(?:\r\n?|\n|$)/gm)].map(match => match[1]);
       const before = inventory(source.slice(0, from) + source.slice(finish)), after = inventory(candidate);
-      const deleted = rows.map(row => row[3]);
-      if (after.length !== before.length || after.some((text, i) => text !== before[i]) ||
-          deleted.some(text => after.includes(text))) {
+      if (after.length !== before.length || after.some((text, i) => text !== before[i])) {
         return reject('Use Advanced to edit across protected Markdown.');
       }
       const update = open(candidate, opaqueRanges, parsed);

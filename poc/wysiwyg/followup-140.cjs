@@ -14,8 +14,10 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
   const save = () => fs.writeFileSync(path.join(evidence, 'followup-receipt.json'), JSON.stringify(receipt, null, 2));
   const ready = () => waitPage('settled', 'visualRendered?.source===window.CustomTabs.snapshotExactEditorContent()&&!readingRenderCompletion');
   const check = async (name, operation) => {
+    const selected = process.env.MARKALOO_FOLLOWUP_CASES?.split(',');
+    if (selected && !selected.some(value => name.includes(value))) return;
     const row = { name, status: 'UNVERIFIED' }; receipt.cases.push(row);
-    try { await operation(row); row.status = 'PASS'; } catch (error) { row.status = 'FAIL'; row.error = error.stack; }
+    try { await operation(row); row.status = row.unverified ? 'UNVERIFIED' : 'PASS'; } catch (error) { row.status = 'FAIL'; row.error = error.stack; }
     row.screenshot = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
     await screenshot(row.screenshot);
     results.push(row.status === 'PASS'); console.log(`${row.status} ${name}${row.error ? ' -> ' + row.error : ''}`); save();
@@ -120,7 +122,8 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
   });
   await check('N3 mixed mapped selection', async row => {
     const bullet = 'Bullet 006: inspect this entry before moving to the next block.';
-    const setup = value => value.replace(bullet, bullet + '\n\n1. Bindana\n2. rsDfsadf\n3. sdfsdf\n\n');
+    const setup = value => value.replace(bullet, bullet + '\n\n1. Bindana\n2. rsDfsadf\n3. sdfsdf\n\n') +
+      (process.env.MARKALOO_BASELINE_FAIL ? '\n\nQA stall paragraph.\n' : '');
     await fresh('n3', 'Markaloo Visual Stress Document', setup);
     const a = find(bullet), b = find('sdfsdf');
     await select(a, 0);
@@ -137,6 +140,20 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
     row.indexes = await page(`({visual:visualRendered.source.indexOf('Bullet 006'),exact:window.CustomTabs.snapshotExactEditorContent().indexOf('Bullet 006'),lengths:[visualRendered.source.length,window.CustomTabs.snapshotExactEditorContent().length]})`);
     const start = Date.now(); await shortcut('Delete'); await frame(); row.elapsed = Date.now() - start;
     row.after = await status();
+    if (process.env.MARKALOO_BASELINE_FAIL) {
+      assert.equal(row.after.text.includes('ambiguous'), true);
+      assert.equal(await exact(), row.before);
+      row.samples = [];
+      const started = Date.now();
+      for (const second of [1, 5, 10, 20]) {
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, second * 1000 - (Date.now() - started))));
+        await select(find('QA stall paragraph.'), 0);
+        const begin = Date.now(); await win.webContents.insertText('Q'); await ready();
+        row.samples.push({ second, action: 'typing', ms: Date.now() - begin });
+        await shortcut('Z', 'ctrl'); await ready();
+      }
+      return;
+    }
     assert.equal(row.after.text, '');
     assert.equal((await exact()).includes('Bindana'), false);
     assert.equal((await exact()).includes(bullet), false);
@@ -183,13 +200,11 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
     assert.notEqual(at, -1);
     const image = `viewer.querySelectorAll('img[alt="Markaloo logo"]')[1]`;
     await page(`window.qaImage=${image};window.qaOther=viewer.querySelectorAll('img')[0]`);
-    await page('window.visualAdvancedImageDebug={};');
     row.setup = await page(`(()=>{const b=visualRendered.blocks.find(b=>b.body.contains(window.qaImage));return {raw:b?.body.outerHTML.slice(0,350),type:b?.type,from:b?.from,to:b?.to,source:window.CustomTabs.snapshotExactEditorContent().slice(b?.from,b?.to),children:b?.body.childNodes.length};})()`);
     await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${at + 2},${at + 2})`);
     const generation = await page('renderGeneration');
     await win.webContents.insertText('Q'); await new Promise(resolve => setTimeout(resolve, 600));
     row.image = await page(`({generation:renderGeneration,same:viewer.contains(window.qaImage),other:viewer.querySelectorAll('img')[0]===window.qaOther,alt:window.qaImage.alt})`);
-    row.debug = await page('window.visualAdvancedImageDebug');
     assert.equal(row.image.generation, generation + 1);
     assert.equal(row.image.same, true);
     assert.equal(row.image.other, true);
@@ -283,7 +298,7 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
       }
       assert.equal(row.samples.length, 4);
       assert.equal(row.samples.some(sample => sample.ms >= 20000), false);
-    } else row.status = 'UNVERIFIED';
+    } else row.unverified = true;
   });
   return results;
 };
