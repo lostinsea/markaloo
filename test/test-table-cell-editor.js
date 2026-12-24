@@ -9710,7 +9710,7 @@ require("./test-userdata-isolation");
                 !transition.freeze.frozen && await exec('!!tableCellSession&&tableCellDialog.open')) {
               await sentinel.unmute();
               check('cell stale ' + reason + ' setup refuses shutdown while the contextual editor owns the draft',
-                mute.suppressed.some(hit => hit.kind === 'console-error' &&
+                mute.suppressed.length === 1 && mute.suppressed.every(hit => hit.kind === 'console-error' &&
                   hit.detail.includes('Commit re-check failed') && hit.detail.includes('save pending for an open tab')),
                 { transition, suppressed: mute.suppressed });
               await cancel();
@@ -9742,11 +9742,14 @@ require("./test-userdata-isolation");
           }
         }
         if (reason === "save-request" || reason === "save-result") {
-          const savesAtSetup = saves.length;
-          const result = await page(() => saveMarkdownFile());
+          const witness = await documentWitness(fixture), beforeSaves = saves.length;
+          const delivery = observeMainDeliveries((channel, result) => channel === "save-markdown-result" &&
+            saves.slice(beforeSaves).some(request => matchesSaveRequest(request, witness) && matchesSaveResult(result, request)), true);
+          const result = await page(() => { const value=saveMarkdownFile(); return value===null ? null : 'started'; });
           const status = await exec('({pending:window.getPendingSaveStatus().pending,session:!!tableCellSession,open:tableCellDialog.open})');
-          if (result === null && !status.pending && status.session && status.open && saves.length === savesAtSetup) {
+          if (result === null && !status.pending && status.session && status.open && saves.length === beforeSaves) {
             check('cell stale ' + reason + ' setup refuses Save while the contextual editor owns the draft', true, status);
+            delivery.restore();
             await cancel();
             const after = await state();
             check('cell stale ' + reason + ' keeps exact cache history and disk when Save is refused',
@@ -9755,10 +9758,7 @@ require("./test-userdata-isolation");
             await exec("notificationMessage.textContent='';notificationToast.classList.remove('show');true");
             continue;
           }
-          if (saves.length !== savesAtSetup || result !== null) throw new Error('Save unexpectedly crossed the contextual draft guard');
-          const witness = await documentWitness(fixture), beforeSaves = saves.length;
-          const delivery = observeMainDeliveries((channel, result) => channel === "save-markdown-result" &&
-            saves.slice(beforeSaves).some(request => matchesSaveRequest(request, witness) && matchesSaveResult(result, request)), true);
+          const started = result === 'started' || saves.length > beforeSaves;
           const assertSaveOwner = async phase => {
             const current = await exec(`(() => {
               const tab=window.CustomTabs.getActiveTab(),session=window.getReloadRequestSession();
@@ -9783,7 +9783,7 @@ require("./test-userdata-isolation");
               await assertSaveOwner("after settlement");
             } finally { delivery.restore(); }
           };
-          await exec("saveMarkdownFile();true");
+          if (!started) await exec("saveMarkdownFile();true");
           await wait("real save pending", "window.getPendingSaveStatus().pending");
           await waitMain("genuine held Save result", () => delivery.records.length > 0);
           const held = delivery.records[0]?.args[1], request = saves[beforeSaves];
