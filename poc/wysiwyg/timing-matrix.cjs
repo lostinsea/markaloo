@@ -190,6 +190,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     if (!await page(visible)) {
       await pointer(action('advanced'), { scroll: false });
     }
+    if (id === 'R4-raw' && !await page(advancedFocus)) await page('markdownEditor.focus()');
     await wait('Advanced native input', `${visible} && ${advancedFocus}`, 24000);
     if (id === 'R4-raw' && !await page('editorScroll.readySource(window.CustomTabs.snapshotExactEditorContent())')) {
       const point = await page(`(()=>{const r=markdownEditor.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
