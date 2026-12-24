@@ -12416,8 +12416,8 @@ const REVERTS = [
     // scope pins intact and allow only this exact Main variant for the proof.
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "037796bf54b28adc05d9bb499caf9c7f7d6446a4b8bb9b00426333bbb9381f68",',
-      to: '  "main": "64ec7b1e25fe7ec516f94bbb64dfb7537848b52297197bb856d84738bf785a0c",',
+      from: '  "main": "d42469193ac45e015a0ecc2e848f1f336c9731121b1e122e409535679ca45826",',
+      to: '  "main": "aa12843b6990a09d58453ce2b0351c072abdf993c2f67c96db23d27c1af7b117",',
     }],
     expect: [/^focused queue serialises two same-path Save operations$/],
     mustPass: [
@@ -27041,8 +27041,8 @@ const REVERTS = [
       "  const onDeclined = null; /* reverted for proof: a declined intent is never told */",
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "037796bf54b28adc05d9bb499caf9c7f7d6446a4b8bb9b00426333bbb9381f68",',
-      to: '  "main": "aa16b6113ce86177728bd92ceea03398d1d28b705deed3eff71cec4c2c3102c4",',
+      from: '  "main": "d42469193ac45e015a0ecc2e848f1f336c9731121b1e122e409535679ca45826",',
+      to: '  "main": "cd5051e4db3ed392e3dc728a76a508d9033531521e72225d802c1ca49ff3e85a",',
     }],
     expect: [
       /^a portable commit re-asks about an edit made after the install approval and Cancel keeps it$/,
@@ -28554,8 +28554,8 @@ const REVERTS = [
     to: "  if (!record || record.consumed || record.inFlight) return false;",
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "037796bf54b28adc05d9bb499caf9c7f7d6446a4b8bb9b00426333bbb9381f68",',
-      to: '  "main": "b6266a57ebee542f155379b423a820cee72b93cc979ffee0b063538f2b5b43dd",',
+      from: '  "main": "d42469193ac45e015a0ecc2e848f1f336c9731121b1e122e409535679ca45826",',
+      to: '  "main": "71c88ad0d4b591969633b378331af24ac67bc5c9646fe979deeff9f520d2b855",',
     }],
     expect: [
       /^F22 missing-file poll cannot send while the production retry callback owns attempt two$/,
@@ -28604,7 +28604,7 @@ const REVERTS = [
       from:
         '{\n' +
         '  "suite": "04fd7c2eb39ab47b231338ccc9b60eb717d49ed7dda5eddfab11800f584948f9",\n' +
-        '  "main": "037796bf54b28adc05d9bb499caf9c7f7d6446a4b8bb9b00426333bbb9381f68",\n' +
+        '  "main": "d42469193ac45e015a0ecc2e848f1f336c9731121b1e122e409535679ca45826",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
         '  "closedRegistration": "0b1bc610dc956875a2bd47067a3ade856f8d43c8c23a029064d425350b04d606",\n' +
@@ -28615,7 +28615,7 @@ const REVERTS = [
       to:
         '{\n' +
         '  "suite": "eb53c3026919293dcb65fbd2877b8829dd5822ac9b9e7016fcb71582a986b08c",\n' +
-        '  "main": "037796bf54b28adc05d9bb499caf9c7f7d6446a4b8bb9b00426333bbb9381f68",\n' +
+        '  "main": "d42469193ac45e015a0ecc2e848f1f336c9731121b1e122e409535679ca45826",\n' +
         '  "helper": "8740fadd458158529e2f0188bc36fcddd047edebc229e0ecb4a0cc64deb19278",\n' +
         '  "caller": "0743315efed51e39bf23f0149b0c219f68b38bf2664881e2c956154f78553276",\n' +
         '  "closedRegistration": "0b1bc610dc956875a2bd47067a3ade856f8d43c8c23a029064d425350b04d606",\n' +
@@ -28660,8 +28660,8 @@ const REVERTS = [
       "    left.dev !== right.dev ||\n",
     also: [{
       file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-      from: '  "main": "037796bf54b28adc05d9bb499caf9c7f7d6446a4b8bb9b00426333bbb9381f68",',
-      to: '  "main": "59486fad0c6239fa5e4698bbb30fcfdad11119f89da7b86c7fed591c08a40ea7",',
+      from: '  "main": "d42469193ac45e015a0ecc2e848f1f336c9731121b1e122e409535679ca45826",',
+      to: '  "main": "4ad2eba899745ff00134389171c2c5dbc1b9e27752a006073b2d2cd66a1e1ad3",',
     }],
     expect: [
       /^F22 ctime-only metadata drift preserves a real tab reselection with accepted main and renderer owners$/,
@@ -31077,8 +31077,8 @@ const REVERTS = [
           to: '  openFile(path.join(__dirname, "..", "docs", "USER-GUIDE.md"), {',
           also: [{
             file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-            from: '  "main": "037796bf54b28adc05d9bb499caf9c7f7d6446a4b8bb9b00426333bbb9381f68",',
-            to: '  "main": "a77d86c6a4e74795ae559212899e9e5abce70dbf3a76925546e9c344696c05b4",',
+            from: '  "main": "d42469193ac45e015a0ecc2e848f1f336c9731121b1e122e409535679ca45826",',
+            to: '  "main": "56db42cb76761801318af503474976e2ddf65870779e6ae38359406493c98c59",',
           }],
           suite: "test:sec08-dialog-extra-evidence",
           expect: [/^SEC-08 packaged User Guide opens the actual extra-resource with a main-issued document reference$/],
@@ -33450,8 +33450,8 @@ const REVERTS = [
           to: "        ...record.descriptor, diskVersion: record.descriptor.diskVersion,\n",
           also: [{
             file: path.join(ROOT, "test", "teardown-question-current-bindings.json"),
-            from: '  "main": "037796bf54b28adc05d9bb499caf9c7f7d6446a4b8bb9b00426333bbb9381f68",',
-            to: '  "main": "5b20be8b1c21e3a9f8eb5037691b6f918c4405e9d6ea1b3f784d26c44eaaaefb",',
+            from: '  "main": "d42469193ac45e015a0ecc2e848f1f336c9731121b1e122e409535679ca45826",',
+            to: '  "main": "ab03fb84f17e766386e60c09a9fa86860d98525e77e09a337103102c2cc6542c",',
           }],
           suite: "test:sec08-tab-authority-create-evidence",
           expect: [

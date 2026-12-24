@@ -106,6 +106,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await win.webContents.insertText('Changed');
     await waitPage('R4 exact cell', 'viewer.querySelector("td")?.textContent.startsWith("Changed")');
     assert.equal(await page('viewer.querySelector("td")?.textContent'), 'Changed row 001, field 01, review state pending');
+    await screenshot(`manual-R4-raw-${zoom}.png`);
     await click('#exitEditBtn'); await ready();
   });
   await check('R5', async () => {

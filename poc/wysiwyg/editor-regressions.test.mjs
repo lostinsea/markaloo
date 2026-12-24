@@ -35,11 +35,17 @@ test('140 word double-click selects painted text but not table padding', () => {
   assert.equal(context.run({ detail: 2, clientX: 20, clientY: 15 }, cell, selection), true);
   assert.equal(context.run({ detail: 2, clientX: 80, clientY: 15 }, cell, selection), false);
   assert.equal(context.run({ detail: 1, clientX: 20, clientY: 15 }, cell, selection), false);
+});
+
+test('native 140 table word selection excludes Blink trailing whitespace', () => {
   const text = { nodeType: 3 };
   let end = 10, selected;
   const word = { collapsed: false, startContainer: text, endContainer: text, startOffset: 0, endOffset: 10,
     toString: () => 'Duplicate ', setEnd(node, offset) { end = offset; },
     getClientRects: () => [{ left: 10, top: 10, width: 20, height: 10, right: 30, bottom: 20 }] };
+  const context = vm.createContext({ Node: { TEXT_NODE: 3 }, document: { caretPositionFromPoint: () => null } });
+  const cell = { contains: () => true };
+  vm.runInContext(`${doubleClick}\nglobalThis.run=tableWordDoubleClick;`, context);
   assert.equal(context.run({ detail: 2, clientX: 20, clientY: 15 }, cell,
     { rangeCount: 1, getRangeAt: () => word, setBaseAndExtent: (a, b, c, d) => { selected = [a, b, c, d]; } }), true);
   assert.equal(end, 9); assert.deepEqual(selected, [text, 0, text, 9]);
