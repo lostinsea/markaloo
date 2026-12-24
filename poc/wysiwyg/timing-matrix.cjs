@@ -416,6 +416,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     if (id.startsWith('R7-')) {
       const level = id === 'R7-bullet' ? 0 : id === 'R7-numbered' ? 1 : id === 'R7-enter' ? 2 : 3;
       await setupR7(level);
+      if (id === 'R7-enter') await select(listHost('QA140 middle'), 'QA140 middle'.length);
       return id === 'R7-bullet' ? bulletP('QA140 middle') : id === 'R7-numbered' ? ordered('QA140 middle') :
         id === 'R7-enter' ? focusList('') : focusList('Q');
     }
