@@ -170,3 +170,8 @@ test('140 Advanced hides bindings without tearing down mounted hosts', () => {
   assert.match(surface, /if \(!keepListHosts\)/);
   assert.equal(renderer.includes('visualSurface.hide(true)'), true);
 });
+
+test('140 Advanced restores its saved anchor after the large split settles', () => {
+  assert.equal(renderer.replace(/\r\n/g, '\n').includes('if (entry?.sequence === sequence) requestAnimationFrame(() =>\n' +
+    '          positionPresentationViewport(entry.saved, entry.tab, entry.source))'), true);
+});
