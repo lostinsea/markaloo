@@ -6805,7 +6805,7 @@ function switchVisualPresentation(openAdvanced) {
     editorPanel.classList.add('visual-advanced-opening-panel');
     setTimeout(() => {
       if (advancedSequence === sequence) editorPanel.classList.add('visual-advanced-input-ready');
-    }, 150);
+    }, 80);
     advancedLayoutTimer = setTimeout(() => {
       if (advancedSequence === sequence) {
         contentWrapper.classList.add('split-view');
