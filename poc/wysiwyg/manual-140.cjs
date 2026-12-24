@@ -408,7 +408,33 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await shortcut('Z', ['ctrl']); await ready();
     assert.equal((await exact()).includes('**Passage** 060, checkpoint 01'), false);
   });
-  const remaining = ['E2', 'E11', 'S1', 'S2', 'S3', 'S4', 'S12', 'S14', 'S15', 'S17'];
+  await check('S4', async () => {
+    await ready();
+    const before = await exact();
+    await shortcut('S', ['ctrl']);
+    await waitPage('S4 Save settled', '!hasUnsavedChanges');
+    assert.equal(fs.readFileSync(fixture, 'utf8'), before);
+    assert.equal(await exact(), before);
+  });
+  await check('S15', async () => {
+    await ready(); await heading('Code and prose');
+    const host = `([...viewer.querySelectorAll('p[contenteditable=true]')].find(n=>n.textContent.startsWith('Passage 061, checkpoint 01')))`;
+    await page(`(()=>{const h=${host};h.scrollIntoView({block:'center',behavior:'instant'});h.focus({preventScroll:true});
+      getSelection().collapse(h.firstChild,h.firstChild.length);})()`);
+    await win.webContents.insertText('Q'); await ready();
+    const dirty = await exact();
+    await pointer(action('done'), { scroll: false });
+    await waitPage('S15 dirty confirmation', 'document.querySelector("#appMessageDialog")?.open');
+    await pointer('#appMessageDialog [data-dialog-choice=cancel]', { scroll: false });
+    await waitPage('S15 Cancel', '!document.querySelector("#appMessageDialog")?.open');
+    assert.equal(await exact(), dirty);
+    await pointer(action('done'), { scroll: false });
+    await waitPage('S15 discard confirmation', 'document.querySelector("#appMessageDialog")?.open');
+    await pointer('#appMessageDialog [data-dialog-choice=proceed]', { scroll: false });
+    await waitPage('S15 Reading', '!isEditMode');
+    assert.equal(await page('hasUnsavedChanges'), false);
+  });
+  const remaining = ['E2', 'E11', 'S1', 'S2', 'S3', 'S12', 'S14', 'S17'];
   for (const id of remaining) receipt.cases.push({ id, zoom, status: 'UNVERIFIED', reason: 'Not executed by this bounded native route' });
   save();
   return receipt.cases.filter(row => row.status !== 'UNVERIFIED').map(row => row.status === 'PASS');
