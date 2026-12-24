@@ -3410,7 +3410,7 @@ app.whenReady().then(async () => {
       ["--accent-glow-rgb", ".welcome-open-btn:hover", "box-shadow", "0.45"],
       ["--accent-glow-rgb", ".welcome-open-btn:active", "box-shadow", "0.3"],
       ["--accent-glow-rgb", ".search-input:focus", "box-shadow", "0.2"],
-      ["--accent-glow-rgb", ".file-update-btn.reload:hover", "box-shadow", "0.3"],
+      ["--accent-glow-rgb", ".file-update-btn.reload:hover:not(:disabled)", "box-shadow", "0.3"],
       ["--accent-mode-glow-rgb", ".app-update-btn.primary:hover", "box-shadow", "0.3"],
       ["--accent-glow-rgb", ".note-dialog-input:focus", "box-shadow", "0.15"],
       ["--accent-glow-rgb", ".note-dialog-textarea:focus", "box-shadow", "0.15"],
@@ -4228,6 +4228,11 @@ app.whenReady().then(async () => {
         consumer: "body > .container > .search-anchor > #searchPanel",
         property: "margin-left",
       },
+      "--table-cell-min-width": {
+        host: ".table-cell-dialog",
+        consumer: ".table-cell-dialog",
+        property: "min-width",
+      },
     };
     const VAR_PROBE = `(() => {
       const names = ${JSON.stringify(varFallbacks.consumed)};
@@ -4294,11 +4299,13 @@ app.whenReady().then(async () => {
           samples.every((sample, index) => {
             const width = sample.consumers.find((c) => c.name === "--toc-panel-width");
             const inset = sample.consumers.find((c) => c.name === "--workspace-toc-inset");
+            const table = sample.consumers.find((c) => c.name === "--table-cell-min-width");
             const expectedInset = index ? sample.drawerWidth : 0;
             return sample.visible === !!index && sample.drawerWidth > 0 &&
-              sample.consumers.length === 2 &&
+              sample.consumers.length === Object.keys(SCOPED_VAR_CONSUMERS).length &&
               sample.consumers.every((c) => c.hosts === 1 && c.nodes === 1 &&
                 c.inScope && !!c.value && Number.isFinite(c.pixels)) &&
+              !!table && parseFloat(table.value) > 0 && table.pixels > 0 &&
               !!width && Math.abs(width.pixels - sample.drawerWidth) < 1 &&
               !!inset && Math.abs(inset.pixels - expectedInset) < 1 &&
               (index || parseFloat(inset.value) === 0) &&
@@ -10086,6 +10093,15 @@ app.whenReady().then(async () => {
         why: "a border-color longhand replaced by a border shorthand holding a var()",
         match: (u) => /\{body\.dark-mode \.search-btn\} border-color/.test(u),
         count: 1,
+      },
+      {
+        why: "disabled Reload controls no longer receive hover transforms or glow",
+        match: (u) => [
+          "styles.css {.file-update-btn.reload:hover} transform: translateY(-1px)",
+          "styles.css {.file-update-btn.reload:hover} box-shadow: 0 2px 8px rgba(39, 158, 167, 0.3)",
+          "styles.css {.file-update-btn.reload:active} transform: translateY(0)",
+        ].includes(u),
+        count: 3,
       },
     ];
     const unclassified = unmatched.filter((u) => !REMOVAL_REASONS.some((r) => r.match(u)));
