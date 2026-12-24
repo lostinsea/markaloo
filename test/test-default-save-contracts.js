@@ -95,6 +95,33 @@ function sourceContracts() {
   ]) check(actors.includes(expression), "Retained queue/deadline contract: " + expression);
 }
 
+async function mainDeletionSaveGuardContracts() {
+  const main = fs.readFileSync(path.join(producerRoot, "main.js"), "utf8").replace(/\r\n/g, "\n");
+  const error = between(main, "function deletedDocumentSaveError(", "\nfunction documentHasSaveBaseline(");
+  const open = between(main, "async function openDocumentForSave(", "\nasync function readStableRawSnapshot(");
+  class SaveConflictError extends Error {}
+  let creates = 0, notifications = 0;
+  const missing = () => Object.assign(new Error("missing"), { code: "ENOENT" });
+  const context = vm.createContext({
+    SaveConflictError, ExistingSaveOpenDeniedError: class extends Error {},
+    fs: { promises: { open: async () => { throw missing(); }, lstat: async () => { throw missing(); } },
+      openSync() { creates++; throw new Error("unexpected create"); } },
+    danglingSymlinkSaveError: () => new Error("symlink"), savePathRaceError: () => new Error("race"),
+    deletionEvidenceCapacityLatched: false,
+  });
+  vm.runInContext(`${error}\n${open}\nglobalThis.run=openDocumentForSave;`, context);
+  await assert.rejects(context.run("deleted.md", { allowCreate: false, onCreated() { notifications++; } }),
+    failure => failure instanceof SaveConflictError && failure.deletedDocument === true &&
+      failure.message === "The file was deleted outside Markaloo and has not been restored: deleted.md");
+  check(creates === 0 && notifications === 0,
+    "Main's deleted-document Save guard refuses before exclusive creation or notification");
+  const first = main.indexOf("if (documentDeletionUnresolved(filePath, saveOwner))");
+  const writer = main.indexOf("opened = await openDocumentForSave(filePath");
+  check(first >= 0 && writer > first &&
+    main.slice(first, writer).includes("throw deletedDocumentSaveError(filePath);"),
+    "Main checks unresolved deletion before opening the Save writer");
+}
+
 function backgroundSaveVersionContracts() {
   const predicate = between(source,
     '  const bgVersionFields = ["dev", "ino", "size", "mtimeMs", "ctimeMs"];',
@@ -7598,7 +7625,7 @@ async function generationOwnedQuestionContracts() {
 
 (async () => {
   let failures = 0;
-  for (const run of [sourceContracts, backgroundSaveVersionContracts, installedLauncherDiagnosticContracts,
+  for (const run of [sourceContracts, mainDeletionSaveGuardContracts, backgroundSaveVersionContracts, installedLauncherDiagnosticContracts,
     windowsAdmissionRejectionContracts,
     consentContracts, requestContracts,
     subscriptionContracts, sameTaskContracts, deliveryContracts,
