@@ -443,3 +443,8 @@ test('140 Save conflict reports a replaced directory as a root save failure', as
   assert.equal(dialogs[0][1].includes('no longer a file'), true);
   assert.equal(errors[0][0], 'Save failed: Could not review the Save conflict:');
 });
+
+test('140 invalid Save transport data settles instead of retrying forever', () => {
+  assert.equal(renderer.includes("if (error instanceof TypeError || error?.name === 'TypeError')"), true);
+  assert.equal(renderer.includes("settleUndeliveredSave(entry, { accepted: false, error: error.message });"), true);
+});

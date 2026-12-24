@@ -9223,6 +9223,10 @@ function submitMarkdownSave(overwrite = null) {
     }
   } catch (error) {
     console.error('Could not read Save reservation response:', error);
+    if (error instanceof TypeError || error?.name === 'TypeError') {
+      settleUndeliveredSave(entry, { accepted: false, error: error.message });
+      return entry.promise;
+    }
   }
   publishPendingSaveStatusChange();
   if (!reservation) {
