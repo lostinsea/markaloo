@@ -1721,11 +1721,14 @@ export function createSurface(viewer, callbacks) {
     return true;
   }
 
-  function patchProseRange(splice, { from, to, inlineCode = false, flatList = false, listGap = false }, history = false) {
+  function patchProseRange(splice, { from, to, inlineCode = false, flatList = false, listGap = false,
+    listConversion = false }, history = false) {
     if (!splice || splice.from < from || splice.to > to || !mapping || mapping.source === session.source) return false;
     const delta = session.source.length - mapping.source.length;
     const blocks = session.renderedBlocks();
-    const next = blocks.filter(block => block.from >= from && block.from < to + delta);
+    const next = flatList && !listConversion && !listGap ?
+      blocks.filter(block => block.from === from && block.to === to + delta) :
+      blocks.filter(block => block.from >= from && block.from < to + delta);
     if (next[0]?.from !== from || next.at(-1)?.to !== to + delta ||
         next.some(block => !block.node || !['paragraph', 'list'].includes(block.type))) return false;
     const updates = bindingUpdates(new Map(blocks.map(block => [block.from, block])), from, to, delta, true);
