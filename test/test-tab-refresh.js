@@ -19938,7 +19938,8 @@ async function run(win) {
     "restoreSession", "saveSessionLayout", "readOpenTicketSnapshot",
     "reportStartupDocumentOpen", "retryRetainedStartupOpens",
     "acceptDocumentOpenTicket", "cancelDocumentOpenTicket", "openHelp",
-    "saveMarkdown", "requestReload", "acknowledgeSaveResult",
+    "saveMarkdown", "reserveSave", "recoverSaveReservation", "cancelSaveSubmission", "releaseSave",
+    "requestReload", "acknowledgeSaveResult",
     "onFileOpened", "onFileOpenResult", "onFileReloadResult",
     "onSaveMarkdownResult", "onFileChangedExternally",
     "openFileDialog", "openImageDialog", "exportPdf", "pdfExportReady",
@@ -24746,6 +24747,16 @@ async function run(win) {
     bgOtherStoreAfterFirst = await readDefaultSaveDocument();
     const firstSettlement = await waitForBgSettlement(remainingBgRetryMs(1200, 400));
     bgFirstDeliverySettled = firstSettlement;
+    if (firstSettlement.settled) {
+      await exec(`(() => {
+        const probe=window.__s9cFirstDeliveryProbe,first=probe?.deliveries.find(delivery=>delivery.saveResultAttempt===1);
+        const tab=window.CustomTabs.getTabs().find(tab=>tab.id===probe?.savedTabId);
+        if(!first||!tab||window.CustomTabs.getActiveTabId()!==probe.otherTabId) return false;
+        first.pending=window.getPendingSaveStatus(probe.request.path).count;
+        first.savedTab={id:tab.id,path:tab.filePath,content:tab.content,original:tab.originalContent,dirty:tab.hasUnsavedChanges};
+        return true;
+      })()`);
+    }
     if (!firstSettlement.settled) {
       // The reverted tab handler drops the observed first reply while its
       // saved tab is backgrounded. Returning before main's four-second retry
@@ -28521,7 +28532,12 @@ async function runF22SaveAndReloadScenarios(
             timer = setTimeout(() => resolve({ timedOut: true, requestId, alerts }), 5000);
             unsubscribe = window.markaloo.onSaveMarkdownResult(result => {
               if (requestId === undefined || result?.path !== path || result.requestId !== requestId) return;
-              resolve({ timedOut: false, result, requestId, alerts });
+              void (async () => {
+                const deadline=Date.now()+4000;
+                while(Date.now()<deadline && window.getPendingSaveStatus(path).count)
+                  await new Promise(done=>setTimeout(done,25));
+                resolve({ timedOut:false,result,requestId,alerts });
+              })();
             });
             saveMarkdownFile();
             const started = [...pendingSaves.keys()].filter(id => !existing.has(id));
@@ -28844,22 +28860,19 @@ async function runF22SaveAndReloadScenarios(
             unsubscribe = window.markaloo.onSaveMarkdownResult(result => {
               if (requestId === undefined || result?.path !== filePath ||
                   result.requestId !== requestId) return;
-              const tab = window.CustomTabs.getTabs().find(
-                candidate => candidate.id === tabId,
-              );
-              resolve({
-                timedOut: false,
-                result,
-                requestId,
-                alerts,
-                ownerAtSave,
-                tabBeforeSave: beforeSaveSnapshot,
-                tabAfterSave: tab && {
-                  dirty: tab.hasUnsavedChanges,
-                  content: tab.content,
-                  original: tab.originalContent,
-                },
-              });
+              void (async () => {
+                const snapshot = () => {
+                  const tab=window.CustomTabs.getTabs().find(candidate=>candidate.id===tabId);
+                  return tab && {dirty:tab.hasUnsavedChanges,content:tab.content,original:tab.originalContent};
+                };
+                if (result.success) {
+                  const deadline=Date.now()+4000;
+                  while (Date.now()<deadline && (window.getPendingSaveStatus(filePath).count ||
+                      snapshot()?.original!==expected)) await new Promise(done=>setTimeout(done,25));
+                }
+                resolve({timedOut:false,result,requestId,alerts,ownerAtSave,
+                  tabBeforeSave:beforeSaveSnapshot,tabAfterSave:snapshot()});
+              })();
             });
             document.getElementById("saveButton").click();
             const started = [...pendingSaves.keys()].filter(id => !existing.has(id));
