@@ -2,7 +2,10 @@
 
 For a manual, feature-complete native run with the exact stress fixture, see
 the [comprehensive manual QA pass](MANUAL-QA-PASS.md). It is an execution
-runbook, not a record of native acceptance.
+runbook, not a record of native acceptance. The
+[latest report and Undo/Redo matrix](MANUAL-QA-PASS.md#8-latest-report-advanced-locality-list-deletion-empty-cells-and-history)
+adds exact Advanced locality, mixed list deletion, empty cells and history
+cases; it remains separate from native execution evidence.
 
 ## POC 2: Markaloo integration (unpackaged, opt-in)
 

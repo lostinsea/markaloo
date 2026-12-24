@@ -112,9 +112,10 @@ unmodified disk hash and correct active tab before timing or editing.
    safely. Do not let a single failure suppress the rest of the run.
 2. Run **every** R1-R7 at **140%** and **100%** on fresh copies, using
    the complete five-round cold/warm schedule in section 3 (not a
-   two-sample replacement). Add E1-E11,
-   cross-mode, and the baseline matrix. Repeat all seven after a material
-   fix; do not report a previously green result as current.
+   two-sample replacement). Add E1-E11, N1-N6 and the H1-H6 history matrix
+   below, cross-mode, and the baseline matrix. Repeat all seven and the
+   latest N/H reports after a material fix; do not report a previously green
+   result as current.
 3. **PASS**: exact behavior and all required evidence were observed; timing
    passes its applicable gate. **FAIL**: reproducible mismatch, source loss,
    wrong target, warning, hang, visible stutter or timing threshold breach;
@@ -549,8 +550,10 @@ only if the current surface really does not expose it; do not invent a menu.
 
 Run ownership: S1-S6, S9-S11, S13-S17 are required for the standard
 package/Reading baseline as applicable and for the opt-in/private preview
-where a Visual surface is explicitly named. E1-E11 and R1-R7 require an
-opt-in/private preview with Visual available. S7-S8 are shared controls;
+where a Visual surface is explicitly named. E1-E11, R1-R7, N1-N6 and the
+H1-H6 history matrix require an opt-in/private preview with Visual available;
+N1 and N3 must also record the ordinary packaged Advanced baseline separately
+where applicable. S7-S8 are shared controls;
 run keyboard/clipboard in both, with Visual-only toolbar actions in the
 opt-in. S12 must record Reading/opt-in editing vs ordinary packaged Advanced
 separately; S16's shipping updater must be exercised on a standard package
@@ -564,6 +567,7 @@ Use a compact checklist in the evidence folder:
 Candidate SHA / package / profile / guest / OS / refresh / zoom / operator:
 Canonical fixture and adjacent hashes verified (yes/no, guest paths):
 P0 setup / P1 trial isolation / R1-R7 at 140 and 100 / E1-E11 / S1-S17:
+N1-N6 / H1-H6 history matrix at 140 and 100:
 ID | 140 cold/warm | 100 cold/warm | result | evidence | blocker
 For each timed action: n, raw samples, p50/p95, visible/DOM/RAF/compositor,
   exact target, full-render/lexer observations, and gate source.
@@ -582,3 +586,245 @@ under `C:\Users\madhu\.copilot\session-state\7bf5defc-871b-4f1a-b5e6-4ae587778a8
 `WINDOWS-VISUAL-ACCEPTANCE.md` reference was not present in this checkout; it
 is not a substitute for running this document. Keep historical receipts
 separate from new candidate evidence; they do not close current reports.
+
+## 8. Latest report: Advanced locality, list deletion, empty cells and history
+
+These are **additional mandatory cases**, not replacements for R1-R7 or E1-E11.
+The product owner executes them; this section does not authorize the document
+author to run native UI. Use the exact four-file manifest in section 1 on
+every performance trial, including all N/H cases with timing. The report
+screenshot is
+`C:\Users\madhu\.copilot\attachments\1cadfe2d-2436-4b6c-b7b7-07939dd0d07a-clipboard.png`
+(121445 bytes, 1218x774, SHA-256
+`42A96F3BA590585942E2CF16DB12682B80B68E944ADB5260CD318BF5972E7BFA`).
+It was viewed: red banner says **This Markdown change is ambiguous. Use Advanced
+in Markaloo.** The highlighted `Bullet 006: inspect this entry before moving
+to the next block.` is followed by ordered items `1. Bindana`, `2. rsDfsadf`,
+`3. sdfsdf`, and then `Bullet 007`. The screenshot is a target and a failure
+signature, not a pass or a fixture; reproduce its selection and note if a
+different spelling is used. Keep the screenshot alongside the trial evidence.
+
+### N1 - Advanced edits in Lists and Links, between/within tables, pictures and Mermaid
+
+1. On fresh copies enter Advanced at `## Lists and links`. At `Bullet 006`,
+   click Raw inside the **same** plain text, insert one unique ASCII key
+   mid-word, pause past the 400 ms preview debounce, then type a second key.
+   Repeat at `Step 006`, `Nested observation`, and in the paragraph between
+   the two adjacent list runs, if a writable plain paragraph exists in the
+   trial (otherwise add one to a disposable setup and record it separately).
+   Check that the edit stays in the exact row/occurrence, not `Bullet 007`
+   or a duplicate. Repeat at 100%/140%, cold/warm.
+2. At `## Tables`, repeat in the second duplicate table's row 001/field 01,
+   in a middle field of the wide Intake table, and in prose **between** the
+   two duplicate tables (setup: add a unique paragraph to a disposable copy
+   only if there is no authored prose there). At `## Images`, type inside a
+   prose gap between the two `Markaloo logo` occurrences; at `## Diagrams`,
+   type in a prose gap between the two duplicate diagrams. Keep these as
+   distinct setup-backed controls if a gap is created. If no authored prose
+   exists between occurrences, first exercise the exact canonical blank
+   separator/caret with no source setup, then separately add a marked prose
+   paragraph on a disposable copy to exercise editing *between* those blocks.
+   Record canonical hash before setup and the exact post-setup hash; never
+   relabel a derivative's result as an unchanged canonical timing. For a
+   real source edit **inside a picture**, at `## Images` edit the alt text of
+   the **second** `![Markaloo logo](markaloo-logo.png "Local logo")` to a
+   unique marker in Advanced Raw; separately change its local path to the
+   adjacent `markaloo-file.png` (visibly distinct from the logo) and restore
+   it. Expect exactly that image to update; verify the second logo's mounted
+   `img` `src` and rendered `alt` before/after each edit and restoration,
+   while the first logo, app icon and
+   reference image keep their original `src`. The logo and app icon are
+   byte-identical; do not use the icon as a visible image-path control.
+   Record the resolved source and alt attributes; if unavailable, mark the
+   Preview assertion UNVERIFIED even when an image appears loaded.
+   Record whether this is a local patch or a justified structural fallback. For a
+   real source change inside Mermaid, separately edit a label in the
+   **second** diagram; this is not an eligible local edit and must redraw
+   that diagram, not all unrelated media.
+3. Before each edit capture `renderGeneration`, `editorScroll.diagnostics()`,
+   mounted target table/paragraph (if any), unrelated table, TOC row and
+   unrelated image/Mermaid identities. At each key record Raw text/caret,
+   correct Preview text after the debounce, `renderGeneration`, and whether
+   a whole-document lex/render ran. For an eligible isolated plain text/table
+   edit require no whole-document render or whole lexer, preserved unrelated
+   nodes and no jump; the local edit may increment `renderGeneration` once
+   (see R4). Actual Mermaid label/structural edits may redraw as needed;
+   identify and record that fallback, retain unaffected occurrences, and
+   never classify it as a local-edit pass. Missing instrumentation is
+   UNVERIFIED; a visibly slow full redraw is FAIL, not waived by Raw speed.
+4. After each isolated edit, scroll Raw and Preview independently, verify the
+   same occurrence in both panes, and check deferred work cannot move them
+   back. In separate trials enter Advanced with ready versus stale scroll map
+   (R4), type immediately and repeat both scroll directions.
+5. Use the exact-draft evidence in section 2; Undo/Redo must restore/replace
+   only the target splice, caret and scroll. Save/reopen once for each
+   distinct target family (list, table, gap, image, diagram) and compare
+   bytes; image alt/path edits must preserve the adjacent media and exact
+   bytes outside the chosen occurrence.
+   Proposed timing: Raw key p50 <=100/p95 <=200 ms; correct Preview p50
+   <=500/p95 <=600 ms from the final key (includes 400 ms debounce).
+   Keep cold/warm and 140/100 samples separate; a later cold redraw or
+   multi-second stall is FAIL even if a warm control is green.
+
+### N2 - Empty bullet/ordered line: Enter then toolbar
+
+1. In a disposable ordinary writable paragraph, create a bullet and press
+   Enter to create an empty new bullet. At that empty caret press the active
+   Bullet toolbar button: expect its marker disappears, prior bullets stay
+   and the immediate caret remains writable. Type a single `Q` **without
+   clicking**; it must appear on that line outside the list. Repeat with
+   empty ordered item / Numbered toolbar, expecting a plain caret and no
+   accidental sibling renumbering.
+2. From a separate fresh copy, on an empty bullet click Numbered (without
+   typing), and on an empty ordered item click Bullet. Verify the empty
+   line switches type or explicitly refuses without source change; where
+   supported, the next Enter and first key work at the retained caret.
+   Repeat from an empty line inside a flat list, in the middle and tail,
+   and at the end of a mapped `Lists and links` row in a disposable setup.
+   Record any difference between a new empty row and an existing empty row.
+3. Also click the same toolbar button twice rapidly at the empty line; record
+   the sequence and final marker/caret after each action, not just the last
+   state. Undo/Redo must restore marker and exact gap boundaries, with no
+   placeholder bytes; Save/reopen must preserve the intended empty/plain
+   state. Time Enter, toolbar response, and first key separately.
+
+### N3 - Mixed bullet/ordered deletion: ordinary prose and mapped Lists and Links
+
+1. Ordinary-prose control: on a disposable copy, in a writable paragraph
+   at H (not `Bullet 006`), click the Bullet toolbar to make that paragraph
+   a bullet, type unique leading-item text, press Enter for a new empty
+   bullet, and click Numbered to convert that empty item into
+   the start of an ordered run; type `Bindana`, Enter, type `rsDfsadf`,
+   Enter, type `sdfsdf`. Record exact source and rendered markers: one new
+   bullet followed by    `1. Bindana`, `2. rsDfsadf`, `3. sdfsdf`. Add unselected ordinary
+   neighbors before and after the four-item mixed run in a disposable setup;
+   identify them by unique text and verify they remain unchanged. If the
+   toolbar refuses that empty transition, preserve evidence and separately
+   prepare the same shape in Advanced on a fresh copy, label it setup-only,
+   and verify rendered markers before deletion; never substitute R7's
+   single middle ordered item for this requested shape.
+2. In separate copies, select exactly the new bullet plus all three ordered
+   texts in that ordinary-prose setup using forward and backward native
+   drags. Use `Delete` in one trial, `Backspace` in another. Record selection
+   text, marker inclusion, caret after each action, exact draft, and whether
+   the existing ambiguity banner appears. Do not combine a mixed selection
+   with an unrelated mouse click that could reset it.
+3. Reproduce the screenshot at `## Lists and links`: after `Bullet 006`,
+   insert the ordered texts `Bindana`, `rsDfsadf`, `sdfsdf` as items 1-3
+   (record setup source and verify rendered numbering), then select
+   `Bullet 006` plus those three items but not `Bullet 007`. In separate
+   fresh copies repeat selection from `Bullet 006` through `sdfsdf` in
+   forward/backward directions and Delete/Backspace. The
+   screenshot's red text is an existing ambiguity response, **not** an
+   acceptance criterion. If current behavior refuses, preserve exact source
+   and selection, clear a transient banner only when the control is
+   explicitly used, and mark the requested mixed deletion as FAIL or
+   UNVERIFIED (not PASS). The desired result is deletion of exactly the
+   selected items and preservation of neighboring `Bullet 005`, `Bullet 007`,
+   nested content and numbering. If a candidate explicitly supports a safe
+   refusal for a protected range, record the exact range and reason, and
+   separately test an ordinary writable equivalent; never count refusal as
+   deletion success. Undo/Redo must restore/remove precisely those items.
+4. Controls: select only `Bullet 006` (no mixed run); select only ordered
+   items 1-3; select across a protected nested/task/link range; delete in
+   Advanced where Visual explicitly refuses. The ordinary positive controls
+   must work, exact bytes must stay unchanged on protected refusal, and
+   Advanced must not silently delete neighboring rows. Save/reopen each
+   positive case. Record 140% and 100%, cold/warm, and do not qualify this
+   from a small document.
+
+### N4 - Global stall after selection
+
+1. From a fresh process, open the exact fixture at 140%; use `## Lists and
+   links` and select `Bullet 006` plus the ordered 1-3 setup from N3. Hold
+   the selection for 1 second, then perform ordinary mouse movement and
+   another click outside the selected text; separately repeat with
+   backward selection and selection-only (no deletion). On a fresh copy,
+   repeat the sequence in ordinary prose (R7/N3), in a table cell, and in
+   a heading; do not time a setup edit as the stall.
+2. Start a synchronized capture before selection and keep it running at
+   least 25 seconds after mouse release. At 1, 5, 10 and 20 seconds attempt
+   a benign action (move pointer, click a safe control that does not mutate
+   source, focus toolbar, then a reversible edit); record when the action
+   was dispatched, queued and actually presented. If a reported global
+   stall occurs, it can include selection, toolbar, scrolling and typing;
+   record each separately, avoid blindly sending multiple keys, and preserve
+   video plus exact bytes before retrying. If queued actions run later in a
+   burst, record their order, not just eventual completion.
+3. Proposed gate: no action may remain visibly blocked for 20 seconds; a
+   reproduced ~20-second stall is **FAIL** independently of DOM/RAF timing.
+   No visible multi-frame hitch in the normal selection-to-control path;
+   record p50/p95 for each action at 140%/100%, cold/warm, and compare
+   against the section-3 cross-zoom gate. Keep `user-visible / DOM / RAF /
+   compositor` distinct; record `renderGeneration` and whole-lexer/render
+   counts if observable. Mark missing native/paint evidence UNVERIFIED.
+
+### N5 - Empty table cells: double-click and list creation, main and popup
+
+1. On disposable copies at B, clear a data cell in the second duplicate
+   table and separately clear a header cell (record source setup and retain
+   table shape). In the main Visual surface, single-click the empty cell,
+   then double-click its interior/center and separately its padding. Expected:
+   double-click an empty cell must **not** open the structural popup; a
+   single click can place a caret, and the explicit Table toolbar remains
+   a positive popup-opening control. Repeat 100%/140%, at a scrolled and
+   wrapped table, and in the first and second duplicate occurrence.
+2. With a caret in the empty main cell, click Bullet **without typing**;
+   reset and click Numbered without typing. Expect an empty list item and
+   visible marker (bullet or `1.`), an editable caret, no popup, no other
+   cell/row/occurrence mutation, and no placeholder saved. Enter creates
+   another empty item or follows the supported list behavior; type `Q`,
+   verify it enters the intended item, and Undo/Redo restores the list and
+   empty state. If currently refused, record exact warning and source and
+   mark requested empty-list creation FAIL, not a pass by fallback.
+3. Open Edit Table explicitly, select an empty data cell, and repeat
+   Bullet/Numbered **without typing** from its own Cell formatting toolbar;
+   repeat in an empty header only if it is editable, and record the exact
+   scope when it is not. Expected: same empty marker/caret, no popup nested
+   in the current popup; Update must adopt exactly one document Undo step,
+   Cancel no mutation, Save/reopen exact bytes. Repeat from an empty cell
+   in a newly inserted table and from a separately cleared cell. Test
+   popup Enter/Shift+Enter and Undo/Redo behavior without confusing them
+   with native cell typing history.
+4. Use N5 main and popup separately for timing and screenshots. Use a
+   nonempty text-cell double-click as the R1 positive selection control
+   and explicit Table button/padding as the popup-open positive control;
+   a popup opened explicitly is not a failure of N5's empty double-click.
+
+### N6 / H1-H6 - Exact Undo/Redo history matrix (mandatory)
+
+Use the canonical 526366-byte `wysiwyg-stress.md` and all adjacent media
+for **every** H row; do not use a small document for history performance.
+At each zoom, run 5 cold/5 warm retained samples per independently timed
+route (section 3); alternate 100/140 rounds. Use a fresh profile/process
+for independently cold action; for a chain, label subsequent actions
+`cold process, post-setup`. Do not mix toolbar and keyboard populations.
+For **every H row**, outside timed intervals, use **two independent copies**:
+replay through Undo, Save and reopen the first; replay through Redo without
+reopening mid-sequence, Save and reopen the second. Byte-compare both
+reopened files against the expected
+exact source and record each hash, not just the untouched starting disk.
+Record `action ordinal, dispatch timestamp, UI acknowledgment, queued
+action(s), exact visible completion, DOM/caret, next RAF, compositor
+(separate), renderGeneration, whole lex/render, selection anchor/head,
+caret and scroll positions, exact draft hash, disk hash`. If an action
+does not produce its own visible/DOM result in the expected order, mark
+FAIL, except explicitly disabled/no-op boundary clicks as defined in H2;
+merely receiving queued input or an eventual final state is not a
+pass. Record 100% and 140%, light/dark if a UI symptom differs, and repeat
+the failing route after reset without discarding the original failure.
+
+| ID | Manual steps and history order | Expected evidence / timing |
+| --- | --- | --- |
+| H1 - generic Code picker | At H, place caret in a writable ordinary paragraph, click **Code**, select **Plain text / generic code**, Apply. Verify a generic unlabeled code block, no label or literal `generic` in source. Click toolbar Undo, then Redo; reset and repeat `Ctrl+Z`, `Ctrl+Y`; also repeat from a complete selected paragraph (forward/backward selection) and from an existing fence when its target is editable. | Apply, Undo and Redo each retain correct caret/selection and exact source; generic code is one document history step, not Save. The dialog must close, focus returns to a safe control, no duplicate dialog or stale field; Save/reopen preserves unlabeled fence. Record Apply/Undo/Redo separately; proposed p50 <=100/p95 <=200 ms for each single action (dialog open separately), and use the repository history comparator for eligible history. |
+| H2 - rapid repeated clicks | Fresh copy; seed three distinct committed edits (for example two prose edits and generic Code Apply), then 3 toolbar Undo clicks, 3 Redo clicks, then alternating Undo/Redo; repeat rapid double-click Undo/Redo from a stack with at least two distinct prior edits. Separate a single-edit boundary trial: generic Apply, one Undo, then extra Undo clicks; Redo, then extra Redo clicks. Separate pending-response vs UI-acknowledged clicks; include toolbar immediately followed by `Ctrl+Z`/`Ctrl+Y` and inverse. Separately rapid-click Code/open dialog (cancel one, apply another, repeat), then Undo/Redo. | Record each click, enabled/disabled state and exact resulting history step; in the seeded trial each step must appear in order. At a boundary, extra clicks may be disabled/no-op and must retain unchanged draft/history; do not require a new visible result for a disabled action. No lost/duplicated/reordered actions, duplicate fence, stale dialog or focus theft. Record acknowledgment/queue versus completion; retain pending traces and fail an unbounded wait/global stall. |
+| H3 - inline history | At H, apply Bold then Italic to distinct text; at B format one standard cell's selected text; test Inline Code on partial prose and a selected cell. For each: toolbar Undo/Redo, keyboard Ctrl+Z/Ctrl+Y, then a new typed character after Undo. | One step per committed action; exact selection direction, mounted target and unaffected media/TOC survive. New typing clears Redo immediately. Save/reopen checks original plus intended splices only; do not mistake a selection-only operation for a history entry. |
+| H4 - list and structural history | In separate copies: make an ordinary paragraph a Bullet, convert a middle item to Numbered, Enter/first key, then Undo/Redo the whole chain. At B use popup insert/remove a row or column and Update; at C insert/edit Mermaid; at F insert/remove a standalone image. Include the exact N3 mixed selection and N5 empty-cell list where supported. | Correct marker/numbering, empty caret/gap, child/suffix and neighboring occurrence are restored; popup Update is one document Undo, not Save. Structural fallback may be slower but must retain selection/caret/viewport and exact source; never claim it met the local history comparator. Record a separate manual timing for fallback and missing evidence as UNVERIFIED. |
+| H5 - Advanced / Visual / tab history | On the same exact file, type an isolated Raw edit in Advanced, switch Visual, Undo/Redo; repeat edit Visual -> Advanced -> Undo/Redo. On a second disposable tab perform independent edits and switch back; use Save mid-history, Undo/Redo and reopen. | History belongs to the exact owner/tab, not another tab; unsaved dot, caret/selection, viewport and exact newline spelling survive. A Save does not clear the wrong tab or rewrite disk during Undo/Redo. The protected-draft and conflict controls in S3/S15 still apply. |
+| H6 - selection/caret/scroll and queued actions | Seed each route with distinct committed edits at H and E (for example two unique text markers in separate paragraphs); verify Undo is enabled before selection/history trials. For queued Redo, first Undo and verify Redo enabled; record exact draft, selection/caret and scroll anchor before each queued command. Select text forward/backward at a scrolled duplicate and wrapped line, then use toolbar vs document focus. Send `Ctrl+Z` immediately after native typing and `Ctrl+Y` while a prior action is pending, capturing each expected intermediate state in order. | Exact selection direction and caret survive where mapped; nearest stable rendered anchor is allowed only when exact caret is unprovable and must be recorded. Scroll must not jump to wrong duplicate or top. Queue order and timing must be visible; repeated/queued Undo/Redo cannot alter a newer draft or another tab. Empty-stack boundary controls are separate and must not count as queued-history evidence. If a global stall recurs, cross-reference N4 and retain raw evidence. |
+
+Completion: N1-N6/H1-H6 are **UNVERIFIED** until executed on the exact
+candidate and fixture; a prior pass is not evidence for this follow-up.
+No product fix is implied by this document. The native owner should send
+fresh failure evidence to the coordinator, not classify a historical
+receipt, a DOM-only check or a screenshot as acceptance.
