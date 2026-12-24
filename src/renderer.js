@@ -6770,6 +6770,12 @@ function switchVisualPresentation(openAdvanced) {
   const selection = openAdvanced ? visualSurface.capturePresentationSelection() : advancedSelection(source, previous);
   const focusNode = openAdvanced && document.getSelection().focusNode;
   const target = focusNode?.nodeType === Node.ELEMENT_NODE ? focusNode : focusNode?.parentElement;
+  if (openAdvanced && target && selection && viewer.contains(target)) {
+    const scroller = getViewerScroller(), edge = presentationViewportEdge(scroller), box = target.getBoundingClientRect();
+    if (box.height > 0 && (box.bottom <= edge.top || box.top >= edge.bottom)) {
+      target.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }
+  }
   const unchangedIntent = previous && readingViewport.isIntentCurrent(previous.intent);
   const saved = unchangedIntent ? previous.saved : capturePresentationViewport(tab, target, openAdvanced && !selection);
   if (selection && previous?.source === source && previous.gap) selection.gap = previous.gap;
@@ -6792,6 +6798,9 @@ function switchVisualPresentation(openAdvanced) {
         contentWrapper.classList.add('split-view');
         contentWrapper.classList.remove('visual-edit');
         editorPanel.classList.remove('visual-advanced-opening-panel');
+        const entry = advancedPosition;
+        if (entry?.sequence === sequence) requestAnimationFrame(() =>
+          positionPresentationViewport(entry.saved, entry.tab, entry.source));
       }
     }, 500);
   } else editorPanel.classList.remove('visual-advanced-opening-panel');
@@ -6806,7 +6815,7 @@ function switchVisualPresentation(openAdvanced) {
       markdownEditor.setSelectionRange(0, 0);
       setTimeout(() => {
         if (advancedSequence === sequence && editorModeRevision === revision &&
-            window.CustomTabs.snapshotExactEditorContent() === source) markdownEditor.focus({ preventScroll: false });
+            window.CustomTabs.snapshotExactEditorContent() === source) markdownEditor.focus({ preventScroll: true });
       }, 520);
     } else {
       markdownEditor.setSelectionRange(0, 0);
@@ -8712,6 +8721,8 @@ markdownEditor.addEventListener('input', () => {
         contentWrapper.classList.add('split-view');
         contentWrapper.classList.remove('visual-edit');
         editorPanel.classList.remove('visual-advanced-opening-panel');
+        const entry = advancedPosition;
+        if (entry) requestAnimationFrame(() => positionPresentationViewport(entry.saved, entry.tab, entry.source));
       }
     }, 500);
   }

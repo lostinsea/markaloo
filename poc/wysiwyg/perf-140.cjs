@@ -133,6 +133,9 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
   await waitPage('Advanced focused input', 'document.activeElement===markdownEditor');
   report.samples.push({ label: 'Advanced click to visible input', observed: visible, focus: Date.now() - advanced });
   await screenshot('perf-140-advanced.png');
+  assert.equal(await page(`(()=>{const item=perf140Host(${q(bullet)})?.closest('li'), r=item?.getBoundingClientRect(),
+    v=viewer.getBoundingClientRect(); return !!r&&r.bottom>v.top&&r.top<v.bottom;})()`), true,
+    'Advanced keeps the current list visible in Preview');
   const raw = await exact(), tableAt = raw.indexOf('Duplicate row 001, field 01, review state pending');
   assert.ok(tableAt > 0);
   await page(`markdownEditor.setSelectionRange(${tableAt},${tableAt + 'Duplicate'.length}); markdownEditor.focus()`);
