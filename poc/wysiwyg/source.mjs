@@ -2330,6 +2330,12 @@ export function createSession(source, {
             const prior = shortcodePositions([raw], expandShortcodes);
             const after = shortcodePositions([replacement], expandShortcodes);
             const edit = minimalSplice(0, raw, replacement), shift = replacement.length - raw.length;
+            const beforeCounts = new Map(), afterCounts = new Map();
+            for (const alias of prior.values()) beforeCounts.set(alias, (beforeCounts.get(alias) ?? 0) + 1);
+            for (const alias of after.values()) afterCounts.set(alias, (afterCounts.get(alias) ?? 0) + 1);
+            for (const [alias, count] of beforeCounts) {
+              if ((afterCounts.get(alias) ?? 0) < count) return rejectShortcode();
+            }
             for (const [at, alias] of after) {
               const oldAt = at + alias.length <= edit.from ? at :
                 at >= edit.from + edit.insert.length ? at - shift : -1;

@@ -319,4 +319,15 @@ test('140 split preserves edge spaces and refuses newly exposed preprocessing', 
   exposed.submit(exposed.state.tr.setSelection(TextSelection.create(exposed.state.doc, exposedAt)));
   const exposedTr = exposed.state.tr.split(exposedAt); exposedTr.setSelection(TextSelection.create(exposedTr.doc, exposedAt + 2));
   assert.equal(exposed.submitSplit(exposedTr).status, 'rejected');
+  const contextual = (text, found) => {
+    if (!text.includes(':v2:1:star:')) return text;
+    const at = text.indexOf(':star:');
+    found?.(':star:', '⭐', at);
+    return text.replace(':star:', '⭐');
+  };
+  const lost = createSession('Build :v2:1:star: status', { expandShortcodes: contextual });
+  const lostParagraph = lost.renderedBlocks()[0], lostAt = lostParagraph.position + 1 + 'Build :v2'.length;
+  lost.submit(lost.state.tr.setSelection(TextSelection.create(lost.state.doc, lostAt)));
+  const lostTr = lost.state.tr.split(lostAt); lostTr.setSelection(TextSelection.create(lostTr.doc, lostAt + 2));
+  assert.equal(lost.submitSplit(lostTr).status, 'rejected');
 });
