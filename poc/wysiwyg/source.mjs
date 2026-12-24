@@ -2322,11 +2322,20 @@ export function createSession(source, {
             !raw.includes('\n') && !raw.includes('\r') && blankBounded(base.source, record.from, record.to, true)) {
           const ending = base.source.slice(record.to).match(eols)?.[0] ?? base.source.match(eols)?.[0] ?? '\n';
           const separator = ending.repeat(2);
-          const left = canonicalParagraph(raw.slice(0, before.parentOffset));
-          const right = canonicalParagraph(raw.slice(before.parentOffset));
-          const replacement = left + separator + right;
+          const leftRaw = canonicalParagraph(raw.slice(0, before.parentOffset));
+          const rightRaw = canonicalParagraph(raw.slice(before.parentOffset));
+          const replacement = leftRaw + separator + rightRaw;
           if (replacement.includes('@@@')) return reject('This split would expose protected Markdown. Use Advanced.');
-          if (expandShortcodes && expandShortcodes(replacement) !== replacement) return rejectShortcode();
+          if (expandShortcodes && replacement.includes(':')) {
+            const prior = shortcodePositions([raw], expandShortcodes);
+            const after = shortcodePositions([replacement], expandShortcodes);
+            const edit = minimalSplice(0, raw, replacement), shift = replacement.length - raw.length;
+            for (const [at, alias] of after) {
+              const oldAt = at + alias.length <= edit.from ? at :
+                at >= edit.from + edit.insert.length ? at - shift : -1;
+              if (prior.get(oldAt) !== alias) return rejectShortcode();
+            }
+          }
           const local = scan(replacement);
           const section = tr.doc.child(before.index(0));
           if (local?.length === 2 && section.childCount === 2 &&

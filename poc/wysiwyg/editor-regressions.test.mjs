@@ -291,9 +291,12 @@ test('140 split preserves edge spaces and refuses newly exposed preprocessing', 
     const edit = createSession(source), paragraph = edit.renderedBlocks()[0], at = paragraph.position + 1 + offset;
     edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, at)));
     const tr = edit.state.tr.split(at); tr.setSelection(TextSelection.create(tr.doc, at + 2));
-    assert.equal(edit.submitSplit(tr).status, 'changed');
+    const result = edit.submitSplit(tr);
+    assert.equal(result.status, 'changed');
     assert.equal(edit.validation, 'local');
     assert.equal(edit.source, expected);
+    assert.equal(edit.joinSplit(result.splitReceipt).status, 'changed');
+    assert.equal(edit.source, source);
   }
   const unsafe = createSession('Alpha @@@htmlharmless\n\n@@@', { opaqueRanges: source =>
     source.includes('@@@html\n\n') ? [{ from: 6, to: 13 }] : [] });
@@ -301,4 +304,19 @@ test('140 split preserves edge spaces and refuses newly exposed preprocessing', 
   unsafe.submit(unsafe.state.tr.setSelection(TextSelection.create(unsafe.state.doc, at)));
   const tr = unsafe.state.tr.split(at); tr.setSelection(TextSelection.create(tr.doc, at + 2));
   assert.notEqual(unsafe.submitSplit(tr).status, 'changed');
+  const expand = (text, found) => text.replace(/(^|\s)(:star:)/g, (whole, prefix, alias, offset) => {
+    found?.(alias, '⭐', offset + prefix.length);
+    return prefix + '⭐';
+  });
+  const kept = createSession('Hello :star: world', { expandShortcodes: expand });
+  const keptParagraph = kept.renderedBlocks()[0], keptAt = keptParagraph.position + 1 + 5;
+  kept.submit(kept.state.tr.setSelection(TextSelection.create(kept.state.doc, keptAt)));
+  const keptTr = kept.state.tr.split(keptAt); keptTr.setSelection(TextSelection.create(keptTr.doc, keptAt + 2));
+  assert.equal(kept.submitSplit(keptTr).status, 'changed');
+  assert.equal(kept.validation, 'local');
+  const exposed = createSession('Alpha :notarealalias:star: suffix', { expandShortcodes: expand });
+  const exposedParagraph = exposed.renderedBlocks()[0], exposedAt = exposedParagraph.position + 1 + 'Alpha :notarealalias'.length;
+  exposed.submit(exposed.state.tr.setSelection(TextSelection.create(exposed.state.doc, exposedAt)));
+  const exposedTr = exposed.state.tr.split(exposedAt); exposedTr.setSelection(TextSelection.create(exposedTr.doc, exposedAt + 2));
+  assert.equal(exposed.submitSplit(exposedTr).status, 'rejected');
 });
