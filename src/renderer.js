@@ -8938,7 +8938,7 @@ function settleUndeliveredSave(entry, refusal) {
   failedSaveOwners.set(stateKey, entry.identityKey);
   if (refusal.saveBlocked) markReloadConflict(entry.path);
   finishPendingSave(entry, false);
-  console.error('Save request was not delivered:', refusal);
+  console.error('Save request was not delivered:', refusal, refusal.error);
   showMessageDialog('File could not be saved', i18n('alert.saveFailed') + refusal.error);
   return true;
 }

@@ -451,6 +451,7 @@ test('140 invalid Save transport data settles instead of retrying forever', () =
   const context = vm.createContext({
     TypeError,
     copySaveTransport: request => {
+      if (!request) throw new TypeError('Invalid Save transport request');
       if (request.invalid) throw new TypeError('Invalid admitted document reference');
       return { path: request.path };
     },
@@ -462,10 +463,16 @@ test('140 invalid Save transport data settles instead of retrying forever', () =
     },
   });
   vm.runInContext(`globalThis.run=({${method}}).reserveSave;`, context);
+  assert.throws(() => context.run(null), /Invalid Save transport request/);
+  assert.equal(sends, 0);
   assert.equal(context.run({ invalid: true, previousRelease: null }).accepted, false);
   assert.equal(sends, 0);
   assert.equal(context.run({ path: 'valid', previousRelease: null }).accepted, true);
   assert.equal(sends, 1);
   invalidResponse = true;
   assert.throws(() => context.run({ path: 'valid', previousRelease: null }), /Invalid Save reservation response/);
+});
+
+test('140 undelivered Save logs the exact refusal reason', () => {
+  assert.equal(renderer.includes("console.error('Save request was not delivered:', refusal, refusal.error);"), true);
 });

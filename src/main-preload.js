@@ -1086,6 +1086,8 @@ const api = Object.freeze({
         throw new TypeError("Invalid previous Save release witness");
       }
     } catch (error) {
+      // Keep malformed top-level calls synchronous; structured renderer refusals must settle instead of retrying.
+      if (error instanceof TypeError && (!request || typeof request !== "object" || Array.isArray(request))) throw error;
       if (error instanceof TypeError) return Object.freeze({ accepted: false, error: error.message });
       throw error;
     }
