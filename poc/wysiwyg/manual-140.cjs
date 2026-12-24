@@ -22,6 +22,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       row.status = 'FAIL'; row.error = error.stack; console.log(`FAIL ${id}: ${error.message}`);
       await screenshot(`manual-${id}-failure-${zoom}.png`);
       row.screenshot = `manual-${id}-failure-${zoom}.png`;
+      await page(`if(tableCellDialog.open)tableCellCancel.click();if(mermaidTemplateOverlay.classList.contains('visible'))mermaidTemplateCancelBtn.click();`);
     }
     save();
   };
@@ -43,6 +44,12 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await win.webContents.sendInputEvent({ type: 'mouseMoved', ...point });
     await win.webContents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: count });
     await win.webContents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: count });
+  };
+  const drag = async (start, end) => {
+    await win.webContents.sendInputEvent({ type: 'mouseMoved', ...start });
+    await win.webContents.sendInputEvent({ type: 'mouseDown', ...start, button: 'left', clickCount: 1 });
+    await win.webContents.sendInputEvent({ type: 'mouseMoved', ...end, buttons: 1 });
+    await win.webContents.sendInputEvent({ type: 'mouseUp', ...end, button: 'left', clickCount: 1 });
   };
   const textAt = async (selector, text) => page(`(${find(selector, text)})?.textContent`);
   const heading = async text => {
@@ -339,11 +346,13 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await ready(); await heading('Tables');
     const before = await exact();
     const point = await page(`(()=>{const c=viewer.querySelectorAll('table')[1].querySelector('td');
-      c.scrollIntoView({block:'center',behavior:'instant'});const r=document.createRange();r.setStart(c.firstChild,2);r.collapse(true);
-      const b=r.getBoundingClientRect();return {x:b.left,y:b.top+b.height/2};})()`);
-    await mouse(point); await frame(); await pointer(action('Table'), { scroll: false });
+      c.scrollIntoView({block:'center',behavior:'instant'});const b=c.getBoundingClientRect();
+      return {x:b.right-5,y:b.bottom-5};})()`);
+    await mouse(point); await mouse(point, 2); await frame();
     await waitPage('E5 exact Table', 'tableCellDialog.open');
     const rows = await page('tableCellGrid.querySelectorAll("tr").length');
+    assert.equal(await page('tableCellInsertAbove.disabled'), false);
+    await pointer('#tableCellGrid tbody [contenteditable=true]', { scroll: false });
     await pointer('#tableCellInsertAbove', { scroll: false });
     await waitPage('E5 row inserted', `tableCellGrid.querySelectorAll('tr').length>${rows}`);
     await pointer('#tableCellCancel', { scroll: false });
@@ -359,10 +368,11 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await mouse(point); await frame(); await pointer(action('Table'), { scroll: false });
     await waitPage('E4 Table popup', 'tableCellDialog.open');
     await page(`(()=>{const c=document.querySelector('#tableCellGrid tbody [contenteditable=true]');
-      c.focus({preventScroll:true});getSelection().setBaseAndExtent(c.firstChild,0,c.firstChild,9);})()`);
+      c.focus({preventScroll:true});const t=document.createTreeWalker(c,NodeFilter.SHOW_TEXT).nextNode();
+      getSelection().setBaseAndExtent(t,0,t,t.data.indexOf(' '));})()`);
     await frame(); await pointer('[data-table-cell-format=bold]', { scroll: false });
-    await waitPage('E4 popup bold', 'document.querySelector("#tableCellGrid tbody [contenteditable=true] strong")?.textContent==="Duplicate"');
-    assert.equal(await page('document.querySelector("#tableCellGrid tbody [contenteditable=true] strong")?.textContent'), 'Duplicate');
+    await waitPage('E4 popup bold', 'document.querySelector("#tableCellGrid tbody [contenteditable=true] strong")?.textContent==="Changed"');
+    assert.equal(await page('document.querySelector("#tableCellGrid tbody [contenteditable=true] strong")?.textContent'), 'Changed');
     await pointer('#tableCellCancel', { scroll: false });
     await waitPage('E4 cancel', '!tableCellDialog.open');
     assert.equal(await exact(), before);
@@ -370,7 +380,11 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
   await check('E8', async () => {
     await ready(); await heading('Code and prose');
     const before = await exact();
-    await pointer('#viewer pre > code.language-javascript');
+    const codePoint = await page(`(()=>{const c=viewer.querySelector('pre > code.language-javascript');
+      c.scrollIntoView({block:'center',behavior:'instant'});const t=document.createTreeWalker(c,NodeFilter.SHOW_TEXT).nextNode();
+      const r=document.createRange();r.setStart(t,2);r.collapse(true);const b=r.getBoundingClientRect();
+      return {x:b.left,y:b.top+b.height/2};})()`);
+    await mouse(codePoint);
     await frame(); await pointer(action('code'), { scroll: false });
     await waitPage('E8 code chooser', 'document.querySelector(".wysiwyg-fields[open] select[name=language]")');
     await page(`(()=>{const s=document.querySelector('.wysiwyg-fields[open] select[name=language]');
@@ -434,7 +448,40 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await waitPage('S15 Reading', '!isEditMode');
     assert.equal(await page('hasUnsavedChanges'), false);
   });
-  const remaining = ['E2', 'E11', 'S1', 'S2', 'S3', 'S12', 'S14', 'S17'];
+  await check('S17', async () => {
+    if (!await page('isEditMode')) await pointer('#openEditorBtn');
+    await ready(); await heading('Tables');
+    const before = await exact();
+    const point = await page(`(()=>{const t=viewer.querySelectorAll('table')[2], c=t.querySelector('th');
+      c.scrollIntoView({block:'center',behavior:'instant'});const r=c.getBoundingClientRect();
+      return {x:r.right-2,y:r.top+r.height/2};})()`);
+    await win.webContents.sendInputEvent({ type: 'mouseMoved', ...point });
+    await waitPage('S17 column handle', '!!document.querySelector(".table-column-handle")');
+    const handle = await page(`(()=>{const h=document.querySelector('.table-column-handle'),r=h.getBoundingClientRect();
+      return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+    await drag(handle, { x: handle.x + 30, y: handle.y });
+    await frame();
+    assert.equal(await exact(), before);
+    assert.equal(await page('!!document.querySelector(".table-column-handle")'), true);
+  });
+  await check('E2', async () => {
+    await ready(); await heading('Lists and links');
+    const first = 'Bullet 070: inspect this entry before moving to the next block.';
+    const last = 'Bullet 071: inspect this entry before moving to the next block.';
+    const points = await page(`(()=>{const rows=[...viewer.querySelectorAll('li')],a=rows.find(n=>n.textContent===${q(first)}),
+      b=rows.find(n=>n.textContent===${q(last)});if(!a||!b)throw new Error('Missing E2 rows');
+      const point=(n,offset)=>{const t=document.createTreeWalker(n,NodeFilter.SHOW_TEXT).nextNode(),r=document.createRange();
+        r.setStart(t,offset);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.left,y:b.top+b.height/2};};
+      a.scrollIntoView({block:'center',behavior:'instant'});return {start:point(b,${last.length}),end:point(a,0)};})()`);
+    await drag(points.start, points.end); await frame();
+    const selected = await page('getSelection().toString()');
+    assert.ok(selected.includes(first) && selected.includes(last));
+    await pointer(action('ordered'), { scroll: false }); await ready();
+    const source = await exact();
+    assert.ok(source.includes(`1. ${first}`) && source.includes(`2. ${last}`));
+    await click(action('undo')); await ready();
+  });
+  const remaining = ['E11', 'S1', 'S2', 'S3', 'S12', 'S14'];
   for (const id of remaining) receipt.cases.push({ id, zoom, status: 'UNVERIFIED', reason: 'Not executed by this bounded native route' });
   save();
   return receipt.cases.filter(row => row.status !== 'UNVERIFIED').map(row => row.status === 'PASS');

@@ -80,7 +80,8 @@ const win = { webContents: {
     if (event.type === 'mouseDown' || event.type === 'mouseUp' || event.type === 'mouseMoved') {
       await command('Input.dispatchMouseEvent', { type: event.type === 'mouseDown' ? 'mousePressed' :
         event.type === 'mouseUp' ? 'mouseReleased' : 'mouseMoved',
-        x: event.x, y: event.y, ...(event.type === 'mouseMoved' ? {} : { button: event.button, clickCount: event.clickCount }) });
+        x: event.x, y: event.y, ...(event.type === 'mouseMoved' ? { buttons: event.buttons || 0 } :
+          { button: event.button, clickCount: event.clickCount }) });
     } else {
       const [windowsVirtualKeyCode, key] = keys[event.keyCode] || [0, event.keyCode];
       await command('Input.dispatchKeyEvent', { type: event.type === 'keyDown' ? 'keyDown' : 'keyUp',
