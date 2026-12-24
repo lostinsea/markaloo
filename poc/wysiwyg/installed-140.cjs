@@ -93,8 +93,11 @@ async function screenshot(name) {
 async function open(name, heading) {
   assert.equal(name, file);
   await waitPage(`installed ${heading}`, `currentFilePath === ${q(file)} && document.querySelector('#viewer h1')?.textContent === ${q(heading)}`);
-  if (!await page('!!document.querySelector("#wysiwyg-surface")?.getClientRects().length')) await click('#openEditorBtn');
-  await waitPage('installed Visual owner', '!!document.querySelector("#wysiwyg-surface")?.getClientRects().length');
+  await waitPage('installed Reading settled', '!readingRenderCompletion && !loadingScreen.classList.contains("active") && !openEditorBtn.disabled', 24000);
+  if (!await page('!!document.querySelector("#wysiwyg-surface")?.getClientRects().length')) {
+    await pointer('#openEditorBtn');
+  }
+  await waitPage('installed Visual owner', '!!document.querySelector("#wysiwyg-surface")?.getClientRects().length', 24000);
 }
 (async () => {
   const entry = await target();
