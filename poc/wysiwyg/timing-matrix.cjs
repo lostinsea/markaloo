@@ -138,7 +138,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     const source = await exact(), at = occurrence(source, bullet, 0);
     await page(`markdownEditor.setSelectionRange(${at},${at + bullet.length});markdownEditor.focus()`);
     await insert(text);
-    await wait('seeded mapped bullet character', `!!(${listHost(text)})`);
+    await wait('seeded mapped bullet character', `!!${find('li', text)}`);
     await pointer('#exitEditBtn', { scroll: false });
     await wait('mapped bullet returns to Visual', `!${visible} && !!(${listHost(text)})`);
   };

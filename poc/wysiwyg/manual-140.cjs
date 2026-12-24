@@ -350,6 +350,23 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await waitPage('E5 cancel', '!tableCellDialog.open');
     assert.equal(await exact(), before);
   });
+  await check('E4', async () => {
+    await ready(); await heading('Tables');
+    const before = await exact();
+    const point = await page(`(()=>{const c=viewer.querySelectorAll('table')[1].querySelector('td');
+      c.scrollIntoView({block:'center',behavior:'instant'});const r=document.createRange();r.setStart(c.firstChild,2);r.collapse(true);
+      const b=r.getBoundingClientRect();return {x:b.left,y:b.top+b.height/2};})()`);
+    await mouse(point); await frame(); await pointer(action('Table'), { scroll: false });
+    await waitPage('E4 Table popup', 'tableCellDialog.open');
+    await page(`(()=>{const c=document.querySelector('#tableCellGrid tbody [contenteditable=true]');
+      c.focus({preventScroll:true});getSelection().setBaseAndExtent(c.firstChild,0,c.firstChild,9);})()`);
+    await frame(); await pointer('[data-table-cell-format=bold]', { scroll: false });
+    await waitPage('E4 popup bold', 'document.querySelector("#tableCellGrid tbody [contenteditable=true] strong")?.textContent==="Duplicate"');
+    assert.equal(await page('document.querySelector("#tableCellGrid tbody [contenteditable=true] strong")?.textContent'), 'Duplicate');
+    await pointer('#tableCellCancel', { scroll: false });
+    await waitPage('E4 cancel', '!tableCellDialog.open');
+    assert.equal(await exact(), before);
+  });
   await check('E8', async () => {
     await ready(); await heading('Code and prose');
     const before = await exact();
@@ -391,7 +408,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await shortcut('Z', ['ctrl']); await ready();
     assert.equal((await exact()).includes('**Passage** 060, checkpoint 01'), false);
   });
-  const remaining = ['E2', 'E4', 'E11', 'S1', 'S2', 'S3', 'S4', 'S12', 'S14', 'S15', 'S17'];
+  const remaining = ['E2', 'E11', 'S1', 'S2', 'S3', 'S4', 'S12', 'S14', 'S15', 'S17'];
   for (const id of remaining) receipt.cases.push({ id, zoom, status: 'UNVERIFIED', reason: 'Not executed by this bounded native route' });
   save();
   return receipt.cases.filter(row => row.status !== 'UNVERIFIED').map(row => row.status === 'PASS');
