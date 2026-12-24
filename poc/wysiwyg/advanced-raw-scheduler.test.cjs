@@ -121,6 +121,7 @@ function harness(initial = basis) {
     visibleMermaidRedraw: null, mermaidSettleResolve: null,
     readingPresentationContext: () => ({}), visualProjectedDraft: null, visualSurface: null,
     previewDebounceTimer: null, pendingEditorScrollRestore: null, advancedScrollPrime: null, advancedScrollRelease: null,
+    advancedPositionTimer: null, advancedLayoutTimer: null,
     setTimeout(fn, delay) { timers.set(++timerId, { fn, delay }); return timerId; },
     clearTimeout(id) { if (timers.has(id)) timers.get(id).canceled = true; },
     requestAnimationFrame: fn => frames.push(fn),

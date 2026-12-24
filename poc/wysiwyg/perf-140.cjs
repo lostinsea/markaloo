@@ -22,13 +22,14 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     assets[name] = { bytes: size, sha256: digest };
   }
   await open(fixture, 'Markaloo Visual Stress Document');
-  await page('zoomLevel=140; updateZoom()');
+  const zoom = process.env.MARKALOO_INSTALLED_140_CONTROL === '100' ? 100 : 140;
+  await page(`zoomLevel=${zoom}; updateZoom()`);
   await frame();
   const scale = await page(`({zoom:zoomLevel,css:getComputedStyle(viewer).zoom,dpr:devicePixelRatio,
     viewport:visualViewport.scale,width:innerWidth,height:innerHeight,screen:[screen.width,screen.height]})`);
-  assert.equal(scale.zoom, 140);
-  assert.equal(scale.css, '1.4');
-  assert.ok(Math.abs(scale.dpr - 1.4) < 0.02);
+  assert.equal(scale.zoom, zoom);
+  assert.equal(scale.css, String(zoom / 100));
+  assert.ok(Math.abs(scale.dpr - zoom / 100) < 0.02);
   const report = { fixture: { file: fixture, bytes: bytes.length, sha256: hash(fixture), assets }, scale,
     compositor: 'not independently measured; DOM/RAF and captured screenshots are separate', samples: [] };
   const stamp = () => fs.writeFileSync(path.join(evidence, 'perf-140.json'), JSON.stringify(report, null, 2));

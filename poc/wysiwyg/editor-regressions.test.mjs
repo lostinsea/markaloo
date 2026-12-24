@@ -168,5 +168,5 @@ test('140 mapped Enter and empty-item typing retain mounted list ownership', () 
 
 test('140 Advanced hides bindings without tearing down mounted hosts', () => {
   assert.match(surface, /if \(!keepListHosts\)/);
-  assert.match(renderer, /visualSurface\.hide\(true\)/);
+  assert.equal(renderer.includes('visualSurface.hide(true)'), true);
 });

@@ -19,6 +19,15 @@ and dark themes. Use **Dismiss Visual edit warning** to clear a refusal without
 changing the document. A successful edit or history operation, or leaving the
 document, also clears the old warning.
 
+The installed 140% native performance gate uses the exact 526,366-byte stress
+document and its three adjacent images. Set `MARKALOO_PREVIEW_EXE`,
+`MARKALOO_INSTALLED_140_EVIDENCE` (an absolute output directory), and
+`MARKALOO_INSTALLED_140_FIXTURE` to the canonical Markdown path, then run
+`npm run test:visual-editor-perf-140`. For the 100% control, set
+`MARKALOO_INSTALLED_140_CONTROL=100` and use a separate output directory.
+The report records DOM/RAF timing and screenshot capture separately; it does
+not claim compositor-paint timing.
+
 ### Preview package handoff
 
 Build and verify in Windows Sandbox with Git available and a clean checkout

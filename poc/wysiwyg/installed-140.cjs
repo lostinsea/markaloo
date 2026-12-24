@@ -8,6 +8,7 @@ const scenario = require('./editor-140.cjs');
 const executable = process.env.MARKALOO_PREVIEW_EXE;
 const evidence = process.env.MARKALOO_INSTALLED_140_EVIDENCE;
 const fixture = process.env.MARKALOO_INSTALLED_140_FIXTURE;
+const zoom = process.env.MARKALOO_INSTALLED_140_CONTROL === '100' ? 1 : 1.4;
 if (!executable || !evidence || !path.isAbsolute(executable) || !path.isAbsolute(evidence)) {
   throw new Error('Set MARKALOO_PREVIEW_EXE and MARKALOO_INSTALLED_140_EVIDENCE to absolute paths');
 }
@@ -18,7 +19,7 @@ if (fixture) {
   if (fs.existsSync(profile)) fs.renameSync(profile, path.join(evidence, `profile-before-${Date.now()}`));
 } else fs.writeFileSync(file, scenario.fixture);
 const port = 9237, endpoint = `http://127.0.0.1:${port}`;
-const child = spawn(executable, ['--no-sandbox', '--force-device-scale-factor=1.4',
+const child = spawn(executable, ['--no-sandbox', `--force-device-scale-factor=${zoom}`,
   `--remote-debugging-port=${port}`, file], { stdio: 'ignore' });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const q = JSON.stringify;
