@@ -275,4 +275,10 @@ test('140 mid-paragraph Enter validates only the split paragraph', () => {
   assert.equal(result.status, 'changed');
   assert.equal(edit.validation, 'local');
   assert.equal(edit.source, 'Before\n\nPassage \n\n054, checkpoint 01: ordinary text.\n\nAfter');
+  const second = edit.renderedBlocks().find(block => block.type === 'paragraph' && block.from > paragraph.from);
+  edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, second.position + 1)));
+  const typed = edit.submit(edit.state.tr.insertText('Q'));
+  assert.equal(typed.status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.equal(edit.source, 'Before\n\nPassage \n\nQ054, checkpoint 01: ordinary text.\n\nAfter');
 });

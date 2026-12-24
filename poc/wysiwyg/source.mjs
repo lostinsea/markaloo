@@ -753,6 +753,30 @@ function validateLocal(current, owner, changed, original, replacement) {
   return rebaseSingleRecord(records, first, replacement.length - original.length, nextType);
 }
 
+function validateLocalParagraphInSection(current, { from, to, first, count }, before, changed, original, replacement) {
+  if (count < 2 || before.childCount !== count || changed.childCount !== count) return null;
+  let index = -1;
+  for (let i = 0; i < count; i++) {
+    if (before.child(i).eq(changed.child(i))) continue;
+    if (index !== -1) return null;
+    index = i;
+  }
+  if (index < 0) return null;
+  const record = current.records[first + index], old = before.child(index), next = changed.child(index);
+  if (record?.type !== 'paragraph' || old.type !== nodes.paragraph || next.type !== nodes.paragraph ||
+      old.childCount !== 1 || !old.firstChild.isText || old.firstChild.marks.length ||
+      next.childCount !== 1 || !next.firstChild.isText || next.firstChild.marks.length) return null;
+  const delta = replacement.length - original.length, start = record.from - from, end = record.to - from;
+  const prior = original.slice(start, end), edited = replacement.slice(start, end + delta);
+  if (prior !== old.textContent || edited !== next.textContent || !plainLine.test(prior) || !plainLine.test(edited) ||
+      !blankBounded(current.source, record.from, record.to, true)) return null;
+  const local = scan(edited);
+  if (local?.length !== 1 || local[0].token.type !== 'paragraph' || local[0].from !== 0 ||
+      local[0].to !== edited.length || !block(local[0].token)?.eq(next)) return null;
+  return current.records.map((entry, i) => i === first + index ? { ...entry, to: entry.to + delta } :
+    i > first + index ? { ...entry, from: entry.from + delta, to: entry.to + delta } : entry);
+}
+
 function validateLocalHeadingMarks(current, { from, to, first, count }, before, changed, original, replacement) {
   const { source, records, state: { selection } } = current;
   const old = before.firstChild, next = changed.firstChild;
@@ -1181,6 +1205,7 @@ function rewrite(current, owner, before, changed, fullValidation, expandShortcod
   let candidate = source.slice(0, splice.from) + splice.insert + source.slice(splice.to);
   let delta = replacement.length - original.length;
   const local = !fullValidation && (validateLocal(current, owner, changed, original, replacement) ||
+    validateLocalParagraphInSection(current, owner, before, changed, original, replacement) ||
     validateLocalHeadingMarks(current, owner, before, changed, original, replacement) ||
     validateLocalList(current, owner, changed, original, replacement));
   let validated = local ? { records: local, count } :
