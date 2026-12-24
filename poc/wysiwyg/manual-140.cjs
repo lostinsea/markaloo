@@ -501,7 +501,8 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       a=rows.find(n=>n.textContent===${q(first)}),b=rows.find(n=>n.textContent===${q(last)});if(!a||!b)throw new Error('Missing E2 rows');
       const point=(n,offset)=>{const t=document.createTreeWalker(n,NodeFilter.SHOW_TEXT).nextNode(),r=document.createRange();
         r.setStart(t,offset);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.left,y:b.top+b.height/2};};
-      a.scrollIntoView({block:'center',behavior:'instant'});return {start:point(b,${last.length}),end:point(a,0)};})()`);
+      a.scrollIntoView({block:'center',behavior:'instant'});const start=point(b,${last.length}),end=point(a,0);
+      return {start:{x:start.x-0.5,y:start.y},end:{x:end.x+0.5,y:end.y}};})()`);
     await page(`window.manualDrag=[];for(const type of ['mousedown','mousemove','mouseup','selectionchange','focusin'])document.addEventListener(type,e=>{const s=getSelection();window.manualDrag.push({type:e.type,trusted:e.isTrusted,target:e.target?.outerHTML?.slice(0,110),active:document.activeElement?.outerHTML?.slice(0,110),anchor:s.anchorNode?.parentElement?.outerHTML?.slice(0,110),focus:s.focusNode?.parentElement?.outerHTML?.slice(0,110),offsets:[s.anchorOffset,s.focusOffset],text:s.toString().slice(0,180),highlights:CSS.highlights.size});},true);`);
     await drag(points.start, points.end); await frame();
     const state = await page(`(()=>{const s=getSelection(),r=s.getRangeAt(0);return {text:s.toString(),
@@ -518,6 +519,8 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     receipt.e2.after = await page(`(()=>{const s=getSelection();return {anchor:s.anchorNode?.parentElement?.textContent,focus:s.focusNode?.parentElement?.textContent,
       offsets:[s.anchorOffset,s.focusOffset],status:document.querySelector('#wysiwyg-surface [role=status]')?.textContent,
       events:window.manualDrag.slice(-14),blocks:visualRendered.blocks.filter(b=>b.type==='list').map(b=>({from:b.from,to:b.to,kind:b.kind,body:b.body?.textContent?.slice(0,110)}))};})()`);
+    assert.equal(receipt.e2.after.anchor, last); assert.equal(receipt.e2.after.focus, first);
+    assert.deepEqual(receipt.e2.after.offsets, [last.length, 0]);
     assert.ok(source.includes(`1. ${first}`) && source.includes(`2. ${last}`), receipt.e2.source);
     assert.ok(source.includes('Nested observation') && source.includes('Deeper observation'), receipt.e2.source);
     await screenshot(`manual-E2-converted-${zoom}.png`);

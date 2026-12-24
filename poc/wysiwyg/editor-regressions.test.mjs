@@ -406,3 +406,9 @@ test('140 backward list conversion preserves nesting under wider ordered markers
   assert.equal(new TextDecoder().decode(session.save()),
     '- Before\n\n1. Parent\n   - Child\n     - Grandchild\n2. After\n\n- Suffix\n');
 });
+
+test('140 list conversion restores cross-host endpoints without clamping to the head', () => {
+  const restore = between(surface, '  function restoreListToggle(', '  function splitMappedListText(');
+  assert.equal(restore.includes('const anchorHost = hostFor(a[0]) ?? mappedPoint(...a);'), true);
+  assert.equal(restore.includes('const element = host && anchorHost && host.element !== anchorHost.element ? viewer : host?.element ?? viewer;'), true);
+});

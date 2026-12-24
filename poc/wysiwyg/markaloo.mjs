@@ -1036,8 +1036,9 @@ export function createSurface(viewer, callbacks) {
     const [a, b] = caret.listToggle.map(resolve);
     if (!a || !b) return;
     const host = hostFor(b[0]) ?? mappedPoint(...b);
+    const anchorHost = hostFor(a[0]) ?? mappedPoint(...a);
     active = host?.node ? host : null;
-    const element = host?.element ?? viewer;
+    const element = host && anchorHost && host.element !== anchorHost.element ? viewer : host?.element ?? viewer;
     element.focus({ preventScroll: true });
     document.getSelection().setBaseAndExtent(...a, ...b);
     restoredListToggle = { source: session.source, caret: { listToggle: caret.listToggle }, a, b };
