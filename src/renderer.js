@@ -7188,7 +7188,7 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
     if (projection.blocks.some(block => block.type === 'mermaid' && block.from <= left && old.length - right <= block.to)) {
       const work = patchAdvancedMermaid(entry, projection, generation, owner, source).then(async patched => {
         if (!patched && generation === renderGeneration && ownsAdvancedPreview(entry, owner)) {
-          const viewport = { preservePosition: true, advancedTyping: entry };
+          const viewport = { preservePosition: true };
           const initial = renderMarkdown(source, 'full', viewport);
           await Promise.all([initial, viewport.completion]);
           if (ownsAdvancedPreview(entry, owner) && readingViewport.isPermitCurrent(viewport.permit)) {
@@ -12641,7 +12641,7 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
   initial.catch(() => {});
   let generation, rendered;
   try {
-    const typingOwner = viewport?.advancedTyping && captureVisualFieldOwner();
+    const typingOwner = forceMode !== 'full' && viewport?.advancedTyping && captureVisualFieldOwner();
     const typingProjection = typingOwner && visualRendered;
     const typingGeneration = renderGeneration;
     // A contextual fallback may carry its anchor across this render's own

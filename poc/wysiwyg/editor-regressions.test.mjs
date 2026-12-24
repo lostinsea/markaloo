@@ -531,3 +531,8 @@ test('140 cross-host deletion only consumes handled list keys', () => {
   assert.equal(surface.includes('!deleteSelectedLists(true)) return;'), true);
   assert.equal(surface.includes("target.type === 'code' ? addCodeHost(projected.body, target)"), true);
 });
+
+test('140 forced Advanced Mermaid fallback bypasses the local patch', () => {
+  assert.equal(renderer.includes("const typingOwner = forceMode !== 'full' && viewport?.advancedTyping && captureVisualFieldOwner();"), true);
+  assert.equal(renderer.includes("const viewport = { preservePosition: true };"), true);
+});
