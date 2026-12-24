@@ -142,11 +142,18 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
   });
   await check('S6', async () => {
     await ready();
+    if (!await page('indexPanel.classList.contains("visible")')) await pointer('#toggleTocBtn');
     await page(`(() => { const target=[...document.querySelectorAll('#indexList a,.index-item')].find(n=>n.textContent==='End checkpoint');
-      if(!target)throw new Error('No TOC target'); target.id='manual-toc-target'; })()`);
+      if(!target)throw new Error('No TOC target'); target.id='manual-toc-target'; target.scrollIntoView({block:'center',behavior:'instant'}); })()`);
+    assert.equal(await page(`(() => { const h=[...viewer.querySelectorAll('h1,h2,h3')].find(n=>n.textContent==='End checkpoint');
+      const box=getViewerScroller().getBoundingClientRect(), r=h.getBoundingClientRect();
+      const t=document.getElementById('manual-toc-target').getBoundingClientRect(), p=indexPanel.getBoundingClientRect();
+      return (r.top>box.bottom||r.bottom<box.top)&&t.width>0&&t.height>0&&t.top>=p.top&&t.bottom<=p.bottom; })()`), true);
     await pointer('#manual-toc-target', { scroll: false });
-    await waitPage('S6 TOC', 'viewer.querySelector("h2")?.textContent!==null');
-    assert.equal(await page(`!![...viewer.querySelectorAll('h1,h2,h3')].find(n=>n.textContent==='End checkpoint')`), true);
+    await waitPage('S6 TOC target visible', `(() => { const h=[...viewer.querySelectorAll('h1,h2,h3')].find(n=>n.textContent==='End checkpoint');
+      const box=getViewerScroller().getBoundingClientRect(), r=h?.getBoundingClientRect(); return !!r&&r.top>=box.top&&r.top<box.bottom; })()`);
+    assert.equal(await page(`(() => { const h=[...viewer.querySelectorAll('h1,h2,h3')].find(n=>n.textContent==='End checkpoint');
+      const box=getViewerScroller().getBoundingClientRect(), r=h.getBoundingClientRect(); return r.top>=box.top&&r.top<box.bottom; })()`), true);
   });
   await check('S9', async () => {
     await ready(); await heading('Source-only and sanitized markup');

@@ -565,7 +565,8 @@ async function runDiscardSaveFailure(beta, mixed = false) {
       : "real denied open Save settles in the background without writing",
       attempts === 1 && written === (partial ? writeLength : 0) && disk === expectedDisk &&
       (!partial || disk !== saved) && packet.success === false && packet.error === fault &&
-      (partial ? !Object.hasOwn(packet, "failurePhase") : packet.failurePhase === "pre-write") &&
+      (partial ? packet.failurePhase === "after-write" && packet.diskDisposition === "uncertain" :
+        packet.failurePhase === "pre-write" && packet.diskDisposition === "not-written") &&
       failed.dirty && failed.tabDirty && failed.failed && !failed.tracking &&
       Array.isArray(report?.suppressed) && errors.length === (mixed ? 2 : partial ? 1 : 0) &&
       (!(partial || mixed) || errors.some(hit => hit.kind === "console-error" && hit.detail.includes(fault))) &&
