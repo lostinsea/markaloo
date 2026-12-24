@@ -91,6 +91,9 @@ const win = { webContents: {
     }
   },
   async insertText(text) { await command('Input.insertText', { text }); },
+  async imeSetComposition(text) { await command('Input.imeSetComposition', {
+    text, selectionStart: text.length, selectionEnd: text.length,
+  }); },
 } };
 async function shortcut(key, modifiers = []) {
   await win.webContents.sendInputEvent({ type: 'keyDown', keyCode: key, modifiers });

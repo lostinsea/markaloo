@@ -422,6 +422,21 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await shortcut('Z', ['ctrl']); await ready();
     assert.equal((await exact()).includes('**Passage** 060, checkpoint 01'), false);
   });
+  await check('E11', async () => {
+    await ready(); await heading('Code and prose');
+    const before = await exact();
+    const host = `([...viewer.querySelectorAll('p[contenteditable=true]')].find(n=>n.textContent.startsWith('Passage 062, checkpoint 01')))`;
+    await page(`(()=>{const h=${host};h.scrollIntoView({block:'center',behavior:'instant'});h.focus({preventScroll:true});
+      getSelection().collapse(h.firstChild,h.firstChild.length);})()`);
+    await win.webContents.imeSetComposition('仮');
+    await waitPage('E11 IME guard', 'visualSurface.composing');
+    assert.equal(await exact(), before);
+    await win.webContents.insertText('仮');
+    await page(`document.getElementById('menuBtn').focus()`);
+    await waitPage('E11 IME release', '!visualSurface.composing');
+    assert.equal(await exact(), before);
+    receipt.inputMethod = 'CDP Electron-delivered IME composition; physical OS layout not exercised';
+  });
   await check('S4', async () => {
     await ready();
     const before = await exact();
@@ -447,6 +462,16 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await pointer('#appMessageDialog [data-dialog-choice=proceed]', { scroll: false });
     await waitPage('S15 Reading', '!isEditMode');
     assert.equal(await page('hasUnsavedChanges'), false);
+  });
+  await check('S12', async () => {
+    assert.equal(await page('isEditMode'), false);
+    if (!await page('mainMenu.classList.contains("visible")')) await pointer('#menuBtn', { scroll: false });
+    if (!await page('fileMenu.classList.contains("visible")')) await pointer('#fileBtn', { scroll: false });
+    await pointer('#toggleNotes', { scroll: false });
+    await waitPage('S12 Reading Notes', 'notesPanel.classList.contains("visible")');
+    assert.equal(await page('notesPanel.classList.contains("visible")'), true);
+    await pointer('#closeNotes', { scroll: false });
+    await waitPage('S12 Notes close', '!notesPanel.classList.contains("visible")');
   });
   await check('S17', async () => {
     if (!await page('isEditMode')) await pointer('#openEditorBtn');
@@ -481,7 +506,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     assert.ok(source.includes(`1. ${first}`) && source.includes(`2. ${last}`));
     await click(action('undo')); await ready();
   });
-  const remaining = ['E11', 'S1', 'S2', 'S3', 'S12', 'S14'];
+  const remaining = ['S1', 'S2', 'S3', 'S14'];
   for (const id of remaining) receipt.cases.push({ id, zoom, status: 'UNVERIFIED', reason: 'Not executed by this bounded native route' });
   save();
   return receipt.cases.filter(row => row.status !== 'UNVERIFIED').map(row => row.status === 'PASS');
