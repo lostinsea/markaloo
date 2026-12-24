@@ -6831,7 +6831,7 @@ function switchVisualPresentation(openAdvanced) {
       setTimeout(() => {
         if (advancedSequence === sequence && editorModeRevision === revision &&
             window.CustomTabs.snapshotExactEditorContent() === source) markdownEditor.focus({ preventScroll: true });
-      }, 170);
+      }, 100);
     } else {
       markdownEditor.setSelectionRange(0, 0);
       markdownEditor.focus({ preventScroll: true });

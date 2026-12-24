@@ -206,7 +206,7 @@ test('140 single terminal newline can mount its inserted paragraph', () => {
 });
 
 test('140 raw focus is scheduled without the old 520 ms delay', () => {
-  assert.equal(renderer.replace(/\r\n/g, '\n').includes('markdownEditor.focus({ preventScroll: true });\n      }, 170);'), true);
+  assert.equal(renderer.replace(/\r\n/g, '\n').includes('markdownEditor.focus({ preventScroll: true });\n      }, 100);'), true);
 });
 
 test('140 Advanced raw preview debounce leaves headroom below 200 ms', () => {

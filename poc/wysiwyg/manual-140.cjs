@@ -495,8 +495,8 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
   });
   await check('E2', async () => {
     await ready(); await heading('Lists and links');
-    const first = 'Bullet 070: inspect this entry before moving to the next block.';
-    const last = 'Bullet 071: inspect this entry before moving to the next block.';
+    const first = 'Bullet 008: inspect this entry before moving to the next block.';
+    const last = 'Bullet 009: inspect this entry before moving to the next block.';
     const points = await page(`(()=>{const rows=[...viewer.querySelectorAll('li')],a=rows.find(n=>n.textContent===${q(first)}),
       b=rows.find(n=>n.textContent===${q(last)});if(!a||!b)throw new Error('Missing E2 rows');
       const point=(n,offset)=>{const t=document.createTreeWalker(n,NodeFilter.SHOW_TEXT).nextNode(),r=document.createRange();
@@ -504,7 +504,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       a.scrollIntoView({block:'center',behavior:'instant'});return {start:point(b,${last.length}),end:point(a,0)};})()`);
     await drag(points.start, points.end); await frame();
     const selected = await page('getSelection().toString()');
-    assert.ok(selected.includes('Bullet 070:') && selected.includes('Bullet 071:'), selected);
+    assert.ok(selected.includes('Bullet 008:') && selected.includes('Bullet 009:'), selected);
     await pointer(action('ordered'), { scroll: false }); await ready();
     const source = await exact();
     assert.ok(source.includes(`1. ${first}`) && source.includes(`2. ${last}`));
