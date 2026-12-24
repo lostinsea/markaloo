@@ -347,7 +347,10 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       await wait('reset Visual owner', 'true', 24000);
     }
     assert.equal(await exact(), fixtureSource, 'reset did not restore exact fixture');
-    if (await page(visible) && id !== 'R4-raw') await pointer('#exitEditBtn', { scroll: false });
+    if (await page(visible) && id !== 'R4-raw') {
+      if (id === 'R4-entry') await wait('Advanced split settled before reset', 'contentWrapper.classList.contains("split-view")', 24000);
+      await pointer('#exitEditBtn', { scroll: false });
+    }
     if (id !== 'R4-raw') await wait('reset Visual presentation', `!${visible}`, 24000);
     await page(`getSelection().removeAllRanges(); if(document.activeElement instanceof HTMLElement) document.activeElement.blur(); void 0`);
     await frame();

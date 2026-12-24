@@ -132,7 +132,9 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       await wait('editor exit transition', `!isEditMode || !!document.querySelector('#appMessageDialog[open]') ||
         (${!wasVisual} && !!document.querySelector('#wysiwyg-surface')?.getClientRects().length)`);
       if (await page('!!document.querySelector("#appMessageDialog[open]")')) {
+        await frame();
         await pointer('#appMessageDialog [data-dialog-choice=proceed]', { scroll: false });
+        await frame();
         await wait('editor discard', '!isEditMode');
       }
     }
@@ -162,7 +164,9 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     for (const name of [path.basename(fixture), ...Object.keys(assets)]) {
       const source = path.join(path.dirname(fixture), name);
       fs.copyFileSync(source, path.join(dir, name));
-      assert.deepEqual(fileInfo(path.join(dir, name)), fileInfo(source), `bad copy ${name}`);
+      const copied = fileInfo(path.join(dir, name)), original = fileInfo(source);
+      assert.equal(copied.bytes, original.bytes, `bad copy bytes ${name}`);
+      assert.equal(copied.hash, original.hash, `bad copy hash ${name}`);
     }
     assert.equal(fs.statSync(file).size, 526366);
     assert.equal(digest(fs.readFileSync(file)), fixtureHash);
@@ -186,9 +190,9 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await wait('Advanced textarea', 'isEditMode && !!editorPanel.getClientRects().length && document.activeElement===markdownEditor');
   };
   const rawEdit = async (oldText, newText) => {
+    await setAdvanced();
     const source = await exact();
     const at = occurrence(source, oldText);
-    await setAdvanced();
     await page(`markdownEditor.setSelectionRange(${at},${at + oldText.length});markdownEditor.focus()`);
     await win.webContents.insertText(newText);
     await wait('Advanced exact edit', `window.CustomTabs.snapshotExactEditorContent()===${q(replace(source, oldText, newText))}`);
@@ -502,7 +506,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       a.id='application-missing-link';a.href=${q(pathToFileURL(missing).href)};a.textContent='QA missing file';
       a.style.cssText='position:fixed;left:90px;top:75px;z-index:9999;background:white;color:black;padding:8px';viewer.append(a);})()`);
     await pointer('#application-missing-link', { scroll: false });
-    await notify('ENOENT');
+    await wait('missing path notification', `document.querySelector('#notificationMessage')?.textContent.includes('application-missing.md')`);
     assert.equal(await page('currentFilePath'), fixture);
     assert.equal(fs.existsSync(missing), false);
     row.missing = missing; row.message = await page(`document.querySelector('#notificationMessage')?.textContent`);
@@ -548,6 +552,8 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await wait('raw repaired preview', `!!viewer.querySelector('iframe.raw-html-block') && viewer.querySelector('iframe.raw-html-block').srcdoc?.includes('QA raw frame')`);
     assert.equal(await page(`viewer.textContent.includes('After raw.')`), true);
     row.draft = sourceInfo(await exact()); row.disk = fileInfo(rawBroken);
+    await shortcut('Z', ['ctrl']);
+    await wait('raw repair Undo', `window.CustomTabs.snapshotExactEditorContent()===${q(source)}`);
     await exit(); await closeDisposable(rawBroken);
   }, 'unclosed raw HTML retains source and neighboring Markdown; Advanced repair recovers the sandboxed frame');
 
@@ -663,7 +669,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     assert.equal(await page(`!!viewer.querySelector('#welcomeVersion')?.textContent.match(/^v\\d/ )`), true);
     assert.equal(await page('window.CustomTabs.getTabs().length'), 0);
     await capture(row, 'welcome');
-    await pointer('#welcomeHelpBtn', { scroll: false });
+    await pointer('#welcomeHelpBtn');
     await wait('offline bundled guide', `currentFilePath?.endsWith('USER-GUIDE.md') && (${reading}) &&
       document.querySelector('#viewer h1')?.textContent==='Markaloo User Guide'`);
     assert.equal(await page('window.CustomTabs.getTabs().length'), 1);
