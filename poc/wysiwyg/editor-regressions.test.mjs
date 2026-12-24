@@ -425,3 +425,21 @@ test('140 explicit bookmark geometry settles without resuming passive scroll syn
   assert.equal(scroll.includes('if (dirty && (!deferPassiveSync || explicitGeometry)) rebuild();'), true);
   assert.equal(scroll.replace(/\r\n/g, '\n').includes('if (deferPassiveSync) {\n      explicitGeometry = false;\n      return;'), true);
 });
+
+test('140 Save conflict reports a replaced directory as a root save failure', async () => {
+  const review = between(renderer, 'function reviewCurrentSaveConflict(', 'function saveMarkdownFile(');
+  const owner = {}, dialogs = [], errors = [];
+  const context = vm.createContext({
+    savePageActive: true, isEditMode: true, editorModeRevision: 1, currentFilePath: 'target.md',
+    currentDocumentActionOwner: () => owner, editorExitOperation: null, saveRequestSession: 'session',
+    window: { CustomTabs: { reviewSaveConflict: () => Promise.reject(new Error('Owned tab target is not a file')) } },
+    showNotification() {}, showMessageDialog: (...args) => dialogs.push(args),
+    console: { error: (...args) => errors.push(args) }, submitMarkdownSave() {},
+  });
+  vm.runInContext(`let saveConflictReview=null;${review}\nglobalThis.run=reviewCurrentSaveConflict;`, context);
+  context.run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dialogs[0][0], 'File could not be saved');
+  assert.equal(dialogs[0][1].includes('no longer a file'), true);
+  assert.equal(errors[0][0], 'Save failed: Could not review the Save conflict:');
+});

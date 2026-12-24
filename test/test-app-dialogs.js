@@ -677,6 +677,9 @@ async function run() {
   await captureRootMatrix("save-error", async () => {
     await exec("document.getElementById('saveButton').click();true");
     await rootQuestion("File could not be saved");
+    check("save-error explains the replacement target and retains the draft",
+      await exec("document.getElementById('appMessageText').textContent.includes('no longer a file')&&" +
+        "document.getElementById('appMessageText').textContent.includes('draft is still open')"));
   }, () => rootChoice("close"));
   await sentinel.drain();
   const refusalErrors = sentinel.currentMute().suppressed;

@@ -9078,9 +9078,12 @@ function reviewCurrentSaveConflict() {
       showNotification('Finish the pending Save before reviewing the file conflict.', 5000);
     }
   }).catch(error => {
-    console.error('Could not review the Save conflict:', error);
+    console.error('Save failed: Could not review the Save conflict:', error);
     if (isCurrent()) {
-      showMessageDialog('Could not review the file conflict', 'Your draft is still open. No file was saved.');
+      const targetNotFile = String(error?.message || error).includes('Owned tab target is not a file');
+      showMessageDialog('File could not be saved', targetNotFile
+        ? 'The save target is no longer a file. Restore it or choose another location. Your draft is still open.'
+        : 'Your draft is still open. No file was saved.');
     }
   }).finally(() => { saveConflictReview = null; });
 }

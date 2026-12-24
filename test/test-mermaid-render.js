@@ -286,7 +286,11 @@ async function restoreMermaidActorFixture(fixture) {
     if (undoRedoRendering || undoHistory.length !== depth - 1)
       throw new Error('The Mermaid fixture undo did not finish and advance its real history');
   }
-  if (CustomTabs.__dirtyTabNames(true).length || window.getPendingSaveStatus(fixture.path).pending)
+  const tab=CustomTabs.getActiveTab();
+  // A stale-dialog actor intentionally keeps its contextual editor open across
+  // fixture switches; global shutdown dirtiness would classify it as pending Save.
+  if (!tab || tab.filePath!==fixture.path || tab.hasUnsavedChanges ||
+      CustomTabs.__documentState?.(tab)?.dirty || window.getPendingSaveStatus(fixture.path).pending)
     throw new Error('The restored Mermaid fixture is still dirty, conflicted or saving');
 }
 
@@ -3189,7 +3193,11 @@ async function run(win) {
         if (fixtureIndex >= 0) await restoreMermaidActorFixture(fixtures[fixtureIndex]);
         const next = fixtures[fixtureIndex + 1];
         if (!next) throw new Error('The Mermaid actor exceeded its exact admitted fixtures');
-        await admitMermaidActorFixture(next);
+        const visible=mermaidTemplateOverlay.classList.contains('visible'), session=mermaidDialogSession;
+        // Hide only the navigation guard; preserve the dialog session and revision.
+        if(visible) mermaidTemplateOverlay.classList.remove('visible');
+        try { await admitMermaidActorFixture(next); }
+        finally { if(visible && mermaidDialogSession===session) mermaidTemplateOverlay.classList.add('visible'); }
         fixtureIndex++;
       };
       // One leg: render the document, click Edit on the nth diagram, type the
@@ -3258,6 +3266,7 @@ async function run(win) {
         rightClickTarget = staleEl;
         document.getElementById('ctxEditMermaid').click();
         const genAtOpen = renderGeneration;
+        const sessionAtOpen = mermaidDialogSession;
         // The document underneath changes while the dialog is open.
         await activate();
         await new Promise(r => setTimeout(r, 900));
@@ -3277,6 +3286,7 @@ async function run(win) {
           if (normalizeMermaidCode(sm[1]) === staleSrc) staleMatches += 1;
         }
         out.staleControl = {
+          sessionStable: mermaidDialogSession === sessionAtOpen,
           sameNode: nowEl === staleEl,
           connected: staleEl.isConnected,
           contained: v.contains(staleEl),
@@ -3515,6 +3525,7 @@ async function run(win) {
     // in the viewer, unique on screen and matched by exactly one fence.
     "the stale-dialog fixture reuses the same node, so only the revision check can refuse it",
     refuse.staleGenerationMoved === true &&
+      refuse.staleControl.sessionStable === true &&
       refuse.staleControl.sameNode === true &&
       refuse.staleControl.connected === true &&
       refuse.staleControl.contained === true &&
@@ -3586,11 +3597,17 @@ async function run(win) {
     };
     const activate = async index => {
       const fixture = fixtures[index];
-      await CustomTabs.switchToTab(ids[index]);
-      await admitMermaidActorFixture(fixture, false);
-      if (currentDocumentActionOwner()?.id !== ids[index]) throw new Error('Incorrect Insert fixture owner');
-      await changeCurrentDocumentEditor(true);
-      if (!isEditMode || !markdownEditor.getClientRects().length) throw new Error('Missing legacy editor');
+      const visible=live(), session=mermaidDialogSession;
+      if(visible) mermaidTemplateOverlay.classList.remove('visible');
+      try {
+        await CustomTabs.switchToTab(ids[index]);
+        await admitMermaidActorFixture(fixture, false);
+        if (currentDocumentActionOwner()?.id !== ids[index]) throw new Error('Incorrect Insert fixture owner');
+        await changeCurrentDocumentEditor(true);
+        if (!isEditMode || !markdownEditor.getClientRects().length) throw new Error('Missing legacy editor');
+      } finally {
+        if(visible && mermaidDialogSession===session) mermaidTemplateOverlay.classList.add('visible');
+      }
     };
     const read = () => ({
       exact: CustomTabs.snapshotExactEditorContent(), dirty: hasUnsavedChanges,
@@ -3730,10 +3747,19 @@ async function run(win) {
        currentSaveDocumentIdentity()?.documentGeneration !== ${generation} &&
        (isEditMode ? CustomTabs.snapshotExactEditorContent() : originalMarkdown) === ${JSON.stringify(source)} &&
        viewer.querySelector('p')?.textContent === ${JSON.stringify(source.split("\n")[2])}`);
+    const reload = async (source, generation) => {
+      const state = await exec('({session:mermaidDialogSession,visible:mermaidTemplateOverlay.classList.contains("visible")})');
+      // Reload's active-tab producer guard must not mistake this parked draft for a Save.
+      await exec(`mermaidTemplateOverlay.classList.remove('visible');
+        if (!reloadCurrentFile()) throw new Error('Reload was not dispatched'); true`);
+      try { await waitReload(source, generation); }
+      finally {
+        await exec(`if(${state.visible}&&mermaidDialogSession===${state.session})mermaidTemplateOverlay.classList.add('visible');true`);
+      }
+    };
     fs.writeFileSync(fixture.path, reopened);
     try {
-      await exec(`if (!reloadCurrentFile()) throw new Error('Reload was not dispatched'); true`);
-      await waitReload(reopened, originalOwner.generation);
+      await reload(reopened, originalOwner.generation);
       return await exec(`(async () => {
         const overlay = mermaidTemplateOverlay;
         const setup = isEditMode && overlay.classList.contains('visible') &&
@@ -3767,8 +3793,7 @@ async function run(win) {
         return currentSaveDocumentIdentity().documentGeneration;
       })()`);
       fs.writeFileSync(fixture.path, fixture.source);
-      await exec(`if (!reloadCurrentFile()) throw new Error('Restore reload was not dispatched'); true`);
-      await waitReload(fixture.source, generation);
+      await reload(fixture.source, generation);
     }
   });
   check("legacy Mermaid Insert fixture reloads the same tab while the draft remains open",
