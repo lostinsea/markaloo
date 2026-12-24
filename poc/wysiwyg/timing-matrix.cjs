@@ -111,6 +111,13 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
   const key = async (keyCode) => shortcut(keyCode);
   const insert = async text => win.webContents.insertText(text);
   const setupCell = async (expression, text, all = false) => {
+    if (!await page(`(${expression})?.isContentEditable`)) {
+      const point = await page(`(() => { const c=${expression}; if(!c) throw new Error('Missing table cell');
+        c.scrollIntoView({block:'center',behavior:'instant'});const r=document.createRange();r.setStart(c.firstChild,2);
+        r.collapse(true);const b=r.getBoundingClientRect();return {x:b.left,y:b.top+b.height/2}; })()`);
+      await native(point);
+      await wait('native table cell owner', `(${expression})?.isContentEditable`);
+    }
     await page(`(() => { const c=${expression}; if(!c || c.textContent!==${q(text)})
       throw new Error('Missing exact table cell'); c.scrollIntoView({block:'center',behavior:'instant'});
       c.focus({preventScroll:true}); if(!c.isContentEditable) throw new Error('Table cell did not become editable');
@@ -230,9 +237,8 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
           return lex.call(this,text,...args);}; return ()=>{Lexer.prototype.lex=lex;};});
       const predicate=()=>{try{return !!(${predicate});}catch{return false;}};
       const settled=()=>{try{return !!(${ready}) && predicate();}catch{return false;}};
-      const milestones=${q(milestones)};
-      const checks=Object.fromEntries(Object.entries(milestones).map(([key,expression])=>
-        [key,new Function('return !!('+expression+')')]));
+      const checks={${Object.entries(milestones).map(([key, expression]) =>
+        `${q(key)}:()=>!!(${expression})`).join(',')}};
       if(predicate()) throw new Error('Timing predicate was already true before native input');
       let framePending=false, stopped=false;
       const tick=()=>{if(stopped)return; const now=performance.now();
