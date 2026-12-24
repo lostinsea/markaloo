@@ -136,7 +136,12 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await win.webContents.insertText('Changed');
     await waitPage('R4 exact cell', 'viewer.querySelectorAll("table")[1].querySelector("td")?.textContent.startsWith("Changed")');
     assert.equal(await page('viewer.querySelectorAll("table")[1].querySelector("td")?.textContent'), 'Changed row 001, field 01, review state pending');
-    await page(`markdownEditor.blur();markdownEditor.focus();viewer.querySelectorAll('table')[1].scrollIntoView({block:'center',behavior:'instant'})`);
+    await page(`(()=>{markdownEditor.blur();markdownEditor.focus(); const style=getComputedStyle(markdownEditor);
+      const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d');ctx.font=style.font;
+      const width=markdownEditor.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)-16;
+      const cols=Math.max(1,Math.floor(width/ctx.measureText('M').width)), lines=markdownEditor.value.slice(0,${at}).split('\\n');
+      const wrapped=lines.reduce((n,line)=>n+Math.max(1,Math.ceil(line.length/cols)),0);
+      markdownEditor.scrollTop=Math.max(0,wrapped-3)*parseFloat(style.lineHeight);markdownEditor.scrollLeft=0;})()`);
     await screenshot(`manual-R4-raw-${zoom}.png`);
     await click('#exitEditBtn'); await ready();
   });
