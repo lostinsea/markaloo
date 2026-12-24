@@ -209,6 +209,10 @@ test('140 raw focus is scheduled without the old 520 ms delay', () => {
   assert.equal(renderer.replace(/\r\n/g, '\n').includes('markdownEditor.focus({ preventScroll: true });\n      }, 170);'), true);
 });
 
+test('140 Advanced raw preview debounce leaves headroom below 200 ms', () => {
+  assert.equal(renderer.includes('visualPreviewDebounceDelay: 80'), true);
+});
+
 test('140 double-click trims Blink trailing word whitespace', () => {
   assert.equal(doubleClick.includes('if (trailing) {'), true);
   assert.equal(doubleClick.includes('selection.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, end);'), true);
@@ -357,6 +361,7 @@ test('140 middle ordered list Enter remains mounted and local', () => {
   const method = between(surface, '  function patchProseRange(', '  function patchImage(');
   let staged = false;
   const context = vm.createContext({
+    owner: 1,
     mapping: { source: '0123456789\n\nright' }, session: { source: 'x'.repeat(20),
       renderedBlocks: () => [{ from: 0, to: 13, type: 'list', node: {} }] },
     bindingUpdates: () => [], callbacks: { stageProseRange() { staged = true; return null; } },
