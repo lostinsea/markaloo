@@ -7160,6 +7160,7 @@ async function patchAdvancedMermaid(entry, projection, generation, owner, source
   diagramFenceBodies.set(pre, canonical.innerHTML);
   rememberReadingMermaidSvg(pre);
   mermaidSvgCache.set(next, pre.innerHTML);
+  applyMermaidBreakout(publishBreakoutBudget(), false, wrapper);
   visualRendered = { ...admitVisualProjection(projection, block, pre, block.type, source, true), generation };
   _lastRenderedContent = source;
   tocTracking.invalidate();
@@ -7185,9 +7186,14 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
     while (right < old.length - left && right < source.length - left &&
         old[old.length - right - 1] === source[source.length - right - 1]) right++;
     if (projection.blocks.some(block => block.type === 'mermaid' && block.from <= left && old.length - right <= block.to)) {
-      const work = patchAdvancedMermaid(entry, projection, generation, owner, source).then(patched => {
+      const work = patchAdvancedMermaid(entry, projection, generation, owner, source).then(async patched => {
         if (!patched && generation === renderGeneration && ownsAdvancedPreview(entry, owner)) {
-          renderMarkdown(source, 'full', { preservePosition: true });
+          const viewport = { preservePosition: true, advancedTyping: entry };
+          const initial = renderMarkdown(source, 'full', viewport);
+          await Promise.all([initial, viewport.completion]);
+          if (ownsAdvancedPreview(entry, owner) && readingViewport.isPermitCurrent(viewport.permit)) {
+            positionPresentationViewport(entry.saved, entry.tab, source);
+          }
         }
         return patched;
       }).catch(error => {
@@ -8107,6 +8113,10 @@ function patchVisualListDeletion(sequence, projection, rows, next, source, splic
     }
     const clone = root.cloneNode(true);
     for (const row of clone.querySelectorAll('li[contenteditable=true]')) row.removeAttribute('contenteditable');
+    for (const span of clone.querySelectorAll('[data-wysiwyg-list-host]')) {
+      span.replaceWith(document.createTextNode(span.textContent));
+    }
+    clone.normalize();
     clone.removeAttribute('data-block-hash');
     clone.dataset.blockHash = _blockHash(clone.outerHTML);
     root.dataset.blockHash = clone.dataset.blockHash;

@@ -306,6 +306,7 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
       await select(find(bullet), 0);
       await frame();
       const started = Date.now();
+      const dragStart = Date.now();
       const a = find(bullet), b = find('sdfsdf');
       const position = async (host, offset) => page(`(()=>{const root=${host};const n=document.createTreeWalker(root,NodeFilter.SHOW_TEXT).nextNode();const r=document.createRange();r.setStart(n,${offset});r.collapse(true);const b=r.getBoundingClientRect();return {x:Math.round(b.left),y:Math.round(b.top+b.height/2)};})()`);
       await drag(await position(a, 0), await position(b, 6));
@@ -313,6 +314,8 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
       assert.equal(row.mixed.includes('sdfsdf'), true);
       const deletion = Date.now(); await shortcut('Delete'); await ready(); row.deletionMs = Date.now() - deletion;
       assert.equal(row.deletionMs < 20000, true);
+      row.dragThroughDeleteMs = Date.now() - dragStart;
+      assert.equal(row.dragThroughDeleteMs < 20000, true);
       assert.equal((await exact()).includes('Bindana'), false);
       row.samples = [];
       for (const second of [1, 5, 10, 20]) {
@@ -326,6 +329,7 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
         assert.equal(visible, 'QQA stall paragraph.');
         await ready();
         row.samples.push({ second, actualSecond, action: 'typing', ms: Date.now() - begin, dispatched, visible });
+        assert.equal(actualSecond <= second + 5, true);
         await shortcut('Z', 'ctrl'); await ready();
         assert.equal((await exact()).includes('QQA stall paragraph.'), false);
       }
