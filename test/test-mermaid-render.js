@@ -2505,6 +2505,11 @@ async function run(win) {
           'resolveInitial();',
           'return initial;',
           '}',
+          'if (typingOwner && (typingGeneration !== renderGeneration || !ownsAdvancedPreview(viewport.advancedTyping, typingOwner))) {',
+          'viewport.completion = initial;',
+          'resolveInitial();',
+          'return initial;',
+          '}',
           'generation = ++renderGeneration;',
         ];
         const renderLines = String(window.renderMarkdown).split('\\n').map(line => line.trim())

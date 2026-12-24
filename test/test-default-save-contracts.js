@@ -116,10 +116,11 @@ async function mainDeletionSaveGuardContracts() {
   check(creates === 0 && notifications === 0,
     "Main's deleted-document Save guard refuses before exclusive creation or notification");
   const writer = main.indexOf("opened = await openDocumentForSave(filePath");
+  const write = main.indexOf("fs.writeSync(opened.handle.fd", writer);
   const guard = "        if (documentDeletionUnresolved(filePath, saveOwner)) {\n" +
     "          throw deletedDocumentSaveError(filePath);\n        }";
-  check(writer > 0 && main.slice(0, writer).split(guard).length === 3 &&
-    main.split(guard).length === 5,
+  check(writer > 0 && write > writer && main.slice(0, writer).split(guard).length === 3 &&
+    main.slice(0, write).split(guard).length === 5,
     "Main checks unresolved deletion twice before opening the Save writer and twice before writing");
 }
 
