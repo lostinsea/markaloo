@@ -1202,11 +1202,14 @@ export function createSurface(viewer, callbacks) {
     const line = item?.line;
     const text = host.text;
     const exact = approximate => {
-      const at = session.source.indexOf(text, Math.max(0, approximate - 2));
-      if (at < 0 || at - approximate > 16) return null;
-      const start = session.source.lastIndexOf('\n', at) + 1;
-      if (!/^ *(?:[-+*]|\d{1,9}[.)]) +$/.test(session.source.slice(start, at))) return null;
-      return { from: start, to: at + text.length, text, offset, count: 1 };
+      for (const start of [approximate, approximate + 1, approximate - 1]) {
+        if (start < 0 || start && session.source[start - 1] !== '\n') continue;
+        const marker = /^ *(?:[-+*]|\d{1,9}[.)]) +/.exec(session.source.slice(start, start + 32))?.[0];
+        if (marker && session.source.startsWith(text, start + marker.length)) {
+          return { from: start, to: start + marker.length + text.length, text, offset, count: 1 };
+        }
+      }
+      return null;
     };
     if (line) {
       if (offset !== 0 && offset !== text.length ||
@@ -1252,6 +1255,7 @@ export function createSurface(viewer, callbacks) {
       if (projected) {
         const delta = result.splice.insert.length - (result.splice.to - result.splice.from);
         mapping = projected.projection;
+        const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
         for (const root of projected.roots) {
           for (const [element, host] of hosts) if (root.contains(element) || !viewer.contains(element)) hosts.delete(element);
           for (const [element, host] of listTextHosts) if (root.contains(element) || !viewer.contains(element)) listTextHosts.delete(element);
@@ -1262,14 +1266,22 @@ export function createSurface(viewer, callbacks) {
             const row = root.children[index];
             if (row) addHost(row, block.position + offset + 3, item.firstChild, block, '', index);
           });
-          else if (block.listText) bindListText(root, block);
+          else if (block.listText) {
+            for (const span of root.querySelectorAll('[data-wysiwyg-list-host]')) {
+              const spacing = span.previousSibling;
+              const prefix = spacing?.nodeType === Node.TEXT_NODE && spacing.data === ' ' ? ' ' : '';
+              if (prefix) spacing.remove();
+              span.replaceWith(document.createTextNode(prefix + span.textContent));
+            }
+            if (root.tagName === 'OL') root.start = block.listText.start;
+            bindListText(root, block);
+          }
         }
-        for (const [element, host] of hosts) {
+        for (const [element, host] of [...hosts, ...listTextHosts, ...imageHosts]) {
           if (projected.roots.some(root => root.contains(element))) continue;
-          const block = session.renderedBlocks().find(entry => entry.from === host.block.from +
-            (host.block.from >= result.splice.to ? delta : 0));
+          const block = blocks.get(host.block.from + (host.block.from >= result.splice.to ? delta : 0));
           if (block && block.type === host.block.type) {
-            host.position += block.position - host.block.position;
+            if (host.position != null) host.position += block.position - host.block.position;
             host.block = block;
           }
         }
@@ -2244,9 +2256,16 @@ export function createSurface(viewer, callbacks) {
             const source = session.source, sequence = owner;
             const waitMappedGap = () => {
               if (owner !== sequence || session.source !== source || shell.hidden) return;
-              if (mapping?.source !== source) { setTimeout(waitMappedGap, 10); return; }
+              if (retired) return;
+              if (mapping?.source !== source) {
+                if (++attempts > 300) { stop(); notify('The list gap could not be restored. Use Advanced.'); return; }
+                setTimeout(waitMappedGap, 10); return;
+              }
+              stop();
               showMappedGap();
             };
+            let retired = false, attempts = 0;
+            const stop = watchCaretNavigation(() => { retired = true; }, true);
             waitMappedGap();
             return;
           }
@@ -3164,12 +3183,6 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     if (!current()) return;
-    if (heldCross?.source === session.source && (event.key === 'Delete' || event.key === 'Backspace') &&
-        !event.ctrlKey && !event.altKey && !event.metaKey) {
-      event.preventDefault();
-      deleteSelectedLists();
-      return;
-    }
     if (event.isTrusted && imageHosts.has(event.target) && ['Enter', ' '].includes(event.key) &&
         !event.ctrlKey && !event.altKey && !event.metaKey) {
       event.preventDefault();
@@ -3319,6 +3332,10 @@ export function createSurface(viewer, callbacks) {
           } else if (code) {
             const blocks = session.renderedBlocks(), target = blocks.find(block => block.from === next.record.from);
             const old = mapping.blocks.find(block => block.from === previous.record.from && block.to === previous.record.to);
+            if (old) {
+              hosts.delete(old.body);
+              hosts.delete(old.body.querySelector?.('code'));
+            }
             const projected = target && old && callbacks.patchHistoryCode(owner, mapping, { ...old, node: previous.node }, target, source);
             if (!projected) return false;
             mapping = projected.projection;

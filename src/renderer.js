@@ -7065,6 +7065,19 @@ function advancedListTextEdit(projection, before, source) {
   const tokens = marked.lexer(next);
   if (window.visualAdvancedLex) window.visualAdvancedLex.push(next.length);
   if (tokens.length !== 1 || tokens[0].type !== 'list' || tokens[0].items.length !== oldLines.filter(match => !match[1]).length) return null;
+  const oldTokens = marked.lexer(raw);
+  const flatten = (list, out = []) => {
+    for (const item of list.items) {
+      out.push(item);
+      for (const token of item.tokens) if (token.type === 'list') flatten(token, out);
+    }
+    return out;
+  };
+  const oldItems = flatten(oldTokens[0]), newItems = flatten(tokens[0]);
+  const signature = (item, target) => item.tokens.map(token => token.type === 'text' ?
+    (target ? 'text' : token.text) : token.type === 'list' ? [token.type, token.ordered, token.start, token.items.length] : token.type);
+  if (oldItems.length !== newItems.length || oldItems.some((item, i) =>
+      JSON.stringify(signature(item, i === index)) !== JSON.stringify(signature(newItems[i], i === index)))) return null;
   return { entry, node, row, text: changed[3], from, to, end };
 }
 
@@ -8004,6 +8017,10 @@ function patchVisualListDeletion(sequence, projection, rows, next, source, splic
   }
   for (const root of roots) {
     if (!remaining.get(root).length) { root.remove(); continue; }
+    if (root.tagName === 'OL') {
+      const target = mapped.get(root);
+      if (target?.node?.attrs.order != null) root.start = target.node.attrs.order;
+    }
     const clone = root.cloneNode(true);
     for (const row of clone.querySelectorAll('li[contenteditable=true]')) row.removeAttribute('contenteditable');
     clone.removeAttribute('data-block-hash');

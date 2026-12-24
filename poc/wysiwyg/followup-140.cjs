@@ -132,13 +132,31 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
     const left = await position(a, 0), right = await position(b, 6);
     row.points = { left, right, a: await page(`(${a})?.outerHTML`), b: await page(`(${b})?.outerHTML`),
       hits: await page(`({a:document.elementFromPoint(${left.x},${left.y})?.outerHTML.slice(0,150),b:document.elementFromPoint(${right.x},${right.y})?.outerHTML.slice(0,150)})`) };
-    await drag(left, right);
-    row.selection = await page('getSelection().toString()');
-    row.highlight = await page(`(()=>{const h=CSS.highlights.get('markaloo-visual-drag');return h?[...h].map(r=>r.toString()).join(''):'';})()`);
-    assert.equal((row.selection + row.highlight).includes('sdfsdf'), true);
-    row.before = await exact();
+    if (process.env.MARKALOO_BASELINE_FAIL) {
+      win.webContents.sendInputEvent({ ...left, type: 'mouseDown', button: 'left', clickCount: 1 });
+      win.webContents.sendInputEvent({ x: Math.round((left.x + right.x) / 2), y: Math.round((left.y + right.y) / 2),
+        type: 'mouseMove', modifiers: ['leftButtonDown'] });
+      await frame();
+      win.webContents.sendInputEvent({ ...right, type: 'mouseMove', modifiers: ['leftButtonDown'] });
+      await frame();
+      row.selection = await page('getSelection().toString()');
+      row.highlight = await page(`(()=>{const h=CSS.highlights.get('markaloo-visual-drag');return h?[...h].map(r=>r.toString()).join(''):'';})()`);
+      assert.equal(row.highlight.includes('sdfsdf'), true);
+      row.before = await exact();
+      const start = Date.now(); await shortcut('Delete'); await frame(); row.elapsed = Date.now() - start;
+      win.webContents.sendInputEvent({ ...right, type: 'mouseUp', button: 'left', clickCount: 1 });
+      await frame();
+    } else await drag(left, right);
+    if (!process.env.MARKALOO_BASELINE_FAIL) {
+      row.selection = await page('getSelection().toString()');
+      row.highlight = await page(`(()=>{const h=CSS.highlights.get('markaloo-visual-drag');return h?[...h].map(r=>r.toString()).join(''):'';})()`);
+      assert.equal((row.selection + row.highlight).includes('sdfsdf'), true);
+      row.before = await exact();
+    }
     row.indexes = await page(`({visual:visualRendered.source.indexOf('Bullet 006'),exact:window.CustomTabs.snapshotExactEditorContent().indexOf('Bullet 006'),lengths:[visualRendered.source.length,window.CustomTabs.snapshotExactEditorContent().length]})`);
-    const start = Date.now(); await shortcut('Delete'); await frame(); row.elapsed = Date.now() - start;
+    if (!process.env.MARKALOO_BASELINE_FAIL) {
+      const start = Date.now(); await shortcut('Delete'); await frame(); row.elapsed = Date.now() - start;
+    }
     row.after = await status();
     if (process.env.MARKALOO_BASELINE_FAIL) {
       assert.equal(row.after.text.includes('ambiguous'), true);
@@ -283,6 +301,13 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
       await ready();
       await select(find(bullet), 0);
       await frame();
+      const a = find(bullet), b = find('sdfsdf');
+      const position = async (host, offset) => page(`(()=>{const root=${host};const n=document.createTreeWalker(root,NodeFilter.SHOW_TEXT).nextNode();const r=document.createRange();r.setStart(n,${offset});r.collapse(true);const b=r.getBoundingClientRect();return {x:Math.round(b.left),y:Math.round(b.top+b.height/2)};})()`);
+      await drag(await position(a, 0), await position(b, 6));
+      row.mixed = await page(`(()=>{const h=CSS.highlights.get('markaloo-visual-drag');return h?[...h].map(r=>r.toString()).join(''):getSelection().toString()})()`);
+      assert.equal(row.mixed.includes('sdfsdf'), true);
+      await shortcut('Delete'); await ready();
+      assert.equal((await exact()).includes('Bindana'), false);
       const started = Date.now();
       row.samples = [];
       for (const second of [1, 5, 10, 20]) {
@@ -292,9 +317,11 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
         await win.webContents.insertText('Q');
         const dispatched = Date.now() - begin;
         const visible = await page(`document.activeElement?.textContent`);
+        assert.equal(visible, 'QQA stall paragraph.');
         await ready();
         row.samples.push({ second, action: 'typing', ms: Date.now() - begin, dispatched, visible });
         await shortcut('Z', 'ctrl'); await ready();
+        assert.equal((await exact()).includes('QQA stall paragraph.'), false);
       }
       assert.equal(row.samples.length, 4);
       assert.equal(row.samples.some(sample => sample.ms >= 20000), false);
