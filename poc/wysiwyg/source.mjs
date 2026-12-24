@@ -1687,7 +1687,7 @@ export function createSession(source, {
         // physical line boundary, but retain the actual lexer-owned end.
         const end = next && at + next.to;
         if (local?.length === 1 && next.from === 0 && listLineEnd(candidate, end) === nextEnd &&
-            changed?.text === text && (changed.painted ?? changed.text) &&
+            changed?.text === text && (emptying || (changed.painted ?? changed.text)) &&
             signature(next.listText, false) === signature(record.listText, true)) {
           // The isolated list retains its opaque section. Replace its exact
           // excerpt and shift later source spans without reopening other blocks.

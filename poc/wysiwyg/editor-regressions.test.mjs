@@ -218,3 +218,14 @@ test('140 ordinary raw input retires Reading intent without consuming Advanced o
   assert.equal(input.includes("if (event.type !== 'keydown' &&"), true);
   assert.equal(input.includes('!currentAdvancedPosition(currentDocumentActionOwner()))) readingViewport.beginChange(true);'), true);
 });
+
+test('140 ordinary mapped final Backspace admits an empty painted list run', () => {
+  assert.equal(read('./source.mjs').includes('changed?.text === text && (emptying || (changed.painted ?? changed.text))'), true);
+  const edit = createSession('- Alpha\n- Q\n- Tail\n  - Nested\n\nNext');
+  const block = edit.renderedBlocks().find(entry => entry.type === 'list');
+  const part = block.listText.items[1].parts[0];
+  const result = edit.replaceListText(block.from, part.run, 0, 1, '', true);
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.equal(edit.source, '- Alpha\n- \n- Tail\n  - Nested\n\nNext');
+});
