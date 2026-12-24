@@ -11,10 +11,17 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
   assert.equal(original.length, 526366);
   assert.equal(hash(original), 'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
   const results = [], receipt = { cases: [], zoom: process.env.MARKALOO_FOLLOWUP_ZOOM || '140' };
+  const names = ['N2 ordinary empty Bullet and ordered', 'N5 empty main and popup list', 'N2 mapped empty tail',
+    'N3 mixed mapped selection', 'N1 Advanced list and N6 generic code history', 'N1 Advanced image and Mermaid locality',
+    'N1 Advanced plain boundaries', 'H2 rapid generic history and keyboard', 'N4 post-selection global stall on user-modified state'];
+  const selected = process.env.MARKALOO_FOLLOWUP_CASES?.split(',');
+  if (process.env.MARKALOO_INSTALLED_FOLLOWUP) {
+    assert.equal(selected?.length, 1, 'Installed cases require one fresh fixture and app session per invocation');
+    assert.equal(names.filter(name => name.includes(selected[0])).length, 1, 'Installed case selector must identify exactly one fixture');
+  }
   const save = () => fs.writeFileSync(path.join(evidence, 'followup-receipt.json'), JSON.stringify(receipt, null, 2));
   const ready = () => waitPage('settled', 'visualRendered?.source===window.CustomTabs.snapshotExactEditorContent()&&!readingRenderCompletion');
   const check = async (name, operation) => {
-    const selected = process.env.MARKALOO_FOLLOWUP_CASES?.split(',');
     if (selected && !selected.some(value => name.includes(value))) return;
     const row = { name, status: 'UNVERIFIED' }; receipt.cases.push(row);
     try { await operation(row); row.status = row.unverified ? 'UNVERIFIED' : 'PASS'; } catch (error) { row.status = 'FAIL'; row.error = error.stack; }

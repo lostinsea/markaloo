@@ -534,5 +534,41 @@ test('140 cross-host deletion only consumes handled list keys', () => {
 
 test('140 forced Advanced Mermaid fallback bypasses the local patch', () => {
   assert.equal(renderer.includes("const typingOwner = forceMode !== 'full' && viewport?.advancedTyping && captureVisualFieldOwner();"), true);
-  assert.equal(renderer.includes("const viewport = { preservePosition: true };"), true);
+  const patch = between(renderer, 'function patchAdvancedPreview(', 'function patchVisualPlainText(');
+  assert.equal(patch.includes("renderMarkdown(source, 'full', viewport)"), true);
+});
+
+test('140 Advanced Mermaid declined and rejected patches await exactly one full render and placement', async () => {
+  const patch = between(renderer, 'function patchAdvancedPreview(', 'function patchVisualPlainText(');
+  for (const rejected of [false, true]) {
+    let release, patches = 0, placed = 0, full = 0, logged = 0;
+    const completion = new Promise(resolve => { release = resolve; });
+    const source = '```mermaid\nA\n```', next = '```mermaid\nB\n```';
+    const tab = {}, entry = { source: next, saved: {}, tab, sequence: 1 };
+    const projection = { source, tab, sequence: 1, generation: 1,
+      blocks: [{ type: 'mermaid', from: 0, to: source.length }] };
+    const context = vm.createContext({
+      advancedMermaidPending: null, visualRendered: projection, renderGeneration: 2, readingRenderCompletion: null,
+      editorPreviewMermaidBusy: () => false, notesPanel: { classList: { contains: () => false } },
+      searchPanel: { classList: { contains: () => false } }, advancedPlainParagraph: () => null,
+      patchAdvancedMermaid: () => { patches++; return rejected ? Promise.reject(new Error('invalid SVG')) : Promise.resolve(false); },
+      ownsAdvancedPreview: () => true, readingViewport: { isPermitCurrent: permit => permit === 1 },
+      positionPresentationViewport: () => placed++, console: { error: () => logged++ },
+      renderMarkdown: (source, mode, viewport) => {
+        assert.equal(source, next); assert.equal(mode, 'full'); full++;
+        viewport.permit = 1; viewport.completion = completion;
+        return Promise.resolve();
+      },
+    });
+    vm.runInContext(`${patch}\nglobalThis.run=patchAdvancedPreview;`, context);
+    assert.equal(context.run(entry, projection, 2, 1, {}), true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([patches, full, placed, logged], [1, 1, 0, rejected ? 1 : 0]);
+    let settled = false; context.advancedMermaidPending.promise.then(() => { settled = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+    release();
+    assert.equal(await context.advancedMermaidPending.promise, false);
+    assert.deepEqual([patches, full, placed, logged], [1, 1, 1, rejected ? 1 : 0]);
+  }
 });

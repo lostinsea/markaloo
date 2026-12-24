@@ -7186,8 +7186,8 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
     while (right < old.length - left && right < source.length - left &&
         old[old.length - right - 1] === source[source.length - right - 1]) right++;
     if (projection.blocks.some(block => block.type === 'mermaid' && block.from <= left && old.length - right <= block.to)) {
-      const work = patchAdvancedMermaid(entry, projection, generation, owner, source).then(async patched => {
-        if (!patched && generation === renderGeneration && ownsAdvancedPreview(entry, owner)) {
+      const full = async () => {
+        if (generation === renderGeneration && ownsAdvancedPreview(entry, owner)) {
           const viewport = { preservePosition: true };
           const initial = renderMarkdown(source, 'full', viewport);
           await Promise.all([initial, viewport.completion]);
@@ -7195,10 +7195,15 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
             positionPresentationViewport(entry.saved, entry.tab, source);
           }
         }
-        return patched;
-      }).catch(error => {
+      };
+      const work = patchAdvancedMermaid(entry, projection, generation, owner, source).then(patched => {
+        if (!patched) return full().then(() => false);
+        return true;
+      }, error => {
         console.error('Could not patch the Advanced Mermaid preview:', error);
-        if (generation === renderGeneration && ownsAdvancedPreview(entry, owner)) renderMarkdown(source, 'full', { preservePosition: true });
+        return full().then(() => false);
+      }).catch(error => {
+        console.error('Could not render the Advanced Mermaid fallback:', error);
         return false;
       });
       advancedMermaidPending = { projection, generation, promise: work };
