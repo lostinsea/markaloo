@@ -141,7 +141,8 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       const width=markdownEditor.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)-16;
       const cols=Math.max(1,Math.floor(width/ctx.measureText('M').width)), lines=markdownEditor.value.slice(0,${at}).split('\\n');
       const wrapped=lines.reduce((n,line)=>n+Math.max(1,Math.ceil(line.length/cols)),0);
-      markdownEditor.scrollTop=Math.max(0,wrapped-3)*parseFloat(style.lineHeight);markdownEditor.scrollLeft=0;})()`);
+      markdownEditor.scrollTop=Math.max(0,wrapped-3)*parseFloat(style.lineHeight);markdownEditor.scrollLeft=0;
+      contentWrapper.scrollLeft=0;})()`);
     await screenshot(`manual-R4-raw-${zoom}.png`);
     await click('#exitEditBtn'); await ready();
   });
