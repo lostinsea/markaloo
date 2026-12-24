@@ -18,7 +18,11 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       row.status = 'PASS';
       await screenshot(`manual-${id}-${zoom}.png`);
       row.screenshot = `manual-${id}-${zoom}.png`;
-    } catch (error) { row.status = 'FAIL'; row.error = error.stack; console.log(`FAIL ${id}: ${error.message}`); }
+    } catch (error) {
+      row.status = 'FAIL'; row.error = error.stack; console.log(`FAIL ${id}: ${error.message}`);
+      await screenshot(`manual-${id}-failure-${zoom}.png`);
+      row.screenshot = `manual-${id}-failure-${zoom}.png`;
+    }
     save();
   };
   const ready = () => waitPage('exact Visual', 'visualRendered?.source===window.CustomTabs.snapshotExactEditorContent()&&!readingRenderCompletion');
@@ -36,6 +40,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     const text=document.createTreeWalker(host,NodeFilter.SHOW_TEXT).nextNode(); r.setStart(text??host,${offset}); r.collapse(true);
     const box=r.getBoundingClientRect(); return {x:box.left,y:box.top+box.height/2}; })()`);
   const mouse = async (point, count = 1) => {
+    await win.webContents.sendInputEvent({ type: 'mouseMoved', ...point });
     await win.webContents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: count });
     await win.webContents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: count });
   };
@@ -95,17 +100,40 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await click(action('undo')); await ready();
     assert.equal(await page(`(${cell}).textContent`), 'Duplicate row 001, field 01, review state pending');
   });
+  await check('R3', async () => {
+    await ready();
+    const text = 'Duplicate row 002, field 01, review state pending';
+    const target = await page(`(() => { const c=viewer.querySelectorAll('table')[1].querySelectorAll('td')[3]; c.scrollIntoView({block:'center',behavior:'instant'});
+      const r=document.createRange();r.setStart(c.firstChild,2);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.left,y:b.top+b.height/2}; })()`);
+    await mouse(target);
+    await waitPage('R3 cell owner', `viewer.querySelectorAll('table')[1].querySelectorAll('td')[3].isContentEditable`);
+    await page(`(() => { const c=viewer.querySelectorAll('table')[1].querySelectorAll('td')[3];
+      c.focus({preventScroll:true}); const n=c.firstChild; getSelection().setBaseAndExtent(n,0,n,${text.length}); })()`);
+    await frame();
+    await pointer(action('bullet'), { scroll: false });
+    await ready();
+    await page(`(() => { const c=viewer.querySelectorAll('table')[1].querySelectorAll('td')[3], n=c.querySelector('li');
+      (n.closest('[contenteditable=true]')??n).focus({preventScroll:true}); const t=n.firstChild; getSelection().collapse(t,t.length); })()`);
+    await shortcut('Enter'); await ready();
+    await pointer(action('bullet'), { scroll: false }); await ready();
+    await win.webContents.insertText('Q');
+    await waitPage('R3 immediate line', `viewer.querySelectorAll('table')[1].querySelectorAll('td')[3].textContent.includes('Q')`);
+    assert.equal(await page(`(()=>{const c=viewer.querySelectorAll('table')[1].querySelectorAll('td')[3]; return c.textContent.includes('Q') &&
+      !getSelection().focusNode.parentElement?.closest('li');})()`), true);
+    await click(action('undo')); await ready();
+  });
   await check('R4', async () => {
     await ready(); await heading('Tables');
     const generation = await page('renderGeneration');
     await pointer(action('advanced'), { scroll: false });
     await waitPage('R4 usable Raw', 'document.activeElement===markdownEditor');
     assert.equal(await page('renderGeneration'), generation);
-    const source = await exact(), at = source.indexOf('Duplicate row 001, field 01, review state pending');
+    const source = await exact(), first = source.indexOf('Duplicate row 001, field 01, review state pending');
+    const at = source.indexOf('Duplicate row 001, field 01, review state pending', first + 1);
     await page(`markdownEditor.setSelectionRange(${at},${at+'Duplicate'.length});markdownEditor.focus()`);
     await win.webContents.insertText('Changed');
-    await waitPage('R4 exact cell', 'viewer.querySelector("td")?.textContent.startsWith("Changed")');
-    assert.equal(await page('viewer.querySelector("td")?.textContent'), 'Changed row 001, field 01, review state pending');
+    await waitPage('R4 exact cell', 'viewer.querySelectorAll("table")[1].querySelector("td")?.textContent.startsWith("Changed")');
+    assert.equal(await page('viewer.querySelectorAll("table")[1].querySelector("td")?.textContent'), 'Changed row 001, field 01, review state pending');
     await screenshot(`manual-R4-raw-${zoom}.png`);
     await click('#exitEditBtn'); await ready();
   });
@@ -117,6 +145,27 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await waitPage('R5 Enter', 'document.activeElement?.closest("li")&&document.activeElement.textContent===""');
     await win.webContents.insertText('Q');
     await waitPage('R5 key', 'document.activeElement?.textContent==="Q"');
+    assert.equal(await page('document.activeElement?.textContent'), 'Q');
+  });
+  await check('R7', async () => {
+    await ready(); await heading('Code and prose');
+    const host = `([...viewer.querySelectorAll('p[contenteditable=true]')].find(n=>n.textContent.startsWith('Passage 054, checkpoint 01')))`;
+    await page(`(() => { const h=${host}; h.scrollIntoView({block:'center',behavior:'instant'}); h.focus({preventScroll:true});
+      const t=h.firstChild; getSelection().collapse(t,t.length); })()`);
+    await shortcut('Enter'); await ready();
+    await win.webContents.insertText('QA140 left'); await ready();
+    await pointer(action('bullet'), { scroll: false }); await ready();
+    await shortcut('Enter'); await ready(); await win.webContents.insertText('QA140 middle'); await ready();
+    await shortcut('Enter'); await ready(); await win.webContents.insertText('QA140 right'); await ready();
+    await select('li[contenteditable=true],li>span[contenteditable=true]', 'QA140 middle', 5);
+    await pointer(action('bullet'), { scroll: false }); await ready();
+    assert.equal(await page(`!![...viewer.querySelectorAll('p[contenteditable=true]')].find(n=>n.textContent==='QA140 middle')`), true);
+    await pointer(action('ordered'), { scroll: false }); await ready();
+    assert.equal(await page(`(()=>{const n=[...viewer.querySelectorAll('li')].find(n=>n.textContent==='QA140 middle');
+      return n?.parentElement.tagName==='OL';})()`), true);
+    await select('li[contenteditable=true],li>span[contenteditable=true]', 'QA140 middle', 12);
+    await shortcut('Enter'); await ready(); await win.webContents.insertText('Q');
+    await waitPage('R7 ordered key', 'document.activeElement?.textContent==="Q"');
     assert.equal(await page('document.activeElement?.textContent'), 'Q');
   });
   await check('R6', async () => {
@@ -173,7 +222,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     const diagrams = await page(`viewer.querySelectorAll('.mermaid svg').length`);
     assert.ok(diagrams >= 2);
   });
-  const remaining = ['R3', 'R7', 'E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'E10', 'E11',
+  const remaining = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'E10', 'E11',
     'S1', 'S2', 'S3', 'S4', 'S7', 'S8', 'S12', 'S13', 'S14', 'S15', 'S16', 'S17'];
   for (const id of remaining) receipt.cases.push({ id, zoom, status: 'UNVERIFIED', reason: 'Not executed by this bounded native route' });
   save();

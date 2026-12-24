@@ -62,8 +62,11 @@ const click = selector => page(`(() => { const el=document.querySelector(${q(sel
   if (!el || el.disabled) throw new Error('Missing control'); el.click(); })()`);
 async function pointer(selector, { scroll = true } = {}) {
   const point = await page(`(() => { const el=document.querySelector(${q(selector)});
-    if (${scroll}) el.scrollIntoView({block:'center'}); const r=el.getBoundingClientRect();
-    return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()`);
+    if (${scroll} || el.getBoundingClientRect().top<0) el.scrollIntoView({block:'center',behavior:'instant'}); const r=el.getBoundingClientRect();
+    const point={x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};
+    if (!el.contains(document.elementFromPoint(point.x,point.y))) throw new Error('Native pointer target is not hit: '+${q(selector)});
+    return point; })()`);
+  await win.webContents.sendInputEvent({ type: 'mouseMoved', ...point });
   await win.webContents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 });
   await win.webContents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 });
   await frame();
@@ -71,9 +74,10 @@ async function pointer(selector, { scroll = true } = {}) {
 const keys = { Enter: [13, 'Enter'], Backspace: [8, 'Backspace'], Delete: [46, 'Delete'] };
 const win = { webContents: {
   async sendInputEvent(event) {
-    if (event.type === 'mouseDown' || event.type === 'mouseUp') {
-      await command('Input.dispatchMouseEvent', { type: event.type === 'mouseDown' ? 'mousePressed' : 'mouseReleased',
-        x: event.x, y: event.y, button: event.button, clickCount: event.clickCount });
+    if (event.type === 'mouseDown' || event.type === 'mouseUp' || event.type === 'mouseMoved') {
+      await command('Input.dispatchMouseEvent', { type: event.type === 'mouseDown' ? 'mousePressed' :
+        event.type === 'mouseUp' ? 'mouseReleased' : 'mouseMoved',
+        x: event.x, y: event.y, ...(event.type === 'mouseMoved' ? {} : { button: event.button, clickCount: event.clickCount }) });
     } else {
       const [windowsVirtualKeyCode, key] = keys[event.keyCode] || [0, event.keyCode];
       await command('Input.dispatchKeyEvent', { type: event.type === 'keyDown' ? 'keyDown' : 'keyUp',
