@@ -6315,6 +6315,7 @@ let advancedScrollPrime = null;
 let advancedScrollRelease = null;
 let advancedPositionTimer = null;
 let advancedLayoutTimer = null;
+let advancedMermaidPending = null;
 const visualCanonical = new WeakMap();
 const presentationTables = new WeakMap();
 const visualHistoryCarets = new WeakMap();
@@ -7137,10 +7138,11 @@ async function patchAdvancedMermaid(entry, projection, generation, owner, source
       !wrapper.querySelector(':scope > button.mermaid-maximize-btn')) return false;
   const stage = document.createElement('div');
   stage.innerHTML = sanitizeHtml(mermaidPreMarkup(prepared));
-  const canonical = stage.firstElementChild, next = canonical?.dataset.mermaidSrc;
+  const canonical = stage.firstElementChild, next = canonical?.dataset.mermaidSrc || canonical?.textContent.trim();
   if (!next) return false;
   canonical.dataset.blockHash = _blockHash(canonical.outerHTML);
-  const current = () => projection === visualRendered && generation === renderGeneration &&
+  const current = () => visualRendered?.source === projection.source && visualRendered.sequence === projection.sequence &&
+    generation === renderGeneration &&
     ownsAdvancedPreview(entry, owner) && pre.parentElement === wrapper && pre.firstElementChild === original;
   const geometry = { ...mermaidDocumentMeasurement(pre, next), width: viewerMermaidColumnWidth() };
   if (!(geometry.width > 0)) return false;
@@ -7166,8 +7168,14 @@ async function patchAdvancedMermaid(entry, projection, generation, owner, source
 
 function patchAdvancedPreview(entry, projection, generation, permit, owner) {
   const { source, sequence, tab } = entry;
-  if (readingRenderCompletion || editorPreviewMermaidBusy() || !projection || projection !== visualRendered || projection.tab !== tab ||
-      projection.sequence !== sequence || projection.generation !== generation - 1 ||
+  const pending = advancedMermaidPending;
+  if (pending && pending.projection.source === projection?.source && pending.projection.sequence === sequence &&
+      projection.generation !== generation - 1) {
+    visualRendered = { ...projection, generation: generation - 1 };
+  }
+  if ((readingRenderCompletion && !pending) || editorPreviewMermaidBusy() || !projection || projection.source !== visualRendered?.source ||
+      projection.tab !== tab || projection.sequence !== sequence || projection.generation !== generation - 1 &&
+      visualRendered.generation !== generation - 1 ||
       notesPanel.classList.contains('visible') || searchPanel.classList.contains('visible')) return false;
   const edit = advancedPlainParagraph(projection, source);
   if (!edit) {
@@ -7177,14 +7185,18 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
     while (right < old.length - left && right < source.length - left &&
         old[old.length - right - 1] === source[source.length - right - 1]) right++;
     if (projection.blocks.some(block => block.type === 'mermaid' && block.from <= left && old.length - right <= block.to)) {
-      patchAdvancedMermaid(entry, projection, generation, owner, source).then(patched => {
+      const work = patchAdvancedMermaid(entry, projection, generation, owner, source).then(patched => {
         if (!patched && generation === renderGeneration && ownsAdvancedPreview(entry, owner)) {
           renderMarkdown(source, 'full', { preservePosition: true });
         }
+        return patched;
       }).catch(error => {
         console.error('Could not patch the Advanced Mermaid preview:', error);
         if (generation === renderGeneration && ownsAdvancedPreview(entry, owner)) renderMarkdown(source, 'full', { preservePosition: true });
+        return false;
       });
+      advancedMermaidPending = { projection, generation, promise: work };
+      work.finally(() => { if (advancedMermaidPending?.promise === work) advancedMermaidPending = null; });
       return true;
     }
     const image = advancedImageEdit(projection, projection.source, source);
@@ -8082,8 +8094,11 @@ function patchVisualListDeletion(sequence, projection, rows, next, source, splic
       for (const row of root.children) {
         if (row.tagName !== 'LI' || row.firstElementChild?.tagName === 'P') continue;
         const paragraph = document.createElement('p');
-        paragraph.append(...row.childNodes);
-        row.append(paragraph);
+        for (const child of [...row.childNodes]) {
+          if (child.matches?.('ul,ol')) break;
+          paragraph.append(child);
+        }
+        row.prepend(paragraph);
         row.removeAttribute('contenteditable');
       }
     }
@@ -8374,6 +8389,7 @@ async function stageVisualMermaid(visual, candidate, isDialogCurrent) {
       diagramFenceBodies.set(pre, canonical.innerHTML);
       rememberReadingMermaidSvg(pre);
       mermaidSvgCache.set(next, pre.innerHTML);
+      applyMermaidBreakout(publishBreakoutBudget(), false, wrapper);
       return admitVisualProjection(projection, entry, pre, entry.type, candidate);
     },
     layout() {
@@ -12650,7 +12666,7 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
     const previous = _lastRenderedContent;
     if (typingOwner &&
         patchAdvancedPreview(viewport.advancedTyping, typingProjection, generation, viewportPermit, typingOwner)) {
-      rendered = Promise.resolve();
+      rendered = advancedMermaidPending?.promise ?? Promise.resolve();
     } else {
       // HTML-authored diagrams can be re-theming without a Markdown fence.
       const replaceThemeWork = typingOwner && editorPreviewMermaidBusy();

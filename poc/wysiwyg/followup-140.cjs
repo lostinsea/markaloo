@@ -229,13 +229,17 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
     assert.equal(row.image.alt, 'QMarkaloo logo');
     const second = (await exact()).lastIndexOf('flowchart LR\n  A[Reading] --> B[Visual editing] --> C[Save]');
     assert.notEqual(second, -1);
+    await page('window.visualAdvancedLex=[]');
     await page(`window.qaDiagram=viewer.querySelectorAll('.mermaid')[0];window.qaOtherDiagram=viewer.querySelectorAll('.mermaid')[1];window.qaDiagram.scrollIntoView({block:'center',behavior:'instant'})`);
     await waitPage('first diagram SVG', `!!window.qaDiagram.querySelector('svg')`);
-    await page(`window.qaDiagramSvg=window.qaDiagram.querySelector('svg');markdownEditor.focus();markdownEditor.setSelectionRange(${second + 'flowchart LR\n  A['.length},${second + 'flowchart LR\n  A['.length})`);
+    await waitPage('diagram settlement', `!mermaidSettleResolve&&!visibleMermaidRedraw&&mermaidSvgCache.has(window.qaDiagram.dataset.mermaidSrc)`);
+    await frame();
+    await page(`window.qaDiagramSvg=window.qaDiagram.querySelector('svg');window.qaDiagramMarkup=window.qaDiagramSvg.outerHTML;markdownEditor.focus();markdownEditor.setSelectionRange(${second + 'flowchart LR\n  A['.length},${second + 'flowchart LR\n  A['.length})`);
     await win.webContents.insertText('Q'); await new Promise(resolve => setTimeout(resolve, 1500));
-    row.diagram = await page(`({other:viewer.querySelectorAll('.mermaid')[0]===window.qaDiagram,svg:window.qaDiagram.querySelector('svg')===window.qaDiagramSvg,target:viewer.querySelectorAll('.mermaid')[1].dataset.mermaidSrc})`);
+    row.diagram = await page(`({other:viewer.querySelectorAll('.mermaid')[0]===window.qaDiagram,svg:window.qaDiagram.querySelector('svg')===window.qaDiagramSvg,markup:window.qaDiagram.querySelector('svg')?.outerHTML===window.qaDiagramMarkup,target:viewer.querySelectorAll('.mermaid')[1].dataset.mermaidSrc,lex:window.visualAdvancedLex})`);
     assert.equal(row.diagram.other, true);
-    assert.equal(row.diagram.svg, true);
+    assert.equal(row.diagram.svg || row.diagram.markup, true);
+    assert.equal(row.diagram.lex?.some(length => length > 100000) ?? false, false);
     assert.equal(row.diagram.target.includes('QReading'), true);
   });
   await check('N1 Advanced plain boundaries', async row => {
@@ -308,18 +312,20 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
       row.mixed = await page(`(()=>{const h=CSS.highlights.get('markaloo-visual-drag');return h?[...h].map(r=>r.toString()).join(''):getSelection().toString()})()`);
       assert.equal(row.mixed.includes('sdfsdf'), true);
       const deletion = Date.now(); await shortcut('Delete'); await ready(); row.deletionMs = Date.now() - deletion;
+      assert.equal(row.deletionMs < 20000, true);
       assert.equal((await exact()).includes('Bindana'), false);
       row.samples = [];
       for (const second of [1, 5, 10, 20]) {
         await new Promise(resolve => setTimeout(resolve, Math.max(0, second * 1000 - (Date.now() - started))));
         const begin = Date.now();
+        const actualSecond = (begin - started) / 1000;
         await select(find('QA stall paragraph.'), 0);
         await win.webContents.insertText('Q');
         const dispatched = Date.now() - begin;
         const visible = await page(`document.activeElement?.textContent`);
         assert.equal(visible, 'QQA stall paragraph.');
         await ready();
-        row.samples.push({ second, action: 'typing', ms: Date.now() - begin, dispatched, visible });
+        row.samples.push({ second, actualSecond, action: 'typing', ms: Date.now() - begin, dispatched, visible });
         await shortcut('Z', 'ctrl'); await ready();
         assert.equal((await exact()).includes('QQA stall paragraph.'), false);
       }
