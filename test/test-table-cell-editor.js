@@ -9595,13 +9595,14 @@ require("./test-userdata-isolation");
       const fixture = await fresh("stale-" + reason);
       await openGrid();
       const before = await state();
+      const diskAtSetup = fs.readFileSync(fixture.file);
       await exec("__cells.inputs()[3].textContent='MUST NOT COMMIT';true");
       let saveActor = null;
       try {
         const transition = await page(async (reason, otherId) => {
           const start={interaction:editorInteractionRevision,mode:editorModeRevision,
             open:fileOpenSequence,save:window.getPendingSaveStatus().revision};
-          let restore=()=>{}, intermediateOwner=null;
+          let restore=()=>{}, intermediateOwner=null, away, back, guard;
           if(reason==='source-input') {
             markdownEditor.value+='\\nTyped source input witness';
             markdownEditor.dispatchEvent(new Event('input',{bubbles:true}));
@@ -9611,13 +9612,20 @@ require("./test-userdata-isolation");
             historyUndo();
           } else if(reason==='tab-back') {
             const id=window.CustomTabs.getActiveTabId();
-            await window.CustomTabs.switchToTab(otherId);
+            guard={before:!!tableCellSession,read:window.prepareOwnedEditorRead?.(),id,otherId};
+            away=await window.CustomTabs.switchToTab(otherId);
             intermediateOwner=window.CustomTabs.getActiveTabId();
-            await window.CustomTabs.switchToTab(id);
+            guard.after=!!tableCellSession;guard.readAfter=window.prepareOwnedEditorRead?.();
+            back=await window.CustomTabs.switchToTab(id);
+            guard.back=!!tableCellSession;guard.readBack=window.prepareOwnedEditorRead?.();
           } else if(reason==='mode') {
+            guard={before:!!tableCellSession,read:window.prepareOwnedEditorRead?.()};
             exitEditBtn.click(); openEditorBtn.click();
+            guard.after=!!tableCellSession;guard.readAfter=window.prepareOwnedEditorRead?.();
           } else if(reason==='ownership') {
-            const id=window.CustomTabs.getActiveTabId(); await window.CustomTabs.switchToTab(otherId);
+            const id=window.CustomTabs.getActiveTabId(); guard={before:!!tableCellSession,read:window.prepareOwnedEditorRead?.(),id,otherId};
+            away=await window.CustomTabs.switchToTab(otherId);
+            guard.after=!!tableCellSession;guard.readAfter=window.prepareOwnedEditorRead?.();
             restore=()=>window.CustomTabs.switchToTab(id);
           } else if(reason==='caret-key') {
             markdownEditor.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
@@ -9625,13 +9633,28 @@ require("./test-userdata-isolation");
           window.__cellStaleRestore=restore;
           return {start,now:{interaction:editorInteractionRevision,mode:editorModeRevision,
             open:fileOpenSequence,save:window.getPendingSaveStatus().revision},
-            intermediateOwner,source:markdownEditor.value,owner:window.CustomTabs.getActiveTabId()};
+            intermediateOwner,source:markdownEditor.value,owner:window.CustomTabs.getActiveTabId(),away,back,guard};
         }, reason, other.id);
         if (reason === "reload" || reason === "reload-result") {
           const witness = await documentWitness(fixture);
           const actor = observeOwnedReload(witness, reason === "reload");
           actorCleanup = () => actor.cleanup();
-          const admitted = await exec("window.CustomTabs.requestReloadWithConfirmation()");
+          let admitted, refusal;
+          try { admitted = await exec("window.CustomTabs.requestReloadWithConfirmation()"); }
+          catch (error) { refusal = error.message; }
+          if (refusal?.includes('Finish composing or close the contextual editor')) {
+            check('cell stale ' + reason + ' setup refuses Reload while the contextual editor owns the draft',
+              actor.requests.length === 0 && actor.delivery.records.length === 0 &&
+              await exec('!!tableCellSession&&tableCellDialog.open'), { refusal, owner: before.owner });
+            await actor.cleanup(); actorCleanup = null;
+            await cancel();
+            const after = await state();
+            check('cell stale ' + reason + ' keeps exact cache history and disk when Reload is refused',
+              after.exact === before.exact && after.cache === before.cache && after.history === before.history &&
+              fs.readFileSync(before.path).equals(diskAtSetup), after);
+            await exec("notificationMessage.textContent='';notificationToast.classList.remove('show');true");
+            continue;
+          }
           await waitMain("qualified actual Main Reload request", () => actor.requests.length > 0);
           const request = actor.requests[0]?.args[1];
           if (reason === "reload-result") await actor.awaitResult();
@@ -9669,6 +9692,8 @@ require("./test-userdata-isolation");
             if (ownedMainFrame(event) && data?.id === request.id) acknowledgements.push(data);
           };
           ipcMain.on("quit-approval-committed", onCommitted);
+          await sentinel.mute('controlled contextual editor shutdown refusal');
+          const mute = sentinel.currentMute();
           try {
             // Only deliver the production commit message. Main has no pending
             // quit approval, so the genuine acknowledgement cannot quit.
@@ -9681,7 +9706,24 @@ require("./test-userdata-isolation");
               transition.acknowledgement.gen === request.gen && transition.acknowledgement.revision === request.revision &&
               transition.acknowledgement.committed === true && transition.freeze.frozen &&
               transition.freeze.id === request.id && transition.freeze.revision === request.revision;
+            if (transition.acknowledgement?.why === 'pending-save' && !transition.acknowledgement.committed &&
+                !transition.freeze.frozen && await exec('!!tableCellSession&&tableCellDialog.open')) {
+              await sentinel.unmute();
+              check('cell stale ' + reason + ' setup refuses shutdown while the contextual editor owns the draft',
+                mute.suppressed.some(hit => hit.kind === 'console-error' &&
+                  hit.detail.includes('Commit re-check failed') && hit.detail.includes('save pending for an open tab')),
+                { transition, suppressed: mute.suppressed });
+              await cancel();
+              const after = await state();
+              check('cell stale ' + reason + ' keeps exact cache history and disk when shutdown is refused',
+                after.exact === before.exact && after.cache === before.cache && after.history === before.history &&
+                fs.readFileSync(before.path).equals(diskAtSetup), after);
+              continue;
+            }
             if (!transition.frozen) throw new Error("Actual freeze commit was not correlated: " + JSON.stringify(transition));
+            await sentinel.unmute();
+            check('cell stale ' + reason + ' has no refusal error when actual freeze succeeds',
+              mute.suppressed.length === 0, mute);
             if (reason === "freeze-thaw") {
               win.webContents.send("quit-approval-thaw");
               await wait("real shutdown thaw", "!window.CustomTabs.__shutdownFreeze().frozen");
@@ -9694,9 +9736,26 @@ require("./test-userdata-isolation");
                 Number.isSafeInteger(intent.frozen) && intent.frozen > intent.before &&
                 intent.thawed === intent.frozen, intent);
             }
-          } finally { ipcMain.removeListener("quit-approval-committed", onCommitted); }
+          } finally {
+            ipcMain.removeListener("quit-approval-committed", onCommitted);
+            if (sentinel.currentMute() === mute) await sentinel.unmute();
+          }
         }
         if (reason === "save-request" || reason === "save-result") {
+          const savesAtSetup = saves.length;
+          const result = await page(() => saveMarkdownFile());
+          const status = await exec('({pending:window.getPendingSaveStatus().pending,session:!!tableCellSession,open:tableCellDialog.open})');
+          if (result === null && !status.pending && status.session && status.open && saves.length === savesAtSetup) {
+            check('cell stale ' + reason + ' setup refuses Save while the contextual editor owns the draft', true, status);
+            await cancel();
+            const after = await state();
+            check('cell stale ' + reason + ' keeps exact cache history and disk when Save is refused',
+              after.exact === before.exact && after.cache === before.cache && after.history === before.history &&
+              fs.readFileSync(before.path).equals(diskAtSetup), after);
+            await exec("notificationMessage.textContent='';notificationToast.classList.remove('show');true");
+            continue;
+          }
+          if (saves.length !== savesAtSetup || result !== null) throw new Error('Save unexpectedly crossed the contextual draft guard');
           const witness = await documentWitness(fixture), beforeSaves = saves.length;
           const delivery = observeMainDeliveries((channel, result) => channel === "save-markdown-result" &&
             saves.slice(beforeSaves).some(request => matchesSaveRequest(request, witness) && matchesSaveResult(result, request)), true);
@@ -9741,6 +9800,23 @@ require("./test-userdata-isolation");
           }
           transition.now.save = await exec("window.getPendingSaveStatus().revision");
           transition.save = { request, result: held, pending: await exec("window.getPendingSaveStatus().pending") };
+        }
+        if (reason === 'tab-back' || reason === 'ownership' || reason === 'mode') {
+          const guarded = transition.owner === before.owner &&
+            transition.guard.before && transition.guard.after && transition.guard.read === false &&
+            transition.guard.readAfter === false && (reason === 'mode' ? transition.now.mode === transition.start.mode :
+              transition.away === false && (reason !== 'tab-back' ||
+                transition.back === false && transition.guard.back && transition.guard.readBack === false));
+          check('cell stale ' + reason + ' setup refuses navigation while the contextual editor owns the draft',
+            guarded, transition);
+          if (!guarded) throw new Error('Stale ' + reason + ' guard was not established before Update');
+          await cancel();
+          const after = await state();
+          check('cell stale ' + reason + ' keeps exact cache history and disk when navigation is refused',
+            after.exact === before.exact && after.cache === before.cache && after.history === before.history &&
+            fs.readFileSync(before.path).equals(diskAtSetup), after);
+          await exec("notificationMessage.textContent='';notificationToast.classList.remove('show');true");
+          continue;
         }
         const setup = reason === "source-input" || reason === "undo-samebytes" || reason === "caret-key"
           ? transition.now.interaction > transition.start.interaction &&
