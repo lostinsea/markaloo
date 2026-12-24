@@ -229,3 +229,26 @@ test('140 ordinary mapped final Backspace admits an empty painted list run', () 
   assert.equal(edit.validation, 'local');
   assert.equal(edit.source, '- Alpha\n- \n- Tail\n  - Nested\n\nNext');
 });
+
+test('140 ordinary empty list host retains its canonical insertion slot', () => {
+  const method = between(surface, '  function patchMountedListText(', '  function patchPlainText(');
+  assert.equal(method.includes('if (!painted && path) {'), true);
+  const text = { nodeType: 3, data: 'Q' };
+  const element = { firstChild: text, childNodes: [text], nextSibling: { tagName: 'UL' } };
+  const host = { element, block: { from: 10, to: 20 }, original: { data: 'Q', parentNode: null },
+    root: {}, path: [1, 0], text: 'Q', run: 4 };
+  const bindings = new Map([[element, host]]);
+  const context = vm.createContext({
+    Node: { TEXT_NODE: 3 }, mapping: { source: 'before' }, session: { source: 'after',
+      renderedBlocks: () => [{ from: 10, to: 20, listText: {} }] },
+    listTextHosts: bindings, document: { activeElement: element, getSelection: () => ({ collapse() {} }) },
+    listTextLocation: () => ({ part: { text: '', painted: '' } }), bindingUpdates: () => [],
+    callbacks: { patchListText: () => ({ source: 'after' }) }, owner: 1, rebaseBindings() {}, revealCaret() {},
+  });
+  vm.runInContext(`${method}\nglobalThis.run=patchMountedListText;`, context);
+  assert.equal(context.run(host, { from: 11, to: 12 }, { head: 0 }), true);
+  assert.equal(host.original, null);
+  assert.deepEqual(host.emptyPath, [1]);
+  assert.equal(host.emptyIndex, 0);
+  assert.equal(host.emptyTag, 'UL');
+});

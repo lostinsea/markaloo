@@ -495,6 +495,10 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
         await timed(row, operation, predicate, id === 'R4-entry' ? { visible, focus: advancedFocus } : {});
         row.after = await data();
         Object.assign(row.after, await sourceState());
+        if (id === 'R4-raw') {
+          assert.equal(await page('editorScroll.readySource(window.CustomTabs.snapshotExactEditorContent())'), true,
+            'Raw edit must rebase the current scroll map');
+        }
         if (id === 'R4-entry' || id === 'R6-end-enter') {
           assert.equal(await exact(), before, 'entry or empty paragraph gap must preserve exact source');
         }

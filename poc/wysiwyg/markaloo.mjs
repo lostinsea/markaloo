@@ -1587,6 +1587,13 @@ export function createSurface(viewer, callbacks) {
     if (original) original.data = painted;
     host.painted = painted;
     host.text = after.text;
+    if (!painted && path) {
+      host.original = null;
+      host.path = null;
+      host.emptyPath = path.slice(0, -1);
+      host.emptyIndex = path.at(-1);
+      host.emptyTag = element.nextSibling?.tagName ?? null;
+    }
     document.getSelection().collapse(text, caret.head);
     revealCaret(element);
     return true;

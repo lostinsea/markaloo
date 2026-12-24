@@ -28,6 +28,7 @@ for (const id of selected) {
   for (let round = 1; round <= 5; round++) {
     for (const zoom of round % 2 ? [100, 140] : [140, 100]) {
       const label = `${id}-${zoom}-${round}`, directory = path.join(evidence, label);
+      if (fs.existsSync(directory)) fs.renameSync(directory, `${directory}-prior-${Date.now()}`);
       fs.mkdirSync(directory, { recursive: true });
       const trial = path.join(directory, 'trial');
       fs.mkdirSync(trial, { recursive: true });
@@ -49,7 +50,8 @@ for (const id of selected) {
       let detail;
       try { detail = JSON.parse(fs.readFileSync(path.join(directory, 'timing-case.json'), 'utf8')); } catch {}
       const row = { id, zoom, round, exit: result.status, signal: result.signal,
-        status: detail?.status || 'UNVERIFIED', phases: detail?.phases?.map(phase => ({
+        status: result.status === 0 && detail?.status === 'PASS' ? 'PASS' : detail?.status === 'FAIL' ? 'FAIL' : 'UNVERIFIED',
+        phases: detail?.phases?.map(phase => ({
           phase: phase.phase, status: phase.status, domMs: phase.domMs, rafMs: phase.rafMs,
           generation: phase.generation, lex: phase.lex,
         })) || [], error: result.error?.message || detail?.error };

@@ -230,8 +230,9 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       .find(b=>b.textContent.trim()===${q(label)});b.id='application-dialog-choice';})()`);
     await pointer('#application-dialog-choice', { scroll: false });
   };
-  const notify = async (text) => wait(`notification ${text}`, `document.querySelector('#notificationToast.show') &&
-    document.querySelector('#notificationMessage')?.textContent.includes(${q(text)})`);
+  const noticeBefore = () => page(`window.applicationNoticeBefore=document.querySelector('#notificationMessage')?.textContent??''`);
+  const notify = async (text) => wait(`notification ${text}`, `document.querySelector('#notificationMessage')?.textContent.includes(${q(text)}) &&
+    document.querySelector('#notificationMessage')?.textContent!==window.applicationNoticeBefore`);
   const refresh = async () => {
     const before = await page('getLatestReloadRequestSequence(currentFilePath)');
     // The installed CDP shim's key table omits R; lowercase preserves e.key for the product shortcut.
@@ -569,6 +570,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     row.links = await page(`[...viewer.querySelectorAll('a')].map(a=>({text:a.textContent,href:a.getAttribute('href')}))`);
     assert.equal(await page(`(()=>{const a=[...viewer.querySelectorAll('a')].find(a=>a.textContent==='QA executable');
       return a?.getAttribute('href')==='application-safe.exe';})()`), true);
+    await noticeBefore();
     await pointer('#viewer a[href="application-safe.exe"]', { scroll: true });
     await notify('Executable links are blocked');
     assert.equal(await page('currentFilePath'), links);
@@ -576,12 +578,14 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     await page(`(()=>{const a=[...viewer.querySelectorAll('a')].find(a=>a.textContent==='QA UNC');
       if(!a?.getAttribute('href')?.startsWith(String.fromCharCode(92,92)))throw new Error('Sanitized UNC fixture missing');
       a.id='application-unc';})()`);
+    await noticeBefore();
     await pointer('#application-unc', { scroll: true });
     await notify('Network');
     assert.equal(await page('currentFilePath'), links);
     const fileHost = await page(`(()=>{const a=[...viewer.querySelectorAll('a')].find(a=>a.textContent==='QA file host');
       if(a?.getAttribute('href'))a.id='application-file-host';return !!a?.getAttribute('href');})()`);
     if (fileHost) {
+      await noticeBefore();
       await pointer('#application-file-host', { scroll: true });
       await notify('blocked');
       assert.equal(await page('currentFilePath'), links);
@@ -590,6 +594,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       return !!a && !a.getAttribute('href');})()`), true);
     await page(`(()=>{const a=[...viewer.querySelectorAll('a')].find(a=>a.textContent==='QA unsafe');
       a.setAttribute('href','javascript:void(0)');a.id='application-unsafe-test';})()`);
+    await noticeBefore();
     await pointer('#application-unsafe-test', { scroll: true });
     await notify('blocked');
     assert.equal(await page('currentFilePath'), links);
