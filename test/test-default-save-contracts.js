@@ -115,11 +115,12 @@ async function mainDeletionSaveGuardContracts() {
       failure.message === "The file was deleted outside Markaloo and has not been restored: deleted.md");
   check(creates === 0 && notifications === 0,
     "Main's deleted-document Save guard refuses before exclusive creation or notification");
-  const first = main.indexOf("if (documentDeletionUnresolved(filePath, saveOwner))");
   const writer = main.indexOf("opened = await openDocumentForSave(filePath");
-  check(first >= 0 && writer > first &&
-    main.slice(first, writer).includes("throw deletedDocumentSaveError(filePath);"),
-    "Main checks unresolved deletion before opening the Save writer");
+  const guard = "        if (documentDeletionUnresolved(filePath, saveOwner)) {\n" +
+    "          throw deletedDocumentSaveError(filePath);\n        }";
+  check(writer > 0 && main.slice(0, writer).split(guard).length === 3 &&
+    main.split(guard).length === 5,
+    "Main checks unresolved deletion twice before opening the Save writer and twice before writing");
 }
 
 function backgroundSaveVersionContracts() {

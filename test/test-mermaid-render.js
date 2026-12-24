@@ -2471,6 +2471,11 @@ async function run(win) {
         // that could await before the counter becomes observable.
         const prelude = [
           'function renderMarkdown(content, forceMode = null, viewport = null) {',
+          'if (window.markaloo?.wysiwygPocEnabled && hasVisualFieldDraft()) {',
+          'const skipped = Promise.resolve();',
+          'if (viewport) viewport.completion = skipped;',
+          'return skipped;',
+          '}',
           'let resolveInitial, rejectInitial;',
           'const initial = new Promise((resolve, reject) => {',
           'resolveInitial = resolve;',
@@ -2479,6 +2484,9 @@ async function run(win) {
           'initial.catch(() => {});',
           'let generation, rendered;',
           'try {',
+          'const typingOwner = viewport?.advancedTyping && captureVisualFieldOwner();',
+          'const typingProjection = typingOwner && visualRendered;',
+          'const typingGeneration = renderGeneration;',
           'let restorePermit = null;',
           'if (viewport?.restoreFromPermit && readingViewport.isPermitCurrent(viewport.restoreFromPermit)) {',
           'restorePermit = readingViewport.beginRequest();',
@@ -2493,6 +2501,10 @@ async function run(win) {
           'hideDocumentContextMenus(true);',
           'tableColumnSizing.reset();',
           'tableCellSession?.sizing?.refresh();',
+          'if (viewport?.prepareFieldRecovery && !viewport.prepareFieldRecovery(renderGeneration + 1)) {',
+          'resolveInitial();',
+          'return initial;',
+          '}',
           'generation = ++renderGeneration;',
         ];
         const renderLines = String(window.renderMarkdown).split('\\n').map(line => line.trim())
