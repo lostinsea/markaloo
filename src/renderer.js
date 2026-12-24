@@ -9082,7 +9082,7 @@ function reviewCurrentSaveConflict() {
     if (isCurrent()) {
       const targetNotFile = String(error?.message || error).includes('Owned tab target is not a file');
       showMessageDialog('File could not be saved', targetNotFile
-        ? 'The save target is no longer a file. Restore it or choose another location. Your draft is still open.'
+        ? 'The save target is no longer a file. Restore it, or copy your draft elsewhere before closing. Your draft is still open.'
         : 'Your draft is still open. No file was saved.');
     }
   }).finally(() => { saveConflictReview = null; });
