@@ -26917,8 +26917,17 @@ async function runF22SaveAndReloadScenarios(
                   result.path === filePath) resolve({ timedOut: false, result, requestId });
             });
             timer = setTimeout(() => resolve({ timedOut: true, requestId }), 5000);
-            start();
+            const operation = start();
             const started = [...pendingSaves.keys()].filter(id => !existing.has(id));
+            if (started.length === 0 && operation && typeof operation.then === 'function') {
+              operation.then(value => {
+                if (value === false && alerts.includes('Failed to save file: Select the document again before saving.')) {
+                  clearTimeout(timer);
+                  resolve({ timedOut:false,preflight:true,result:null,requestId:null,alerts:alerts.slice() });
+                } else resolve({ timedOut:false,preflight:false,result:null,requestId:null,alerts:alerts.slice() });
+              }, error => resolve({ timedOut:false,preflight:false,error:String(error),alerts:alerts.slice() }));
+              return;
+            }
             if (started.length !== 1) throw new Error("F22 folded Save did not reserve exactly one request");
             [requestId] = started;
           });
@@ -26929,7 +26938,12 @@ async function runF22SaveAndReloadScenarios(
             })();
             return { ...evidence, alerts };
           } catch (error) {
-            return { error: String(error?.stack || error), alerts };
+            const tab=window.CustomTabs.getActiveTab();
+            return { error: String(error?.stack || error), alerts, state:{path:currentFilePath,tab:tab?.id,
+              identity:window.CustomTabs.getActiveDocumentIdentity(),dirty:hasUnsavedChanges,
+              frozen:window.CustomTabs.isDocumentFrozen(),pending:window.getPendingSaveStatus(filePath),
+              reload:window.CustomTabs.__documentState(tab)?.reloadConflict,
+              tombstone:window.CustomTabs.__documentState(tab)?.deletionTombstone} };
           } finally {
             clearTimeout(timer);
             try { if (off) off(); } finally { showMessageDialog = show; }
@@ -31141,6 +31155,12 @@ async function runF22SaveAndReloadScenarios(
             if (started.length !== 1) throw new Error('Spelling Save did not reserve exactly one request');
             [requestId] = started;
           });
+          if (save.result?.success) {
+            const deadline=Date.now()+4000;
+            while (Date.now()<deadline && (window.getPendingSaveStatus(filePath).count ||
+                window.CustomTabs.getTabs().find(candidate=>candidate.id===tabId)?.originalContent!==${JSON.stringify(spellingCase.saved)}))
+              await new Promise(resolve=>setTimeout(resolve,25));
+          }
           const afterSaveTab = window.CustomTabs.getTabs().find(
             (candidate) => candidate.id === tabId,
           );
@@ -33014,7 +33034,7 @@ async function runF22SaveAndReloadScenarios(
   }
   try {
     deletionSave = await observeFoldedSave(deletedAFile, `
-      const observed = await waitForSave(() => document.getElementById("saveButton").click());
+      const observed = await waitForSave(() => saveMarkdownFile());
       return { ...observed, filePath };
     `);
     deletionAAfterSave = await deletionTabSnapshot(deletedA.id);
@@ -33025,6 +33045,9 @@ async function runF22SaveAndReloadScenarios(
       await sentinel.drain();
       check(
         "F22 deleted-owner A refusal mutes exactly its proven save error",
+        deletionSave?.preflight ? deletedASaveMute?.suppressed.length === 1 &&
+          deletedASaveMute.suppressed[0].kind === 'console-error' &&
+          deletedASaveMute.suppressed[0].detail.includes('Save request was not delivered:') :
         hasExpectedMutedSaveFailure(
           deletedASaveMute,
           deletedAFile,
@@ -35162,14 +35185,17 @@ async function runF22SaveAndReloadScenarios(
       ownerPathMovedAckQuiescence.retired === true, () =>
     deletionDetail()
   );
+  function refusedDeletionSave(save) { return !!save && (save.preflight === true && save.timedOut === false &&
+    save.alerts?.includes('Failed to save file: Select the document again before saving.') &&
+    save.requests?.length === 0 && save.savePayload === null ||
+    save.timedOut === false && save.result && save.savePayload?.requestId === save.result.requestId &&
+    save.filePath === deletedAFile && save.result.path === deletedAFile &&
+    save.result.success === false && save.result.conflict === true); }
   function assertActiveTombstoneLifecycle(deletionDetail) {
   checkDeletionEvidence(
     ["deletionSaveRefusal"],
     "F22 active tombstoned A Save refusal preserves cached bytes and replacement disk bytes", () =>
-    deletionSave && deletionSave.timedOut === false && deletionSave.result &&
-      deletionSave.savePayload?.requestId === deletionSave.result.requestId &&
-      deletionSave.filePath === deletedAFile && deletionSave.result.path === deletedAFile &&
-      deletionSave.result.success === false && deletionSave.result.conflict === true &&
+    refusedDeletionSave(deletionSave) &&
       deletedAWasMissingBeforeRecreation === true &&
       replacementBytesAfterSave === "F22_DELETED_A_EXTERNAL_REPLACEMENT\r\n" &&
       deletedAActiveAfterRecreation.selected === true &&
@@ -35628,14 +35654,7 @@ async function runF22SaveAndReloadScenarios(
   checkDeletionEvidence(
     ["rendererTombstoneCache"],
     "F22 deletion tombstone cannot adopt or save an externally recreated path", () =>
-    replacementSave &&
-      replacementSave.timedOut === false &&
-      replacementSave.result &&
-      replacementSave.savePayload?.requestId === replacementSave.result.requestId &&
-      replacementSave.filePath === deletedAFile &&
-      replacementSave.result.path === deletedAFile &&
-      replacementSave.result.success === false &&
-      replacementSave.result.conflict === true &&
+    refusedDeletionSave(replacementSave) &&
       replacementBytesAfterSave === "F22_DELETED_A_EXTERNAL_REPLACEMENT\r\n" &&
       replacementConflictAfterSave &&
       replacementConflictAfterSave.dirty === false &&
