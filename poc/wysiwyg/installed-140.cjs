@@ -74,6 +74,7 @@ async function pointer(selector, { scroll = true } = {}) {
 }
 const keys = { Enter: [13, 'Enter'], Backspace: [8, 'Backspace'], Delete: [46, 'Delete'], Escape: [27, 'Escape'],
   F: [70, 'f'], Z: [90, 'z'], Y: [89, 'y'], B: [66, 'b'], I: [73, 'i'], U: [85, 'u'], S: [83, 's'],
+  r: [82, 'r'],
   ArrowLeft: [37, 'ArrowLeft'], ArrowRight: [39, 'ArrowRight'] };
 const win = { webContents: {
   async sendInputEvent(event) {
@@ -130,7 +131,8 @@ async function open(name, heading) {
   await command('Runtime.enable');
   await waitPage('installed product runtime', `!!window.markaloo && window.markaloo.visualPreviewPackaged === true &&
     !!window.CustomTabs && typeof currentFilePath !== "undefined"`);
-  const run = process.env.MARKALOO_TIMING_CASE ? require('./timing-matrix.cjs') :
+  const run = process.env.MARKALOO_INSTALLED_140_APPLICATION ? require('./application-matrix.cjs') :
+    process.env.MARKALOO_TIMING_CASE ? require('./timing-matrix.cjs') :
     process.env.MARKALOO_INSTALLED_140_MANUAL ? require('./manual-140.cjs') :
     fixture ? require('./perf-140.cjs') : scenario;
   const results = await run({ win, evidence, fixture, action, open, page, frame, waitPage, pointer, click, shortcut,
