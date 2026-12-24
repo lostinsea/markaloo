@@ -416,11 +416,35 @@ export function createSurface(viewer, callbacks) {
   let composing = false, compositionFinish = null, compositionCaret = null, repairNeeded = false;
   let compositionErrorRevision = 0;
   let checkRecoveryFocus = false;
-  let dragStart = null, suppressDragClick = false;
+  let dragStart = null, suppressDragClick = false, heldCross = null;
   const dragHighlight = 'markaloo-visual-drag';
   function cancelMouseDrag() {
     if (dragStart?.crossed) CSS.highlights.delete(dragHighlight);
     dragStart = null;
+  }
+  function clearHeldCross() {
+    heldCross = null;
+    CSS.highlights.delete(dragHighlight);
+  }
+  document.addEventListener('mousedown', event => {
+    if (!viewer.contains(event.target)) clearHeldCross();
+  }, true);
+  window.addEventListener('keydown', event => {
+    if (!heldCross || heldCross.source !== session?.source || !current() || shell.hidden ||
+        event.ctrlKey || event.altKey || event.metaKey || !['Delete', 'Backspace'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    deleteSelectedLists();
+  }, true);
+  function paintCross(start, end) {
+    const a = pointAt(start.host.element, start.offset), b = pointAt(end.host.element, end.offset);
+    if (!a || !b) return null;
+    const range = document.createRange();
+    range.setStart(...a);
+    if (range.comparePoint(...b) < 0) { range.setStart(...b); range.setEnd(...a); }
+    else range.setEnd(...b);
+    CSS.highlights.set(dragHighlight, new Highlight(range));
+    return range;
   }
   let warningFocus;
   const notify = message => {
@@ -1159,6 +1183,68 @@ export function createSurface(viewer, callbacks) {
       } else if (block.node && bound.has(block.position + 1)) continue;
       return false;
     }
+    return true;
+  }
+
+  function listSelectionEndpoint(node, offset) {
+    const host = listTextHosts.get(node) ?? listTextHosts.get(node?.parentElement) ?? hostFor(node);
+    if (!host || host.item === undefined && host.run == null) return null;
+    const location = host.run != null && listTextLocation(host.block.listText, host.run);
+    const item = location?.item;
+    const line = item?.line;
+    const text = host.text;
+    const exact = approximate => {
+      const at = session.source.indexOf(text, Math.max(0, approximate - 2));
+      if (at < 0 || at - approximate > 16) return null;
+      const start = session.source.lastIndexOf('\n', at) + 1;
+      if (!/^ *(?:[-+*]|\d{1,9}[.)]) +$/.test(session.source.slice(start, at))) return null;
+      return { from: start, to: at + text.length, text, offset, count: 1 };
+    };
+    if (line) {
+      if (offset !== 0 && offset !== text.length ||
+          text !== session.source.slice(host.block.from + line.content, host.block.from + line.to)) return null;
+      return exact(host.block.from + line.from);
+    }
+    if (host.item == null || host.block.type !== 'list' || offset !== 0 && offset !== text.length) return null;
+    const raw = session.source.slice(host.block.from, host.block.to);
+    const lines = [...raw.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)];
+    const match = lines[host.item];
+    if (!match || match[3] !== text) return null;
+    return exact(host.block.from + match.index);
+  }
+
+  function deleteSelectedLists() {
+    const selection = document.getSelection();
+    const held = heldCross?.source === session.source && heldCross;
+    if (selection.isCollapsed && !held) return false;
+    const a = held ? listSelectionEndpoint(held.start.host.element, held.start.offset) :
+      listSelectionEndpoint(selection.anchorNode, selection.anchorOffset);
+    const b = held ? listSelectionEndpoint(held.end.host.element, held.end.offset) :
+      listSelectionEndpoint(selection.focusNode, selection.focusOffset);
+    if (!a || !b || a.from === b.from || a.offset !== 0 && a.offset !== a.text.length ||
+        b.offset !== 0 && b.offset !== b.text.length) return false;
+    const [left, right] = a.from < b.from ? [a, b] : [b, a];
+    if (left.offset !== 0 || right.offset !== right.text.length) return false;
+    const rows = session.source.slice(left.from, right.to).split(/\r\n?|\n/);
+    if (rows.some(row => row && !/^ *(?:[-+*]|\d{1,9}[.)]) +[^`<>\[\]#]+$/.test(row))) return false;
+    left.count = rows.filter(Boolean).length;
+    const result = session.deleteListSelection(left, right);
+    if (result.status === 'changed') {
+      clearHeldCross();
+      notify('');
+      const a = held?.start.host.element.closest('li'), b = held?.end.host.element.closest('li');
+      const rows = a && b ? [...viewer.querySelectorAll('li')].filter(row => {
+        const position = row.compareDocumentPosition(a), end = row.compareDocumentPosition(b);
+        return row === a || row === b || (position & Node.DOCUMENT_POSITION_PRECEDING) &&
+          (end & Node.DOCUMENT_POSITION_FOLLOWING) || (position & Node.DOCUMENT_POSITION_FOLLOWING) &&
+          (end & Node.DOCUMENT_POSITION_PRECEDING);
+      }) : [];
+      const projected = rows.length && callbacks.patchListDeletion(owner, mapping, rows, session.renderedBlocks(), session.source, result.splice);
+      if (projected) mapping = projected;
+      else redraw();
+      return true;
+    }
+    if (result.status === 'rejected') notify(result.reason);
     return true;
   }
 
@@ -1905,7 +1991,7 @@ export function createSurface(viewer, callbacks) {
   }
 
   function openGap(at, interior = null, reuseGap = false, preventScroll = false, slot = null, lineCaret = null,
-    { listGapHistory = false, bulletExit = false, listExit = false } = {}) {
+    { listGapHistory = false, bulletExit = false, listExit = false, mappedGap = null } = {}) {
     if (!current() || composing) return;
     const projection = mapping;
     const next = projection.blocks.find(entry => entry.from >= at);
@@ -1921,9 +2007,9 @@ export function createSurface(viewer, callbacks) {
     if (interior) {
       interior.element.after(element);
       interior.element.classList.add('wysiwyg-list-gap-item');
-    } else if (slot && viewer.contains(slot.parent) && slot.reference.parentElement === slot.parent) {
+    } else if (slot && viewer.contains(slot.parent) && (slot.reference?.parentElement === slot.parent || slot.append)) {
       // A mounted Mermaid Delete owns the slot *before* the next fence's leading pad.
-      slot.parent.insertBefore(element, slot.reference);
+      slot.parent.insertBefore(element, slot.reference ?? null);
     } else if (next) topBody(next).before(element);
     else if (last) topBody(last).after(element);
     else viewer.append(element);
@@ -1932,7 +2018,7 @@ export function createSurface(viewer, callbacks) {
     blockedImage = false;
     const stop = lineCaret?.stop ?? 0;
     gap = { at, element, interior, hadItemClass, reuseGap, lines: lineCaret?.lines, stop, history: !!lineCaret,
-      listGapHistory, bulletExit, listExit };
+      listGapHistory, bulletExit, listExit, mappedGap };
     gapRevision++;
     active = contextTarget = null;
     element.focus({ preventScroll });
@@ -2021,7 +2107,8 @@ export function createSurface(viewer, callbacks) {
     if (target.lines && stop == null) return;
     const inHistory = target.listGapHistory;
     if (target.interior) target.listGapTyping = target.listGapHistory = true;
-    const result = target.interior ? edit.replaceEmptyListItem(target.at, target.interior.item, text) :
+    const result = target.mappedGap ? edit.insertMappedGap(target.mappedGap, text) :
+      target.interior ? edit.replaceEmptyListItem(target.at, target.interior.item, text) :
       edit.insertParagraph(target.lines?.[stop] ?? target.at, text, !!target.lines || target.reuseGap);
     if (session !== edit || owner !== sequence) return;
     if (result.status === 'changed') {
@@ -2041,6 +2128,12 @@ export function createSurface(viewer, callbacks) {
       }
       if (session !== edit || owner !== sequence) return;
       clearGap();
+      if (target.mappedGap) {
+        const paragraph = edit.renderedBlocks().find(block => block.from === result.paragraphStart);
+        if (paragraph) redraw({ from: paragraph.from, item: null, anchor: text.length, head: text.length });
+        else redraw();
+        return;
+      }
       redraw();
     } else {
       target.listGapTyping = false;
@@ -2096,6 +2189,38 @@ export function createSurface(viewer, callbacks) {
     if (listTextHosts.has(document.activeElement) || mapped ||
         mappedPoint(selection.anchorNode, selection.anchorOffset) || mappedPoint(selection.focusNode, selection.focusOffset)) {
       if (mapped && (action === 'bullet' || action === 'ordered')) {
+        const host = mappedPoint(selection.anchorNode, selection.anchorOffset);
+        const location = host && listTextLocation(host.block.listText, host.run);
+        if (location?.item.parts.every(part => !part.text && !part.label) &&
+            location.plan.ordered === (action === 'ordered')) {
+          const result = session.removeMappedEmptyItem(mapped.from, host.run);
+          if (result.status === 'changed') {
+            const previous = location.plan.items[location.index - 1]?.parts.find(part => part.text)?.text;
+            const showMappedGap = () => {
+              const root = mapping.blocks.find(block => block.from === mapped.from)?.body;
+              const row = previous && [...root?.querySelectorAll('li') ?? []].find(item =>
+                [...item.childNodes].some(child => child.nodeType === Node.TEXT_NODE && child.data === previous ||
+                  child.matches?.('[data-wysiwyg-list-host]') && child.textContent === previous));
+              const slot = row && { parent: row.parentElement, reference: row.nextElementSibling, append: !row.nextElementSibling };
+              openGap(result.gapAfter, null, false, false, slot, null, { mappedGap: result.gapAfter });
+            };
+            if (patchMappedListSplit(host, result)) {
+              showMappedGap();
+              return;
+            }
+            presentResult(result, result.caret);
+            const source = session.source, sequence = owner;
+            const waitMappedGap = () => {
+              if (!current() || owner !== sequence || session.source !== source) return;
+              if (mapping?.source !== source) { setTimeout(waitMappedGap, 10); return; }
+              showMappedGap();
+            };
+            waitMappedGap();
+            return;
+          }
+          notify(result.reason);
+          return;
+        }
         const result = session.toggleMappedList(mapped.from, { run: mapped.listTextRun, offset: mapped.anchor },
           { run: mapped.endListTextRun ?? mapped.listTextRun, offset: mapped.head }, action === 'ordered');
         if (result.status === 'changed' && patchMappedListToggle(mapped, result)) return;
@@ -2196,6 +2321,11 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     const host = readSelection(inputHost, points);
+    if (host?.block.type === 'list' && host.item !== null && !host.node.textContent &&
+        ((action === 'bullet' && host.block.node.type === schema.nodes.bullet_list) ||
+          (action === 'ordered' && host.block.node.type === schema.nodes.ordered_list))) {
+      if (exitList(host)) return;
+    }
     if (isContextualInsertion(action)) {
       const emptyBlock = contextualGap(action);
       if (emptyBlock) {
@@ -2309,13 +2439,14 @@ export function createSurface(viewer, callbacks) {
         cell && range.collapsed && contextTarget?.kind === 'Table' &&
         mapping.blocks.some(block => block.body === cell.closest('table') &&
           block.from === contextTarget.from && block.to === contextTarget.to)) return '';
+    if (action === 'Table' && cell && range.collapsed && tableInput === cell) return '';
     if (cellInsertions.has(action) || action === 'paragraph' || action === 'heading') {
       return action === 'Table' ? (cell ? 'cellCaret' : 'tableRange') : 'inTable';
     }
     if (!cell) return 'multiCell';
     if (cell.querySelector('pre')) return 'fencedCell';
     if (action === 'bullet' || action === 'ordered') {
-      return range.collapsed && !callbacks.cellListState(cell, range) ? 'cellSelection' : '';
+      return range.collapsed && !callbacks.cellListState(cell, range) && cell.textContent.trim() ? 'cellSelection' : '';
     }
     if (range.collapsed || (action === 'code' && !range.toString().trim())) {
       return 'cellSelection';
@@ -2756,6 +2887,7 @@ export function createSurface(viewer, callbacks) {
       else if (type === 'insertParagraph') extendGap();
       return;
     }
+    if ((type === 'deleteContentBackward' || type === 'deleteContentForward') && deleteSelectedLists()) return;
     const listHost = listTextHosts.get(event.target);
     if (listHost) {
       if (type === 'insertParagraph') splitMappedListText(listHost);
@@ -2872,11 +3004,26 @@ export function createSurface(viewer, callbacks) {
     const host = hostFor(target) ?? listTextHosts.get(target);
     if (!host) return null;
     const position = document.caretPositionFromPoint(clientX, clientY);
-    const offset = position && domTextOffset(host.element, position.offsetNode, position.offset);
+    let offset = position && domTextOffset(host.element, position.offsetNode, position.offset);
+    if (offset == null && host.element.contains(target)) {
+      const text = document.createTreeWalker(host.element, NodeFilter.SHOW_TEXT).nextNode();
+      if (text) {
+        const range = document.createRange();
+        let distance = Infinity;
+        for (let i = 0; i <= text.length; i++) {
+          range.setStart(text, i); range.collapse(true);
+          const rect = range.getBoundingClientRect();
+          if (!rect.height) continue;
+          const d = Math.abs(rect.left - clientX) + Math.abs(rect.top + rect.height / 2 - clientY);
+          if (d < distance) { distance = d; offset = i; }
+        }
+      }
+    }
     return offset == null ? null : { host, offset: Math.min(offset, host.node?.content.size ?? host.text.length) };
   }
   viewer.addEventListener('mousedown', event => {
     cancelMouseDrag();
+    clearHeldCross();
     const editing = event.isTrusted && event.button === 0 && current() && !composing;
     if (editing) {
       const cell = event.target.closest('td,th');
@@ -2952,6 +3099,10 @@ export function createSurface(viewer, callbacks) {
         document.activeElement !== start.host.element ||
         !viewer.contains(event.target) && event.target !== scroller) return;
     place(start.host, start.offset, start.end.offset, start.end.host);
+    if (start.crossed) {
+      heldCross = { start, end: start.end, source: session.source };
+      paintCross(start, start.end);
+    }
   });
   viewer.addEventListener('dragstart', event => {
     // Blink can try to drag the selected text on the next move after we
@@ -2981,6 +3132,12 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     if (!current()) return;
+    if (heldCross?.source === session.source && (event.key === 'Delete' || event.key === 'Backspace') &&
+        !event.ctrlKey && !event.altKey && !event.metaKey) {
+      event.preventDefault();
+      deleteSelectedLists();
+      return;
+    }
     if (event.isTrusted && imageHosts.has(event.target) && ['Enter', ' '].includes(event.key) &&
         !event.ctrlKey && !event.altKey && !event.metaKey) {
       event.preventDefault();
@@ -3073,9 +3230,10 @@ export function createSurface(viewer, callbacks) {
       syncTableToolbar();
       // Selecting a word is an editing gesture, not an instruction to open
       // the structural editor. Its Table button still opens the exact owner.
-      if (event.detail === 2 && block?.kind === 'Table' &&
-          !tableWordDoubleClick(event, event.target.closest('td,th'), document.getSelection())) {
-        callbacks.contextual('Table', owner, session.source, block);
+      if (event.detail === 2 && block?.kind === 'Table') {
+        if (event.target.closest('td,th') && tableWordDoubleClick(event, event.target.closest('td,th'), document.getSelection())) return;
+        // Empty padding is not a structural edit; the explicit Table control remains available.
+        return;
       }
       else if (event.detail === 2 && block?.kind === 'Mermaid') run(block.kind);
       return;
@@ -3100,6 +3258,9 @@ export function createSurface(viewer, callbacks) {
       const previous = session.historyBlock(edge.splice);
       if (!previous) return null;
       const { from, to, type } = previous.record;
+      const next = edge.target.block;
+      const code = type !== next.record.type && [type, next.record.type].includes('code') &&
+        [type, next.record.type].includes('paragraph');
       const install = session.stageHistoryBlock(previous, edge.target.block, source);
       if (!install) return null;
       const stage = edge.cell && callbacks.stageHistoryTable(owner, edge.before, source, from, edge.cell);
@@ -3123,6 +3284,14 @@ export function createSurface(viewer, callbacks) {
             stage.layout();
             scroller.scrollTop = scrollTop;
             scroller.scrollLeft = scrollLeft;
+          } else if (code) {
+            const blocks = session.renderedBlocks(), target = blocks.find(block => block.from === next.record.from);
+            const old = mapping.blocks.find(block => block.from === previous.record.from && block.to === previous.record.to);
+            const projected = target && old && callbacks.patchHistoryCode(owner, mapping, { ...old, node: previous.node }, target, source);
+            if (!projected) return false;
+            mapping = projected.projection;
+            const host = target.node && addHost(projected.body, target.position + 1, target.node, target);
+            if (host) active = host;
           } else if (!patchProseRange(edge.splice, { from, to, flatList: type === 'list' }, true)) return false;
           const caret = pendingCaret;
           restoreCaret(caret);

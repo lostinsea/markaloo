@@ -329,7 +329,8 @@ function planListToggle(source, at, record, token, anchor, head, ordered, marker
     const afterMarker = from + line.marker.length;
     const afterSpace = afterMarker + Number(source[at + afterMarker] === ' ');
     if (unwrap) {
-      if (item.parts.every(part => !part.label && !part.text.trim())) return null;
+      if (item.parts.every(part => !part.label && !part.text.trim()) &&
+          (selected.length !== 1 || anchor.offset !== head.offset || anchor.offset !== 0)) return null;
       const prefix = source.slice(at + afterSpace, at + line.content);
       if (parent || left || index || leadingGap) separate(line);
       replace(line, afterSpace, '');
@@ -759,7 +760,7 @@ function validateLocal(current, owner, changed, original, replacement) {
   const originalText = original.slice(before.length), replacementText = replacement.slice(after.length);
   if (!plainLine.test(originalText) || !plainLine.test(replacementText) ||
       before !== after && originalText !== replacementText ||
-      !blankBounded(source, from, to, type === 'heading')) return null;
+      !blankBounded(source, from, to, true)) return null;
   // Blank boundaries isolate ordinary edits and marker-only Style changes;
   // neither spelling can introduce a reference or consume adjacent blocks.
   const local = scan(replacement);
@@ -1696,6 +1697,88 @@ export function createSession(source, {
       }
       return ambiguous();
     },
+    removeMappedEmptyItem(at, run) {
+      const base = current, { source, records, owners, state } = base;
+      const first = records?.findIndex(record => record.from === at), record = records?.[first];
+      const location = record?.listText && listTextLocation(record.listText, run);
+      const ambiguous = () => reject('This list change would alter protected Markdown. Use Advanced.');
+      if (!location || location.index !== location.plan.items.length - 1 || location.item.parts.some(part => part.text || part.label) ||
+          this.renderedBlocks().find(block => block.from === at)?.kind !== 'Unsupported list') return ambiguous();
+      const line = location.item.line, ending = line.ending;
+      let from = at + line.from, to = at + line.to + ending.length;
+      if (!ending && line.from) {
+        from -= source.slice(Math.max(0, from - 2), from).endsWith('\r\n') ? 2 : 1;
+      }
+      if (!/^ *(?:[-+*]|\d{1,9}[.)]) ?$/.test(source.slice(at + line.from, at + line.to))) return ambiguous();
+      const candidate = source.slice(0, from) + source.slice(to), delta = from - to;
+      const end = listLineEnd(source, record.to), nextEnd = end + delta;
+      const local = scan(candidate.slice(at, nextEnd) + (/^(?:\r\n|[\r\n])/.exec(candidate.slice(nextEnd))?.[0] ?? ''), record.listLinks);
+      if (local?.length !== 1 || local[0].from !== 0 || listLineEnd(candidate, at + local[0].to) !== nextEnd ||
+          !local[0].listText || JSON.stringify(listTextShape(local[0].listText)) !==
+          JSON.stringify(listTextShape(record.listText, row => row === location.item ? [] : null))) return ambiguous();
+      let position = null, recordOffset = 0;
+      state.doc.forEach((node, offset, i) => {
+        if (recordOffset === first && node.attrs.label === 'Unsupported list') position = offset;
+        recordOffset += owners[i]?.count ?? 1;
+      });
+      if (position == null) return ambiguous();
+      const replacement = opaque('Unsupported list', candidate.slice(at, at + local[0].to));
+      const updated = state.apply(state.tr.setNodeMarkup(position, undefined, replacement.attrs));
+      const nextRecords = rebaseSingleRecord(records, first, delta).slice();
+      nextRecords[first] = { ...nextRecords[first], to: at + local[0].to, listText: local[0].listText, listLinks: local[0].listLinks };
+      const nextOwners = !delta ? owners : owners.map(owner => owner?.first > first ?
+        { ...owner, from: owner.from + delta, to: owner.to + delta } : owner);
+      const result = admit({ source: candidate, records: nextRecords, owners: nextOwners, validation: 'local' },
+        { from, to, insert: '' }, updated, undefined, undefined, base);
+      return { ...result, caret: { from: at, listTextRun: location.plan.items[location.index - 1].parts.at(-1).run,
+        anchor: location.plan.items[location.index - 1].parts.at(-1).text.length,
+        head: location.plan.items[location.index - 1].parts.at(-1).text.length }, gapAfter: from };
+    },
+    insertMappedGap(at, text) {
+      const base = current, { source, records } = base;
+      if (!Number.isInteger(at) || !text || /[\r\n]/.test(text) || !records?.some(record => record.from <= at && at <= record.to)) {
+        return reject('This list gap cannot be edited safely.');
+      }
+      const prefix = source[at - 1] === '\n' ? '\n' : '\n\n';
+      const suffix = source[at] === '\n' ? '\n' : '\n\n';
+      const insert = prefix + text + suffix, candidate = source.slice(0, at) + insert + source.slice(at);
+      const parsed = scan(candidate);
+      if (!parsed || !parsed.some(record => record.token.type === 'paragraph' && record.from === at + prefix.length &&
+          candidate.slice(record.from, record.to) === text)) return reject('This list gap cannot be edited safely.');
+      const update = open(candidate, opaqueRanges, parsed);
+      const result = admit({ ...update, validation: 'whole' }, { from: at, to: at, insert }, update.state, undefined, undefined, base);
+      return { ...result, paragraphStart: at + prefix.length };
+    },
+    deleteListSelection(start, end) {
+      const base = current, { source, records } = base;
+      const { from, to } = start.from <= end.from ? { from: start.from, to: end.to } : { from: end.from, to: start.to };
+      const rows = [];
+      const raw = source.slice(from, to);
+      for (const match of raw.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)) {
+        if (match[0] && match[3] && !/[`<>\[\]#]/.test(match[3])) rows.push(match);
+      }
+      if (from < 0 || to > source.length || !rows.length || rows.length !== start.count ||
+          raw.split(/\r\n?|\n/).some(row => row && !/^ *(?:[-+*]|\d{1,9}[.)]) +[^`<>\[\]#]+$/.test(row))) {
+        return reject('Use Advanced to edit across protected Markdown.');
+      }
+      const selected = [start, end].sort((a, b) => a.from - b.from);
+      if (rows[0][3] !== selected[0].text || rows.at(-1)[3] !== selected.at(-1).text) return reject('Use Advanced to edit across protected Markdown.');
+      const ending = /^(?:\r\n?|\n)/.exec(source.slice(to))?.[0] ?? '';
+      const finish = to + ending.length;
+      const candidate = source.slice(0, from) + source.slice(finish);
+      const parsed = scan(candidate);
+      if (!parsed || !records || !parsed.length && candidate.trim()) return reject('Use Advanced to edit across protected Markdown.');
+      const inventory = text => [...text.matchAll(/^ *(?:[-+*]|\d{1,9}[.)]) +(.*?)(?:\r\n?|\n|$)/gm)].map(match => match[1]);
+      const before = inventory(source.slice(0, from) + source.slice(finish)), after = inventory(candidate);
+      const deleted = rows.map(row => row[3]);
+      if (after.length !== before.length || after.some((text, i) => text !== before[i]) ||
+          deleted.some(text => after.includes(text))) {
+        return reject('Use Advanced to edit across protected Markdown.');
+      }
+      const update = open(candidate, opaqueRanges, parsed);
+      const result = admit({ ...update, validation: 'whole' }, { from, to: finish, insert: '' }, update.state, undefined, undefined, base);
+      return { ...result, from, to: finish };
+    },
     replaceListText(at, run, start, end, insert, finalBackspace = false) {
       const base = current, { records, source } = base;
       const first = records?.findIndex(record => record.from === at);
@@ -1902,7 +1985,8 @@ export function createSession(source, {
         const owner = owners[i], count = owner?.count ?? 1;
         if (index === first && count === 1) {
           const node = state.doc.child(i);
-          if (owner ? record.type === 'paragraph' || record.type === 'list' :
+          if (owner ? record.type === 'paragraph' || record.type === 'list' ||
+            record.type === 'code' && node.firstChild?.type === nodes.code_block && node.firstChild.attrs.lang === '' :
             record.type === 'table' && node.attrs.label === 'Table') {
             return { record, node, first, index: i, writable: !!owner,
               raw: current.source.slice(record.from, record.to) };
@@ -1923,15 +2007,23 @@ export function createSession(source, {
       // of the document or a second call through acceptChange.
       if (target.first !== first || target.index !== index || target.writable !== writable ||
           record !== records?.[first] || node !== state.doc.maybeChild(index) ||
-          record.type !== next.type || record.from !== next.from || record.to + delta !== next.to ||
+          record.type !== next.type && !(['paragraph', 'code'].includes(record.type) &&
+            ['paragraph', 'code'].includes(next.type)) || record.from !== next.from || record.to + delta !== next.to ||
           source.slice(next.from, next.to) !== target.raw ||
           base.source.slice(0, record.from) !== source.slice(0, next.from) ||
           base.source.slice(record.to) !== source.slice(next.to)) return null;
+      if (record.type !== next.type) {
+        const raw = source.slice(next.from, next.to);
+        const parsed = scan(raw);
+        if (parsed?.length !== 1 || parsed[0].token.type !== next.type || parsed[0].from !== 0 ||
+            parsed[0].to !== raw.length || !block(parsed[0].token)?.eq(target.node.firstChild) ||
+            !blankBounded(base.source, record.from, record.to, true)) return null;
+      }
       let at = 0;
       for (let i = 0; i < index; i++) at += state.doc.child(i).nodeSize;
       const update = {
         source, validation: 'local',
-        records: rebaseSingleRecord(records, first, delta),
+        records: rebaseSingleRecord(records, first, delta, next.type),
         owners: owners.map((owner, i) => owner && i >= index ? {
           ...owner, from: i === index ? owner.from : owner.from + delta, to: owner.to + delta,
         } : owner),

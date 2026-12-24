@@ -476,3 +476,42 @@ test('140 invalid Save transport data settles instead of retrying forever', () =
 test('140 undelivered Save logs the exact refusal reason', () => {
   assert.equal(renderer.includes("console.error('Save request was not delivered:', refusal, refusal.error);"), true);
 });
+
+test('140 mixed list deletion removes only complete selected rows', () => {
+  const source = '# H\n\n- A\n- B\n\n1. C\n2. D\n\n- E\n';
+  const edit = createSession(source);
+  const from = source.indexOf('- B'), to = source.indexOf('D\n') + 1;
+  const result = edit.deleteListSelection({ from, to: from + 3, text: 'B', count: 3 },
+    { from: source.indexOf('2. D'), to, text: 'D', count: 1 });
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.source, '# H\n\n- A\n\n- E\n');
+});
+
+test('140 generic code history stages a local paragraph and code reversal', () => {
+  const source = '# H\n\nPlain text.\n\nNext.\n';
+  const edit = createSession(source);
+  const block = edit.renderedBlocks().find(entry => entry.type === 'paragraph');
+  const target = edit.historyBlock({ from: block.from, to: block.to });
+  const result = edit.submitRange(block.position + 1, block.position + 1, commands.get('code'));
+  assert.equal(result.status, 'changed');
+  const current = edit.historyBlock(result.splice);
+  assert.equal(current.record.type, 'code');
+  assert.equal(typeof edit.stageHistoryBlock(current, target, source), 'function');
+});
+
+test('140 empty mapped list tail can be removed without whole lexer fallback', () => {
+  const source = '# H\n\n- Parent\n  - Child\n  -\n\nNext.\n';
+  const edit = createSession(source);
+  const record = edit.renderedBlocks().find(entry => entry.listText);
+  const nested = record.listText.items[0].nested;
+  const empty = nested.items.at(-1).parts[0];
+  const result = edit.removeMappedEmptyItem(record.from, empty.run);
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.source, '# H\n\n- Parent\n  - Child\n\nNext.\n');
+});
+
+test('140 empty table padding never opens a structural editor', () => {
+  assert.equal(surface.includes("if (event.detail === 2 && block?.kind === 'Table')"), true);
+  assert.equal(surface.includes("if (event.target.closest('td,th') && tableWordDoubleClick"), true);
+  assert.equal(surface.includes("range.collapsed && !callbacks.cellListState(cell, range) && cell.textContent.trim()"), true);
+});

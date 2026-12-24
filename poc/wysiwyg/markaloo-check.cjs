@@ -48,7 +48,7 @@ const watchdog = setTimeout(() => {
   headingFoldsCheck === '--heading-folds-stress' ? 600000 :
   headingFoldsCheck || seededInvocation || historyStress || listGapTiming || headingFormat || enterSplitJoin ||
   advancedPositionCheck || advancedGapCheck ?
-    270000 : nativeImageOpen ? 130000 : 100000);
+    270000 : process.argv.some(arg => arg.startsWith('--followup-')) ? 180000 : nativeImageOpen ? 130000 : 100000);
 try {
   if (seededInvocation) {
     console.log(`Evidence: ${evidence}`);
@@ -7716,6 +7716,13 @@ app.whenReady().then(async () => {
   await waitPage('renderer startup', '!!window.CustomTabs && !!document.querySelector("#openFile")');
   if (!seeded) console.log(`Evidence: ${evidence}`);
   console.log(`Runtime: Electron ${process.versions.electron}; Chromium ${process.versions.chrome}; ${os.release()}`);
+  if (process.argv.some(arg => arg.startsWith('--followup-'))) {
+    if (process.argv.includes('--followup-100')) process.env.MARKALOO_FOLLOWUP_ZOOM = '100';
+    return tableCheckResult(...await require('./followup-140.cjs')({
+    win, evidence, action, open, page, frame, waitPage, pointer, drag, click, shortcut, exact, screenshot,
+    fixture: process.env.MARKALOO_VISUAL_MANUAL_STRESS,
+    }));
+  }
   if (process.argv.includes('--editor-140')) return tableCheckResult(...await require('./editor-140.cjs')({
     win, evidence, action, open, page, frame, waitPage, pointer, click, shortcut, exact, screenshot,
   }));

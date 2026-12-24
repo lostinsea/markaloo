@@ -1825,7 +1825,19 @@ window.MarkalooInlineFormatting = (() => {
           onSelection?.(changed.selection);
           return next;
         }
-        if (range.collapsed) return refuse('cellSelection');
+        if (range.collapsed) {
+          if (shape.top.children.length || shape.root.textContent.trim()) return refuse('cellSelection');
+          const wrapper = shape.root.ownerDocument.createElement(tag);
+          const item = shape.root.ownerDocument.createElement('li');
+          const br = shape.root.ownerDocument.createElement('br');
+          item.append(br); wrapper.append(item); shape.root.append(wrapper);
+          const next = `<${tag}><li><br></li></${tag}>`;
+          const offset = visualCellShape(shape.root).point(item, 0);
+          const caret = { start: offset, end: offset };
+          if (!matches(next, caret)) return refuse('projection');
+          onSelection?.(caret);
+          return next;
+        }
       }
       const inlineFrame = item => item.copy.matches?.('strong,em,b,i,del,s');
       const plainInline = frame => inlineFrame(frame) && !frame.copy.attributes.length;

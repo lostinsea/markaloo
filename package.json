@@ -61,6 +61,8 @@
     "test:visual-list-text": "electron poc/wysiwyg/markaloo-check.cjs --list-text",
     "test:visual-table-keys": "electron poc/wysiwyg/markaloo-check.cjs --table-cell-keys",
     "test:visual-editor-140": "electron --force-device-scale-factor=1.4 poc/wysiwyg/markaloo-check.cjs --editor-140",
+    "test:visual-followup-140": "electron --force-device-scale-factor=1.4 poc/wysiwyg/markaloo-check.cjs --followup-140",
+    "test:visual-followup-100": "electron --force-device-scale-factor=1 poc/wysiwyg/markaloo-check.cjs --followup-100",
     "test:visual-editor-source": "node --test poc/wysiwyg/editor-regressions.test.mjs",
     "test:visual-editor-installed-140": "node poc/wysiwyg/installed-140.cjs",
     "test:visual-editor-perf-140": "node poc/wysiwyg/installed-140.cjs",

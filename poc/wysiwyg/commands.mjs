@@ -39,7 +39,7 @@ function changeListItems(state, dispatch, type) {
   list.forEach(item => items.push(item));
   const selected = items.slice(first, last + 1);
   const unwrap = list.type === type;
-  if (unwrap && selected.some(item => !item.firstChild.content.size)) return false;
+  if (unwrap && selected.some(item => !item.firstChild.content.size) && (selected.length !== 1 || !state.selection.empty)) return false;
   const left = first ? list.type.create(list.attrs, items.slice(0, first)) : null;
   const right = last + 1 < items.length ? list.type.create(list.type === nodes.ordered_list ?
     { order: list.attrs.order + last + 1 } : list.attrs, items.slice(last + 1)) : null;

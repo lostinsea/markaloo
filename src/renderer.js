@@ -6357,6 +6357,8 @@ async function loadVisualSurface() {
     patchMappedListToggle: patchVisualMappedListToggle,
     patchStyle: patchVisualStyle,
     patchCode: patchVisualCode,
+    patchHistoryCode: patchVisualHistoryCode,
+    patchListDeletion: patchVisualListDeletion,
     patchImage: patchVisualImage,
     patchImageInsert: patchVisualImageInsert,
     patchGapParagraph: patchVisualGapParagraph,
@@ -7027,6 +7029,87 @@ function advancedTableCellEdit(projection, before, source) {
   return { entry, target, row, column, candidate, from, to, insert: source.slice(from, nextEnd) };
 }
 
+function advancedListTextEdit(projection, before, source) {
+  if (before === source) return null;
+  let start = 0, suffix = 0;
+  while (start < before.length && start < source.length && before[start] === source[start]) start++;
+  while (suffix < before.length - start && suffix < source.length - start &&
+      before[before.length - suffix - 1] === source[source.length - suffix - 1]) suffix++;
+  const from = start, to = before.length - suffix, end = source.length - suffix;
+  const entry = projection.blocks.find(block => block.type === 'list' && block.from <= from && to <= block.to);
+  if (!entry || !entry.body.matches('ul,ol') || !viewer.contains(entry.body) || /[\r\n]/.test(before.slice(from, to) + source.slice(from, end))) return null;
+  const raw = before.slice(entry.from, entry.to), next = source.slice(entry.from, entry.to + source.length - before.length);
+  if (before.slice(entry.to) !== source.slice(entry.to + source.length - before.length) ||
+      raw.length > 20000 || /[`<>\[\]#]/.test(next)) return null;
+  const oldLines = [...raw.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)];
+  const newLines = [...next.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)];
+  const line = oldLines.find(match => entry.from + match.index + match[0].indexOf(match[3]) <= from &&
+    to <= entry.from + match.index + match[0].indexOf(match[3]) + match[3].length);
+  if (!line || oldLines.length !== newLines.length || oldLines.map(match => match[0]).join('') !== raw ||
+      newLines.map(match => match[0]).join('') !== next) return null;
+  const index = oldLines.indexOf(line), changed = newLines[index];
+  if (line[1] !== changed[1] || line[2] !== changed[2] || line[4] !== changed[4] ||
+      !/^[A-Za-z0-9 ,.!?:;'()/-]+$/.test(line[3]) || !/^[A-Za-z0-9 ,.!?:;'()/-]+$/.test(changed[3]) ||
+      oldLines.some((old, i) => i !== index && old[0] !== newLines[i][0])) return null;
+  const list = entry.body;
+  const rows = [...list.querySelectorAll('li')];
+  const row = rows.find(item => item !== list && [...item.childNodes].some(node =>
+    node.nodeType === Node.TEXT_NODE && node.data === line[3] ||
+    node.matches?.('[data-wysiwyg-list-host]') && node.textContent === line[3]));
+  if (!row || row.closest('ul,ol') !== list && line[1].length === 0) return null;
+  const node = [...row.childNodes].find(child => child.nodeType === Node.TEXT_NODE && child.data === line[3] ||
+    child.matches?.('[data-wysiwyg-list-host]') && child.textContent === line[3]);
+  if (!node) return null;
+  const tokens = marked.lexer(next);
+  if (window.visualAdvancedLex) window.visualAdvancedLex.push(next.length);
+  if (tokens.length !== 1 || tokens[0].type !== 'list' || tokens[0].items.length !== oldLines.filter(match => !match[1]).length) return null;
+  return { entry, node, row, text: changed[3], from, to, end };
+}
+
+function advancedImageEdit(projection, before, source) {
+  if (before === source) return null;
+  let start = 0, suffix = 0;
+  while (start < before.length && start < source.length && before[start] === source[start]) start++;
+  while (suffix < before.length - start && suffix < source.length - start &&
+      before[before.length - suffix - 1] === source[source.length - suffix - 1]) suffix++;
+  const from = start, to = before.length - suffix, end = source.length - suffix;
+  const entry = projection.blocks.find(block => block.from <= from && to <= block.to && block.type === 'paragraph');
+  if (window.visualAdvancedImageDebug) window.visualAdvancedImageDebug.entry = entry && { from:entry.from,to:entry.to,children:entry.body.childNodes.length,tag:entry.body.tagName };
+  if (!entry || !entry.body.matches('p') || entry.body.childNodes.length !== 1) return null;
+  const old = before.slice(entry.from, entry.to), raw = source.slice(entry.from, entry.to + source.length - before.length);
+  const standalone = /^!\[[^\]\r\n]*\]\([^\s<>()]+\s*(?:"[^"\r\n]*")?\)$/;
+  if (window.visualAdvancedImageDebug) window.visualAdvancedImageDebug.raw = { old, raw, oldMatch: standalone.test(old), newMatch: standalone.test(raw), suffix: before.slice(entry.to) === source.slice(end + (entry.to - to)) };
+  if (!standalone.test(old) || !standalone.test(raw) || before.slice(entry.to) !== source.slice(end + (entry.to - to))) return null;
+  const image = entry.body.querySelector('img');
+  if (window.visualAdvancedImageDebug) window.visualAdvancedImageDebug.image = { found:!!image,text:entry.body.textContent };
+  if (!image || entry.body.textContent.trim()) return null;
+  return { entry, image, next: { from: entry.from, to: entry.to + source.length - before.length } };
+}
+
+function patchAdvancedImage(sequence, projection, edit, source) {
+  const current = () => projection === visualRendered && projection.sequence === sequence &&
+    projection.generation === renderGeneration - 1 && advancedSequence === sequence && isEditMode;
+  if (window.visualAdvancedImageDebug) window.visualAdvancedImageDebug.current = { same:projection===visualRendered, projection:projection.generation, generation:renderGeneration, sequence, advanced:advancedSequence, edit:isEditMode };
+  if (!current()) return null;
+  const { entry, image, next } = edit;
+  const staged = stageVisualImage(source.slice(next.from, next.to));
+  if (window.visualAdvancedImageDebug) window.visualAdvancedImageDebug.stage = staged && { raw:staged.image.getAttribute('src'), canonical:staged.canonical };
+  if (!staged || !viewer.contains(image) || entry.body.querySelector('img') !== image) return null;
+  const raw = staged.image.getAttribute('src'), resolved = resolveDocumentRelativeImageSrc(raw, currentFilePath) ?? raw;
+  if (!raw || !resolved) return null;
+  beginProjectedViewerMutation();
+  if (!current() || !viewer.contains(image)) return null;
+  image.setAttribute('src', resolved);
+  if (image.hasAttribute('data-original-src')) image.setAttribute('data-original-src', raw);
+  for (const name of ['alt', 'title']) {
+    if (staged.image.hasAttribute(name)) image.setAttribute(name, staged.image.getAttribute(name));
+    else image.removeAttribute(name);
+  }
+  entry.body.dataset.blockHash = staged.body.dataset.blockHash;
+  visualCanonical.set(entry.body, staged.canonical);
+  return admitVisualProjection(projection, entry, entry.body, entry.type, source, true);
+}
+
 function patchAdvancedPreview(entry, projection, generation, permit, owner) {
   const { source, sequence, tab } = entry;
   if (readingRenderCompletion || editorPreviewMermaidBusy() || !projection || projection !== visualRendered || projection.tab !== tab ||
@@ -7034,6 +7117,44 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
       notesPanel.classList.contains('visible') || searchPanel.classList.contains('visible')) return false;
   const edit = advancedPlainParagraph(projection, source);
   if (!edit) {
+    const image = advancedImageEdit(projection, projection.source, source);
+    if (image) {
+      const patched = patchAdvancedImage(sequence, projection, image, source);
+      if (patched) {
+        visualRendered = { ...patched, generation };
+        _lastRenderedContent = source;
+        tocTracking.invalidate();
+        resyncSearchAfterRender(permit);
+        return true;
+      }
+    }
+    const list = advancedListTextEdit(projection, projection.source, source);
+    if (list) {
+      const { entry: block, node, text } = list;
+      const canonical = visualCanonical.get(block.body);
+      if (!canonical) return false;
+      const stage = document.createElement('template'); stage.innerHTML = canonical;
+      const clean = stage.content.firstElementChild;
+      if (!clean || clean.outerHTML !== canonical) return false;
+      const all = [...block.body.querySelectorAll('li')], row = all.indexOf(list.row);
+      const old = clean.querySelectorAll('li')[row];
+      const target = [...old.childNodes].find(child => child.nodeType === Node.TEXT_NODE && child.data === node.textContent);
+      if (!target) return false;
+      beginProjectedViewerMutation();
+      if (generation !== renderGeneration || projection !== visualRendered || !ownsAdvancedPreview(entry, owner)) return true;
+      target.data = text;
+      const host = node.matches?.('[data-wysiwyg-list-host]') ? node.firstChild : node;
+      host.data = text;
+      clean.removeAttribute('data-block-hash');
+      clean.dataset.blockHash = _blockHash(clean.outerHTML);
+      block.body.dataset.blockHash = clean.dataset.blockHash;
+      visualCanonical.set(block.body, clean.outerHTML);
+      visualRendered = { ...admitVisualProjection(projection, block, block.body, block.type, source, true), generation };
+      _lastRenderedContent = source;
+      tocTracking.invalidate();
+      resyncSearchAfterRender(permit);
+      return true;
+    }
     const table = advancedTableCellEdit(projection, projection.source, source);
     if (!table) return false;
     const { entry: block, target, row, column, candidate, from, to, insert } = table;
@@ -7823,6 +7944,69 @@ function patchVisualCode(sequence, projection, previous, next, source, relabel) 
   return { projection: admitVisualProjection(projection, entry, body, 'code', source, !!relabel), body };
 }
 
+function patchVisualHistoryCode(sequence, projection, previous, next, source) {
+  if (previous.type === 'paragraph' && next.type === 'code') return patchVisualCode(sequence, projection, previous, next, source);
+  if (previous.type !== 'code' || next.type !== 'paragraph' || !canPatchVisualProjection(sequence, projection, source)) return null;
+  const entry = projection.blocks.find(block => block.from === previous.from && block.to === previous.to);
+  const pre = entry?.body, wrapper = pre && readingGeneratedContainers.get(pre)?.wrapper;
+  if (!wrapper || wrapper !== pre.parentElement || !viewer.contains(pre) || !visualCanonical.has(pre)) return null;
+  const raw = source.slice(next.from, next.to), tokens = marked.lexer(raw);
+  if (tokens.length !== 1 || tokens[0].type !== 'paragraph' || tokens[0].raw !== raw ||
+      !blockTextEquals(next.node, tokens[0].text)) return null;
+  const body = document.createElement('p');
+  body.textContent = next.node.textContent;
+  body.dataset.blockHash = _blockHash(body.outerHTML);
+  const canonical = body.outerHTML;
+  beginProjectedViewerMutation();
+  if (!canPatchVisualProjection(sequence, projection, source) || !viewer.contains(wrapper)) return null;
+  wrapper.replaceWith(body);
+  visualCanonical.set(body, canonical);
+  return { projection: admitVisualProjection(projection, entry, body, 'paragraph', source, true), body };
+}
+
+function blockTextEquals(node, text) {
+  return node?.textContent === text && node.childCount === 1 && node.firstChild.isText && !node.firstChild.marks.length;
+}
+
+function patchVisualListDeletion(sequence, projection, rows, next, source, splice) {
+  if (!canPatchVisualProjection(sequence, projection, source) || !rows.length ||
+      rows.some(row => !viewer.contains(row) || row.tagName !== 'LI' || row.querySelector('li'))) return null;
+  const roots = [...new Set(rows.map(row => row.parentElement))];
+  if (roots.some(root => !['UL', 'OL'].includes(root.tagName) || !projection.blocks.some(block => block.body === root))) return null;
+  const removed = new Set(rows), delta = source.length - projection.source.length;
+  const remaining = new Map(roots.map(root => [root, [...root.children].filter(row => !removed.has(row))]));
+  const records = next.filter(block => block.type === 'list');
+  const mapped = new Map();
+  for (const root of roots) {
+    const old = projection.blocks.find(block => block.body === root);
+    if (!remaining.get(root).length) continue;
+    const target = records.find(block => block.from === old.from);
+    if (!target) return null;
+    mapped.set(root, target);
+  }
+  beginProjectedViewerMutation();
+  if (!canPatchVisualProjection(sequence, projection, source) || rows.some(row => !viewer.contains(row))) return null;
+  for (const row of rows) row.remove();
+  for (const root of roots) {
+    if (!remaining.get(root).length) { root.remove(); continue; }
+    const clone = root.cloneNode(true);
+    for (const row of clone.querySelectorAll('li[contenteditable=true]')) row.removeAttribute('contenteditable');
+    clone.removeAttribute('data-block-hash');
+    clone.dataset.blockHash = _blockHash(clone.outerHTML);
+    root.dataset.blockHash = clone.dataset.blockHash;
+    visualCanonical.set(root, clone.outerHTML);
+  }
+  const blocks = projection.blocks.flatMap(block => {
+    if (roots.includes(block.body) && !remaining.get(block.body).length) return [];
+    const target = mapped.get(block.body);
+    if (target) return [{ ...block, to: target.to }];
+    const shift = block.from >= splice.to ? delta : 0;
+    return shift ? [{ ...block, from: block.from + shift, to: block.to + shift }] : [block];
+  });
+  visualProjectedDraft = { sequence };
+  return visualRendered = { ...projection, source, blocks };
+}
+
 function prepareVisualTableProjection(projection, before, candidate, from, cellTarget, markupDocument = document) {
   const entry = projection.blocks.find(block => block.from === from && block.body.tagName === 'TABLE');
   if (!entry) return null;
@@ -8365,7 +8549,7 @@ function commitVisualSource(sequence, before, candidate, validation, splice, vie
   const headingViewport = !viewportMutation && heading?.body === document.activeElement
     ? { before: readingViewport.capturePermit() } : null;
   const cell = viewportMutation?.visualHistoryCell;
-  const historyBlock = validation === 'local' && (!viewportMutation || cell) &&
+  const historyBlock = (validation === 'local' || !viewportMutation) &&
     visualSurface.captureHistoryBlock(splice);
   if (visualSurface.mayAdoptField?.() === false || !window.CustomTabs.adoptExactEditorContent(candidate)) return false;
   const delta = candidate.length - before.length;
@@ -12374,6 +12558,7 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
         readingPresentationContext() && readingDisplay.source.original === previous
         ? editorPreviewMermaidCount(previous, content) : 0;
       const mode = forceMode || (replaceThemeWork ? 'full' : mermaidCount ? 'light-format' : detectRenderMode(previous, content));
+      if (window.visualAdvancedLex && mode === 'full') window.visualAdvancedLex.push(content.length);
 
       _lastRenderedContent = content;
       if (mode === 'light-format' && previous !== null &&
@@ -18920,7 +19105,7 @@ function refreshTableCellFormatting() {
   const state = target && MarkalooInlineFormatting.cellListState(target.cell.input, target.range);
   for (const button of tableCellFormatButtons) {
     const command = button.dataset.tableCellFormat, list = MarkalooInlineFormatting.cellListCommand(command);
-    const reason = refusal || (target?.range.collapsed && !(list && state) ? 'cellSelection' : null);
+    const reason = refusal || (target?.range.collapsed && !list ? 'cellSelection' : null);
     const message = reason ? visualActionFeedback(command, reason).message : null;
     const title = message ?? button.ariaLabel;
     button.disabled = !target || !!reason;
@@ -18945,6 +19130,7 @@ function formatTableCellDraft(command) {
       tableCellError.textContent = visualActionFeedback(command, refusal).message;
       return;
     }
+    tableCellError.textContent = '';
     session.sizing?.refresh();
     refreshTableCellFormatting();
   } catch (error) {
