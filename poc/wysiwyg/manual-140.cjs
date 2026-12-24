@@ -143,6 +143,7 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
       const wrapped=lines.reduce((n,line)=>n+Math.max(1,Math.ceil(line.length/cols)),0);
       markdownEditor.scrollTop=Math.max(0,wrapped-3)*parseFloat(style.lineHeight);markdownEditor.scrollLeft=0;
       contentWrapper.scrollLeft=0;})()`);
+    await frame();
     await screenshot(`manual-R4-raw-${zoom}.png`);
     await click('#exitEditBtn'); await ready();
   });
