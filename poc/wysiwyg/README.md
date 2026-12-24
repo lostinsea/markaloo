@@ -1,5 +1,9 @@
 # Markaloo visual editor
 
+For a manual, feature-complete native run with the exact stress fixture, see
+the [comprehensive manual QA pass](MANUAL-QA-PASS.md). It is an execution
+runbook, not a record of native acceptance.
+
 ## POC 2: Markaloo integration (unpackaged, opt-in)
 
 Run `npm ci` and `npm ci --prefix poc/wysiwyg` from the repository root.
