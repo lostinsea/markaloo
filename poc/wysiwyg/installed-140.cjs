@@ -91,10 +91,11 @@ const win = { webContents: {
     if (event.type === 'mouseWheel') {
       await command('Input.dispatchMouseEvent', { type: 'mouseWheel', x: event.x, y: event.y,
         deltaX: event.deltaX || 0, deltaY: event.deltaY || 0 });
-    } else if (event.type === 'mouseDown' || event.type === 'mouseUp' || event.type === 'mouseMoved') {
+    } else if (event.type === 'mouseDown' || event.type === 'mouseUp' || event.type === 'mouseMoved' || event.type === 'mouseMove') {
       await command('Input.dispatchMouseEvent', { type: event.type === 'mouseDown' ? 'mousePressed' :
         event.type === 'mouseUp' ? 'mouseReleased' : 'mouseMoved',
-        x: event.x, y: event.y, ...(event.type === 'mouseMoved' ? { buttons: event.buttons || 0 } :
+        x: event.x, y: event.y, ...(event.type === 'mouseMoved' || event.type === 'mouseMove' ?
+          { buttons: event.buttons || (event.modifiers?.includes('leftButtonDown') ? 1 : 0) } :
           { button: event.button, clickCount: event.clickCount }) });
     } else {
       const [windowsVirtualKeyCode, key] = keys[event.keyCode] || [0, event.keyCode];
@@ -109,7 +110,7 @@ const win = { webContents: {
     text, selectionStart: text.length, selectionEnd: text.length,
   }); },
 } };
-async function shortcut(key, modifiers = []) {
+async function shortcut(key, ...modifiers) {
   await win.webContents.sendInputEvent({ type: 'keyDown', keyCode: key, modifiers });
   await win.webContents.sendInputEvent({ type: 'keyUp', keyCode: key, modifiers });
 }
