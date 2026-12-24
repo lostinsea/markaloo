@@ -258,6 +258,20 @@ test('140 ordinary empty list host retains its canonical insertion slot', () => 
   context.session.source = 'third';
   assert.equal(context.run(host, { from: 11, to: 11 }, { head: 1 }), true);
   assert.equal(host.original.data, 'X');
-  assert.deepEqual(host.path, [1, 0]);
+  assert.deepEqual(Array.from(host.path), [1, 0]);
   assert.equal(host.emptyPath, null);
+});
+
+test('140 mid-paragraph Enter validates only the split paragraph', () => {
+  assert.equal(surface.includes("(projectsProse(action) || trustedSplit) ? host.block"), true);
+  const edit = createSession('Before\n\nPassage 054, checkpoint 01: ordinary text.\n\nAfter');
+  const paragraph = edit.renderedBlocks().find(block => block.type === 'paragraph' && block.from === 8);
+  const at = paragraph.position + 1 + 8;
+  edit.submit(edit.state.tr.setSelection(TextSelection.create(edit.state.doc, at)));
+  const tr = edit.state.tr.split(at);
+  tr.setSelection(TextSelection.create(tr.doc, at + 2));
+  const result = edit.submitSplit(tr);
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.equal(edit.source, 'Before\n\nPassage \n\n054, checkpoint 01: ordinary text.\n\nAfter');
 });

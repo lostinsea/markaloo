@@ -2285,6 +2285,50 @@ export function createSession(source, {
       const base = current, { $cursor: before } = base.state.selection;
       const { $cursor: after } = tr.selection;
       const left = splitPoint(base, before);
+      if (!fullValidation && left?.item == null && before && after &&
+          before.depth === 2 && after.depth === 2 && before.index(0) === after.index(0) &&
+          after.index(1) === before.index(1) + 1 && before.parentOffset > 0 &&
+          before.parentOffset < before.parent.content.size && after.parentOffset === 0 &&
+          before.parent.childCount === 1 && before.parent.firstChild.isText && !before.parent.firstChild.marks.length) {
+        const owner = base.owners[before.index(0)], record = base.records[owner?.first];
+        const raw = record && base.source.slice(record.from, record.to);
+        if (owner?.count === 1 && record?.type === 'paragraph' && raw === before.parent.textContent &&
+            !raw.includes('\n') && !raw.includes('\r') && blankBounded(base.source, record.from, record.to, true)) {
+          const ending = base.source.slice(record.to).match(eols)?.[0] ?? base.source.match(eols)?.[0] ?? '\n';
+          const separator = ending.repeat(2), at = record.from + before.parentOffset;
+          const replacement = raw.slice(0, before.parentOffset) + separator + raw.slice(before.parentOffset);
+          const local = scan(replacement);
+          const section = tr.doc.child(before.index(0));
+          if (local?.length === 2 && section.childCount === 2 &&
+              local.every((entry, index) => entry.token.type === 'paragraph' &&
+                block(entry.token)?.eq(section.child(index)))) {
+            const delta = separator.length, first = owner.first;
+            const records = base.records.slice();
+            records.splice(first, 1, ...recordIndex(local).map(entry => ({
+              ...entry, from: record.from + entry.from, to: record.from + entry.to,
+            })));
+            for (let i = first + 2; i < records.length; i++) {
+              records[i] = { ...records[i], from: records[i].from + delta, to: records[i].to + delta };
+            }
+            const owners = base.owners.map(entry => entry && entry.first > first ?
+              { ...entry, from: entry.from + delta, to: entry.to + delta, first: entry.first + 1 } : entry);
+            owners[before.index(0)] = { ...owner, to: owner.to + delta, count: 2 };
+            const candidate = base.source.slice(0, at) + separator + base.source.slice(at);
+            const splice = { from: at, to: at, insert: separator };
+            const result = admit({ source: candidate, records, owners, validation: 'local' },
+              splice, base.state.apply(tr), undefined, undefined, base);
+            if (result.status === 'changed') {
+              const right = splitPoint(current, after);
+              if (right) {
+                const receipt = Object.freeze({ source: current.source });
+                splitReceipts.set(receipt, { left, right, inverse: { from: at, to: at + separator.length, insert: '' } });
+                return { ...result, splitReceipt: receipt };
+              }
+            }
+            return result;
+          }
+        }
+      }
       const result = this.submit(tr);
       if (result.status !== 'changed' || !left || !after?.parent.content.size || after.parentOffset ||
           before.depth !== after.depth || before.index(0) !== after.index(0)) return result;

@@ -2250,7 +2250,7 @@ export function createSurface(viewer, callbacks) {
     const headingMarks = !gap && host.block.type === 'heading' && (action === 'strong' || action === 'em') &&
       !empty && ($from.parentOffset !== 0 || $to.parentOffset !== host.node.content.size);
     const proseRange = headingMarks ? { headingHost: host } :
-      !gap && host.block.type === 'paragraph' && projectsProse(action) ? host.block :
+      !gap && host.block.type === 'paragraph' && (projectsProse(action) || trustedSplit) ? host.block :
       !gap && action === 'enter' && host.block.type === 'list' ? { ...host.block, flatList: true } : null;
     const trustedSplit = trustedEnter && !gap && empty && document.getSelection().isCollapsed &&
       host.element === document.activeElement && (host.block.type === 'paragraph' || host.block.type === 'list');
