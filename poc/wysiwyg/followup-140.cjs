@@ -7,7 +7,7 @@ const q = JSON.stringify;
 module.exports = async ({ win, evidence, action, open, page, frame, waitPage, pointer, drag, click, shortcut, exact, screenshot, fixture }) => {
   assert.ok(fixture && path.isAbsolute(fixture));
   const hash = data => crypto.createHash('sha256').update(data).digest('hex');
-  const original = fs.readFileSync(fixture);
+  const original = fs.readFileSync(process.env.MARKALOO_VISUAL_MANUAL_STRESS || fixture);
   assert.equal(original.length, 526366);
   assert.equal(hash(original), 'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
   const results = [], receipt = { cases: [], zoom: process.env.MARKALOO_FOLLOWUP_ZOOM || '140' };
@@ -23,6 +23,12 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
     results.push(row.status === 'PASS'); console.log(`${row.status} ${name}${row.error ? ' -> ' + row.error : ''}`); save();
   };
   const fresh = async (name, title = 'Markaloo Visual Stress Document', edit = value => value) => {
+    if (process.env.MARKALOO_INSTALLED_FOLLOWUP) {
+      await open(fixture, title);
+      await page(`zoomLevel=${Number(receipt.zoom)};updateZoom()`);
+      await ready();
+      return fixture;
+    }
     if (await page('typeof hasUnsavedChanges==="boolean"&&hasUnsavedChanges')) {
       await page('void changeCurrentDocumentEditor(false)');
       await waitPage('discard prior trial', `!!document.querySelector('[data-dialog-choice="proceed"]')`);
@@ -285,15 +291,15 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
       const bytes = fs.readFileSync(user);
       assert.equal(bytes.length, 526386);
       assert.equal(hash(bytes), '94af357ab9fb0f5736fc4c52344160a48fe7cf7d8170a1cf864124f307d8164e');
-      const directory = path.join(evidence, 'n4-user');
+      const directory = process.env.MARKALOO_INSTALLED_FOLLOWUP ? path.dirname(fixture) : path.join(evidence, 'n4-user');
       fs.mkdirSync(directory, { recursive: true });
       for (const file of ['markaloo-file.png', 'markaloo-icon.png', 'markaloo-logo.png'])
-        fs.copyFileSync(path.join(path.dirname(fixture), file), path.join(directory, file));
-      const file = path.join(directory, 'wysiwyg-stress.md');
+        if (!fs.existsSync(path.join(directory, file))) fs.copyFileSync(path.join(path.dirname(fixture), file), path.join(directory, file));
+      const file = process.env.MARKALOO_INSTALLED_FOLLOWUP ? fixture : path.join(directory, 'wysiwyg-stress.md');
       const bullet = 'Bullet 006: inspect this entry before moving to the next block.';
       const source = bytes.toString('utf8').replace(bullet, bullet + '\n\n1. Bindana\n2. rsDfsadf\n3. sdfsdf\n\n') +
         '\n\nQA stall paragraph.\n';
-      fs.writeFileSync(file, source);
+      if (!process.env.MARKALOO_INSTALLED_FOLLOWUP) fs.writeFileSync(file, source);
       if (await page('hasUnsavedChanges')) {
         await page('void changeCurrentDocumentEditor(false)');
         await waitPage('discard prior trial', `!!document.querySelector('[data-dialog-choice="proceed"]')`);

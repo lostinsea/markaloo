@@ -72,6 +72,16 @@ async function pointer(selector, { scroll = true } = {}) {
   await win.webContents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 });
   await frame();
 }
+async function drag(start, end) {
+  await win.webContents.sendInputEvent({ ...start, type: 'mouseDown', button: 'left', clickCount: 1 });
+  await win.webContents.sendInputEvent({ x: Math.round((start.x + end.x) / 2), y: Math.round((start.y + end.y) / 2),
+    type: 'mouseMove', modifiers: ['leftButtonDown'] });
+  await frame();
+  await win.webContents.sendInputEvent({ ...end, type: 'mouseMove', modifiers: ['leftButtonDown'] });
+  await frame();
+  await win.webContents.sendInputEvent({ ...end, type: 'mouseUp', button: 'left', clickCount: 1 });
+  await frame();
+}
 const keys = { Enter: [13, 'Enter'], Backspace: [8, 'Backspace'], Delete: [46, 'Delete'], Escape: [27, 'Escape'],
   F: [70, 'f'], Z: [90, 'z'], Y: [89, 'y'], B: [66, 'b'], I: [73, 'i'], U: [85, 'u'], S: [83, 's'],
   r: [82, 'r'],
@@ -131,11 +141,12 @@ async function open(name, heading) {
   await command('Runtime.enable');
   await waitPage('installed product runtime', `!!window.markaloo && window.markaloo.visualPreviewPackaged === true &&
     !!window.CustomTabs && typeof currentFilePath !== "undefined"`);
-  const run = process.env.MARKALOO_INSTALLED_140_APPLICATION ? require('./application-matrix.cjs') :
+  const run = process.env.MARKALOO_INSTALLED_FOLLOWUP ? require('./followup-140.cjs') :
+    process.env.MARKALOO_INSTALLED_140_APPLICATION ? require('./application-matrix.cjs') :
     process.env.MARKALOO_TIMING_CASE ? require('./timing-matrix.cjs') :
     process.env.MARKALOO_INSTALLED_140_MANUAL ? require('./manual-140.cjs') :
     fixture ? require('./perf-140.cjs') : scenario;
-  const results = await run({ win, evidence, fixture, action, open, page, frame, waitPage, pointer, click, shortcut,
+  const results = await run({ win, evidence, fixture, action, open, page, frame, waitPage, pointer, drag, click, shortcut,
     exact: () => page('window.CustomTabs.snapshotExactEditorContent()'), screenshot });
   assert.ok(results.length && results.every(Boolean));
   console.log(`INSTALLED 140: ${results.length} passed`);
