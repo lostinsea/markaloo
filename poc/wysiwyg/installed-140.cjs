@@ -64,14 +64,17 @@ async function pointer(selector, { scroll = true } = {}) {
   const point = await page(`(() => { const el=document.querySelector(${q(selector)});
     if (${scroll} || el.getBoundingClientRect().top<0) el.scrollIntoView({block:'center',behavior:'instant'}); const r=el.getBoundingClientRect();
     const point={x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};
-    if (!el.contains(document.elementFromPoint(point.x,point.y))) throw new Error('Native pointer target is not hit: '+${q(selector)});
+    const hit=document.elementFromPoint(point.x,point.y);
+    if (!el.contains(hit)) throw new Error('Native pointer target is not hit: '+${q(selector)}+' '+JSON.stringify({point,hit:hit?.outerHTML?.slice(0,150),rect:r.toJSON()}));
     return point; })()`);
   await win.webContents.sendInputEvent({ type: 'mouseMoved', ...point });
   await win.webContents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 });
   await win.webContents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 });
   await frame();
 }
-const keys = { Enter: [13, 'Enter'], Backspace: [8, 'Backspace'], Delete: [46, 'Delete'] };
+const keys = { Enter: [13, 'Enter'], Backspace: [8, 'Backspace'], Delete: [46, 'Delete'], Escape: [27, 'Escape'],
+  F: [70, 'f'], Z: [90, 'z'], Y: [89, 'y'], B: [66, 'b'], I: [73, 'i'], U: [85, 'u'], S: [83, 's'],
+  ArrowLeft: [37, 'ArrowLeft'], ArrowRight: [39, 'ArrowRight'] };
 const win = { webContents: {
   async sendInputEvent(event) {
     if (event.type === 'mouseDown' || event.type === 'mouseUp' || event.type === 'mouseMoved') {
@@ -81,14 +84,16 @@ const win = { webContents: {
     } else {
       const [windowsVirtualKeyCode, key] = keys[event.keyCode] || [0, event.keyCode];
       await command('Input.dispatchKeyEvent', { type: event.type === 'keyDown' ? 'keyDown' : 'keyUp',
-        key, code: key, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode });
+        key, code: /^[A-Z]$/.test(event.keyCode) ? `Key${event.keyCode}` : key,
+        modifiers: (event.modifiers || []).reduce((mask, modifier) => mask | ({ ctrl: 2, shift: 8, alt: 1 }[modifier] || 0), 0),
+        windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode });
     }
   },
   async insertText(text) { await command('Input.insertText', { text }); },
 } };
-async function shortcut(key) {
-  await win.webContents.sendInputEvent({ type: 'keyDown', keyCode: key });
-  await win.webContents.sendInputEvent({ type: 'keyUp', keyCode: key });
+async function shortcut(key, modifiers = []) {
+  await win.webContents.sendInputEvent({ type: 'keyDown', keyCode: key, modifiers });
+  await win.webContents.sendInputEvent({ type: 'keyUp', keyCode: key, modifiers });
 }
 async function screenshot(name) {
   const shot = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
@@ -118,7 +123,8 @@ async function open(name, heading) {
   await command('Runtime.enable');
   await waitPage('installed product runtime', `!!window.markaloo && window.markaloo.visualPreviewPackaged === true &&
     !!window.CustomTabs && typeof currentFilePath !== "undefined"`);
-  const run = process.env.MARKALOO_INSTALLED_140_MANUAL ? require('./manual-140.cjs') :
+  const run = process.env.MARKALOO_TIMING_CASE ? require('./timing-matrix.cjs') :
+    process.env.MARKALOO_INSTALLED_140_MANUAL ? require('./manual-140.cjs') :
     fixture ? require('./perf-140.cjs') : scenario;
   const results = await run({ win, evidence, fixture, action, open, page, frame, waitPage, pointer, click, shortcut,
     exact: () => page('window.CustomTabs.snapshotExactEditorContent()'), screenshot });

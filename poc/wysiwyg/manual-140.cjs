@@ -232,8 +232,111 @@ module.exports = async ({ win, evidence, fixture, action, open, page, frame, wai
     const diagrams = await page(`viewer.querySelectorAll('.mermaid svg').length`);
     assert.ok(diagrams >= 2);
   });
-  const remaining = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'E10', 'E11',
-    'S1', 'S2', 'S3', 'S4', 'S7', 'S8', 'S12', 'S13', 'S14', 'S15', 'S16', 'S17'];
+  await check('E1', async () => {
+    await ready(); await heading('Code and prose');
+    const host = `([...viewer.querySelectorAll('p[contenteditable=true]')].find(n=>n.textContent.startsWith('Passage 058, checkpoint 01')))`;
+    await page(`(()=>{const h=${host};h.scrollIntoView({block:'center',behavior:'instant'});h.focus({preventScroll:true});
+      getSelection().collapse(h.firstChild,h.firstChild.length);})()`);
+    await shortcut('Enter'); await ready();
+    await win.webContents.insertText('QA E1'); await ready();
+    await pointer(action('bullet'), { scroll: false }); await ready();
+    await shortcut('Enter'); await ready();
+    await pointer(action('bullet'), { scroll: false }); await ready();
+    await win.webContents.insertText('Q');
+    await waitPage('E1 immediate body gap', 'document.activeElement?.textContent==="Q"');
+    assert.equal(await page('!!document.activeElement?.closest("li")'), false);
+    await click(action('undo')); await ready();
+  });
+  await check('E3', async () => {
+    await ready(); await heading('Tables');
+    const before = await exact();
+    await page(`(()=>{const t=viewer.querySelectorAll('table')[1], a=t.querySelectorAll('td')[0], b=t.querySelectorAll('td')[1];
+      a.scrollIntoView({block:'center',behavior:'instant'});getSelection().setBaseAndExtent(a.firstChild,0,b.firstChild,4);})()`);
+    await frame();
+    assert.equal(await page(`document.querySelector('#wysiwyg-surface [data-action=strong]').disabled`), true);
+    assert.equal(await exact(), before);
+  });
+  await check('E6', async () => {
+    await ready(); await heading('Lists and links');
+    const item = await page(`(()=>{const li=[...viewer.querySelectorAll('li')].find(n=>n.textContent.includes('Edit a nested list item and undo the change.'));
+      const box=li?.querySelector('input[type=checkbox]'), host=li?.querySelector('span[contenteditable=true]');
+      return {checkbox:!!box,disabled:box?.disabled,editable:!!host,link:!!viewer.querySelector('#viewer a')};})()`);
+    assert.equal(item.checkbox, true); assert.equal(item.disabled, true); assert.equal(item.editable, true);
+    await page(`(()=>{const li=[...viewer.querySelectorAll('li')].find(n=>n.textContent.includes('Edit a nested list item and undo the change.'));
+      const host=li.querySelector('span[contenteditable=true]');host.scrollIntoView({block:'center',behavior:'instant'});host.focus({preventScroll:true});
+      getSelection().collapse(host.firstChild,0);})()`);
+    await win.webContents.insertText('X');
+    await waitPage('E6 task text', `!![...viewer.querySelectorAll('li')].find(n=>n.textContent.includes('XEdit a nested list item'))`);
+    assert.equal(await page(`!![...viewer.querySelectorAll('li')].find(n=>n.textContent.includes('XEdit a nested list item'))?.querySelector('input:disabled')`), true);
+    await click(action('undo')); await ready();
+  });
+  await check('E7', async () => {
+    await ready(); await heading('Code and prose');
+    const host = `([...viewer.querySelectorAll('p[contenteditable=true]')].find(n=>n.textContent.startsWith('Passage 055, checkpoint 01')))`;
+    await page(`(()=>{const h=${host};h.scrollIntoView({block:'center',behavior:'instant'});h.focus({preventScroll:true});
+      getSelection().setBaseAndExtent(h.firstChild,0,h.firstChild,7);})()`);
+    await frame(); await pointer(action('strong'), { scroll: false }); await ready();
+    assert.equal((await exact()).includes('**Passage** 055, checkpoint 01'), true);
+    await click(action('undo')); await ready();
+    await page(`(()=>{const h=${host};h.scrollIntoView({block:'center',behavior:'instant'});h.focus({preventScroll:true});
+      getSelection().setBaseAndExtent(h.firstChild,0,h.firstChild,7);})()`);
+    await frame(); await pointer(action('em'), { scroll: false }); await ready();
+    assert.equal((await exact()).includes('*Passage* 055, checkpoint 01'), true);
+    await click(action('undo')); await ready();
+  });
+  await check('E9', async () => {
+    await ready(); await heading('Code and prose');
+    const before = await exact();
+    const host = `([...viewer.querySelectorAll('p[contenteditable=true]')].find(n=>n.textContent.startsWith('Passage 056, checkpoint 01')))`;
+    await page(`(()=>{const h=${host};h.scrollIntoView({block:'center',behavior:'instant'});h.focus({preventScroll:true});
+      getSelection().collapse(h.firstChild,8);})()`);
+    await shortcut('Enter'); await ready();
+    assert.notEqual(await exact(), before);
+    await shortcut('Backspace'); await ready();
+    assert.equal(await exact(), before);
+  });
+  await check('S7', async () => {
+    await ready(); await shortcut('F', ['ctrl']);
+    await waitPage('S7 Search', 'searchPanel.classList.contains("visible")');
+    await page('searchInput.focus();searchInput.value=""');
+    await win.webContents.insertText('Bullet 100');
+    await waitPage('S7 exact counter', 'searchCounter.textContent!=="0 of 0"');
+    assert.equal(await page('searchCounter.textContent'), '1 of 1');
+    await shortcut('Escape');
+    await waitPage('S7 Search closes', '!searchPanel.classList.contains("visible")');
+  });
+  await check('S13', async () => {
+    await ready();
+    const initial = await page('document.body.classList.contains("dark-mode")');
+    if (!await page('mainMenu.classList.contains("visible")')) await pointer('#menuBtn', { scroll: false });
+    await waitPage('S13 menu', 'mainMenu.classList.contains("visible")');
+    await pointer('#viewBtn', { scroll: false }); await waitPage('S13 View', 'viewMenu.classList.contains("visible")');
+    const themePoint = await page(`(()=>{const r=document.querySelector('#customThemeMenuItem').getBoundingClientRect();
+      return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
+    await win.webContents.sendInputEvent({ type: 'mouseMoved', ...themePoint });
+    await waitPage('S13 Theme', 'customThemeMenuItem.classList.contains("theme-open")');
+    await pointer(`#customThemeSubmenu [data-mode="${initial ? 'light' : 'dark'}"]`, { scroll: false });
+    await waitPage('S13 theme change', `document.body.classList.contains("dark-mode")!==${initial}`);
+    assert.notEqual(await page('document.body.classList.contains("dark-mode")'), initial);
+    if (!await page('mainMenu.classList.contains("visible")')) await pointer('#menuBtn', { scroll: false });
+    if (!await page('viewMenu.classList.contains("visible")')) await pointer('#viewBtn', { scroll: false });
+    await win.webContents.sendInputEvent({ type: 'mouseMoved', ...themePoint });
+    await waitPage('S13 restore Theme', 'customThemeMenuItem.classList.contains("theme-open")');
+    await pointer(`#customThemeSubmenu [data-mode="${initial ? 'dark' : 'light'}"]`, { scroll: false });
+    assert.equal(await page('document.body.classList.contains("dark-mode")'), initial);
+  });
+  await check('S16', async () => {
+    await ready();
+    if (!await page('mainMenu.classList.contains("visible")')) await pointer('#menuBtn', { scroll: false });
+    await waitPage('S16 menu', 'mainMenu.classList.contains("visible")');
+    await pointer('#fileBtn', { scroll: false }); await waitPage('S16 File', 'fileMenu.classList.contains("visible")');
+    await pointer('#aboutMenuItem', { scroll: false });
+    await waitPage('S16 About', 'document.querySelector("#aboutDialog")?.open');
+    assert.equal(await page('document.querySelector("#aboutDialog")?.textContent.includes("Markaloo")'), true);
+    await page(`document.querySelector('#aboutDialog .reload-document-close')?.click()`);
+  });
+  const remaining = ['E2', 'E4', 'E5', 'E8', 'E10', 'E11',
+    'S1', 'S2', 'S3', 'S4', 'S8', 'S12', 'S14', 'S15', 'S17'];
   for (const id of remaining) receipt.cases.push({ id, zoom, status: 'UNVERIFIED', reason: 'Not executed by this bounded native route' });
   save();
   return receipt.cases.filter(row => row.status !== 'UNVERIFIED').map(row => row.status === 'PASS');
