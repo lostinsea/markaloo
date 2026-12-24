@@ -27248,7 +27248,10 @@ async function runF22SaveAndReloadScenarios(
         await Promise.all(state.renders.map(record => record.promise));
         if (!processor.settled || processor.error || !state.renders.length ||
             state.renders.some(record => !record.settled || record.error)) {
-          throw new Error('F22 original processor or render did not complete successfully');
+          throw new Error('F22 original processor or render did not complete successfully: ' +
+            JSON.stringify({processor:{settled:processor.settled,error:processor.error,packet:processor.packet},
+              renders:state.renders.map(record=>({settled:record.settled,error:record.error,prefix:record.prefix})),
+              toasts:state.toasts}));
         }
         await window.CustomTabs.settleSessionLayout();
         const tab = window.CustomTabs.findTabByPath(${JSON.stringify(filePath)});
@@ -30211,7 +30214,7 @@ async function runF22SaveAndReloadScenarios(
       if (deferralQuestions) await withOrdinaryShutdownCleanup(() => {}, deferralQuestions.cleanup);
     } finally {
       pendingSaveRig.restore();
-      __shutdown.reset();
+      if (closeFlow !== 'settled') __shutdown.reset();
       restoreSaveSend();
       await collectCloseAlerts();
     }
@@ -30330,9 +30333,29 @@ async function runF22SaveAndReloadScenarios(
     }),
   );
   const diskAfterClose = fs.readFileSync(closeFile, "utf8");
-  const closedAfterBoth = await exec(
+  let closedAfterBoth = await exec(
     `!window.CustomTabs.getTabs().find(t => t.id === ${closingTab.id})`,
   );
+  if (!closedAfterBoth) {
+    const notice = await exec(`(()=>{const tab=window.CustomTabs.getTabs().find(tab=>tab.id===${closingTab.id});
+      return {text:document.getElementById('notificationMessage')?.textContent,open:!!document.getElementById('appMessageDialog')?.open,
+        owner:tab?.id,path:tab?.filePath,dirty:tab?.hasUnsavedChanges};})()`);
+    const guarded = closeFlow === 'settled' && !notice.open && notice.owner === closingTab.id &&
+      notice.path === closeFile && notice.dirty === false &&
+      notice.text === 'The document changed while Save was pending. Close the tab again to confirm.';
+    check('F22 pending-close retry confirms a newer source revision before safe reopen', guarded, {notice,closeFlow,closeDecision});
+    if (!guarded) throw new Error('F22 close did not establish its exact retry boundary: ' + JSON.stringify(notice));
+    await exec(`window.CustomTabs.closeTab(${closingTab.id})`);
+    closedAfterBoth = await waitForCondition(exec,
+      `!window.CustomTabs.getTabs().find(tab=>tab.id===${closingTab.id})`, 5000);
+    if (!closedAfterBoth) {
+      const state = await exec(`({notice:document.getElementById('notificationMessage')?.textContent,
+        tabs:window.CustomTabs.getTabs().map(tab=>({id:tab.id,path:tab.filePath})),
+        pending:window.getPendingSaveStatus(${JSON.stringify(closeFile)})})`);
+      throw new Error('F22 confirmed retry did not remove its exact tab before reopen: ' + JSON.stringify(state));
+    }
+  }
+  __shutdown.reset();
   const reopened = await createActiveTab(closeFile, diskAfterClose);
   await sleep(350);
   check(
