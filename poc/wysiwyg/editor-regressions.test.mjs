@@ -264,6 +264,7 @@ test('140 ordinary empty list host retains its canonical insertion slot', () => 
 
 test('140 mid-paragraph Enter validates only the split paragraph', () => {
   assert.equal(surface.includes("(projectsProse(action) || trustedSplit) ? host.block"), true);
+  assert.ok(surface.indexOf('const trustedSplit =') < surface.indexOf('const proseRange ='));
   const edit = createSession('Before\n\nPassage 054, checkpoint 01: ordinary text.\n\nAfter');
   const paragraph = edit.renderedBlocks().find(block => block.type === 'paragraph' && block.from === 8);
   const at = paragraph.position + 1 + 8;

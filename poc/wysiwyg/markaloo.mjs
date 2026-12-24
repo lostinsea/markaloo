@@ -2249,11 +2249,11 @@ export function createSurface(viewer, callbacks) {
     const { $from, $to, empty } = state.selection;
     const headingMarks = !gap && host.block.type === 'heading' && (action === 'strong' || action === 'em') &&
       !empty && ($from.parentOffset !== 0 || $to.parentOffset !== host.node.content.size);
+    const trustedSplit = trustedEnter && !gap && empty && document.getSelection().isCollapsed &&
+      host.element === document.activeElement && (host.block.type === 'paragraph' || host.block.type === 'list');
     const proseRange = headingMarks ? { headingHost: host } :
       !gap && host.block.type === 'paragraph' && (projectsProse(action) || trustedSplit) ? host.block :
       !gap && action === 'enter' && host.block.type === 'list' ? { ...host.block, flatList: true } : null;
-    const trustedSplit = trustedEnter && !gap && empty && document.getSelection().isCollapsed &&
-      host.element === document.activeElement && (host.block.type === 'paragraph' || host.block.type === 'list');
     if (!commands.get(action)?.(state, tr => retainStyleAnchor ? submitStyle(tr, host, style, stylePicker) :
       submit(tr, undefined, proseRange, cellCommand, trustedSplit))) {
       if (multilineConversionRefused(action, state)) notify('Use Advanced to convert multiline code without losing line breaks.');
