@@ -4885,8 +4885,9 @@ const REVERTS = [
       RENDERER, "showMessageDialog('File could not be saved', targetNotFile",
       "showMessageDialog('Could not review the file conflict', targetNotFile", 32],
     ["VISUAL-140-SAVE-VALIDATION", "retry deterministic invalid Save transport data forever",
-      RENDERER, "if (error instanceof TypeError || error?.name === 'TypeError')",
-      "if (false && (error instanceof TypeError || error?.name === 'TypeError'))", 33],
+      path.join(ROOT, "src", "main-preload.js"),
+      "if (error instanceof TypeError) return Object.freeze({ accepted: false, error: error.message });",
+      "if (false && error instanceof TypeError) return Object.freeze({ accepted: false, error: error.message });", 33],
   ].map(([id, what, file, from, to, index]) => ({
     id, what, file, from, to, suite: EDITOR_140_SOURCE_SUITE,
     expect: [editor140SourceChecks[index]], mustPass: [editor140SourceChecks[0]],

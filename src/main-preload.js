@@ -1079,9 +1079,15 @@ const api = Object.freeze({
     return subscribeDocumentEvent("file-changed-externally", callback);
   },
   reserveSave(request) {
-    const payload = copySaveTransport(request);
-    if (request.previousRelease !== null && !isSaveToken(request.previousRelease)) {
-      throw new TypeError("Invalid previous Save release witness");
+    let payload;
+    try {
+      payload = copySaveTransport(request);
+      if (request.previousRelease !== null && !isSaveToken(request.previousRelease)) {
+        throw new TypeError("Invalid previous Save release witness");
+      }
+    } catch (error) {
+      if (error instanceof TypeError) return Object.freeze({ accepted: false, error: error.message });
+      throw error;
     }
     return checkedSaveReservation(ipcRenderer.sendSync("reserve-markdown-save",
       { ...payload, previousRelease: request.previousRelease }));

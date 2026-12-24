@@ -13,6 +13,7 @@ function between(source, start, end) {
   return source.slice(from, to);
 }
 const surface = read('./markaloo.mjs'), formatting = read('../../src/inline-formatting.js'), renderer = read('../../src/renderer.js');
+const preload = read('../../src/main-preload.js');
 const scroll = read('../../src/editor-scroll.js');
 const doubleClick = between(surface, 'function tableWordDoubleClick(', 'function matchesProse(');
 const whole = between(formatting, '  function planVisualCellInput(', '  function visualFrameSource(');
@@ -445,6 +446,26 @@ test('140 Save conflict reports a replaced directory as a root save failure', as
 });
 
 test('140 invalid Save transport data settles instead of retrying forever', () => {
-  assert.equal(renderer.includes("if (error instanceof TypeError || error?.name === 'TypeError')"), true);
-  assert.equal(renderer.includes("settleUndeliveredSave(entry, { accepted: false, error: error.message });"), true);
+  const method = between(preload, '  reserveSave(request) {', '  async recoverSaveReservation(');
+  let sends = 0, invalidResponse = false;
+  const context = vm.createContext({
+    TypeError,
+    copySaveTransport: request => {
+      if (request.invalid) throw new TypeError('Invalid admitted document reference');
+      return { path: request.path };
+    },
+    isSaveToken: () => true,
+    ipcRenderer: { sendSync: () => { sends++; return {}; } },
+    checkedSaveReservation: () => {
+      if (invalidResponse) throw new TypeError('Invalid Save reservation response');
+      return { accepted: true };
+    },
+  });
+  vm.runInContext(`globalThis.run=({${method}}).reserveSave;`, context);
+  assert.equal(context.run({ invalid: true, previousRelease: null }).accepted, false);
+  assert.equal(sends, 0);
+  assert.equal(context.run({ path: 'valid', previousRelease: null }).accepted, true);
+  assert.equal(sends, 1);
+  invalidResponse = true;
+  assert.throws(() => context.run({ path: 'valid', previousRelease: null }), /Invalid Save reservation response/);
 });
