@@ -45,6 +45,9 @@ function fixture() {
         listeners.get(name).push(run);
       } }, originalMarkdown: "after",
     contentWrapper: { scrollTop: 12 }, previewDebounceTimer: null,
+    advancedScrollPrime: null, advancedScrollRelease: null, advancedPositionTimer: null, advancedLayoutTimer: null,
+    currentAdvancedPosition: () => null, currentDocumentActionOwner: () => context.ownerToken, advancedSequence: null,
+    viewer: { addEventListener() {} },
     contextMenu: { classList: {
       add: name => menuClasses.add(name), remove: name => menuClasses.delete(name),
       contains: name => menuClasses.has(name),

@@ -2102,6 +2102,8 @@ function installOrdinaryInput(fixture, transformSource = value => value, deferPr
     inEditMode: () => page.isEditMode,
     activeTabForMutations: control.tab, activeTabId: control.tab.id,
     tabs: [control.tab], previewDebounceTimer: null, fileOpenSequence: 1, editorModeRevision: 1,
+    advancedScrollPrime: null, advancedScrollRelease: null, advancedPositionTimer: null, advancedLayoutTimer: null,
+    currentAdvancedPosition: () => null, currentDocumentActionOwner: () => control.tab, advancedSequence: null,
     TIMING: { previewDebounceDelay: 1 },
     setTimeout: callback => { const id = nextTimer++; timers.set(id, callback); return id; },
     clearTimeout: id => timers.delete(id),
