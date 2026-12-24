@@ -419,3 +419,9 @@ test('140 Advanced roundtrip restores cross-host endpoints without clamping to t
   assert.equal(restore.includes('if (anchor.element !== head.element) viewer.focus({ preventScroll: true });'), true);
   assert.equal(restore.includes('else head.element.focus({ preventScroll: true });'), true);
 });
+
+test('140 explicit bookmark geometry settles without resuming passive scroll sync', () => {
+  assert.equal(scroll.includes('if (placed && deferPassiveSync) {'), true);
+  assert.equal(scroll.includes('if (dirty && (!deferPassiveSync || explicitGeometry)) rebuild();'), true);
+  assert.equal(scroll.replace(/\r\n/g, '\n').includes('if (deferPassiveSync) {\n      explicitGeometry = false;\n      return;'), true);
+});

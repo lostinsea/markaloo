@@ -7,7 +7,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
   const readingEnabled = typeof presentation === 'function' && typeof readingSourceIdentity === 'function';
   const attribute = 'data-markaloo-scroll';
   let committed = null, owner = null, anchors = [], frame = 0, dirty = false;
-  let deferPassiveSync = false;
+  let deferPassiveSync = false, explicitGeometry = false;
   let previewAnchorHost = null;
   let mirror = null, mirrorText = null, mirrorKey = null, mirrorOffsets = null, observing = false;
   let sourceMarkers = [];
@@ -2932,6 +2932,10 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       previewAnchorHost = preview.parentElement;
       previewAnchorHost.setAttribute('data-paired-table-scroll', '');
     }
+    if (placed && deferPassiveSync) {
+      explicitGeometry = true;
+      schedule();
+    }
     return placed;
   }
 
@@ -3118,8 +3122,12 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
   }
   function flush() {
     frame = 0;
-    if (!usable() || deferPassiveSync) return;
-    if (dirty) rebuild();
+    if (!usable()) return;
+    if (dirty && (!deferPassiveSync || explicitGeometry)) rebuild();
+    if (deferPassiveSync) {
+      explicitGeometry = false;
+      return;
+    }
     const start = performance.now();
     sync();
     stats.callbacks.push(performance.now() - start);
@@ -3127,6 +3135,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
   }
   function resumePassiveSync() {
     deferPassiveSync = false;
+    explicitGeometry = false;
     previewAnchorHost?.removeAttribute('data-paired-table-scroll');
     previewAnchorHost = null;
   }
