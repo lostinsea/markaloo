@@ -7050,7 +7050,7 @@ function advancedListTextEdit(projection, before, source) {
   const index = oldLines.indexOf(line), changed = newLines[index];
   if (line[1] !== changed[1] || line[2] !== changed[2] || line[4] !== changed[4] ||
       !/^[A-Za-z0-9 ,.!?:;'()/-]+$/.test(line[3]) || !/^[A-Za-z0-9 ,.!?:;'()/-]+$/.test(changed[3]) ||
-      /(?:https?|ftp):\/\/|www\./i.test(changed[3]) ||
+  /(?:https?|ftp):\/\/|www\./i.test(changed[3]) || parseEmojis(changed[3]) !== changed[3] ||
       oldLines.some((old, i) => i !== index && old[0] !== newLines[i][0])) return null;
   const list = entry.body;
   const rows = [...list.querySelectorAll('li')];
@@ -7120,6 +7120,50 @@ function patchAdvancedImage(sequence, projection, edit, source) {
   return admitVisualProjection(projection, entry, entry.body, entry.type, source, true);
 }
 
+async function patchAdvancedMermaid(entry, projection, generation, owner, source) {
+  const before = projection.source;
+  let start = 0, suffix = 0;
+  while (start < before.length && start < source.length && before[start] === source[start]) start++;
+  while (suffix < before.length - start && suffix < source.length - start &&
+      before[before.length - suffix - 1] === source[source.length - suffix - 1]) suffix++;
+  const from = start, to = before.length - suffix;
+  const block = projection.blocks.find(block => block.type === 'mermaid' && block.from <= from && to <= block.to);
+  if (!block) return false;
+  const range = { from: block.from, to: block.to };
+  const witness = visualSpecialBlockWitness(before, source, { from, to }, range);
+  const prepared = witness?.replacement?.body.trim();
+  const pre = block.body, wrapper = readingDiagramWrappers.get(pre), original = renderedBookmarkSvgs.get(pre);
+  if (!prepared || !wrapper || !original || pre.firstElementChild !== original || !viewer.contains(pre) ||
+      !wrapper.querySelector(':scope > button.mermaid-maximize-btn')) return false;
+  const stage = document.createElement('div');
+  stage.innerHTML = sanitizeHtml(mermaidPreMarkup(prepared));
+  const canonical = stage.firstElementChild, next = canonical?.dataset.mermaidSrc;
+  if (!next) return false;
+  canonical.dataset.blockHash = _blockHash(canonical.outerHTML);
+  const current = () => projection === visualRendered && generation === renderGeneration &&
+    ownsAdvancedPreview(entry, owner) && pre.parentElement === wrapper && pre.firstElementChild === original;
+  const geometry = { ...mermaidDocumentMeasurement(pre, next), width: viewerMermaidColumnWidth() };
+  if (!(geometry.width > 0)) return false;
+  const [measured] = await queueMermaidWork(() =>
+    measureMermaidAtDocumentScale([geometry], { suppressErrors: false }, current));
+  if (!measured || !current() || measured.clone.children.length !== 1) return false;
+  const svg = measured.clone.firstElementChild;
+  if (svg?.localName !== 'svg' || svg.getAttribute('aria-roledescription') === 'error') return false;
+  beginProjectedViewerMutation();
+  if (!current()) return false;
+  pre.dataset.mermaidSrc = next;
+  pre.dataset.blockHash = canonical.dataset.blockHash;
+  pre.replaceChildren(svg);
+  visualCanonical.set(pre, canonical.outerHTML);
+  diagramFenceBodies.set(pre, canonical.innerHTML);
+  rememberReadingMermaidSvg(pre);
+  mermaidSvgCache.set(next, pre.innerHTML);
+  visualRendered = { ...admitVisualProjection(projection, block, pre, block.type, source, true), generation };
+  _lastRenderedContent = source;
+  tocTracking.invalidate();
+  return true;
+}
+
 function patchAdvancedPreview(entry, projection, generation, permit, owner) {
   const { source, sequence, tab } = entry;
   if (readingRenderCompletion || editorPreviewMermaidBusy() || !projection || projection !== visualRendered || projection.tab !== tab ||
@@ -7127,6 +7171,22 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
       notesPanel.classList.contains('visible') || searchPanel.classList.contains('visible')) return false;
   const edit = advancedPlainParagraph(projection, source);
   if (!edit) {
+    const old = projection.source;
+    let left = 0, right = 0;
+    while (left < old.length && left < source.length && old[left] === source[left]) left++;
+    while (right < old.length - left && right < source.length - left &&
+        old[old.length - right - 1] === source[source.length - right - 1]) right++;
+    if (projection.blocks.some(block => block.type === 'mermaid' && block.from <= left && old.length - right <= block.to)) {
+      patchAdvancedMermaid(entry, projection, generation, owner, source).then(patched => {
+        if (!patched && generation === renderGeneration && ownsAdvancedPreview(entry, owner)) {
+          renderMarkdown(source, 'full', { preservePosition: true });
+        }
+      }).catch(error => {
+        console.error('Could not patch the Advanced Mermaid preview:', error);
+        if (generation === renderGeneration && ownsAdvancedPreview(entry, owner)) renderMarkdown(source, 'full', { preservePosition: true });
+      });
+      return true;
+    }
     const image = advancedImageEdit(projection, projection.source, source);
     if (image) {
       const patched = patchAdvancedImage(sequence, projection, image, source);
@@ -8017,8 +8077,17 @@ function patchVisualListDeletion(sequence, projection, rows, next, source, splic
   }
   for (const root of roots) {
     if (!remaining.get(root).length) { root.remove(); continue; }
+    const target = mapped.get(root);
+    if (target?.listText?.loose) {
+      for (const row of root.children) {
+        if (row.tagName !== 'LI' || row.firstElementChild?.tagName === 'P') continue;
+        const paragraph = document.createElement('p');
+        paragraph.append(...row.childNodes);
+        row.append(paragraph);
+        row.removeAttribute('contenteditable');
+      }
+    }
     if (root.tagName === 'OL') {
-      const target = mapped.get(root);
       if (target?.node?.attrs.order != null) root.start = target.node.attrs.order;
     }
     const clone = root.cloneNode(true);

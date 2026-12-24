@@ -301,19 +301,19 @@ module.exports = async ({ win, evidence, action, open, page, frame, waitPage, po
       await ready();
       await select(find(bullet), 0);
       await frame();
+      const started = Date.now();
       const a = find(bullet), b = find('sdfsdf');
       const position = async (host, offset) => page(`(()=>{const root=${host};const n=document.createTreeWalker(root,NodeFilter.SHOW_TEXT).nextNode();const r=document.createRange();r.setStart(n,${offset});r.collapse(true);const b=r.getBoundingClientRect();return {x:Math.round(b.left),y:Math.round(b.top+b.height/2)};})()`);
       await drag(await position(a, 0), await position(b, 6));
       row.mixed = await page(`(()=>{const h=CSS.highlights.get('markaloo-visual-drag');return h?[...h].map(r=>r.toString()).join(''):getSelection().toString()})()`);
       assert.equal(row.mixed.includes('sdfsdf'), true);
-      await shortcut('Delete'); await ready();
+      const deletion = Date.now(); await shortcut('Delete'); await ready(); row.deletionMs = Date.now() - deletion;
       assert.equal((await exact()).includes('Bindana'), false);
-      const started = Date.now();
       row.samples = [];
       for (const second of [1, 5, 10, 20]) {
         await new Promise(resolve => setTimeout(resolve, Math.max(0, second * 1000 - (Date.now() - started))));
-        await select(find('QA stall paragraph.'), 0);
         const begin = Date.now();
+        await select(find('QA stall paragraph.'), 0);
         await win.webContents.insertText('Q');
         const dispatched = Date.now() - begin;
         const visible = await page(`document.activeElement?.textContent`);

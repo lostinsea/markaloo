@@ -158,7 +158,7 @@ function listTextPlan(token, raw, split = false) {
     return { ordered: list.ordered, start: list.start, items, ...(split && { split, loose: list.loose }) };
   }
   const plan = walk(token);
-  return plan && (!split || separated) && !nextLine()?.[0] ? plan : null;
+  return plan && (!split || separated || token.loose) && !nextLine()?.[0] ? plan : null;
 }
 
 export function listTextLocation(plan, run, path = []) {

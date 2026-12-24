@@ -1257,8 +1257,12 @@ export function createSurface(viewer, callbacks) {
         mapping = projected.projection;
         const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
         for (const root of projected.roots) {
+          const originals = new Map();
           for (const [element, host] of hosts) if (root.contains(element) || !viewer.contains(element)) hosts.delete(element);
-          for (const [element, host] of listTextHosts) if (root.contains(element) || !viewer.contains(element)) listTextHosts.delete(element);
+          for (const [element, host] of listTextHosts) if (root.contains(element) || !viewer.contains(element)) {
+            originals.set(element, host.original);
+            listTextHosts.delete(element);
+          }
           const block = session.renderedBlocks().find(entry => entry.type === 'list' && mapping.blocks.some(item =>
             item.body === root && item.from === entry.from && item.to === entry.to));
           if (!block) continue;
@@ -1271,7 +1275,8 @@ export function createSurface(viewer, callbacks) {
               const spacing = span.previousSibling;
               const prefix = spacing?.nodeType === Node.TEXT_NODE && spacing.data === ' ' ? ' ' : '';
               if (prefix) spacing.remove();
-              span.replaceWith(document.createTextNode(prefix + span.textContent));
+              const original = originals.get(span);
+              span.replaceWith(original ?? document.createTextNode(prefix + span.textContent));
             }
             if (root.tagName === 'OL') root.start = block.listText.start;
             bindListText(root, block);
@@ -3339,6 +3344,10 @@ export function createSurface(viewer, callbacks) {
             const projected = target && old && callbacks.patchHistoryCode(owner, mapping, { ...old, node: previous.node }, target, source);
             if (!projected) return false;
             mapping = projected.projection;
+            const updates = bindingUpdates(new Map(blocks.map(block => [block.from, block])), from, to,
+              source.length - edge.before.length, true);
+            if (!updates) return false;
+            rebaseBindings(updates);
             const host = target.type === 'code' ? addCodeHost(projected.body, target) :
               target.node && addHost(projected.body, target.position + 1, target.node, target);
             if (host) active = host;
