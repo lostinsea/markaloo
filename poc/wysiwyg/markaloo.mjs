@@ -316,6 +316,14 @@ function tableWordDoubleClick(event, cell, selection) {
   const range = selection.getRangeAt(0);
   if (range.collapsed || !cell.contains(range.startContainer) || !cell.contains(range.endContainer) ||
       !range.toString().trim()) return false;
+  if (range.startContainer === range.endContainer && range.endContainer.nodeType === Node.TEXT_NODE) {
+    const trailing = range.toString().match(/\s+$/)?.[0];
+    if (trailing) {
+      const end = Math.max(range.startOffset, range.endOffset - trailing.length);
+      range.setEnd(range.endContainer, end);
+      selection.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, end);
+    }
+  }
   const hit = (rect, tolerance) => rect.width > 0 && rect.height > 0 &&
     event.clientX >= rect.left - tolerance && event.clientX <= rect.right + tolerance &&
     event.clientY >= rect.top - tolerance && event.clientY <= rect.bottom + tolerance;

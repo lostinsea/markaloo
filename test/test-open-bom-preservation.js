@@ -250,10 +250,14 @@ async function main() {
     }
   });
   await test("Save readback refuses bytes from another descriptor during a pathname ABA", async () => {
-    const a = fixture("readback-original.md", "different live bytes");
-    const b = fixture("readback-other.md", "expected saved bytes");
-    const aStat = fs.statSync(a.filePath), bStat = fs.statSync(b.filePath);
-    assert.notEqual(aStat.ino, bStat.ino, "the two descriptors really refer to different files");
+    let a, b, aStat, bStat;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      a = fixture(`readback-original-${attempt}.md`, "different live bytes");
+      b = fixture(`readback-other-${attempt}.md`, "expected saved bytes");
+      aStat = fs.statSync(a.filePath); bStat = fs.statSync(b.filePath);
+      if (aStat.ino !== bStat.ino) break;
+    }
+    assert.notEqual(aStat.ino, bStat.ino, `the two descriptors really refer to different files (${aStat.ino}, ${bStat.ino})`);
     assert.notDeepEqual(fs.readFileSync(a.filePath), fs.readFileSync(b.filePath));
     const effects = [];
     a.context.fs = { promises: {

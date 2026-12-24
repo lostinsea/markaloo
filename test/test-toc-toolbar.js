@@ -625,10 +625,10 @@ if (!isElectron) {
     executed.add("documents");
     if (selected("handler")) await handler(alpha, beta);
     if (selected("state")) await commonState();
+    if (!proof) await keyboard();
     if (selected("owner")) await editors(alpha, beta);
     if (selected("grouping")) await grouping();
     if (!proof) {
-      await keyboard();
       await select(alpha, "Alpha");
       await geometry();
       await captures();

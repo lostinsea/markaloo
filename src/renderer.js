@@ -2593,7 +2593,14 @@ function publishReadingViewportInput(event) {
   if (!element) return;
   const editor = element === markdownEditor;
   if (editor && (event.type === 'beforeinput' || event.type === 'compositionstart' ||
-      (event.type === 'keydown' && event.key === ' '))) return;
+      (event.type === 'keydown' && event.key === ' '))) {
+    // Raw typing retires delayed Reading writes, but Advanced's own caret
+    // owner is preserved until its input handler can renew that placement.
+    if (event.type !== 'keydown' &&
+        (!window.markaloo?.wysiwygPocEnabled || typeof currentAdvancedPosition !== 'function' ||
+         !currentAdvancedPosition(currentDocumentActionOwner()))) readingViewport.beginChange(true);
+    return;
+  }
   // Exact background targets on the pane's ancestor chain, not every event
   // whose bubbling/composed path happens to contain body or document.
   const root = element === document.documentElement || element === document.body ||
@@ -8718,17 +8725,17 @@ markdownEditor.addEventListener('keydown', event => {
 markdownEditor.addEventListener('input', () => {
   if (!mayMutateRendererDocument('editor-input-preview')) return;
   if (!isEditMode) return;
-  if (advancedScrollPrime) {
+  if (typeof advancedScrollPrime !== 'undefined' && advancedScrollPrime) {
     clearTimeout(advancedScrollPrime);
     advancedScrollPrime = null;
     advancedScrollRelease?.();
     advancedScrollRelease = null;
   }
-  if (advancedPositionTimer) {
+  if (typeof advancedPositionTimer !== 'undefined' && advancedPositionTimer) {
     clearTimeout(advancedPositionTimer);
     advancedPositionTimer = null;
   }
-  if (advancedLayoutTimer) {
+  if (typeof advancedLayoutTimer !== 'undefined' && advancedLayoutTimer) {
     clearTimeout(advancedLayoutTimer);
     advancedLayoutTimer = setTimeout(() => {
       if (advancedSequence === fileOpenSequence) {

@@ -1090,6 +1090,8 @@ async function main() {
         ROOT, path, Buffer, process: { env: {} }, VIRTUAL_SUITES: {
           virtualTabs: { npmScript: "test:tabs", environment: {} },
         },
+        ...Object.fromEntries([...runnerSource.matchAll(/const (\w+_SUITE) = "([^"]+)";/g)]
+          .map(([, name, value]) => [name, value])),
         spawnSync: () => ({ stdout, stderr, status: noCapture ? null : healthy ? 0 : 1,
           signal: null, error: spawnError }),
         fs: {
@@ -8229,6 +8231,11 @@ async function main() {
         for (const call of clean.matchAll(/\blabelTableCellAction\(\s*[\w.]+\s*,\s*([^;\r\n]+)\);/g)) {
           for (const key of literals(call[1])) keys.add(key);
         }
+        if (/const command = button\.dataset\.tableCellFormat;\s*labelTableCellAction\(button, `tableCells\.format\$\{command\[0\]\.toUpperCase\(\)\}\$\{command\.slice\(1\)\}`\);/.test(clean)) {
+          for (const [, command] of allSrc.matchAll(/data-table-cell-format="(\w+)"/g)) {
+            keys.add(`tableCells.format${command[0].toUpperCase()}${command.slice(1)}`);
+          }
+        }
       }
       const title = clean.match(/const title = \{([\s\S]*?)\};\s*document\.getElementById\('tableCellTitle'\)\.textContent = i18n\(title\[mode\]\);/);
       if (title) {
@@ -8247,6 +8254,9 @@ async function main() {
       indirectUiKeys("const keys = { 'tableCells.unusedFixture': 'unused' };").size === 0 &&
       indirectUiKeys("const title = { [TableCellMode.INSERT]: 'tableCells.unusedFixture' };").size === 0 &&
       indirectUiKeys("for (const [button,key] of [[button,'tableCells.unusedFixture']]) { other(key); }").size === 0 &&
+      ["bold", "italic", "code", "bullet", "number"].every(command =>
+        indirectConsumers.has(`tableCells.format${command[0].toUpperCase()}${command.slice(1)}`)) &&
+      !indirectUiKeys(rendererSrc.replace("command[0].toUpperCase()", "command[0]")).has("tableCells.formatBold") &&
       !indirectUiKeys(rendererSrc.replace("const label = i18n(key);", "const label = key;"))
         .has("tableCells.insertLeft") &&
       !indirectUiKeys(rendererSrc.replace("labelTableCellAction(button, key);", "other(key);"))

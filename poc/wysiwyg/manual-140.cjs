@@ -1,0 +1,173 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const q = JSON.stringify;
+
+module.exports = async ({ win, evidence, fixture, action, open, page, frame, waitPage, pointer, click, shortcut, exact, screenshot }) => {
+  const zoom = process.env.MARKALOO_INSTALLED_140_CONTROL === '100' ? 100 : 140;
+  const receipt = { zoom, fixture, cases: [], compositor: 'UNVERIFIED: screenshot/DOM observations only' };
+  const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const save = () => fs.writeFileSync(path.join(evidence, 'manual-receipt.json'), JSON.stringify(receipt, null, 2));
+  const check = async (id, operation) => {
+    const row = { id, zoom, status: 'UNVERIFIED' };
+    receipt.cases.push(row);
+    try {
+      await operation();
+      row.status = 'PASS';
+      await screenshot(`manual-${id}-${zoom}.png`);
+      row.screenshot = `manual-${id}-${zoom}.png`;
+    } catch (error) { row.status = 'FAIL'; row.error = error.stack; console.log(`FAIL ${id}: ${error.message}`); }
+    save();
+  };
+  const ready = () => waitPage('exact Visual', 'visualRendered?.source===window.CustomTabs.snapshotExactEditorContent()&&!readingRenderCompletion');
+  const find = (selector, text) => `([...viewer.querySelectorAll(${q(selector)})].find(n=>n.textContent===${q(text)}))`;
+  const select = async (selector, text, offset = 0, end = offset) => {
+    await page(`(() => { const host=${find(selector, text)}; if(!host) throw new Error('Missing '+${q(text)});
+      host.scrollIntoView({block:'center',behavior:'instant'}); host.focus({preventScroll:true});
+      const text=document.createTreeWalker(host,NodeFilter.SHOW_TEXT).nextNode();
+      getSelection().setBaseAndExtent(text??host,${offset},text??host,${end}); })()`);
+    await frame();
+  };
+  const at = async (selector, text, offset = 0) => page(`(() => {
+    const host=${find(selector, text)}; if(!host) throw new Error('Missing '+${q(text)});
+    host.scrollIntoView({block:'center',behavior:'instant'}); const r=document.createRange();
+    const text=document.createTreeWalker(host,NodeFilter.SHOW_TEXT).nextNode(); r.setStart(text??host,${offset}); r.collapse(true);
+    const box=r.getBoundingClientRect(); return {x:box.left,y:box.top+box.height/2}; })()`);
+  const mouse = async (point, count = 1) => {
+    await win.webContents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: count });
+    await win.webContents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: count });
+  };
+  const textAt = async (selector, text) => page(`(${find(selector, text)})?.textContent`);
+  const heading = async text => {
+    await page(`(() => { const h=[...viewer.querySelectorAll('h1,h2,h3,h4,h5,h6')].find(n=>n.textContent===${q(text)});
+      if(!h) throw new Error('Missing heading '+${q(text)}); h.scrollIntoView({block:'start',behavior:'instant'}); })()`);
+    await frame();
+  };
+  await check('P0', async () => {
+    const file = fs.readFileSync(fixture);
+    assert.equal(file.length, 526366);
+    assert.equal(sha(fixture), 'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
+    for (const [name, size, digest] of [
+      ['markaloo-file.png', 109363, '7d0f051cffe8442f9270826282426e0fb4e882a31f17cd4f10f147cee96bdd1d'],
+      ['markaloo-icon.png', 238151, 'dc9000006510aa46fd5dddeb6eed1cf1103a6c188db780131493e0c76823f989'],
+      ['markaloo-logo.png', 238151, 'dc9000006510aa46fd5dddeb6eed1cf1103a6c188db780131493e0c76823f989'],
+    ]) {
+      const target = path.join(path.dirname(fixture), name);
+      assert.equal(fs.statSync(target).size, size); assert.equal(sha(target), digest);
+    }
+    await open(fixture, 'Markaloo Visual Stress Document');
+    await page(`zoomLevel=${zoom};updateZoom()`);
+    await frame();
+    const scale = await page(`({zoom:zoomLevel,css:getComputedStyle(viewer).zoom,dpr:devicePixelRatio,viewport:visualViewport.scale,
+      width:innerWidth,height:innerHeight,screen:[screen.width,screen.height]})`);
+    assert.equal(scale.zoom, zoom); assert.equal(scale.css, String(zoom / 100));
+    assert.ok(Math.abs(scale.dpr - zoom / 100) < 0.02); receipt.scale = scale;
+    assert.equal(await page('!!viewer.querySelector("h1")&&!!document.querySelector("#wysiwyg-surface")'), true);
+  });
+  await check('P1', async () => {
+    assert.equal(await page('window.CustomTabs.getActiveTab()?.filePath'), fixture);
+    assert.equal(await page('window.CustomTabs.snapshotExactEditorContent()'), fs.readFileSync(fixture, 'utf8'));
+    assert.equal(await page('hasUnsavedChanges'), false);
+  });
+  await check('R1', async () => {
+    await ready();
+    const word = 'Duplicate row 001, field 01, review state pending';
+    const target = await page(`(() => { const t=viewer.querySelectorAll('table')[1], c=t.querySelector('td');
+      c.scrollIntoView({block:'center',behavior:'instant'}); const text=c.firstChild; const r=document.createRange();
+      r.setStart(text,2);r.collapse(true); const b=r.getBoundingClientRect();return {x:b.left,y:b.top+b.height/2}; })()`);
+    await mouse(target); await mouse(target, 2); await frame();
+    assert.equal(await page('getSelection().toString()'), 'Duplicate');
+    assert.equal(await page('tableCellDialog.open'), false);
+    assert.equal(await textAt('td', word), word);
+  });
+  await check('R2', async () => {
+    await ready();
+    const cell = 'viewer.querySelectorAll("table")[1].querySelector("td")';
+    await page(`(() => { const c=${cell}; c.scrollIntoView({block:'center',behavior:'instant'}); c.focus({preventScroll:true});
+      getSelection().selectAllChildren(c); })()`);
+    await frame();
+    assert.equal(await page(`getSelection().toString()`), 'Duplicate row 001, field 01, review state pending');
+    await shortcut('Delete');
+    await waitPage('R2 whole cell', `(${cell}).textContent===''`);
+    assert.equal(await page(`(${cell}).textContent`), '');
+    await click(action('undo')); await ready();
+    assert.equal(await page(`(${cell}).textContent`), 'Duplicate row 001, field 01, review state pending');
+  });
+  await check('R4', async () => {
+    await ready(); await heading('Tables');
+    const generation = await page('renderGeneration');
+    await pointer(action('advanced'), { scroll: false });
+    await waitPage('R4 usable Raw', 'document.activeElement===markdownEditor');
+    assert.equal(await page('renderGeneration'), generation);
+    const source = await exact(), at = source.indexOf('Duplicate row 001, field 01, review state pending');
+    await page(`markdownEditor.setSelectionRange(${at},${at+'Duplicate'.length});markdownEditor.focus()`);
+    await win.webContents.insertText('Changed');
+    await waitPage('R4 exact cell', 'viewer.querySelector("td")?.textContent.startsWith("Changed")');
+    assert.equal(await page('viewer.querySelector("td")?.textContent'), 'Changed row 001, field 01, review state pending');
+    await click('#exitEditBtn'); await ready();
+  });
+  await check('R5', async () => {
+    await ready(); await heading('Lists and links');
+    const bullet = 'Bullet 050: inspect this entry before moving to the next block.';
+    await select('li[contenteditable=true],li>span[contenteditable=true]', bullet, bullet.length);
+    await shortcut('Enter');
+    await waitPage('R5 Enter', 'document.activeElement?.closest("li")&&document.activeElement.textContent===""');
+    await win.webContents.insertText('Q');
+    await waitPage('R5 key', 'document.activeElement?.textContent==="Q"');
+    assert.equal(await page('document.activeElement?.textContent'), 'Q');
+  });
+  await check('R6', async () => {
+    await ready(); await heading('Code and prose');
+    const paragraph = 'Passage 054, checkpoint 01';
+    const host = `([...viewer.querySelectorAll('p[contenteditable=true]')].find(n=>n.textContent.startsWith(${q(paragraph)})))`;
+    await page(`(() => { const h=${host};if(!h)throw new Error('No passage');h.scrollIntoView({block:'center',behavior:'instant'});
+      h.focus({preventScroll:true});const t=h.firstChild;getSelection().collapse(t,t.length); })()`);
+    await shortcut('Enter');
+    await waitPage('R6 Enter', 'document.activeElement?.classList.contains("wysiwyg-gap")');
+    await win.webContents.insertText('T');
+    await waitPage('R6 key', 'document.activeElement?.textContent==="T"');
+    assert.equal(await page('document.activeElement?.textContent'), 'T');
+  });
+  await check('S5', async () => {
+    await ready(); await heading('Middle checkpoint');
+    const before = await exact();
+    await pointer(action('advanced'), { scroll: false });
+    await waitPage('S5 Advanced', 'document.activeElement===markdownEditor');
+    assert.equal(await exact(), before);
+    await click('#exitEditBtn'); await ready();
+    assert.equal(await exact(), before);
+  });
+  await check('S6', async () => {
+    await ready();
+    await page(`(() => { const target=[...document.querySelectorAll('#indexList a,.index-item')].find(n=>n.textContent==='End checkpoint');
+      if(!target)throw new Error('No TOC target'); target.id='manual-toc-target'; })()`);
+    await pointer('#manual-toc-target', { scroll: false });
+    await waitPage('S6 TOC', 'viewer.querySelector("h2")?.textContent!==null');
+    assert.equal(await page(`!![...viewer.querySelectorAll('h1,h2,h3')].find(n=>n.textContent==='End checkpoint')`), true);
+  });
+  await check('S9', async () => {
+    await ready(); await heading('Source-only and sanitized markup');
+    assert.equal(await page(`!!viewer.querySelector('details')&&!!viewer.querySelector('u')&&!!viewer.querySelector('pre code')`), true);
+    assert.equal(await page(`!!viewer.querySelector('pre code.language-javascript')`), true);
+  });
+  await check('S10', async () => {
+    await ready(); await heading('Images');
+    await page(`for(const image of viewer.querySelectorAll('img')) { image.scrollIntoView({block:'center',behavior:'instant'}); }`);
+    await frame();
+    const images = await page(`([...viewer.querySelectorAll('img')].map(i=>({alt:i.alt,complete:i.complete,width:i.naturalWidth})))`);
+    assert.equal(images.length >= 4, true);
+    assert.equal(images.every(image => image.complete && image.width > 0), true);
+  });
+  await check('S11', async () => {
+    await ready(); await heading('Diagrams');
+    const diagrams = await page(`viewer.querySelectorAll('.mermaid svg').length`);
+    assert.ok(diagrams >= 2);
+  });
+  const remaining = ['R3', 'R7', 'E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'E10', 'E11',
+    'S1', 'S2', 'S3', 'S4', 'S7', 'S8', 'S12', 'S13', 'S14', 'S15', 'S16', 'S17'];
+  for (const id of remaining) receipt.cases.push({ id, zoom, status: 'UNVERIFIED', reason: 'Not executed by this bounded native route' });
+  save();
+  return receipt.cases.filter(row => row.status !== 'UNVERIFIED').map(row => row.status === 'PASS');
+};

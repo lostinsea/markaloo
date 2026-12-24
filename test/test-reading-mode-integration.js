@@ -2179,6 +2179,8 @@ test("typing during a clean exit's render wait keeps the dirty editor open", asy
     setTimeout(callback, delay) { assert.equal(delay, 1); preview = callback; return 74; },
     clearTimeout() {},
     historyRestore() { historyRestores++; },
+    currentAdvancedPosition: () => null,
+    advancedSequence: null,
     confirmUnsavedAction: async () => { confirmations++; return { approved: false, isCurrent: () => true }; },
   });
   for (const name of ["normaliseReloadSnapshot", "sameReloadDocument", "setDocumentDirtyState",

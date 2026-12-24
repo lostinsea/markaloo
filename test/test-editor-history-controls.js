@@ -120,7 +120,7 @@ function fixture() {
   const scroll = vm.runInContext(`(() => {
     let owner = null, pendingSource = false, committed = null, anchors = [], dirty = false, frame = 0;
     let pendingNestedWheel = null, deferPassiveSync = false, previewAnchorHost = null;
-    let lastReadingCaptureFailure = null;
+    let lastReadingCaptureFailure = null, tablePreviewRefusal = null;
     const scrollPoints = { editor: [], preview: [] }, editor = markdownEditor;
     const active = () => isEditMode, frozen = () => frozenForShutdown();
     const identity = () => currentDocumentActionOwner();

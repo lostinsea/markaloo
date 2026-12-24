@@ -111,10 +111,11 @@ async function open(name, heading) {
   await command('Runtime.enable');
   await waitPage('installed product runtime', `!!window.markaloo && window.markaloo.visualPreviewPackaged === true &&
     !!window.CustomTabs && typeof currentFilePath !== "undefined"`);
-  const run = fixture ? require('./perf-140.cjs') : scenario;
+  const run = process.env.MARKALOO_INSTALLED_140_MANUAL ? require('./manual-140.cjs') :
+    fixture ? require('./perf-140.cjs') : scenario;
   const results = await run({ win, evidence, fixture, action, open, page, frame, waitPage, pointer, click, shortcut,
     exact: () => page('window.CustomTabs.snapshotExactEditorContent()'), screenshot });
-  assert.ok(results.every(Boolean));
+  assert.ok(results.length && results.every(Boolean));
   console.log(`INSTALLED 140: ${results.length} passed`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
   socket?.close();

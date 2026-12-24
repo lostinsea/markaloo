@@ -35,6 +35,14 @@ test('140 word double-click selects painted text but not table padding', () => {
   assert.equal(context.run({ detail: 2, clientX: 20, clientY: 15 }, cell, selection), true);
   assert.equal(context.run({ detail: 2, clientX: 80, clientY: 15 }, cell, selection), false);
   assert.equal(context.run({ detail: 1, clientX: 20, clientY: 15 }, cell, selection), false);
+  const text = { nodeType: 3 };
+  let end = 10, selected;
+  const word = { collapsed: false, startContainer: text, endContainer: text, startOffset: 0, endOffset: 10,
+    toString: () => 'Duplicate ', setEnd(node, offset) { end = offset; },
+    getClientRects: () => [{ left: 10, top: 10, width: 20, height: 10, right: 30, bottom: 20 }] };
+  assert.equal(context.run({ detail: 2, clientX: 20, clientY: 15 }, cell,
+    { rangeCount: 1, getRangeAt: () => word, setBaseAndExtent: (a, b, c, d) => { selected = [a, b, c, d]; } }), true);
+  assert.equal(end, 9); assert.deepEqual(selected, [text, 0, text, 9]);
 });
 
 test('140 whole-cell deletion clears list frames and keeps an empty-root caret', () => {
@@ -192,4 +200,15 @@ test('140 single terminal newline can mount its inserted paragraph', () => {
 
 test('140 raw focus is scheduled without the old 520 ms delay', () => {
   assert.equal(renderer.replace(/\r\n/g, '\n').includes('markdownEditor.focus({ preventScroll: true });\n      }, 170);'), true);
+});
+
+test('140 double-click trims Blink trailing word whitespace', () => {
+  assert.equal(doubleClick.includes('if (trailing) {'), true);
+  assert.equal(doubleClick.includes('selection.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, end);'), true);
+});
+
+test('140 ordinary raw input retires Reading intent without consuming Advanced ownership', () => {
+  const input = between(renderer, 'function publishReadingViewportInput(', 'function readingInputContext(');
+  assert.equal(input.includes("if (event.type !== 'keydown' &&"), true);
+  assert.equal(input.includes('!currentAdvancedPosition(currentDocumentActionOwner()))) readingViewport.beginChange(true);'), true);
 });

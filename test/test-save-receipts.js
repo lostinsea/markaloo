@@ -925,7 +925,8 @@ function visualFieldActor({ empty = false } = {}) {
   }
   const mapping = project(17);
   const context = vm.createContext({
-    window: page, document, Event, Option: class { constructor(_name, value) { this.value = value; } },
+    window: page, document: Object.assign(document, { getElementById: () => null }), Node: { ELEMENT_NODE: 1 },
+    Event, Option: class { constructor(_name, value) { this.value = value; } },
     FormData: class { constructor(form) { return [...form.descendants()].filter(node => node.name)
       .map(node => [node.name, node.value]); } },
     session: draft, owner: 1, mapping, visualRendered: mapping, visualRepaintReservation: null,
@@ -969,6 +970,7 @@ function visualFieldActor({ empty = false } = {}) {
     currentDocumentActionOwner: () => liveTab, editorModeRevision: 0,
     showNotification: text => notifications.push(text),
     hideDocumentContextMenus() {}, tableColumnSizing: { reset() {} },
+    getViewerScroller: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 100 }), scrollTop: 0, scrollLeft: 0 }),
     readingViewport: { invalidate() {}, capturePermit: () => ({}), beginRequest: () => ({}), isPermitCurrent: () => true },
     editorScroll: { start() {}, source: content => content, retirePreview() {} }, captureReadingAdmission: () => null,
     buildTableOfContents() {}, tocTracking: { retirePreview() {} },
@@ -1006,10 +1008,11 @@ function visualFieldActor({ empty = false } = {}) {
     "var fieldDialog = createFieldDialog((fieldSettled, restoreGap) => {\n" +
     "  recordFieldStatus(fieldDialog.hasChangedDraft()); callbacks.editingStatusChanged(fieldSettled, restoreGap);\n" +
     "});\n" +
-    "var visualSurface = { hasChangedFieldDraft: fieldDialog.hasChangedDraft, get composing() { return composing; }, owner,\n" +
+    "var visualSurface = { hasChangedFieldDraft: fieldDialog.hasChangedDraft, capturePresentationSelection: () => null,\n" +
+    "  get composing() { return composing; }, owner,\n" +
     between(surface, "    beforeRender(", "\n    show(") + "};\n" +
     between(renderer, "function prepareOwnedEditorRead(", "\nwindow.installMergedEditorSource") +
-    between(renderer, "function switchVisualPresentation(", "  ++editorModeRevision;") + "return 'admitted';\n}\n" +
+    between(renderer, "function switchVisualPresentation(", "  const revision = ++editorModeRevision;") + "return 'admitted';\n}\n" +
     between(renderer, "function saveMarkdownFile(", "  if (!currentFilePath)") + "return 'admitted';\n}\n" +
     between(renderer, "function commitVisualSource(", "    code.local =") + "}\nreturn true;\n}\n" +
     between(renderer, "function isCurrentVisualSource(", "\nfunction keepsVisualCodeSpecialBlocks(") +
@@ -2812,7 +2815,7 @@ async function runLayoutFailureActor(scenario) {
       "const callbacks = {\n" + between(renderer, "    editingStatusChanged: ", "\n    undo:") + "\n};\n" +
       between(renderer, "function prepareOwnedEditorRead(", "\nwindow.installMergedEditorSource") +
       between(surface, "  function blockComposition(", "\n  window.addEventListener('pointerdown'") +
-      "\nconst visualSurface = { get composing() { return composing; }, hasChangedFieldDraft: () => false };",
+      "\nconst visualSurface = { get composing() { return composing; }, hasChangedFieldDraft: () => false, capturePresentationSelection: () => null };",
       visualContext,
     );
     startVisualComposition = () => {
