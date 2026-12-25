@@ -100,6 +100,9 @@ async function run({ win, evidence, fixture, action, open, page, frame, waitPage
   const body = async label => {
     const file = `${item.id}-${label}.png`;
     await screenshot(file);
+    // Screenshot capture and compositor work must settle before a timed key;
+    // otherwise CDP can queue the next trusted input behind that capture.
+    await frame();
     receipt.screenshots ||= []; receipt.screenshots.push(file);
   };
   const settle = () => waitPage('exact Advanced projection', 'visualRendered?.source===window.CustomTabs.snapshotExactEditorContent()&&!readingRenderCompletion', 18000);
