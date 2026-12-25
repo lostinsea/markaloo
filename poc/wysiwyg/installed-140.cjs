@@ -8,7 +8,7 @@ const scenario = require('./editor-140.cjs');
 const executable = process.env.MARKALOO_PREVIEW_EXE;
 const evidence = process.env.MARKALOO_INSTALLED_140_EVIDENCE;
 const fixture = process.env.MARKALOO_INSTALLED_140_FIXTURE;
-const zoom = process.env.MARKALOO_INSTALLED_140_CONTROL === '100' ? 1 : 1.4;
+const zoom = process.env.MARKALOO_FOLLOWUP_SCALE === '1' ? 1 : process.env.MARKALOO_INSTALLED_140_CONTROL === '100' ? 1 : 1.4;
 if (!executable || !evidence || !path.isAbsolute(executable) || !path.isAbsolute(evidence)) {
   throw new Error('Set MARKALOO_PREVIEW_EXE and MARKALOO_INSTALLED_140_EVIDENCE to absolute paths');
 }
@@ -142,7 +142,8 @@ async function open(name, heading) {
   await command('Runtime.enable');
   await waitPage('installed product runtime', `!!window.markaloo && window.markaloo.visualPreviewPackaged === true &&
     !!window.CustomTabs && typeof currentFilePath !== "undefined"`);
-  const run = process.env.MARKALOO_INSTALLED_FOLLOWUP ? require('./followup-140.cjs') :
+  const run = process.env.MARKALOO_ADVANCED_CASE ? require('./advanced-gaps.cjs').run :
+    process.env.MARKALOO_INSTALLED_FOLLOWUP ? require('./followup-140.cjs') :
     process.env.MARKALOO_INSTALLED_140_APPLICATION ? require('./application-matrix.cjs') :
     process.env.MARKALOO_TIMING_CASE ? require('./timing-matrix.cjs') :
     process.env.MARKALOO_INSTALLED_140_MANUAL ? require('./manual-140.cjs') :

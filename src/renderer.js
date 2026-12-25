@@ -2498,7 +2498,11 @@ function rememberReadingMermaidSvg(pre) {
 
 const editorScroll = window.createEditorScroll({
   editor: markdownEditor, preview: viewer,
-  active: () => isEditMode && !contentWrapper.classList.contains('visual-edit'),
+  // The large Advanced opening class is a layout optimization, not a mode:
+  // Raw can receive input before the split class lands, and its local table
+  // proof must stay active throughout that interval.
+  active: () => isEditMode && (!contentWrapper.classList.contains('visual-edit') ||
+    window.markaloo?.wysiwygPocEnabled && advancedSequence === fileOpenSequence),
   frozen: frozenForShutdown,
   // Watcher ownership also advances on Save; only document admission fences this map.
   identity: () => fileOpenSequence, scale: scrollerScale,

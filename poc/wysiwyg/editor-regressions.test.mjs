@@ -560,6 +560,21 @@ test('140 Advanced Mermaid declined and rejected patches await exactly one full 
         return Promise.resolve();
       },
     });
+
+    test('140 Advanced large opening keeps table scroll ownership before the split class lands', () => {
+      const declaration = renderer.split('\n').find(line => line.includes('active: () => isEditMode &&'));
+      assert.ok(declaration);
+      const context = vm.createContext({
+        isEditMode: true, contentWrapper: { classList: { contains: () => true } },
+        window: { markaloo: { wysiwygPocEnabled: true } }, advancedSequence: 1, fileOpenSequence: 1,
+      });
+      vm.runInContext(`globalThis.run=({${declaration.trim()}}).active;`, context);
+      assert.equal(context.run(), true);
+      context.advancedSequence = null;
+      assert.equal(context.run(), false);
+      context.contentWrapper.classList.contains = () => false;
+      assert.equal(context.run(), true);
+    });
     vm.runInContext(`${patch}\nglobalThis.run=patchAdvancedPreview;`, context);
     assert.equal(context.run(entry, projection, 2, 1, {}), true);
     await new Promise(resolve => setImmediate(resolve));
