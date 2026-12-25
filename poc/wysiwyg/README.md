@@ -38,6 +38,16 @@ document and its three adjacent images. Set `MARKALOO_PREVIEW_EXE`,
 The report records DOM/RAF timing and screenshot capture separately; it does
 not claim compositor-paint timing.
 
+The reported 0.15.0 regressions have a separate repeatable native matrix:
+`node poc/wysiwyg/reported-regressions.cjs` in Windows Sandbox. Set
+`REGRESSION_EXE` to Electron, `REGRESSION_APP` to this checkout, `REGRESSION_FIXTURE`
+to the canonical stress file, `REGRESSION_EVIDENCE` to an empty output directory,
+and `REGRESSION_ZOOM` to `140` or `100`. It copies and edits its own fixture,
+uses native mouse/keyboard input, verifies font loading and exact list deletion,
+and checks toolbar/keyboard history followed by typing and deletion in the same
+live table. It captures each Advanced target separately from mounted DOM and
+generation evidence; screenshots must still be viewed independently.
+
 ### Preview package handoff
 
 Build and verify in Windows Sandbox with Git available and a clean checkout
@@ -60,6 +70,10 @@ directory also contains `preview-build-provenance.json` with the installer,
 unpacked ASAR and EXE hashes. The whole ASAR hash covers generated and vendored
 dependencies too, but the Git witnesses do not independently verify them.
 This record is **not** a handoff receipt.
+The checkout's generated `fonts/` is gitignored: private builds copy the
+tracked `assets/fonts/FiraCode-*.ttf` before packaging and bind their Git blob
+and SHA-256 witnesses to the installed `fonts/` paths. This prevents a fresh
+worktree from silently shipping Segoe fallback instead of Fira Code.
 
 Install this exact installer into a fresh Sandbox installation directory,
 then verify the actual installed files and the exact fixture being handed

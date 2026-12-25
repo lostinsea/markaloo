@@ -140,6 +140,9 @@ const editor140SourceChecks = [
   /^140 Advanced canonical blank seams select local edits at exact mounted boundaries$/,
   /^140 Advanced first key splices LF source without building a whole-document offset array$/,
   /^140 wide Advanced table key avoids breakout remeasurement for a single nonspace edit$/,
+  /^mapped list drag resolves the painted end when Blink reports the parent LI at zero$/,
+  /^Shift\+Right crosses separate list hosts and continues extending from the viewer$/,
+  /^private preview copies tracked Fira faces and binds them in the ASAR manifest$/,
 ];
 const splitJoinChecks = {
   join: /^Visual boundary Backspace presents the trusted split join$/,
@@ -5320,6 +5323,30 @@ const REVERTS = [
       /^Main reserves the actual selected owner, not a generically known tab$/,
       /^layout failure close boundary: durable$/,
     ],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1883", what: "clamp a mapped list drag at the parent LI caret instead of its painted end",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: EDITOR_140_SOURCE_SUITE,
+    from: "if (clientX > rect.left + rect.width / 2) offset = host.text.length;",
+    to: "if (clientX > rect.left + rect.width / 2) offset = 0;",
+    expect: [editor140SourceChecks[43]], mustPass: [editor140SourceChecks[0]],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1884", what: "let native Shift selection clamp when the anchor and focus use different list hosts",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: EDITOR_140_SOURCE_SUITE,
+    from: "event.target === viewer || anchorHost && anchorHost !== origin",
+    to: "event.target === viewer || false && anchorHost !== origin",
+    expect: [editor140SourceChecks[44]], mustPass: [editor140SourceChecks[0]],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1885", what: "build private previews without copying the tracked Fira fonts",
+    file: path.join(ROOT, "poc", "wysiwyg", "preview-builder.cjs"), suite: EDITOR_140_SOURCE_SUITE,
+    from: 'fs.copyFileSync(path.join(ROOT, "assets", "fonts", file), path.join(fonts, file));',
+    to: 'fs.copyFileSync(path.join(ROOT, "missing-fonts", file), path.join(fonts, file));',
+    expect: [editor140SourceChecks[45]], mustPass: [editor140SourceChecks[0]],
     requireMustPassAssertions: true, requireExactFailures: true,
   },
   {

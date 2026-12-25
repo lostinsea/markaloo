@@ -58,6 +58,19 @@ test("a clean older Git commit names the missing required fix", t => {
   assert.throws(() => sourceManifest(dir, stale, { fixes: [fix] }), new RegExp(`${fixName} \\(${fix.commit}\\).*missing from source ${stale}`));
 });
 
+test("preview source manifest binds the actual tracked Fira face bytes", t => {
+  const dir = path.join(scratch(t), "git");
+  const { git, fix } = localSource(dir);
+  const face = "FiraCode-Regular.ttf", file = `assets/fonts/${face}`, bytes = Buffer.from("tracked Fira face");
+  fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+  fs.writeFileSync(path.join(dir, file), bytes);
+  git("add", file);
+  git("commit", "--quiet", "-m", "font");
+  const revision = git("rev-parse", "HEAD");
+  const manifest = sourceManifest(dir, revision, { fixes: [fix], previewFiles: [], fonts: [face] });
+  assert.deepEqual(manifest.fonts[face], { blob: git("rev-parse", `HEAD:${file}`), sha256: sha256(bytes) });
+});
+
 test("the default Preview policy requires the fixes missing from the stale ASAR and the BA45 fixture", t => {
   const dir = path.join(scratch(t), "git");
   const { fix } = localSource(dir);
@@ -77,7 +90,7 @@ test("the default Preview policy requires the fixes missing from the stale ASAR 
     }
     return true;
   });
-  assert.deepEqual(sourceManifest(dir, fix.commit, { fixes: [fix], previewFiles: [] }).fixture, {
+  assert.deepEqual(sourceManifest(dir, fix.commit, { fixes: [fix], previewFiles: [], fonts: [] }).fixture, {
     bytes: 526366, sha256: "ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300",
   });
 });
@@ -86,7 +99,7 @@ async function setup(t) {
   const dir = scratch(t);
   const checkout = path.join(dir, "git");
   const { stale, fix, git } = localSource(checkout);
-  const source = sourceManifest(checkout, fix.commit, { fixes: [fix], previewFiles: [] });
+  const source = sourceManifest(checkout, fix.commit, { fixes: [fix], previewFiles: [], fonts: [] });
   assert.deepEqual(source.files[witness], {
     blob: git("rev-parse", `HEAD:${witness}`), sha256: sha256(after),
   });

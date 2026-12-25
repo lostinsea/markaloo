@@ -18,6 +18,8 @@ const FIXTURE = {
   bytes: 526366,
   sha256: "ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300",
 };
+const FONTS = ["FiraCode-Regular.ttf", "FiraCode-Bold.ttf", "FiraCode-Light.ttf",
+  "FiraCode-Medium.ttf", "FiraCode-SemiBold.ttf", "LICENSE-FiraCode.txt"];
 
 const visual = "poc/wysiwyg/markaloo.mjs";
 const source = "poc/wysiwyg/source.mjs";
@@ -68,7 +70,7 @@ function requireFixes(root, revision, fixes) {
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-function sourceManifest(root, revision, { fixes = REQUIRED_FIXES, previewFiles = PREVIEW_FILES } = {}) {
+function sourceManifest(root, revision, { fixes = REQUIRED_FIXES, previewFiles = PREVIEW_FILES, fonts: fontFiles = FONTS } = {}) {
   if (!/^[a-f0-9]{40}$/.test(revision || "")) {
     throw new Error("expected an independently selected, full lowercase Git source revision");
   }
@@ -88,6 +90,11 @@ function sourceManifest(root, revision, { fixes = REQUIRED_FIXES, previewFiles =
     const blob = gitText(root, "rev-parse", "--verify", `${revision}:${file}`);
     return [file, { blob, sha256: sha256(git(root, ["cat-file", "blob", blob])) }];
   }));
+  const fonts = Object.fromEntries(fontFiles.map(file => {
+    const name = `assets/fonts/${file}`;
+    const blob = gitText(root, "rev-parse", "--verify", `${revision}:${name}`);
+    return [file, { blob, sha256: sha256(git(root, ["cat-file", "blob", blob])) }];
+  }));
   return {
     schema: 1,
     revision,
@@ -96,6 +103,7 @@ function sourceManifest(root, revision, { fixes = REQUIRED_FIXES, previewFiles =
     main: pkg.main,
     fixes,
     files,
+    fonts,
     fixture: FIXTURE,
   };
 }
@@ -165,6 +173,14 @@ function checkAsar(file, expected) {
       }
     } catch (error) {
       failures.push(`${name}${fixes ? ` [${fixes}]` : ""}: ${error.message}`);
+    }
+  }
+  for (const [name, witness] of Object.entries(expected.fonts || {})) {
+    try {
+      const bytes = extract(`fonts/${name}`);
+      if (sha256(bytes) !== witness.sha256) throw new Error(`stale SHA-256: expected ${witness.sha256}, got ${sha256(bytes)}`);
+    } catch (error) {
+      failures.push(`fonts/${name}: ${error.message}`);
     }
   }
   if (failures.length) throw new Error(`ASAR ${file}:\n${failures.join("\n")}`);

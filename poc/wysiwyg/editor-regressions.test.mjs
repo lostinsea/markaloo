@@ -270,6 +270,39 @@ test('140 ordinary empty list host retains its canonical insertion slot', () => 
   assert.equal(host.emptyPath, null);
 });
 
+test('mapped list drag resolves the painted end when Blink reports the parent LI at zero', () => {
+  const method = between(surface, '  function mousePoint(', '  viewer.addEventListener(\'pointerdown\'');
+  const element = { parentElement: {}, contains: () => false, getBoundingClientRect: () => ({ right: 100, left: 10, width: 90 }) };
+  const host = { element, text: 'Beta', run: 1 };
+  const target = { matches: () => true, contains: node => node === element };
+  element.parentElement = target;
+  const context = vm.createContext({ hostFor: () => null, listTextHosts: new Map([[element, host]]),
+    mappedPoint: () => null, document: { caretPositionFromPoint: () => ({ offsetNode: target, offset: 0 }) },
+    domTextOffset: () => null });
+  vm.runInContext(`${method}\nglobalThis.run=mousePoint;`, context);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.run({ clientX: 101, clientY: 10 }, target))),
+    { host: { element: { parentElement: {} }, text: 'Beta', run: 1 }, offset: 4 });
+});
+
+test('Shift+Right crosses separate list hosts and continues extending from the viewer', () => {
+  const method = between(surface, '  function moveShiftArrow(', '  function moveArrow(');
+  assert.match(method, /event\.target === viewer \|\| anchorHost && anchorHost !== origin/);
+  assert.match(method, /selection\.setBaseAndExtent\(\.\.\.anchor, \.\.\.point\)/);
+  assert.match(method, /selection\.setBaseAndExtent\(\.\.\.anchor, \.\.\.end\)/);
+  assert.match(method, /nextArrowHost\(origin\.element, step\)/);
+  assert.match(method, /domTextOffset\(anchorHost\.element, \.\.\.anchor\)/);
+  assert.match(surface, /!heldCross\.keyboard && heldCross/);
+});
+
+test('private preview copies tracked Fira faces and binds them in the ASAR manifest', () => {
+  const builder = read('./preview-builder.cjs'), provenance = read('./preview-provenance.cjs');
+  assert.match(builder, /fs\.copyFileSync\(path\.join\(ROOT, "assets", "fonts", file\), path\.join\(fonts, file\)\)/);
+  assert.match(provenance, /const FONTS = \["FiraCode-Regular\.ttf", "FiraCode-Bold\.ttf"/);
+  assert.match(provenance, /"FiraCode-SemiBold\.ttf", "LICENSE-FiraCode\.txt"/);
+  assert.match(provenance, /extract\(`fonts\/\$\{name\}`\)/);
+  assert.match(provenance, /sha256\(bytes\) !== witness\.sha256/);
+});
+
 test('140 mid-paragraph Enter validates only the split paragraph', () => {
   assert.equal(surface.includes("(projectsProse(action) || trustedSplit) ? host.block"), true);
   assert.ok(surface.indexOf('const trustedSplit =') < surface.indexOf('const proseRange ='));

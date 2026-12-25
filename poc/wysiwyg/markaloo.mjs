@@ -417,6 +417,7 @@ export function createSurface(viewer, callbacks) {
   let compositionErrorRevision = 0;
   let checkRecoveryFocus = false;
   let dragStart = null, suppressDragClick = false, heldCross = null;
+  let tableDrag = null;
   const dragHighlight = 'markaloo-visual-drag';
   function cancelMouseDrag() {
     if (dragStart?.crossed) CSS.highlights.delete(dragHighlight);
@@ -433,10 +434,12 @@ export function createSurface(viewer, callbacks) {
     if (heldCross && !viewer.contains(event.target)) clearHeldCross();
   }, true);
   window.addEventListener('keydown', event => {
+    if (event.isTrusted && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') clearHeldCross();
     if (!heldCross || heldCross.source !== session?.source || !current() || shell.hidden ||
         event.ctrlKey || event.altKey || event.metaKey) return;
     if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Tab', 'Escape'].includes(event.key)) {
-      clearHeldCross(); return;
+      if (!event.shiftKey || !['ArrowLeft', 'ArrowRight'].includes(event.key)) clearHeldCross();
+      return;
     }
     if (!viewer.contains(event.target) || !['Delete', 'Backspace'].includes(event.key) ||
         !deleteSelectedLists(true)) return;
@@ -1226,7 +1229,7 @@ export function createSurface(viewer, callbacks) {
 
   function deleteSelectedLists(preview = false) {
     const selection = document.getSelection();
-    const held = heldCross?.source === session.source && heldCross;
+    const held = heldCross?.source === session.source && !heldCross.keyboard && heldCross;
     if (selection.isCollapsed && !held) return false;
     const a = held ? listSelectionEndpoint(held.start.host.element, held.start.offset) :
       listSelectionEndpoint(selection.anchorNode, selection.anchorOffset);
@@ -1244,7 +1247,9 @@ export function createSurface(viewer, callbacks) {
     if (result.status === 'changed') {
       clearHeldCross();
       notify('');
-      const a = held?.start.host.element.closest('li'), b = held?.end.host.element.closest('li');
+      const rowAt = node => (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest('li');
+      const a = held ? held.start.host.element.closest('li') : rowAt(selection.anchorNode);
+      const b = held ? held.end.host.element.closest('li') : rowAt(selection.focusNode);
       const rows = a && b ? [...viewer.querySelectorAll('li')].filter(row => {
         const position = row.compareDocumentPosition(a), end = row.compareDocumentPosition(b);
         return row === a || row === b || (position & Node.DOCUMENT_POSITION_PRECEDING) &&
@@ -1450,10 +1455,66 @@ export function createSurface(viewer, callbacks) {
     return false;
   }
 
+  function moveShiftArrow(event) {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || !event.isTrusted || event.defaultPrevented ||
+        event.ctrlKey || event.altKey || event.metaKey) return false;
+    const selection = document.getSelection();
+    if (selection.rangeCount !== 1) return false;
+    const origin = hostFor(selection.focusNode) ?? mappedPoint(selection.focusNode, selection.focusOffset);
+    const anchorHost = hostFor(selection.anchorNode) ?? mappedPoint(selection.anchorNode, selection.anchorOffset);
+    if (!origin || event.target !== document.activeElement ||
+        event.target !== origin.element && event.target !== viewer && event.target !== anchorHost?.element) return false;
+    const offset = domTextOffset(origin.element, selection.focusNode, selection.focusOffset);
+    const length = origin.node?.content.size ?? origin.text.length;
+    const step = (event.key === 'ArrowRight') !== (getComputedStyle(origin.element).direction === 'rtl') ? 1 : -1;
+    if (offset == null) return false;
+    const anchor = [selection.anchorNode, selection.anchorOffset];
+    const anchorOffset = anchorHost && domTextOffset(anchorHost.element, ...anchor);
+    const extend = point => {
+      event.preventDefault();
+      event.stopPropagation();
+      selection.setBaseAndExtent(...anchor, ...point);
+      if (anchorHost && anchorHost !== origin) {
+        heldCross = { start: { host: anchorHost, offset: anchorOffset }, end: { host: origin, offset: domTextOffset(origin.element, ...point) },
+          source: session.source, keyboard: true };
+        paintCross(heldCross.start, heldCross.end);
+      }
+    };
+    if ((event.target === viewer || anchorHost && anchorHost !== origin) &&
+        (step > 0 ? offset < length : offset > 0)) {
+      const text = origin.node?.textContent ?? origin.text;
+      const segment = graphemes.segment(text).containing(step > 0 ? offset : offset - 1);
+      const point = segment && pointAt(origin.element, step > 0 ? segment.index + segment.segment.length : segment.index);
+      if (!point) return false;
+      extend(point);
+      revealCaret(origin.element);
+      return true;
+    }
+    if (step > 0 ? offset !== length : offset !== 0) return false;
+    const next = nextArrowHost(origin.element, step)?.host;
+    if (!next || (origin.block.type !== 'list' && origin.run == null) ||
+        (next.block.type !== 'list' && next.run == null)) return false;
+    const end = pointAt(next.element, step > 0 ? 0 : next.node?.content.size ?? next.text.length);
+    if (!end) return false;
+    if (origin.element !== next.element && !viewer.contains(anchor[0])) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (document.activeElement !== viewer) viewer.focus({ preventScroll: true });
+    selection.setBaseAndExtent(...anchor, ...end);
+    if (anchorHost) {
+      heldCross = { start: { host: anchorHost, offset: anchorOffset }, end: { host: next, offset: step > 0 ? 0 :
+        next.node?.content.size ?? next.text.length }, source: session.source, keyboard: true };
+      paintCross(heldCross.start, heldCross.end);
+    }
+    revealCaret(next.element);
+    return true;
+  }
+
   function moveArrow(event) {
+    if (event.shiftKey) return moveShiftArrow(event);
     const vertical = event.key === 'ArrowUp' || event.key === 'ArrowDown';
     if (!vertical && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' ||
-        !event.isTrusted || event.defaultPrevented || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+        !event.isTrusted || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return false;
     const selection = document.getSelection();
     const origin = document.activeElement;
     if (event.target !== origin || selection.rangeCount !== 1 || !selection.isCollapsed) return false;
@@ -3057,11 +3118,26 @@ export function createSurface(viewer, callbacks) {
   });
   viewer.addEventListener('drop', event => { if (current()) event.preventDefault(); });
   function mousePoint({ clientX, clientY }, target) {
-    const host = hostFor(target) ?? listTextHosts.get(target);
-    if (!host) return null;
     const position = document.caretPositionFromPoint(clientX, clientY);
+    let host = hostFor(position?.offsetNode) ?? (position && mappedPoint(position.offsetNode, position.offset)) ??
+      hostFor(target) ?? listTextHosts.get(target);
+    if (!host && target?.matches('li,p')) {
+      const runs = [...listTextHosts.values()].filter(entry => entry.element.parentElement === target);
+      const distance = entry => {
+        const rect = entry.element.getBoundingClientRect();
+        return Math.abs(clientY - (rect.top + rect.height / 2)) + Math.max(rect.left - clientX, 0, clientX - rect.right);
+      };
+      host = runs.sort((a, b) => distance(a) - distance(b))[0];
+    }
+    if (!host) return null;
     let offset = position && domTextOffset(host.element, position.offsetNode, position.offset);
-    if (offset == null && host.element.contains(target)) {
+    if (target !== host.element && target.contains(host.element) &&
+        (offset == null || position?.offsetNode === host.element && position.offset === 0)) {
+      const rect = host.element.getBoundingClientRect();
+      if (clientX > rect.left + rect.width / 2) offset = host.text.length;
+      else if (clientX <= rect.left + rect.width / 2) offset = 0;
+    }
+    if (offset == null && (host.element.contains(target) || target.contains(host.element))) {
       const text = document.createTreeWalker(host.element, NodeFilter.SHOW_TEXT).nextNode();
       if (text) {
         const range = document.createRange();
@@ -3077,6 +3153,52 @@ export function createSurface(viewer, callbacks) {
     }
     return offset == null ? null : { host, offset: Math.min(offset, host.node?.content.size ?? host.text.length) };
   }
+  function tableMousePoint(cell, x, y) {
+    const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let closest = null, distance = Infinity;
+    for (let node; (node = walk.nextNode());) {
+      for (let offset = 0; offset <= node.length; offset++) {
+        range.setStart(node, offset); range.collapse(true);
+        const rect = range.getBoundingClientRect();
+        if (!rect.height) continue;
+        const d = Math.abs(rect.left - x) + Math.abs(rect.top + rect.height / 2 - y) * 3;
+        if (d < distance) { distance = d; closest = [node, offset]; }
+      }
+    }
+    return closest;
+  }
+  viewer.addEventListener('pointerdown', event => {
+    if (!event.isTrusted || event.button !== 0 || !current() || composing) return;
+    const cell = event.target.closest('td,th');
+    if (isTableInput(cell)) focusTableInput(cell);
+  }, true);
+  viewer.addEventListener('mousedown', event => {
+    tableDrag = null;
+    if (!event.isTrusted || event.button !== 0 || !current() || composing) return;
+    const cell = event.target.closest('td,th');
+    if (isTableInput(cell)) {
+      const point = tableMousePoint(cell, event.clientX, event.clientY);
+      if (point) tableDrag = { cell, start: point, moved: false };
+    }
+  }, true);
+  viewer.addEventListener('mousemove', event => {
+    if (!tableDrag || !event.isTrusted || !(event.buttons & 1) || !current() || composing) return;
+    const { cell, start } = tableDrag;
+    if (event.target.closest('td,th') !== cell) return;
+    const end = tableMousePoint(cell, event.clientX, event.clientY);
+    if (!end || start[0] === end[0] && start[1] === end[1]) return;
+    tableDrag.moved = true;
+    document.getSelection().setBaseAndExtent(...start, ...end);
+  }, true);
+  viewer.addEventListener('mouseup', event => {
+    if (!tableDrag || !event.isTrusted || event.button !== 0) return;
+    const { cell, start, moved } = tableDrag;
+    if (moved && event.target.closest('td,th') === cell) {
+      const end = tableMousePoint(cell, event.clientX, event.clientY);
+      if (end) document.getSelection().setBaseAndExtent(...start, ...end);
+    }
+  }, true);
   viewer.addEventListener('mousedown', event => {
     cancelMouseDrag();
     clearHeldCross();
@@ -3150,7 +3272,8 @@ export function createSurface(viewer, callbacks) {
     cancelMouseDrag();
     // The click after a cross-host release can target their common parent.
     // It is not a new click in whitespace, even if focus retired the range.
-    suppressDragClick = !!start?.crossed;
+    suppressDragClick = !!start?.crossed || !!tableDrag?.moved;
+    tableDrag = null;
     if (!start?.end || start.retired || !current() || session.source !== start.source || composing ||
         document.activeElement !== start.host.element ||
         !viewer.contains(event.target) && event.target !== scroller) return;

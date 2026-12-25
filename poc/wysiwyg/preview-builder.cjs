@@ -27,6 +27,13 @@ module.exports = {
   },
   beforePack: async () => {
     await checkFixture(fixture, manifest.fixture);
+    // The checkout's generated fonts/ is gitignored; a private preview must
+    // not silently fall back to Segoe when built from a fresh worktree.
+    const fonts = path.join(ROOT, "fonts");
+    fs.mkdirSync(fonts, { recursive: true });
+    for (const file of Object.keys(manifest.fonts)) {
+      fs.copyFileSync(path.join(ROOT, "assets", "fonts", file), path.join(fonts, file));
+    }
   },
   afterAllArtifactBuild: async ({ artifactPaths }) => {
     await recordBuild(output, artifactPaths, manifest, fixture);
