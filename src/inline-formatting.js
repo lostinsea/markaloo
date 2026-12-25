@@ -36,13 +36,20 @@ window.MarkalooInlineFormatting = (() => {
   }
 
   function spliceInput(source, start, end, inserted) {
-    const view = sourceView(source);
+    const lf = !source.includes('\r');
+    const view = lf ? null : sourceView(source);
     if (!Number.isInteger(start) || !Number.isInteger(end) ||
-        start < 0 || end < start || end > view.text.length) fail('tableCells.invalid');
-    const from = view.offsets[start], to = view.offsets[end];
+        start < 0 || end < start || end > (lf ? source.length : view.text.length)) fail('tableCells.invalid');
+    const from = lf ? start : view.offsets[start], to = lf ? end : view.offsets[end];
     const before = source.slice(0, from), after = source.slice(to);
-    const ending = before.match(/\r\n|\r|\n/g)?.at(-1) || after.match(/\r\n|\r|\n/)?.[0] || '\n';
-    return before + normalise(inserted).replace(/\n/g, ending) + after;
+    const text = normalise(inserted);
+    if (!text.includes('\n')) return before + text + after;
+    const previousLf = before.lastIndexOf('\n'), previousCr = before.lastIndexOf('\r');
+    const next = after.search(/[\r\n]/);
+    const ending = previousLf >= 0 || previousCr >= 0
+      ? previousLf > previousCr ? (before[previousLf - 1] === '\r' ? '\r\n' : '\n') : '\r'
+      : next >= 0 ? (after[next] === '\r' && after[next + 1] === '\n' ? '\r\n' : after[next]) : '\n';
+    return before + text.replace(/\n/g, ending) + after;
   }
 
   // Only edited cells are serialized. Original Markdown spelling belongs to

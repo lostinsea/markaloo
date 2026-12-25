@@ -630,3 +630,14 @@ test('140 Advanced seam refuses nested list text and prose-before-image absorpti
   context.visualRendered = imageProjection;
   assert.equal(context.run({}, imageProjection, 2, null, {}, 'left\nQ\nright'), false);
 });
+
+test('140 Advanced first key splices LF source without building a whole-document offset array', () => {
+  const method = between(formatting, '  function spliceInput(', '  // Only edited cells');
+  const context = vm.createContext({ sourceView: () => { throw new Error('whole offset scan'); },
+    normalise: value => value.replace(/\r\n?/g, '\n'), fail: message => { throw new Error(message); } });
+  vm.runInContext(`${method}\nglobalThis.run=spliceInput;`, context);
+  assert.equal(context.run('left\nright', 5, 5, 'Q'), 'left\nQright');
+  assert.equal(context.run('left\nright', 5, 5, '\n'), 'left\n\nright');
+  context.sourceView = source => ({ text: source.replace(/\r\n/g, '\n'), offsets: [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11] });
+  assert.equal(context.run('left\r\nright', 5, 5, '\n'), 'left\r\n\r\nright');
+});
