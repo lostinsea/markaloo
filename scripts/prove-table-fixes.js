@@ -139,6 +139,7 @@ const editor140SourceChecks = [
   /^140 Advanced large opening keeps table scroll ownership before the split class lands$/,
   /^140 Advanced canonical blank seams select local edits at exact mounted boundaries$/,
   /^140 Advanced first key splices LF source without building a whole-document offset array$/,
+  /^140 wide Advanced table key avoids breakout remeasurement for a single nonspace edit$/,
 ];
 const splitJoinChecks = {
   join: /^Visual boundary Backspace presents the trusted split join$/,
@@ -3893,6 +3894,14 @@ const REVERTS = [
     from: "const lf = !source.includes('\\r');",
     to: "const lf = false;",
     expect: [editor140SourceChecks[41]], mustPass: [editor140SourceChecks[0]],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-140-WIDE-TABLE-LAYOUT", what: "remeasure a wide table synchronously for every one-character edit",
+    file: RENDERER, suite: EDITOR_140_SOURCE_SUITE,
+    from: "if (block.body.rows.length <= 20 || from !== to || insert.length !== 1 || /\\s/.test(insert) || wideToken)",
+    to: "if (true || block.body.rows.length <= 20 || from !== to || insert.length !== 1 || /\\s/.test(insert) || wideToken)",
+    expect: [editor140SourceChecks[42]], mustPass: [editor140SourceChecks[0]],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
@@ -37352,7 +37361,7 @@ function proveCompanionTranscriptRoles() {
     REVERTS.filter((r) => Number.isSafeInteger(r.expectedFailureCount) && !SYNTAX_REVERT_IDS.includes(r.id))
       .map((r) => r.id)
       .join(",") ===
-        "VISUAL-140-ADVANCED-OPEN-OWNERSHIP,VISUAL-140-ADVANCED-SEAM,VISUAL-140-LF-FIRST-KEY," +
+        "VISUAL-140-ADVANCED-OPEN-OWNERSHIP,VISUAL-140-ADVANCED-SEAM,VISUAL-140-LF-FIRST-KEY,VISUAL-140-WIDE-TABLE-LAYOUT," +
         "HEADING-FOLD-PENDING-SAVES,HEADING-FOLD-ADJACENT-HTML,HEADING-FOLD-TRANSFORMED-HTML,HEADING-FOLD-HIDDEN-RENDERED-TWIN," +
         "HEADING-FOLD-IGNORED-HTML-CLOSE,HEADING-FOLD-INEXACT-HTML-EDGES,HEADING-FOLD-UNAUTHORED-HTML-TAGS," +
         "HEADING-FOLD-APPEND-HTML-SIBLING,HEADING-FOLD-QUOTED-MARKER-DELETE,HEADING-FOLD-QUOTED-MARKER-DELETE-MODEL," +
