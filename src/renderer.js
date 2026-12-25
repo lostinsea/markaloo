@@ -7376,7 +7376,12 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
     if (scroll && !rebased) return false;
     _lastRenderedContent = source;
     if (rebased) rebindTableCopySources(rebased.prior, rebased.source);
-    applyWideContentLayout(prepared.wrapper, false);
+    // A single nonspace key inside an already wide table cannot change its
+    // breakout decision. Avoid remeasuring hundreds of rows during the
+    // opening layout; the browser updates the edited cell itself.
+    if (block.body.rows.length <= 20 || insert.length !== 1 || /\s/.test(insert)) {
+      applyWideContentLayout(prepared.wrapper, false);
+    }
     tocTracking.invalidate();
     resyncSearchAfterRender(permit);
     return true;

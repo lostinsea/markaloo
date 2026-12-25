@@ -641,3 +641,8 @@ test('140 Advanced first key splices LF source without building a whole-document
   context.sourceView = source => ({ text: source.replace(/\r\n/g, '\n'), offsets: [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11] });
   assert.equal(context.run('left\r\nright', 5, 5, '\n'), 'left\r\n\r\nright');
 });
+
+test('140 wide Advanced table key avoids breakout remeasurement for a single nonspace edit', () => {
+  const patch = between(renderer, 'function patchAdvancedPreview(', 'function patchVisualPlainText(');
+  assert.equal(patch.includes('if (block.body.rows.length <= 20 || insert.length !== 1 || /\\s/.test(insert))'), true);
+});
