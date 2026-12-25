@@ -575,6 +575,18 @@ test('140 Advanced Mermaid declined and rejected patches await exactly one full 
       context.contentWrapper.classList.contains = () => false;
       assert.equal(context.run(), true);
     });
+
+    test('140 Advanced canonical blank seams select light-format only at exact mounted boundaries', () => {
+      const method = between(renderer, 'function advancedSeamEdit(', 'function advancedTableCellEdit(');
+      const context = vm.createContext({});
+      vm.runInContext(`${method}\nglobalThis.run=advancedSeamEdit;`, context);
+      const projection = { source: 'left\n\nright', blocks: [{ to: 4 }, { from: 6 }] };
+      assert.equal(context.run(projection, 'left\nQ\nright').insert, 'Q');
+      assert.equal(context.run(projection, 'left\n\nQ\n\nright').insert, '\nQ\n');
+      assert.equal(context.run(projection, 'left\nQQ\nright'), null);
+      assert.equal(context.run(projection, 'left\n\nQrght'), null);
+      assert.equal(context.run({ ...projection, blocks: [{ to: 3 }, { from: 6 }] }, 'left\nQ\nright'), null);
+    });
     vm.runInContext(`${patch}\nglobalThis.run=patchAdvancedPreview;`, context);
     assert.equal(context.run(entry, projection, 2, 1, {}), true);
     await new Promise(resolve => setImmediate(resolve));

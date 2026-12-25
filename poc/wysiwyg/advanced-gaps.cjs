@@ -106,7 +106,7 @@ async function run({ win, evidence, fixture, action, open, page, frame, waitPage
     const selection = await page('({start:markdownEditor.selectionStart,end:markdownEditor.selectionEnd,focus:document.activeElement===markdownEditor})');
     assert.equal(selection.start, at); assert.equal(selection.end, end); assert.equal(selection.focus, true);
   };
-  const raw = () => page(`(()=>{const e=markdownEditor,s=getViewerScroller();return {caret:e.selectionStart,rawLength:e.value.length,rawScroll:e.scrollTop,previewScroll:s.scrollTop,previewLeft:s.scrollLeft,generation:renderGeneration,lex:[...(window.visualAdvancedLex||[])],scroll:editorScroll.diagnostics(),toc:document.querySelector('#toc .active')?.textContent??null};})()`);
+  const raw = () => page(`(()=>{const e=markdownEditor,s=getViewerScroller();return {caret:e.selectionStart,rawLength:e.value.length,rawScroll:e.scrollTop,previewScroll:s.scrollTop,previewLeft:s.scrollLeft,generation:renderGeneration,lex:[...(window.visualAdvancedLex||[])],modes:[...(window.visualAdvancedModes||[])],scroll:editorScroll.diagnostics(),toc:document.querySelector('#toc .active')?.textContent??null};})()`);
   const target = async (needle, type, index = 0) => {
     const selector = type === 'img' ? 'img' : type === '.mermaid' ? '.mermaid' : type === 'td' ? 'table' : type === 'li' ? 'li' : 'p';
     const expression = type === 'img' ? `Array.from(viewer.querySelectorAll('img')).filter(n=>n.getAttribute('alt')?.includes('Markaloo logo'))[${index}]` :
@@ -121,6 +121,10 @@ async function run({ win, evidence, fixture, action, open, page, frame, waitPage
     if (kind === 'invalid') {
       await waitPage('invalid diagram fallback', `visualRendered?.source===${q(expected)}&&!readingRenderCompletion`, 18000);
       await page(`window.qaTarget=viewer.querySelectorAll('.mermaid')[1]`);
+      return;
+    }
+    if (kind === 'gap' && item.canonical) {
+      await waitPage('canonical Q preview', `visualRendered?.source===${q(expected)}&&!readingRenderCompletion&&(()=>{const w=document.createTreeWalker(viewer,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode())if(/(^|\\n)Q(\\n|$)/.test(n.data))return true;return false;})()`, 18000);
       return;
     }
     if (kind === 'mermaid') {
@@ -198,11 +202,13 @@ async function run({ win, evidence, fixture, action, open, page, frame, waitPage
     for (let round = 1; round <= rounds; round++) {
       if (round > 1 && item.kind !== 'gap') await target(initialTarget, item.selector,
         item.kind === 'table' ? (item.id === 'table-second' ? 2 : 3) : item.occurrence ? item.occurrence - 1 : 0);
+      if (round > 1 && item.kind === 'gap' && !item.canonical) await target(item.text.trim(), 'p');
       const source = await exact(), at = offsets(source, item);
       const inserted = item.replacement ?? 'Q';
       const expected = source.slice(0, at.at) + inserted + source.slice(at.end);
       const generation = (await raw()).generation;
-      await page('window.visualAdvancedLex=[]');
+      if (item.kind === 'gap' && item.canonical) receipt.seamBefore = await page(`(()=>{const s=${q(source)},at=${at.at},seam=advancedSeamEdit(visualRendered,${q(expected)}),slot=seam&&projectedImageInsertionSlot(seam.left,seam.right,null);return {seam,slot:slot&&{parent:slot.parent?.outerHTML.slice(0,100),reference:slot.reference?.outerHTML.slice(0,100),left:slot.left?.outerHTML.slice(0,100),right:slot.right?.outerHTML.slice(0,100)},right:seam&&{parent:seam.right.body.parentElement?.outerHTML.slice(0,100),outer:(readingDiagramWrappers.get(seam.right.body)??readingGeneratedContainers.get(seam.right.body)?.wrapper??seam.right.body).parentElement?.outerHTML.slice(0,100)},blocks:visualRendered.blocks.filter(b=>Math.abs(b.from-at)<150||Math.abs(b.to-at)<150).map(b=>({type:b.type,from:b.from,to:b.to,tag:b.body.tagName,text:b.body.textContent.slice(0,80)})),between:s.slice(at-65,at+65)};})()`);
+      await page('window.visualAdvancedLex=[];window.visualAdvancedModes=[]');
       await choose(at.at, at.end);
       const start = Date.now();
       await win.webContents.insertText(inserted);
@@ -226,8 +232,13 @@ async function run({ win, evidence, fixture, action, open, page, frame, waitPage
         assert.equal(mounted.heading, true);
         assert.equal(observed.lex.some(size => size > 100000), false);
       }
+      if (item.kind === 'gap' && item.canonical) {
+        if (!observed.modes.includes('seam-local')) receipt.seamFailure = await page(`(()=>{const s=${q(source)},at=${at.at};return {seam:advancedSeamEdit(visualRendered,${q(expected)}),blocks:visualRendered.blocks.filter(b=>Math.abs(b.from-at)<300||Math.abs(b.to-at)<300).map(b=>({type:b.type,from:b.from,to:b.to,tag:b.body.tagName,text:b.body.textContent.slice(0,80)}))};})()`);
+        assert.equal(observed.modes.includes('seam-local'), true);
+        assert.equal(observed.lex.some(size => size > 100000), false);
+      }
       const row = { round, cold: round === 1, rawMs, previewMs, generation: observed.generation - generation,
-        lex: observed.lex, mounted, caret: observed.caret, rawScroll: observed.rawScroll, previewScroll: observed.previewScroll,
+        lex: observed.lex, modes: observed.modes, mounted, caret: observed.caret, rawScroll: observed.rawScroll, previewScroll: observed.previewScroll,
         scroll: observed.scroll, sourceHash: hash(expected) };
       receipt.samples.push(row); persist();
       if (round === 1) await body('edited');

@@ -39,3 +39,35 @@ here and a corresponding native assertion whenever a reported scenario expands.
 DOM, next RAF and compositor paint remain separate; screenshot existence is not
 compositor evidence. The current executable matrix is a feature/triage route;
 the repeated timing matrix remains the separate `timing-rounds.cjs` runner.
+
+## Advanced N1: exact boundary and performance matrix
+
+Run the installed candidate from a disposable Windows Sandbox:
+
+```powershell
+$env:MARKALOO_PREVIEW_EXE='C:\apps\installed-final6\Markaloo Visual Preview.exe'
+$env:MARKALOO_VISUAL_MANUAL_STRESS='C:\qa\canonical\wysiwyg-stress.md'
+$env:MARKALOO_ADVANCED_EVIDENCE='C:\qa\advanced-matrix'
+npm run test:visual-advanced-gaps
+```
+
+The default is five fresh cold app sessions and two edits per session at each
+matched zoom (140% and 100% app zoom, fixed Electron scale 1). The receipt
+reports cold and warm separately: five cold plus five warm samples per case and
+zoom. Override `MARKALOO_ADVANCED_CASES` with comma-separated IDs,
+`MARKALOO_ADVANCED_ZOOMS` with `140,100`, and `MARKALOO_ADVANCED_COLD_ROUNDS`
+or `MARKALOO_ADVANCED_ROUNDS` only for bounded triage. Screenshots are originals
+before edit, after edit, Undo and failure; exact source and disk hashes are
+recorded. The `N1-H` coverage boundary is the generic Code toolbar/keyboard
+history and table edit/Save/reopen; it is not a substitute for structural
+fallback timing. Mermaid invalid/recovery and body edits are separate IDs.
+
+| ID | Exact occurrence / control |
+| --- | --- |
+| `bullet006`, `step006`, `nested` | Bullet 006, Step 006, first `Nested observation` |
+| `table-second`, `table-wide` | Second duplicate table row 001 field 01; Intake row 001 field 08 |
+| `image-alt`, `image-path` | Second logo alt, then local path to `markaloo-file.png` and restore |
+| `mermaid-label`, `mermaid-body`, `mermaid-invalid` | Second duplicate Mermaid label, body edge and invalid/recovery |
+| `list-gap-blank`, `table-gap-blank`, `diagram-gap-blank`, `image-gap-blank` | Exact canonical blank separator; no setup |
+| `list-gap-prose`, `table-gap-prose`, `diagram-gap-prose`, `image-gap-prose` | Disposable marked prose at the boundary, distinct fixture hashes |
+| `history` | Generic unlabeled Code picker, exact toolbar and keyboard Undo/Redo |

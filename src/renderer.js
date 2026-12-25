@@ -6999,6 +6999,94 @@ function ownsAdvancedPreview(entry, owner) {
     window.CustomTabs.snapshotExactEditorContent() === source;
 }
 
+function advancedSeamEdit(projection, source) {
+  const before = projection?.source;
+  if (!before || ![1, 3].includes(source.length - before.length)) return null;
+  let prefix = 0;
+  while (prefix < before.length && before[prefix] === source[prefix]) prefix++;
+  for (let at = Math.max(1, prefix - 3); at <= Math.min(before.length - 1, prefix + 3); at++) {
+    if (before.slice(at - 1, at + 1) !== '\n\n') continue;
+    const insert = source.slice(at, at + source.length - before.length);
+    if (!/^(?:[A-Za-z]|\n[A-Za-z]\n)$/.test(insert) || source !== before.slice(0, at) + insert + before.slice(at)) continue;
+    const li = projection.blocks.findLastIndex(block => block.to <= at - 1), ri = projection.blocks.findIndex(block => block.from >= at + 1);
+    const left = projection.blocks[li], right = projection.blocks[ri];
+    if (!left || !right || !/^(?:\n|\r|\[([^\]\r\n]+)\]:[^\r\n]+)*$/.test(before.slice(left.to, right.from))) continue;
+    return { at, insert, left, right, li, ri };
+  }
+  return null;
+}
+
+function patchAdvancedSeam(entry, projection, generation, permit, owner, source) {
+  const seam = advancedSeamEdit(projection, source);
+  if (!seam || projection !== visualRendered || projection.generation !== generation - 1 ||
+      !ownsAdvancedPreview(entry, owner)) return false;
+  const { at, insert, left, right, li, ri } = seam;
+  const standalone = insert.length === 3;
+  const outer = block => readingDiagramWrappers.get(block.body) ?? readingGeneratedContainers.get(block.body)?.wrapper ?? block.body;
+  const slot = projectedImageInsertionSlot(left, right, null);
+  if (!slot || slot.parent !== outer(right).parentElement) return false;
+  beginProjectedViewerMutation();
+  if (generation !== renderGeneration || projection !== visualRendered || !ownsAdvancedPreview(entry, owner)) return true;
+  const delta = insert.length, letter = insert.trim();
+  const paragraph = () => {
+    const body = plainTextCanonical('p', letter);
+    visualCanonical.set(body, body.outerHTML);
+    return body;
+  };
+  let replacement, index, count, body;
+  if (standalone || left.type === 'mermaid' && right.type === 'mermaid') {
+    body = paragraph();
+    index = ri; count = 0; replacement = [{ body, from: at + (standalone ? 1 : 0), to: at + (standalone ? 2 : 1), type: 'paragraph' }];
+  } else if (left.type === 'list' && right.type === 'list') {
+    const row = [...left.body.children].at(-1), node = row?.querySelector('[data-wysiwyg-list-host]')?.firstChild ??
+      [...(row?.childNodes || [])].find(child => child.nodeType === Node.TEXT_NODE);
+    if (!row || !node || node.nodeType !== Node.TEXT_NODE) return false;
+    const canonical = visualCanonical.get(left.body);
+    if (!canonical) return false;
+    const stage = document.createElement('template'); stage.innerHTML = canonical;
+    const clean = stage.content.firstElementChild, cleanRow = [...clean.children].at(-1);
+    const text = [...cleanRow.childNodes].find(child => child.nodeType === Node.TEXT_NODE && child.data === node.data);
+    if (!text) return false;
+    text.data += '\n' + letter; node.data += '\n' + letter;
+    clean.removeAttribute('data-block-hash'); clean.dataset.blockHash = _blockHash(clean.outerHTML);
+    left.body.dataset.blockHash = clean.dataset.blockHash; visualCanonical.set(left.body, clean.outerHTML);
+    index = li; count = 1; replacement = [{ ...left, to: at + 1 }];
+  } else if (left.type === 'table' && right.type === 'table') {
+    const raw = source.slice(left.from, right.to + delta);
+    const parsed = marked.lexer(raw);
+    if (parsed.length !== 1 || parsed[0].type !== 'table') return false;
+    const stage = document.createElement('template'); stage.innerHTML = sanitizeHtml(marked.parse(raw));
+    const merged = stage.content.querySelector('table');
+    if (!merged || merged.rows.length !== left.body.rows.length + right.body.rows.length + 2) return false;
+    left.body.replaceChildren(...merged.childNodes);
+    const canonical = left.body.cloneNode(true); canonical.removeAttribute('data-block-hash');
+    canonical.dataset.blockHash = _blockHash(canonical.outerHTML);
+    left.body.dataset.blockHash = canonical.dataset.blockHash; visualCanonical.set(left.body, canonical.outerHTML);
+    outer(right).remove();
+    index = li; count = 2; replacement = [{ ...left, to: right.to + delta }];
+  } else if (right.type === 'paragraph' && right.body.tagName === 'P' && right.body.children.length === 1) {
+    const image = right.body.querySelector('img'), root = right.body.firstElementChild;
+    if (!image || root !== image && readingGeneratedContainers.get(image)?.wrapper !== root) return false;
+    const canonical = visualCanonical.get(right.body);
+    if (!canonical) return false;
+    const stage = document.createElement('template'); stage.innerHTML = canonical;
+    const clean = stage.content.firstElementChild;
+    const text = document.createTextNode(letter + '\n'); right.body.insertBefore(text, root);
+    clean.insertBefore(document.createTextNode(letter + '\n'), clean.firstChild);
+    clean.removeAttribute('data-block-hash'); clean.dataset.blockHash = _blockHash(clean.outerHTML);
+    right.body.dataset.blockHash = clean.dataset.blockHash; visualCanonical.set(right.body, clean.outerHTML);
+    index = ri; count = 1; replacement = [{ ...right, from: at, to: right.to + delta }];
+  } else return false;
+  if (body) slot.parent.insertBefore(body, slot.reference);
+  if (generation !== renderGeneration || projection !== visualRendered || !ownsAdvancedPreview(entry, owner)) return true;
+  visualRendered = { ...admitVisualProjectionRange(projection, index, count, replacement, source, true), generation };
+  _lastRenderedContent = source;
+  if (window.visualAdvancedModes) window.visualAdvancedModes.push('seam-local');
+  tocTracking.invalidate();
+  resyncSearchAfterRender(permit);
+  return true;
+}
+
 function advancedTableCellEdit(projection, before, source) {
   if (before === source) return null;
   let start = 0, end = 0;
@@ -7225,6 +7313,7 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
         return true;
       }
     }
+    if (patchAdvancedSeam(entry, projection, generation, permit, owner, source)) return true;
     const list = advancedListTextEdit(projection, projection.source, source);
     if (list) {
       const { entry: block, node, text } = list;
@@ -12693,8 +12782,16 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
         !readingRenderCompletion && readingDisplay?.finalized && readingDisplay.generation === generation - 1 &&
         readingPresentationContext() && readingDisplay.source.original === previous
         ? editorPreviewMermaidCount(previous, content) : 0;
-      const mode = forceMode || (replaceThemeWork ? 'full' : mermaidCount ? 'light-format' : detectRenderMode(previous, content));
+      const seam = typingOwner && advancedSeamEdit(typingProjection, content);
+      const mode = forceMode || (replaceThemeWork ? 'full' : mermaidCount ? 'light-format' :
+        seam ? 'light-format' : detectRenderMode(previous, content));
       if (window.visualAdvancedLex && mode === 'full') window.visualAdvancedLex.push(content.length);
+      if (seam) {
+        // A blank-seam insertion is structural: preserve unchanged Mermaid SVGs
+        // and media without treating the whole-document parser as a local edit.
+        if (window.visualAdvancedLex) window.visualAdvancedLex.push(content.length);
+        if (window.visualAdvancedModes) window.visualAdvancedModes.push(mode);
+      }
 
       _lastRenderedContent = content;
       if (mode === 'light-format' && previous !== null &&
