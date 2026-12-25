@@ -601,3 +601,31 @@ test('140 Advanced canonical blank seams select local edits at exact mounted bou
   assert.equal(context.run(projection, 'left\n\nQrght'), null);
   assert.equal(context.run({ ...projection, blocks: [{ to: 3 }, { from: 6 }] }, 'left\nQ\nright'), null);
 });
+
+test('140 Advanced seam refuses nested list text and prose-before-image absorption', () => {
+  const seam = between(renderer, 'function advancedSeamEdit(', 'function patchAdvancedSeam(');
+  const patch = between(renderer, 'function patchAdvancedSeam(', 'function advancedTableCellEdit(');
+  const row = { children: [], querySelector: () => ({ firstChild: { nodeType: 3 }, parentElement: row, childNodes: [{ nodeType: 3 }] }) };
+  const left = { type: 'list', from: 0, to: 4, body: { children: [row] } };
+  const right = { type: 'list', from: 6, to: 11, body: {} };
+  const context = vm.createContext({
+    visualRendered: null, renderGeneration: 2, ownsAdvancedPreview: () => true,
+    readingDiagramWrappers: new Map(), readingGeneratedContainers: new Map(),
+    projectedImageInsertionSlot: () => ({ parent: {}, reference: null }),
+    Node: { TEXT_NODE: 3 }, beginProjectedViewerMutation() {}, visualCanonical: new Map(),
+  });
+  const parent = {};
+  left.body.parentElement = parent; right.body.parentElement = parent;
+  context.projectedImageInsertionSlot = () => ({ parent, reference: null });
+  vm.runInContext(`${seam}\n${patch}\nglobalThis.run=patchAdvancedSeam;`, context);
+  const projection = { source: 'left\n\nright', generation: 1, blocks: [left, right] };
+  context.visualRendered = projection;
+  row.querySelector = selector => selector === 'ul,ol' ? {} : null;
+  assert.equal(context.run({}, projection, 2, null, {}, 'left\nQ\nright'), false);
+  const image = { tagName: 'IMG' }, imageBody = { tagName: 'P', children: [image], firstElementChild: image, querySelector: () => image, parentElement: parent };
+  const prose = { type: 'paragraph', from: 0, to: 4, body: { parentElement: parent } };
+  const picture = { type: 'paragraph', from: 6, to: 11, body: imageBody };
+  const imageProjection = { source: 'left\n\nright', generation: 1, blocks: [prose, picture] };
+  context.visualRendered = imageProjection;
+  assert.equal(context.run({}, imageProjection, 2, null, {}, 'left\nQ\nright'), false);
+});

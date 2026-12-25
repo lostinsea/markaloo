@@ -7025,6 +7025,9 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
   const outer = block => readingDiagramWrappers.get(block.body) ?? readingGeneratedContainers.get(block.body)?.wrapper ?? block.body;
   const slot = projectedImageInsertionSlot(left, right, null);
   if (!slot || slot.parent !== outer(right).parentElement) return false;
+  if (!standalone && right.type === 'paragraph' && right.body.tagName === 'P' && right.body.children.length === 1 &&
+      right.body.querySelector('img') && !['heading', 'mermaid', 'code'].includes(left.type) &&
+      !(left.type === 'paragraph' && /\[[^\]\r\n]+\]:[^\r\n]+\n$/.test(projection.source.slice(left.to, at)))) return false;
   beginProjectedViewerMutation();
   if (generation !== renderGeneration || projection !== visualRendered || !ownsAdvancedPreview(entry, owner)) return true;
   const delta = insert.length, letter = insert.trim();
@@ -7038,13 +7041,16 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
     body = paragraph();
     index = ri; count = 0; replacement = [{ body, from: at + (standalone ? 1 : 0), to: at + (standalone ? 2 : 1), type: 'paragraph' }];
   } else if (left.type === 'list' && right.type === 'list') {
-    const row = [...left.body.children].at(-1), node = row?.querySelector('[data-wysiwyg-list-host]')?.firstChild ??
-      [...(row?.childNodes || [])].find(child => child.nodeType === Node.TEXT_NODE);
+    const row = [...left.body.children].at(-1), host = row?.querySelector('[data-wysiwyg-list-host]');
+    if (row?.querySelector('ul,ol') || row?.children.length > Number(!!host) ||
+        host && (host.parentElement !== row || host.childNodes.length !== 1 || host.firstChild.nodeType !== Node.TEXT_NODE)) return false;
+    const node = host?.firstChild ?? [...(row?.childNodes || [])].find(child => child.nodeType === Node.TEXT_NODE);
     if (!row || !node || node.nodeType !== Node.TEXT_NODE) return false;
     const canonical = visualCanonical.get(left.body);
     if (!canonical) return false;
     const stage = document.createElement('template'); stage.innerHTML = canonical;
     const clean = stage.content.firstElementChild, cleanRow = [...clean.children].at(-1);
+    if (cleanRow.children.length || cleanRow.childNodes.length !== 1 || cleanRow.firstChild.nodeType !== Node.TEXT_NODE) return false;
     const text = [...cleanRow.childNodes].find(child => child.nodeType === Node.TEXT_NODE && child.data === node.data);
     if (!text) return false;
     text.data += '\n' + letter; node.data += '\n' + letter;
@@ -7053,6 +7059,7 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
     index = li; count = 1; replacement = [{ ...left, to: at + 1 }];
   } else if (left.type === 'table' && right.type === 'table') {
     const raw = source.slice(left.from, right.to + delta);
+    if (!/^[A-Za-z0-9 |.\-_,!()\/\r\n]+$/.test(raw) || parseEmojis(raw) !== raw) return false;
     const parsed = marked.lexer(raw);
     if (parsed.length !== 1 || parsed[0].type !== 'table') return false;
     const stage = document.createElement('template'); stage.innerHTML = sanitizeHtml(marked.parse(raw));
@@ -7065,6 +7072,8 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
     outer(right).remove();
     index = li; count = 2; replacement = [{ ...left, to: right.to + delta }];
   } else if (right.type === 'paragraph' && right.body.tagName === 'P' && right.body.children.length === 1) {
+    const reference = /\[[^\]\r\n]+\]:[^\r\n]+\n$/.test(projection.source.slice(left.to, at));
+    if (!['heading', 'mermaid', 'code'].includes(left.type) && !(left.type === 'paragraph' && reference)) return false;
     const image = right.body.querySelector('img'), root = right.body.firstElementChild;
     if (!image || root !== image && readingGeneratedContainers.get(image)?.wrapper !== root) return false;
     const canonical = visualCanonical.get(right.body);

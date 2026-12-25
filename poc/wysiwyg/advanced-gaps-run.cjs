@@ -44,6 +44,17 @@ for (const id of selected) for (const zoom of zooms) {
     fs.writeFileSync(path.join(run, 'stderr.log'), result.stderr || '');
     let detail;
     try { detail = JSON.parse(fs.readFileSync(path.join(run, 'advanced-receipt.json'), 'utf8')); } catch {}
+    if (cold === 1 && detail?.samples?.[0]?.savedHash || cold === 1 && detail?.savedHash) {
+      const saved = detail.samples?.[0]?.savedHash || detail.savedHash;
+      const reopen = path.join(run, 'reopen'); fs.mkdirSync(reopen, { recursive: true });
+      const env2 = { ...env, MARKALOO_ADVANCED_REOPEN: saved, MARKALOO_INSTALLED_140_EVIDENCE: reopen };
+      const reopened = spawnSync(process.execPath, [path.join(__dirname, 'installed-140.cjs')], {
+        cwd: path.resolve(__dirname, '../..'), env: env2, encoding: 'utf8', timeout: 90000,
+      });
+      fs.writeFileSync(path.join(reopen, 'stdout.log'), reopened.stdout || '');
+      fs.writeFileSync(path.join(reopen, 'stderr.log'), reopened.stderr || '');
+      if (reopened.status !== 0) detail.verdict = 'FAIL';
+    }
     runs.push({ cold, verdict: detail?.verdict || 'UNVERIFIED', exit: result.status, initialHash,
       finalHash: hash(fs.readFileSync(file)), samples: detail?.samples || [], error: detail?.error || result.error?.message });
   }

@@ -161,22 +161,36 @@ async function run({ win, evidence, fixture, action, open, page, frame, waitPage
     await open(fixture, 'Markaloo Visual Stress Document');
     await page(`zoomLevel=${zoom};updateZoom()`);
     await settle();
+    if (process.env.MARKALOO_ADVANCED_REOPEN) {
+      const disk = fs.readFileSync(fixture);
+      assert.equal(await exact(), disk.toString('utf8'));
+      assert.equal(hash(disk), process.env.MARKALOO_ADVANCED_REOPEN);
+      receipt.verdict = 'PASS'; receipt.reopenedHash = hash(disk); await body('reopened'); persist(); return [true];
+    }
     receipt.scale = await page('({zoom:zoomLevel,css:getComputedStyle(viewer).zoom,dpr:devicePixelRatio,screen:[screen.width,screen.height],viewport:visualViewport.scale})');
     assert.equal(receipt.scale.zoom, zoom);
     assert.equal(receipt.scale.css, String(zoom / 100));
     assert.ok(Math.abs(receipt.scale.dpr - 1) < .02);
     if (item.kind === 'history') {
-      await page(`(()=>{const n=[...viewer.querySelectorAll('p')].find(n=>n.textContent.includes(${q(item.anchor)}));n.scrollIntoView({block:'center',behavior:'instant'});n.focus();const t=document.createTreeWalker(n,NodeFilter.SHOW_TEXT).nextNode();getSelection().setBaseAndExtent(t,2,t,2);})()`);
-      await pointer(action('code'), { scroll: false });
-      await waitPage('generic picker', `document.querySelector('#wysiwyg-field-title')?.textContent==='Create code block'`);
-      const before = await exact();
-      await page(`(()=>{const d=document.querySelector('.wysiwyg-fields');d.querySelector('select').value='';d.querySelector('button[type=submit]').click();})()`);
-      await settle();
-      const applied = await exact(); assert.notEqual(applied, before);
-      await click(action('undo')); await settle(); assert.equal(await exact(), before);
-      await click(action('redo')); await settle(); assert.equal(await exact(), applied);
+      const states = [await exact()];
+      for (const marker of ['Passage 054, checkpoint 01', 'Passage 055, checkpoint 01', 'Passage 056, checkpoint 01']) {
+        await page(`(()=>{const n=[...viewer.querySelectorAll('p')].find(n=>n.textContent.includes(${q(marker)}));n.scrollIntoView({block:'center',behavior:'instant'});n.focus();const t=document.createTreeWalker(n,NodeFilter.SHOW_TEXT).nextNode();getSelection().setBaseAndExtent(t,2,t,2);})()`);
+        await pointer(action('code'), { scroll: false });
+        await waitPage('generic picker', `document.querySelector('#wysiwyg-field-title')?.textContent==='Create code block'`);
+        await page(`(()=>{const d=document.querySelector('.wysiwyg-fields');d.querySelector('select').value='';d.querySelector('button[type=submit]').click();})()`);
+        await settle(); states.push(await exact()); assert.notEqual(states.at(-1), states.at(-2));
+      }
+      const before = states[2], applied = states[3];
+      await pointer(action('undo'), { scroll: false }); await settle(); assert.equal(await exact(), before);
+      await pointer(action('redo'), { scroll: false }); await settle(); assert.equal(await exact(), applied);
       await undo(); assert.equal(await exact(), before);
       await redo(); assert.equal(await exact(), applied);
+      const start = Date.now();
+      for (let i = 0; i < 3; i++) await shortcut('Z', 'ctrl');
+      await settle(); assert.equal(await exact(), states[0]);
+      for (let i = 0; i < 3; i++) await shortcut('Y', 'ctrl');
+      await settle(); assert.equal(await exact(), states[3]);
+      receipt.rapidMs = Date.now() - start; receipt.savedHash = await save(states[3]);
       receipt.verdict = 'PASS'; persist(); return [true];
     }
     const anchor = item.kind === 'gap' && !item.canonical ? item.anchor.replace('\n\n', item.text) : item.anchor;
