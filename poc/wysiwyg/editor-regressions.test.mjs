@@ -561,33 +561,6 @@ test('140 Advanced Mermaid declined and rejected patches await exactly one full 
       },
     });
 
-    test('140 Advanced large opening keeps table scroll ownership before the split class lands', () => {
-      const start = renderer.indexOf('  active: () => isEditMode &&');
-      assert.ok(start >= 0);
-      const declaration = renderer.slice(start, renderer.indexOf('  frozen:', start));
-      const context = vm.createContext({
-        isEditMode: true, contentWrapper: { classList: { contains: () => true } },
-        window: { markaloo: { wysiwygPocEnabled: true } }, advancedSequence: 1, fileOpenSequence: 1,
-      });
-      vm.runInContext(`globalThis.run=({${declaration.trim()}}).active;`, context);
-      assert.equal(context.run(), true);
-      context.advancedSequence = null;
-      assert.equal(context.run(), false);
-      context.contentWrapper.classList.contains = () => false;
-      assert.equal(context.run(), true);
-    });
-
-    test('140 Advanced canonical blank seams select light-format only at exact mounted boundaries', () => {
-      const method = between(renderer, 'function advancedSeamEdit(', 'function advancedTableCellEdit(');
-      const context = vm.createContext({});
-      vm.runInContext(`${method}\nglobalThis.run=advancedSeamEdit;`, context);
-      const projection = { source: 'left\n\nright', blocks: [{ to: 4 }, { from: 6 }] };
-      assert.equal(context.run(projection, 'left\nQ\nright').insert, 'Q');
-      assert.equal(context.run(projection, 'left\n\nQ\n\nright').insert, '\nQ\n');
-      assert.equal(context.run(projection, 'left\nQQ\nright'), null);
-      assert.equal(context.run(projection, 'left\n\nQrght'), null);
-      assert.equal(context.run({ ...projection, blocks: [{ to: 3 }, { from: 6 }] }, 'left\nQ\nright'), null);
-    });
     vm.runInContext(`${patch}\nglobalThis.run=patchAdvancedPreview;`, context);
     assert.equal(context.run(entry, projection, 2, 1, {}), true);
     await new Promise(resolve => setImmediate(resolve));
@@ -599,4 +572,32 @@ test('140 Advanced Mermaid declined and rejected patches await exactly one full 
     assert.equal(await context.advancedMermaidPending.promise, false);
     assert.deepEqual([patches, full, placed, logged], [1, 1, 1, rejected ? 1 : 0]);
   }
+});
+
+test('140 Advanced large opening keeps table scroll ownership before the split class lands', () => {
+  const start = renderer.indexOf('  active: () => isEditMode &&');
+  assert.ok(start >= 0);
+  const declaration = renderer.slice(start, renderer.indexOf('  frozen:', start));
+  const context = vm.createContext({
+    isEditMode: true, contentWrapper: { classList: { contains: () => true } },
+    window: { markaloo: { wysiwygPocEnabled: true } }, advancedSequence: 1, fileOpenSequence: 1,
+  });
+  vm.runInContext(`globalThis.run=({${declaration.trim()}}).active;`, context);
+  assert.equal(context.run(), true);
+  context.advancedSequence = null;
+  assert.equal(context.run(), false);
+  context.contentWrapper.classList.contains = () => false;
+  assert.equal(context.run(), true);
+});
+
+test('140 Advanced canonical blank seams select local edits at exact mounted boundaries', () => {
+  const method = between(renderer, 'function advancedSeamEdit(', 'function advancedTableCellEdit(');
+  const context = vm.createContext({});
+  vm.runInContext(`${method}\nglobalThis.run=advancedSeamEdit;`, context);
+  const projection = { source: 'left\n\nright', blocks: [{ to: 4 }, { from: 6 }] };
+  assert.equal(context.run(projection, 'left\nQ\nright').insert, 'Q');
+  assert.equal(context.run(projection, 'left\n\nQ\n\nright').insert, '\nQ\n');
+  assert.equal(context.run(projection, 'left\nQQ\nright'), null);
+  assert.equal(context.run(projection, 'left\n\nQrght'), null);
+  assert.equal(context.run({ ...projection, blocks: [{ to: 3 }, { from: 6 }] }, 'left\nQ\nright'), null);
 });
