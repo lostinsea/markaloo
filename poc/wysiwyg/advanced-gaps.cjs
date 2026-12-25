@@ -227,10 +227,12 @@ async function run({ win, evidence, fixture, action, open, page, frame, waitPage
       if (item.kind === 'gap' && item.canonical) receipt.seamBefore = await page(`(()=>{const s=${q(source)},at=${at.at},seam=advancedSeamEdit(visualRendered,${q(expected)}),slot=seam&&projectedImageInsertionSlot(seam.left,seam.right,null);return {seam,slot:slot&&{parent:slot.parent?.outerHTML.slice(0,100),reference:slot.reference?.outerHTML.slice(0,100),left:slot.left?.outerHTML.slice(0,100),right:slot.right?.outerHTML.slice(0,100)},right:seam&&{parent:seam.right.body.parentElement?.outerHTML.slice(0,100),outer:(readingDiagramWrappers.get(seam.right.body)??readingGeneratedContainers.get(seam.right.body)?.wrapper??seam.right.body).parentElement?.outerHTML.slice(0,100)},blocks:visualRendered.blocks.filter(b=>Math.abs(b.from-at)<150||Math.abs(b.to-at)<150).map(b=>({type:b.type,from:b.from,to:b.to,tag:b.body.tagName,text:b.body.textContent.slice(0,80)})),between:s.slice(at-65,at+65)};})()`);
       await page('window.visualAdvancedLex=[];window.visualAdvancedModes=[]');
       await choose(at.at, at.end);
+      await page(`window.qaInput=[];if(!window.qaInputInstalled){window.qaInputInstalled=true;for(const [type,capture] of [['beforeinput',true],['input',true],['input',false]])markdownEditor.addEventListener(type,()=>window.qaInput.push({type,capture,t:performance.now()}),capture);}`);
       const start = Date.now();
       await win.webContents.insertText(inserted);
       const rawMs = Date.now() - start;
       const afterRaw = await raw();
+      const input = await page('window.qaInput.slice()');
       assert.equal(await exact(), expected);
       try { await waitPreview(item, source, expected, item.kind); }
       catch (error) {
@@ -254,7 +256,7 @@ async function run({ win, evidence, fixture, action, open, page, frame, waitPage
         assert.equal(observed.modes.includes('seam-local'), true);
         assert.equal(observed.lex.some(size => size > 100000), false);
       }
-      const row = { round, cold: round === 1, rawMs, previewMs, generation: observed.generation - generation,
+      const row = { round, cold: round === 1, rawMs, previewMs, input, generation: observed.generation - generation,
         lex: observed.lex, modes: observed.modes, mounted, caret: observed.caret, rawScroll: observed.rawScroll, previewScroll: observed.previewScroll,
         scroll: observed.scroll, sourceHash: hash(expected) };
       receipt.samples.push(row); persist();
