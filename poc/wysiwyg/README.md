@@ -1,5 +1,15 @@
 # Markaloo visual editor
 
+For a manual, feature-complete native run with the exact stress fixture, see
+the [comprehensive manual QA pass](MANUAL-QA-PASS.md). It is an execution
+runbook, not a record of native acceptance. The
+[latest report and Undo/Redo matrix](MANUAL-QA-PASS.md#8-latest-report-advanced-locality-list-deletion-empty-cells-and-history)
+adds exact Advanced locality, mixed list deletion, empty cells and history
+cases; it remains separate from native execution evidence.
+The [growing issue-to-test and performance matrix](MANUAL-QA-PASS.md#9-growing-issue-to-test-and-performance-matrix)
+maps stable issue IDs to native commands, exact fixture states and repeatable
+evidence; append future scenarios there without replacing earlier verdicts.
+
 ## POC 2: Markaloo integration (unpackaged, opt-in)
 
 Run `npm ci` and `npm ci --prefix poc/wysiwyg` from the repository root.
