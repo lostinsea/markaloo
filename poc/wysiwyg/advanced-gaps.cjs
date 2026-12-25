@@ -103,6 +103,7 @@ async function run({ win, evidence, fixture, action, open, page, frame, waitPage
     // Screenshot capture and compositor work must settle before a timed key;
     // otherwise CDP can queue the next trusted input behind that capture.
     await frame();
+    await page('new Promise(resolve=>requestIdleCallback(()=>resolve(true),{timeout:500}))');
     receipt.screenshots ||= []; receipt.screenshots.push(file);
   };
   const settle = () => waitPage('exact Advanced projection', 'visualRendered?.source===window.CustomTabs.snapshotExactEditorContent()&&!readingRenderCompletion', 18000);
@@ -230,6 +231,7 @@ async function run({ win, evidence, fixture, action, open, page, frame, waitPage
       if (item.kind === 'gap' && item.canonical) receipt.seamBefore = await page(`(()=>{const s=${q(source)},at=${at.at},seam=advancedSeamEdit(visualRendered,${q(expected)}),slot=seam&&projectedImageInsertionSlot(seam.left,seam.right,null);return {seam,slot:slot&&{parent:slot.parent?.outerHTML.slice(0,100),reference:slot.reference?.outerHTML.slice(0,100),left:slot.left?.outerHTML.slice(0,100),right:slot.right?.outerHTML.slice(0,100)},right:seam&&{parent:seam.right.body.parentElement?.outerHTML.slice(0,100),outer:(readingDiagramWrappers.get(seam.right.body)??readingGeneratedContainers.get(seam.right.body)?.wrapper??seam.right.body).parentElement?.outerHTML.slice(0,100)},blocks:visualRendered.blocks.filter(b=>Math.abs(b.from-at)<150||Math.abs(b.to-at)<150).map(b=>({type:b.type,from:b.from,to:b.to,tag:b.body.tagName,text:b.body.textContent.slice(0,80)})),between:s.slice(at-65,at+65)};})()`);
       await page('window.visualAdvancedLex=[];window.visualAdvancedModes=[]');
       await choose(at.at, at.end);
+      await frame();
       await page(`window.qaInput=[];if(!window.qaInputInstalled){window.qaInputInstalled=true;for(const [type,capture] of [['beforeinput',true],['input',true],['input',false]])markdownEditor.addEventListener(type,()=>window.qaInput.push({type,capture,t:performance.now()}),capture);}`);
       const start = Date.now();
       await win.webContents.insertText(inserted);
