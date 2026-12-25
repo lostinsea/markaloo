@@ -55,7 +55,8 @@ function occurrence(source, needle, number = 1) {
   return at;
 }
 function offsets(source, item) {
-  const base = occurrence(source, item.anchor, item.occurrence || 1);
+  const anchor = item.kind === 'gap' && !item.canonical ? item.anchor.replace('\n\n', item.text) : item.anchor;
+  const base = occurrence(source, anchor, item.occurrence || 1);
   if (item.kind === 'gap') return { at: base + item.at, end: base + item.at };
   if (item.kind === 'mermaid' && !item.old) return { at: base + item.anchor.indexOf('flowchart LR') + item.at,
     end: base + item.anchor.indexOf('flowchart LR') + item.at };
@@ -174,12 +175,13 @@ async function run({ win, evidence, fixture, action, open, page, frame, waitPage
       await redo(); assert.equal(await exact(), applied);
       receipt.verdict = 'PASS'; persist(); return [true];
     }
-    const base = occurrence(initial, item.anchor, item.occurrence || 1);
+    const anchor = item.kind === 'gap' && !item.canonical ? item.anchor.replace('\n\n', item.text) : item.anchor;
+    const base = occurrence(initial, anchor, item.occurrence || 1);
     if (item.kind === 'gap' && item.canonical) {
       assert.equal(initial, fs.readFileSync(path.join(root, 'wysiwyg-stress.md'), 'utf8'));
       assert.equal(initial.slice(base + item.at - 1, base + item.at + 1), '\n\n');
     }
-    if (item.kind === 'gap' && !item.canonical) assert.equal(initial.slice(base, base + item.anchor.length), item.anchor.replace('\n\n', item.text));
+    if (item.kind === 'gap' && !item.canonical) assert.equal(initial.slice(base, base + anchor.length), anchor);
     const initialTarget = item.kind === 'gap' ? (item.canonical ? '## ' : item.text.trim()) :
       item.kind === 'table' ? item.anchor : item.kind === 'list' ? item.anchor : item.kind === 'mermaid' || item.kind === 'invalid' ? '' : 'Markaloo logo';
     if (item.kind === 'gap' && item.canonical) await page(`(()=>{const h=[...viewer.querySelectorAll('h2')].find(n=>n.textContent===${q(item.id.startsWith('list') ? 'Lists and links' : item.id.startsWith('table') ? 'Tables' : item.id.startsWith('diagram') ? 'Diagrams' : 'Images')});h.scrollIntoView({block:'center',behavior:'instant'});})()`);
