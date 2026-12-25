@@ -7376,11 +7376,18 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
     if (scroll && !rebased) return false;
     _lastRenderedContent = source;
     if (rebased) rebindTableCopySources(rebased.prior, rebased.source);
-    // A single nonspace key inside an already wide table cannot change its
-    // breakout decision. Avoid remeasuring hundreds of rows during the
-    // opening layout; the browser updates the edited cell itself.
-    if (block.body.rows.length <= 20 || insert.length !== 1 || /\s/.test(insert)) {
+    // The browser paints a pure insertion immediately. Coalesce its width
+    // recheck so repeated keys do not remeasure hundreds of rows; replacements
+    // and long unbroken tokens can change the decision and stay synchronous.
+    const wideToken = /\S{32,}/.test(target.textContent);
+    if (block.body.rows.length <= 20 || from !== to || insert.length !== 1 || /\s/.test(insert) || wideToken) {
       applyWideContentLayout(prepared.wrapper, false);
+    } else {
+      clearTimeout(advancedTableLayoutTimers.get(prepared.wrapper));
+      advancedTableLayoutTimers.set(prepared.wrapper, setTimeout(() => {
+        advancedTableLayoutTimers.delete(prepared.wrapper);
+        if (prepared.wrapper.isConnected) applyWideContentLayout(prepared.wrapper, false);
+      }, 120));
     }
     tocTracking.invalidate();
     resyncSearchAfterRender(permit);
@@ -14291,6 +14298,7 @@ function addTableMaximizeButtons(target = null) {
 // that those run AT the transition, and a debounce there shows a wrong layout
 // for the length of the delay in a place the reader is looking.
 let tableBreakoutCoalesceTimer = null;
+const advancedTableLayoutTimers = new WeakMap();
 const TABLE_BREAKOUT_COALESCE_MS = 120;
 
 function scheduleTableBreakout() {

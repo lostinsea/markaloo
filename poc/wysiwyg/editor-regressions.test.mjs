@@ -644,5 +644,6 @@ test('140 Advanced first key splices LF source without building a whole-document
 
 test('140 wide Advanced table key avoids breakout remeasurement for a single nonspace edit', () => {
   const patch = between(renderer, 'function patchAdvancedPreview(', 'function patchVisualPlainText(');
-  assert.equal(patch.includes('if (block.body.rows.length <= 20 || insert.length !== 1 || /\\s/.test(insert))'), true);
+  assert.equal(patch.includes('if (block.body.rows.length <= 20 || from !== to || insert.length !== 1 || /\\s/.test(insert) || wideToken)'), true);
+  assert.equal(patch.includes('advancedTableLayoutTimers.set(prepared.wrapper, setTimeout'), true);
 });
