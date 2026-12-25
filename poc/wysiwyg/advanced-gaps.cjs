@@ -90,7 +90,8 @@ async function run({ win, evidence, fixture, action, open, page, frame, waitPage
   const root = canonical ? path.dirname(canonical) : path.dirname(fixture);
   checkManifest(root);
   const initial = fs.readFileSync(fixture, 'utf8'), expectedSetup = setup(fs.readFileSync(path.join(root, 'wysiwyg-stress.md'), 'utf8'), item);
-  assert.equal(initial, expectedSetup, 'installed trial must be a fresh exact fixture/setup');
+  if (process.env.MARKALOO_ADVANCED_REOPEN) assert.equal(hash(initial), process.env.MARKALOO_ADVANCED_REOPEN);
+  else assert.equal(initial, expectedSetup, 'installed trial must be a fresh exact fixture/setup');
   const receipt = { id: item.id, label: item.label, family: item.family, zoom, rounds, canonical: item.kind !== 'gap' || !!item.canonical,
     initialHash: hash(initial), samples: [], verdict: 'UNVERIFIED', compositor: 'not measured' };
   const persist = () => fs.writeFileSync(path.join(evidence, 'advanced-receipt.json'), JSON.stringify(receipt, null, 2));

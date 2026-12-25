@@ -613,6 +613,7 @@ test('140 Advanced seam refuses nested list text and prose-before-image absorpti
     readingDiagramWrappers: new Map(), readingGeneratedContainers: new Map(),
     projectedImageInsertionSlot: () => ({ parent: {}, reference: null }),
     Node: { TEXT_NODE: 3 }, beginProjectedViewerMutation() {}, visualCanonical: new Map(),
+    normaliseReloadSnapshot: value => value.replace(/\r\n?/g, '\n'),
   });
   const parent = {};
   left.body.parentElement = parent; right.body.parentElement = parent;

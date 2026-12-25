@@ -7041,6 +7041,7 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
     body = paragraph();
     index = ri; count = 0; replacement = [{ body, from: at + (standalone ? 1 : 0), to: at + (standalone ? 2 : 1), type: 'paragraph' }];
   } else if (left.type === 'list' && right.type === 'list') {
+    if (normaliseReloadSnapshot(projection.source.slice(left.to, at)) !== '\n') return false;
     const row = [...left.body.children].at(-1), host = row?.querySelector('[data-wysiwyg-list-host]');
     if (row?.querySelector('ul,ol') || row?.children.length > Number(!!host) ||
         host && (host.parentElement !== row || host.childNodes.length !== 1 || host.firstChild.nodeType !== Node.TEXT_NODE)) return false;
@@ -7080,7 +7081,7 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
     if (!canonical) return false;
     const stage = document.createElement('template'); stage.innerHTML = canonical;
     const clean = stage.content.firstElementChild;
-    const text = document.createTextNode(letter + '\n'); right.body.insertBefore(text, root);
+    const text = document.createTextNode(letter + '\n'); right.body.insertBefore(text, right.body.firstChild);
     clean.insertBefore(document.createTextNode(letter + '\n'), clean.firstChild);
     clean.removeAttribute('data-block-hash'); clean.dataset.blockHash = _blockHash(clean.outerHTML);
     right.body.dataset.blockHash = clean.dataset.blockHash; visualCanonical.set(right.body, clean.outerHTML);
