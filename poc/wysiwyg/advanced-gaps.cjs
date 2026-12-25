@@ -69,7 +69,9 @@ function offsets(source, item) {
 function hash(value) { return crypto.createHash('sha256').update(value).digest('hex'); }
 function stats(samples) {
   const sorted = samples.slice().sort((a, b) => a - b);
-  return { n: sorted.length, median: sorted[Math.floor((sorted.length - 1) / 2)], p95: sorted.at(-1), samples };
+  const middle = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  return { n: sorted.length, median, p95: sorted.at(-1), samples };
 }
 function checkManifest(directory) {
   const document = fs.readFileSync(path.join(directory, 'wysiwyg-stress.md'));
