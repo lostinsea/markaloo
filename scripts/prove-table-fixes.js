@@ -136,6 +136,9 @@ const editor140SourceChecks = [
   /^140 generic code history stages a local paragraph and code reversal$/,
   /^140 empty mapped list tail can be removed without whole lexer fallback$/,
   /^140 empty table padding never opens a structural editor$/,
+  /^140 Advanced large opening keeps table scroll ownership before the split class lands$/,
+  /^140 Advanced canonical blank seams select local edits at exact mounted boundaries$/,
+  /^140 Advanced first key splices LF source without building a whole-document offset array$/,
 ];
 const splitJoinChecks = {
   join: /^Visual boundary Backspace presents the trusted split join$/,
@@ -3868,6 +3871,30 @@ const mountedInputFixtureChecks = {
   renderer: /^shipping gate inserts exactly one paragraph and admits zero replacements$/,
 };
 const REVERTS = [
+  {
+    id: "VISUAL-140-ADVANCED-OPEN-OWNERSHIP", what: "disable Advanced table ownership before the split class lands",
+    file: RENDERER, suite: EDITOR_140_SOURCE_SUITE,
+    from: "active: () => isEditMode && (!contentWrapper.classList.contains('visual-edit') ||\n    window.markaloo?.wysiwygPocEnabled && advancedSequence === fileOpenSequence),",
+    to: "active: () => isEditMode && false,",
+    expect: [editor140SourceChecks[39]], mustPass: [editor140SourceChecks[0]],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-140-ADVANCED-SEAM", what: "refuse exact canonical Advanced seam admission",
+    file: RENDERER, suite: EDITOR_140_SOURCE_SUITE,
+    from: "if (!before || ![1, 3].includes(source.length - before.length)) return null;",
+    to: "if (true || !before || ![1, 3].includes(source.length - before.length)) return null;",
+    expect: [editor140SourceChecks[40]], mustPass: [editor140SourceChecks[0]],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-140-LF-FIRST-KEY", what: "restore whole-document offset scanning for LF first keys",
+    file: path.join(SRC, "inline-formatting.js"), suite: EDITOR_140_SOURCE_SUITE,
+    from: "const lf = !source.includes('\\r');",
+    to: "const lf = false;",
+    expect: [editor140SourceChecks[41]], mustPass: [editor140SourceChecks[0]],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
   {
     id: "HEADING-FOLD-PENDING-SAVES",
     what: "pass only the latest pending Save to the heading fold paint",
@@ -37325,6 +37352,7 @@ function proveCompanionTranscriptRoles() {
     REVERTS.filter((r) => Number.isSafeInteger(r.expectedFailureCount) && !SYNTAX_REVERT_IDS.includes(r.id))
       .map((r) => r.id)
       .join(",") ===
+        "VISUAL-140-ADVANCED-OPEN-OWNERSHIP,VISUAL-140-ADVANCED-SEAM,VISUAL-140-LF-FIRST-KEY," +
         "HEADING-FOLD-PENDING-SAVES,HEADING-FOLD-ADJACENT-HTML,HEADING-FOLD-TRANSFORMED-HTML,HEADING-FOLD-HIDDEN-RENDERED-TWIN," +
         "HEADING-FOLD-IGNORED-HTML-CLOSE,HEADING-FOLD-INEXACT-HTML-EDGES,HEADING-FOLD-UNAUTHORED-HTML-TAGS," +
         "HEADING-FOLD-APPEND-HTML-SIBLING,HEADING-FOLD-QUOTED-MARKER-DELETE,HEADING-FOLD-QUOTED-MARKER-DELETE-MODEL," +
