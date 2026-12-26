@@ -1462,6 +1462,7 @@ export function createSurface(viewer, callbacks) {
     if (selection.rangeCount !== 1) return false;
     const origin = hostFor(selection.focusNode) ?? mappedPoint(selection.focusNode, selection.focusOffset);
     const anchorHost = hostFor(selection.anchorNode) ?? mappedPoint(selection.anchorNode, selection.anchorOffset);
+    if (heldCross && anchorHost && anchorHost === origin) clearHeldCross();
     if (!origin || event.target !== document.activeElement ||
         event.target !== origin.element && event.target !== viewer && event.target !== anchorHost?.element) return false;
     const offset = domTextOffset(origin.element, selection.focusNode, selection.focusOffset);
@@ -1473,12 +1474,13 @@ export function createSurface(viewer, callbacks) {
     const extend = point => {
       event.preventDefault();
       event.stopPropagation();
+      if (anchorHost === origin && document.activeElement !== origin.element) origin.element.focus({ preventScroll: true });
       selection.setBaseAndExtent(...anchor, ...point);
       if (anchorHost && anchorHost !== origin) {
         heldCross = { start: { host: anchorHost, offset: anchorOffset }, end: { host: origin, offset: domTextOffset(origin.element, ...point) },
           source: session.source, keyboard: true };
         paintCross(heldCross.start, heldCross.end);
-      }
+      } else clearHeldCross();
     };
     if ((event.target === viewer || anchorHost && anchorHost !== origin) &&
         (step > 0 ? offset < length : offset > 0)) {
@@ -1501,7 +1503,11 @@ export function createSurface(viewer, callbacks) {
     event.stopPropagation();
     if (document.activeElement !== viewer) viewer.focus({ preventScroll: true });
     selection.setBaseAndExtent(...anchor, ...end);
-    if (anchorHost) {
+    if (anchorHost === next) {
+      clearHeldCross();
+      next.element.focus({ preventScroll: true });
+      selection.setBaseAndExtent(...anchor, ...end);
+    } else if (anchorHost) {
       heldCross = { start: { host: anchorHost, offset: anchorOffset }, end: { host: next, offset: step > 0 ? 0 :
         next.node?.content.size ?? next.text.length }, source: session.source, keyboard: true };
       paintCross(heldCross.start, heldCross.end);
@@ -3154,11 +3160,15 @@ export function createSurface(viewer, callbacks) {
     return offset == null ? null : { host, offset: Math.min(offset, host.node?.content.size ?? host.text.length) };
   }
   function tableMousePoint(cell, x, y) {
+    const native = document.caretPositionFromPoint?.(x, y);
+    if (native?.offsetNode && cell.contains(native.offsetNode)) return [native.offsetNode, native.offset];
     const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
     let closest = null, distance = Infinity;
     for (let node; (node = walk.nextNode());) {
-      for (let offset = 0; offset <= node.length; offset++) {
+      const samples = Math.min(node.length + 1, 64);
+      for (let i = 0; i < samples; i++) {
+        const offset = samples === 1 ? 0 : Math.round(i * node.length / (samples - 1));
         range.setStart(node, offset); range.collapse(true);
         const rect = range.getBoundingClientRect();
         if (!rect.height) continue;
@@ -3175,7 +3185,7 @@ export function createSurface(viewer, callbacks) {
   }, true);
   viewer.addEventListener('mousedown', event => {
     tableDrag = null;
-    if (!event.isTrusted || event.button !== 0 || !current() || composing) return;
+    if (!event.isTrusted || event.button !== 0 || event.shiftKey || event.detail !== 1 || !current() || composing) return;
     const cell = event.target.closest('td,th');
     if (isTableInput(cell)) {
       const point = tableMousePoint(cell, event.clientX, event.clientY);

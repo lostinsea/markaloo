@@ -43,6 +43,7 @@ The reported 0.15.0 regressions have a separate repeatable native matrix:
 `REGRESSION_EXE` to Electron, `REGRESSION_APP` to this checkout, `REGRESSION_FIXTURE`
 to the canonical stress file, `REGRESSION_EVIDENCE` to an empty output directory,
 and `REGRESSION_ZOOM` to `140` or `100`. It copies and edits its own fixture,
+and stages missing tracked Fira faces/license in the disposable checkout,
 uses native mouse/keyboard input, verifies font loading and exact list deletion,
 and checks toolbar/keyboard history followed by typing and deletion in the same
 live table. It captures each Advanced target separately from mounted DOM and

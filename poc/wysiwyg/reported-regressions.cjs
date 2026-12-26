@@ -10,6 +10,14 @@ const exe = process.env.REGRESSION_EXE || 'C:\\Markaloo-Testing\\App\\Markaloo V
 const port = Number(process.env.REGRESSION_PORT || 9242);
 const zoom = Number(process.env.REGRESSION_ZOOM || 140);
 const app = process.env.REGRESSION_APP;
+if (app) {
+  const fonts = path.join(app, 'fonts');
+  fs.mkdirSync(fonts, { recursive: true });
+  for (const name of fs.readdirSync(path.join(app, 'assets', 'fonts')).filter(name => name.endsWith('.ttf') || name.endsWith('.txt'))) {
+    const target = path.join(fonts, name);
+    if (!fs.existsSync(target)) fs.copyFileSync(path.join(app, 'assets', 'fonts', name), target);
+  }
+}
 fs.mkdirSync(out, { recursive: true });
 const copy = path.join(out, 'fixture.md');
 const original = fs.readFileSync(fixture, 'utf8');
@@ -243,6 +251,19 @@ async function run() {
     await key('Delete'); await ready();
     assert.equal(await exact(), before.replace(`- ${a}\n- ${b}\n`, ''));
   });
+  await check('lists-links-shift-contraction', async row => {
+    const a = 'Bullet 030: inspect this entry before moving to the next block.';
+    await select(list(a), a.length);
+    await key('ArrowRight', 8); await frame();
+    await key('ArrowLeft', 8); await frame();
+    await key('ArrowLeft', 8); await frame();
+    row.selection = await page(`({native:getSelection().toString(),held:CSS.highlights.get('markaloo-visual-drag')?[...CSS.highlights.get('markaloo-visual-drag')].map(r=>r.toString()).join(''):'',active:document.activeElement?.textContent})`);
+    assert.equal(row.selection.held, '');
+    assert.equal(row.selection.native, '.');
+    assert.equal(row.selection.active, a);
+    await key('Delete'); await ready();
+    assert.equal(await page(`${list(a.slice(0,-1))}?.textContent`), a.slice(0,-1));
+  });
   await check('history-table-cycles', async row => {
     const cell = `viewer.querySelectorAll('table')[1].rows[3].cells[0]`;
     row.cycles = [];
@@ -257,6 +278,7 @@ async function run() {
       at = Date.now(); await key('Backspace'); await ready(); const deletion = Date.now() - at;
       const after = await page(`${cell}.textContent`);
       assert.equal(after, text);
+      assert.ok(typed < 500 && undo < 500 && redo < 500 && deletion < 500, JSON.stringify({ typed, undo, redo, deletion }));
       row.cycles.push({ typed, undo, redo, deletion, after });
     }
     assert.ok(row.cycles.length === 6);
@@ -270,24 +292,27 @@ async function run() {
       ['table', 'Review row 005, field 02, review state pending'],
       ['mermaid', 'Intake check 00'],
       ['image', 'Markaloo logo'],
+      ['seam', '## Lists and links'],
     ];
     row.items = [];
     for (const [kind, text] of items) {
       const source = await exact(), at = source.indexOf(text);
       if (at < 0) continue;
-      const position = at + (kind === 'mermaid' ? 3 : 1);
+      const position = kind === 'seam' ? source.indexOf('\n\n', at) + 1 : at + (kind === 'mermaid' ? 3 : 1);
       await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${position},${position})`);
       await frame();
       const before = await page('({generation:renderGeneration,heading:viewer.querySelector("h1")===window.qaHeading,mutations:window.qaAdvanced.length})');
-      const start = Date.now(); await type('Q'); await ready(); const elapsed = Date.now() - start;
+      const start = Date.now(); await type(kind === 'seam' ? '\nQ\n' : 'Q'); await ready(); const elapsed = Date.now() - start;
       const after = await page('({generation:renderGeneration,heading:viewer.querySelector("h1")===window.qaHeading,mutations:window.qaAdvanced.length,roots:window.qaAdvanced.filter(e=>e.target==="VIEWER").length,modes:window.visualAdvancedModes.slice()})');
       row.items.push({ kind, elapsed, before, after });
       assert.equal(after.heading, true);
       assert.equal(after.generation - before.generation, 1);
+      assert.equal(after.roots, 0);
+      assert.ok(elapsed < (kind === 'mermaid' ? 1500 : 500), JSON.stringify({ kind, elapsed }));
       await shot(`advanced-${kind}`);
       await key('Z', 2); await ready();
     }
-    assert.equal(row.items.length, 4);
+    assert.equal(row.items.length, 5);
   });
 }
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
