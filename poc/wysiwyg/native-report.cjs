@@ -436,8 +436,7 @@ async function main() {
     }
     await frames();
     row.selected = await selection();
-    assert.match(row.selected.text, new RegExp(original.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-    assert.match(row.selected.text, /Second/);
+    assert.equal(row.selected.text, original + '\nSecond');
     await key('Delete'); await ready();
     assert.equal(await page(`${selector}.textContent`), '');
   });
@@ -520,10 +519,20 @@ async function main() {
     await type('Second'); await key('Enter'); await ready(); await type('Third'); await ready();
     await caret(list('Second'), 3);
     const off = Date.now(); await click(control('bullet')); await ready(); row.offMs = Date.now() - off;
+    row.off = await page(`({bullet:document.querySelector(${q(control('bullet'))}).ariaPressed,ordered:document.querySelector(${q(control('ordered'))}).ariaPressed,active:document.activeElement?.textContent})`);
+    assert.equal(row.off.bullet, 'false');
+    assert.equal(row.off.ordered, 'false');
     const on = Date.now(); await click(control('ordered')); await ready(); row.onMs = Date.now() - on;
+    row.on = await page(`({ordered:document.querySelector(${q(control('ordered'))}).ariaPressed,active:document.activeElement?.textContent})`);
     const sourceAfter = await exact();
     row.source = sourceAfter.slice(sourceAfter.indexOf(text) - 10, sourceAfter.indexOf('Third') + 15);
     assert.equal(await page('document.activeElement?.textContent'), 'Second');
+    assert.equal(row.on.ordered, 'true');
+    assert.match(row.source, /(?:^|\n)\d+\. Second/);
+    await key('End'); await key('Enter'); await ready(); await type('Q'); await ready();
+    row.enter = await page(`({ordered:document.querySelector(${q(control('ordered'))}).ariaPressed,active:document.activeElement?.textContent})`);
+    assert.equal(row.enter.ordered, 'true');
+    assert.equal(row.enter.active, 'Q');
     assert.ok(row.offMs < 1000 && row.onMs < 1000, JSON.stringify(row));
   });
   for (const direction of ['forward', 'backward']) await check(`lists-mixed-${direction}`, async row => {
@@ -590,8 +599,9 @@ async function main() {
     row.historyTiming = await page('window.visualHistoryTiming');
     assert.equal(await exact(), after);
     row.probes = [];
+    const probeStart = Date.now();
     for (const seconds of [1, 5, 10, 20]) {
-      await delay(Math.max(0, seconds * 1000 - (Date.now() - start)));
+      await delay(Math.max(0, seconds * 1000 - (Date.now() - probeStart)));
       const selector = cell(2, 0);
       await caret(selector, 0);
       const dispatch = Date.now(); await type('Q'); await ready(); await frames();
@@ -600,7 +610,7 @@ async function main() {
       const deletion = Date.now(); await key('Backspace'); await ready(); await frames();
       const deleted = Date.now() - deletion;
       assert.equal(await exact(), after);
-      row.probes.push({ seconds, at: dispatch - start, typed, deleted });
+      row.probes.push({ seconds, at: dispatch - probeStart, fromDelete: dispatch - start, typed, deleted });
       await shot(`history-stall-${zoom}-${seconds}`);
     }
     assert.ok(row.deleteMs < 1000 && row.undoMs < 1000 && row.redoMs < 1000 &&
@@ -731,6 +741,17 @@ async function main() {
     assert.equal(row.caret.end, 3);
     await type('Q'); await ready();
     assert.equal(await exact(), source.slice(0, 3) + 'Q' + source.slice(3));
+  });
+  await check('advanced-ordinary-ready', async row => {
+    await advanced();
+    const source = await exact(), at = source.indexOf('Passage 054, checkpoint 01');
+    await wait('ready Advanced scroll map', 'editorScroll.matchesSource(window.CustomTabs.snapshotExactEditorContent())');
+    row.native = await rawCaret(at);
+    await page(`window.qaAdvanced=[];window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
+    const start = Date.now(); await type('Q'); await ready(); await frames(); row.ms = Date.now() - start;
+    row.roots = await page('window.qaAdvanced.filter(e=>e.target==="viewer").length');
+    assert.equal(await exact(), source.slice(0, at) + 'Q' + source.slice(at));
+    assert.equal(row.roots, 0);
   });
   assert.deepEqual(verify(root), originals);
   assert.deepEqual(runtime, [], 'native runtime errors');

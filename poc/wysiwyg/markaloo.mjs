@@ -3574,7 +3574,30 @@ export function createSurface(viewer, callbacks) {
     captureListHistory() { return session?.snapshot(); },
     restoreListHistory(snapshot, source, rendered) {
       if (!snapshot || snapshot.source !== source || !session?.restore(snapshot)) return false;
-      if (mapping !== rendered) bind(rendered);
+      if (mapping === rendered) return true;
+      const old = new Set(mapping?.blocks.map(block => block.body) ?? []);
+      const entries = new Map(rendered.blocks.map(block => [block.body, block]));
+      const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
+      for (const bindings of [hosts, listTextHosts, imageHosts]) {
+        for (const [element, binding] of bindings) {
+          const entry = entries.get(binding.root ?? binding.block.body);
+          const block = entry && blocks.get(entry.from);
+          if (!element.isConnected || !block) { bindings.delete(element); continue; }
+          if (binding.position != null) binding.position += block.position - binding.block.position;
+          binding.block = block;
+        }
+      }
+      mapping = rendered;
+      for (const entry of rendered.blocks) {
+        if (entry.type !== 'list' || old.has(entry.body)) continue;
+        const block = blocks.get(entry.from);
+        if (!block || block.to !== entry.to) continue;
+        if (block.listText) bindListText(entry.body, block);
+        else if (block.node && entry.body.children.length === block.node.childCount) {
+          block.node.forEach((item, offset, index) =>
+            addHost(entry.body.children[index], block.position + offset + 3, item.firstChild, block, '', index));
+        }
+      }
       return true;
     },
     visibleListRowOffset(projection, block, rows, index, edge) {

@@ -7576,7 +7576,7 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
   const advanceScroll = editorScroll.preparePlainPreviewUpdate(projection.source, source, body, from, to, text);
   const seamContinuation = projection.blocks.some(previous => previous.type === 'heading' && previous.to === from - 1) &&
     projection.blocks.some(next => next.type === 'list' && next.from === to + 1);
-  if (!advanceScroll && editorScroll.matchesSource(projection.source)) return false;
+  if (!advanceScroll && !(seamContinuation && !editorScroll.matchesSource(projection.source))) return false;
   const canonical = plainTextCanonical(body.tagName, text);
   const display = readingDisplay?.finalized && readingDisplay.generation === generation - 1 && readingDisplay.tab === tab &&
     readingDisplay.selection === sequence && readingDisplay.source.original === projection.source ? readingDisplay : null;
