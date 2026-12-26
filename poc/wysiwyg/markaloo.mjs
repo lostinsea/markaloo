@@ -1245,6 +1245,7 @@ export function createSurface(viewer, callbacks) {
     if (preview) return true;
     const result = session.deleteListSelection(left, right);
     if (result.status === 'changed') {
+      callbacks.listHistorySnapshot?.(session.source, session.snapshot());
       clearHeldCross();
       notify('');
       const rowAt = node => (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest('li');
@@ -1296,6 +1297,9 @@ export function createSurface(viewer, callbacks) {
           }
         }
       } else redraw();
+      if (document.activeElement === document.body || !viewer.contains(document.activeElement)) {
+        viewer.focus({ preventScroll: true });
+      }
       return true;
     }
     if (result.status === 'rejected') notify(result.reason);
@@ -3567,6 +3571,12 @@ export function createSurface(viewer, callbacks) {
     },
     get owner() { return owner; },
     get composing() { return composing; },
+    captureListHistory() { return session?.snapshot(); },
+    restoreListHistory(snapshot, source, rendered) {
+      if (!snapshot || snapshot.source !== source || !session?.restore(snapshot)) return false;
+      if (mapping !== rendered) bind(rendered);
+      return true;
+    },
     visibleListRowOffset(projection, block, rows, index, edge) {
       return current() && mapping === projection
         ? visibleListRowOffset(rows, index, edge, listTextHosts, block, presentationSpan) : null;

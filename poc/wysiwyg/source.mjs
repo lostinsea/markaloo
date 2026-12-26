@@ -1996,6 +1996,12 @@ export function createSession(source, {
       }
       return null;
     },
+    snapshot() { return current; },
+    restore(snapshot) {
+      if (typeof snapshot?.source !== 'string' || !snapshot.records) return false;
+      current = snapshot;
+      return true;
+    },
     stageHistoryBlock(before, target, source) {
       const base = current;
       const { records, owners, state } = base;

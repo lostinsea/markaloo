@@ -3930,11 +3930,31 @@ const REVERTS = [
   {
     id: "VISUAL-NATIVE-TOC-WEIGHT", what: "remove the original active TOC font weight",
     file: path.join(SRC, "styles.css"), suite: "test:visual-native-input",
-    from: ".index-item.active, .index-item.level-1.active {\n  background: var(--bg-tertiary);\n  border-left-color: var(--primary-color);\n  color: var(--primary-color);\n  font-weight: 500;",
-    to: ".index-item.active, .index-item.level-1.active {\n  background: var(--bg-tertiary);\n  border-left-color: var(--primary-color);\n  color: var(--primary-color);\n  font-weight: 400;",
+    from: ".index-item.active {\n  background: var(--bg-tertiary);\n  border-left-color: var(--primary-color);\n  color: var(--primary-color);\n  font-weight: 500;",
+    to: ".index-item.active {\n  background: var(--bg-tertiary);\n  border-left-color: var(--primary-color);\n  color: var(--primary-color);\n  font-weight: 400;",
     expect: [/^native TOC restores original active weight without changing level sizes$/],
     mustPass: [/^native editing moves are never dropped by global hover throttling$/,
       /^native Advanced heading list seam patches a single character without repaint$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-NATIVE-ADVANCED-HISTORY-CARET", what: "reset Advanced caret to EOF after Undo and Redo",
+    file: RENDERER, suite: "test:visual-native-input",
+    from: "if (!selection || advancedSequence !== fileOpenSequence) return;",
+    to: "if (true || !selection || advancedSequence !== fileOpenSequence) return;",
+    expect: [/^native Advanced history keeps exact caret across splice$/],
+    mustPass: [/^native editing moves are never dropped by global hover throttling$/,
+      /^native TOC restores original active weight without changing level sizes$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-NATIVE-MIXED-HISTORY", what: "rebuild the whole document for mixed-list Undo and Redo",
+    file: RENDERER, suite: "test:visual-native-input",
+    from: "if (viewport?.visualHistoryList && patchVisualListHistory(content, generation, viewportPermit, viewport.listHistorySnapshot))",
+    to: "if (false && viewport?.visualHistoryList && patchVisualListHistory(content, generation, viewportPermit, viewport.listHistorySnapshot))",
+    expect: [/^native mixed history uses targeted list patch and snapshot restore$/],
+    mustPass: [/^native editing moves are never dropped by global hover throttling$/,
+      /^native Advanced history keeps exact caret across splice$/],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
@@ -37427,7 +37447,7 @@ function proveCompanionTranscriptRoles() {
       .map((r) => r.id)
       .join(",") ===
         "VISUAL-140-ADVANCED-OPEN-OWNERSHIP,VISUAL-140-ADVANCED-SEAM,VISUAL-140-LF-FIRST-KEY,VISUAL-140-WIDE-TABLE-LAYOUT," +
-        "VISUAL-NATIVE-MOUSE-THROTTLE,VISUAL-NATIVE-ADVANCED-HEADING-SEAM,VISUAL-NATIVE-TOC-WEIGHT," +
+        "VISUAL-NATIVE-MOUSE-THROTTLE,VISUAL-NATIVE-ADVANCED-HEADING-SEAM,VISUAL-NATIVE-TOC-WEIGHT,VISUAL-NATIVE-ADVANCED-HISTORY-CARET,VISUAL-NATIVE-MIXED-HISTORY," +
         "HEADING-FOLD-PENDING-SAVES,HEADING-FOLD-ADJACENT-HTML,HEADING-FOLD-TRANSFORMED-HTML,HEADING-FOLD-HIDDEN-RENDERED-TWIN," +
         "HEADING-FOLD-IGNORED-HTML-CLOSE,HEADING-FOLD-INEXACT-HTML-EDGES,HEADING-FOLD-UNAUTHORED-HTML-TAGS," +
         "HEADING-FOLD-APPEND-HTML-SIBLING,HEADING-FOLD-QUOTED-MARKER-DELETE,HEADING-FOLD-QUOTED-MARKER-DELETE-MODEL," +

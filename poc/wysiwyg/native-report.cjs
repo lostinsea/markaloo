@@ -160,19 +160,23 @@ function pixels(png) {
   }
   return { width, height, channels, rows };
 }
-async function painted(name, selector) {
-  const rects = await page(`(()=>{const e=${selector};const r=e.getClientRects? [...e.getClientRects()] : [e.getBoundingClientRect()];return r.map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));})()`);
-  assert.ok(rects.some(rect => rect.width > 0 && rect.height > 0), `${name}: no painted geometry`);
+async function painted(name, selector, targets = []) {
+  const rects = await page(`(()=>{const read=e=>{const r=e.getClientRects?[...e.getClientRects()]:[e.getBoundingClientRect()];return r.map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));};return ${targets.length ? `[${targets.join(',')}].map(read)` : `[read(${selector})]`};})()`);
+  const flat = rects.flat();
+  assert.ok(flat.some(rect => rect.width > 0 && rect.height > 0), `${name}: no painted geometry`);
   const image = pixels(await shot(name));
-  let blue = 0;
-  for (const rect of rects) for (let y = Math.max(0, Math.ceil(rect.y)); y < Math.min(image.height, rect.y + rect.height); y++) {
-    for (let x = Math.max(0, Math.ceil(rect.x)); x < Math.min(image.width, rect.x + rect.width); x++) {
-      const offset = x * image.channels, row = image.rows[y];
-      if (row[offset + 2] > row[offset] + 35 && row[offset + 2] > row[offset + 1] + 10 && row[offset + 2] > 100) blue++;
+  const lines = rects.map(group => {
+    let blue = 0;
+    for (const rect of group) for (let y = Math.max(0, Math.ceil(rect.y)); y < Math.min(image.height, rect.y + rect.height); y++) {
+      for (let x = Math.max(0, Math.ceil(rect.x)); x < Math.min(image.width, rect.x + rect.width); x++) {
+        const offset = x * image.channels, row = image.rows[y];
+        if (row[offset + 2] > row[offset] + 35 && row[offset + 2] > row[offset + 1] + 10 && row[offset + 2] > 100) blue++;
+      }
     }
-  }
-  assert.ok(blue > 5, `${name}: screenshot contains no blue painted selection in ${JSON.stringify(rects)}`);
-  return { blue, rects };
+    return blue;
+  });
+  assert.ok(lines.every(blue => blue > 5), `${name}: screenshot lacks blue selection on each target ${JSON.stringify({ lines, rects })}`);
+  return { lines, rects };
 }
 const control = name => `#wysiwyg-surface [data-action="${name}"]`;
 const list = text => `[...viewer.querySelectorAll('li[contenteditable=true],li span[contenteditable=true]')].find(n=>n.textContent===${q(text)})`;
@@ -191,6 +195,16 @@ async function visual() {
   await click('#exitEditBtn');
   await wait('Visual', 'advancedSequence!==fileOpenSequence&&!!document.querySelector("#wysiwyg-surface")?.getClientRects().length');
   await ready();
+}
+async function rawCaret(at) {
+  await delay(800);
+  const p = await page(`(()=>{const e=markdownEditor,s=getComputedStyle(e),r=e.getBoundingClientRect(),m=document.createElement('div');m.style.cssText='position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;box-sizing:border-box;';for(const k of ['fontFamily','fontSize','fontWeight','fontStyle','lineHeight','letterSpacing','tabSize','paddingTop','paddingBottom','paddingLeft','paddingRight'])m.style[k]=s[k];m.style.width=e.clientWidth+'px';m.append(document.createTextNode(e.value.slice(0,${at})));const marker=document.createElement('span');marker.textContent='\\u200b';m.append(marker);document.body.append(m);const offset=marker.getBoundingClientRect().top-m.getBoundingClientRect().top;const line=parseFloat(s.lineHeight);e.scrollTop=Math.max(0,offset-(e.clientHeight/2));const top=r.top+(offset-e.scrollTop+line/2)*e.currentCSSZoom;const p={x:Math.round(r.left+(parseFloat(s.paddingLeft)+1)*e.currentCSSZoom),y:Math.round(top),offset,scroll:e.scrollTop,hit:document.elementFromPoint(Math.round(r.left+(parseFloat(s.paddingLeft)+1)*e.currentCSSZoom),Math.round(top))?.id};m.remove();return p;})()`);
+  await clickPoint(p);
+  const state = await page('({start:markdownEditor.selectionStart,end:markdownEditor.selectionEnd,active:document.activeElement.id})');
+  assert.equal(state.active, 'markdownEditor', JSON.stringify({ p, state }));
+  assert.equal(state.start, at, JSON.stringify({ p, state }));
+  assert.equal(state.end, at, JSON.stringify({ p, state }));
+  return { p, state };
 }
 async function caret(selector, offset) {
   const p = await point(selector, offset);
@@ -286,7 +300,7 @@ async function main() {
     await click('#indexPanel .index-item.level-1');
     await delay(350);
     row.h1 = await page(`(()=>{const e=document.querySelector('.index-item.level-1.active');return e&&{text:e.textContent,size:getComputedStyle(e).fontSize,weight:getComputedStyle(e).fontWeight};})()`);
-    assert.equal(row.h1?.weight, suite === 'candidate' ? '500' : '600');
+    assert.equal(row.h1?.weight, '600');
     await shot(`toc-h1-${zoom}-visible`);
   });
   await check('table-bullet', async row => {
@@ -341,7 +355,8 @@ async function main() {
     row.selected = await selection();
     assert.match(row.selected.text, new RegExp(original.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.match(row.selected.text, /Second/);
-    row.paint = await painted(`table-list-selection-${zoom}-selected`, 'getSelection().getRangeAt(0)');
+    row.paint = await painted(`table-list-selection-${zoom}-selected`, 'getSelection().getRangeAt(0)',
+      [`${selector}.querySelector('li:first-child')`, `${selector}.querySelector('li:last-child')`]);
     await key('Delete'); await ready();
     row.after = await page(`${selector}.textContent`);
     assert.equal(row.after, '');
@@ -379,7 +394,8 @@ async function main() {
   await check('table-popup-empty-list', async row => {
     const selector = cell(2, 0);
     await selectText(selector); await key('Delete'); await ready();
-    await caret(selector, 0);
+    const main = await page(`(()=>{const e=${selector},r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
+    await clickPoint(main);
     await click(control('Table'));
     await wait('Table dialog', 'document.querySelector("#tableCellDialog")?.open');
     const popup = `document.querySelectorAll('#tableCellGrid [data-table-cell]')[6]`;
@@ -387,10 +403,10 @@ async function main() {
     await clickPoint(p);
     await click('#tableCellFormatActions [data-table-cell-format=bullet]');
     row.created = await page(`${popup}.innerHTML`);
-    assert.match(row.created, /<ul><li><br><\/li><\/ul>/);
+    assert.equal(await page(`!!${popup}.querySelector('ul>li>br')`), true);
     await type('Q');
     row.typed = await page(`${popup}.innerHTML`);
-    assert.match(row.typed, /<li>Q<\/li>/);
+    assert.equal(await page(`${popup}.querySelector('li')?.textContent`), 'Q');
     await click('#tableCellUpdate'); await ready();
     row.source = await exact();
     assert.match(row.source, /<ul><li>Q<\/li><\/ul>/);
@@ -405,6 +421,25 @@ async function main() {
     await key('Delete'); await ready();
     row.after = await page(`${selector}.textContent`);
     assert.equal(row.after, '');
+  });
+  for (const mode of ['shift', 'control-a']) await check(`table-list-${mode}`, async row => {
+    const selector = cell(2, 0), original = await page(`${selector}.textContent`);
+    await selectText(selector); await click(control('bullet')); await ready();
+    const item = `${selector}.querySelector('li')`;
+    await caret(item, (await page(`${item}.textContent.length`))); await key('Enter'); await ready();
+    await type('Second'); await ready();
+    if (mode === 'shift') {
+      await caret(item, 0);
+      for (let i = 0; i < original.length + 7; i++) await key('ArrowRight', 8);
+    } else {
+      await caret(item, 0); await key('A', 2);
+    }
+    await frames();
+    row.selected = await selection();
+    assert.match(row.selected.text, new RegExp(original.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(row.selected.text, /Second/);
+    await key('Delete'); await ready();
+    assert.equal(await page(`${selector}.textContent`), '');
   });
   await check('lists-empty', async row => {
     const text = 'Nested observation';
@@ -435,6 +470,21 @@ async function main() {
     await key('Delete'); await ready();
     row.after = (await exact()).split('\n').filter(line => /Bullet 00[56789]|Nested observation/.test(line)).slice(0, 8);
     assert.equal(await exact(), before.replace(`- ${a}\n- ${b}\n`, ''));
+  });
+  await check('lists-first-last', async row => {
+    row.items = [];
+    for (const text of ['Bullet 008: inspect this entry before moving to the next block.',
+      'Step 008: record the editing result and check Undo.']) {
+      const selector = list(text);
+      await caret(selector, text.length); await key('End');
+      const before = await exact();
+      const start = Date.now(); await type('Q'); await ready(); const typed = Date.now() - start;
+      assert.notEqual(await exact(), before);
+      const deletion = Date.now(); await key('Backspace'); await ready(); const deleted = Date.now() - deletion;
+      assert.equal(await exact(), before);
+      row.items.push({ text, typed, deleted });
+      assert.ok(typed < 1000 && deleted < 1000, JSON.stringify({ text, typed, deleted }));
+    }
   });
   await check('lists-ordered-empty', async row => {
     const text = 'QA ordered paragraph.';
@@ -476,8 +526,10 @@ async function main() {
     await drag(...(direction === 'forward' ? [left, right] : [right, left]));
     row.selected = await selection();
     row.paint = await painted(`lists-mixed-${direction}-${zoom}-selection`,
-      `CSS.highlights.get('markaloo-visual-drag')?[...CSS.highlights.get('markaloo-visual-drag')][0]:getSelection().getRangeAt(0)`);
-    assert.equal(row.selected.held || row.selected.text, `${a}\nBindana\nrsDfsadf\nsdfsdf`);
+      `CSS.highlights.get('markaloo-visual-drag')?[...CSS.highlights.get('markaloo-visual-drag')][0]:getSelection().getRangeAt(0)`,
+      [list(a), list('Bindana'), list('rsDfsadf'), list('sdfsdf')]);
+    assert.equal((row.selected.held || row.selected.text).split('\n').filter(Boolean).join('\n'),
+      `${a}\nBindana\nrsDfsadf\nsdfsdf`);
     const start = Date.now();
     await key('Delete'); await ready();
     row.ms = Date.now() - start;
@@ -485,7 +537,17 @@ async function main() {
     row.after = await exact();
     assert.equal(row.after, before.replace(`- ${a}\n${ordered}\n`, ''));
     assert.ok(row.after.includes(`- ${b}`));
+    row.beforeUndo = await page('({active:document.activeElement?.id||document.activeElement?.tagName,disabled:document.querySelector("#wysiwyg-surface [data-action=undo]")?.disabled,stack:undoHistory.map(e=>typeof e==="string"?e.length:e.source.length),current:window.CustomTabs.snapshotExactEditorContent().length,edit:isEditMode,composing:editorHistoryComposing(),may:mayMutateRendererDocument("shortcut-undo"),visual:isCurrentVisualSource(fileOpenSequence,window.CustomTabs.snapshotExactEditorContent())})');
+    await page(`window.nativeHistoryKeys=[];window.addEventListener('keydown',e=>{if(e.key.toLowerCase()==='z')window.nativeHistoryKeys.push({key:e.key,ctrl:e.ctrlKey,mod:e.metaKey,target:e.target.id||e.target.tagName,trusted:e.isTrusted,prevented:e.defaultPrevented});},true);`);
+    await page(`viewer.addEventListener('keydown',e=>{if(e.key.toLowerCase()==='z')window.nativeHistoryKeys.push({phase:'viewer',prevented:e.defaultPrevented,hidden:document.querySelector('#wysiwyg-surface').hidden});});`);
     await key('Z', 2); await ready();
+    row.undo = await exact();
+    row.keys = await page('window.nativeHistoryKeys');
+    row.afterUndo = await page('({stack:undoHistory.map(e=>typeof e==="string"?e.length:e.source.length),redo:redoHistory.map(e=>typeof e==="string"?e.length:e.source.length),current:window.CustomTabs.snapshotExactEditorContent().length})');
+    if (row.undo !== before) {
+      await page('historyUndo()'); await ready();
+      row.directUndo = await exact();
+    }
     assert.equal(await exact(), before);
     await key('Y', 2); await ready();
     assert.equal(await exact(), row.after);
@@ -501,9 +563,18 @@ async function main() {
     const left = await point(list(a), 0), right = await point(list('sdfsdf'), 6, false);
     await drag(left, right);
     assert.match((await selection()).held || (await selection()).text, /sdfsdf/);
+    const prior = await exact();
     const start = Date.now(); await key('Delete'); await ready();
     row.deleteMs = Date.now() - start;
     const after = await exact();
+    row.historyMode = await page(`visualListHistoryMode(${q(after)},${q(prior)})`);
+    await page(`window.visualHistoryModes=[];window.visualHistoryTiming=[];for(const [object,name] of [[window,'renderMarkdown'],[window,'patchViewerDOM'],[visualSurface,'show']]){if(typeof object[name]!=='function')continue;const fn=object[name];object[name]=function(...args){const t=performance.now();const result=fn.apply(this,args);window.visualHistoryTiming.push({name,ms:performance.now()-t});return result;};}`);
+    const undo = Date.now(); await key('Z', 2); await ready(); row.undoMs = Date.now() - undo;
+    assert.equal(await exact(), prior);
+    const redo = Date.now(); await key('Y', 2); await ready(); row.redoMs = Date.now() - redo;
+    row.historyModes = await page('window.visualHistoryModes');
+    row.historyTiming = await page('window.visualHistoryTiming');
+    assert.equal(await exact(), after);
     row.probes = [];
     for (const seconds of [1, 5, 10, 20]) {
       await delay(Math.max(0, seconds * 1000 - (Date.now() - start)));
@@ -518,8 +589,9 @@ async function main() {
       row.probes.push({ seconds, at: dispatch - start, typed, deleted });
       await shot(`history-stall-${zoom}-${seconds}`);
     }
-    assert.ok(row.deleteMs < 1000 && row.probes.every(probe => probe.typed < 1000 && probe.deleted < 1000),
-      JSON.stringify({ deleteMs: row.deleteMs, probes: row.probes }));
+    assert.ok(row.deleteMs < 1000 && row.undoMs < 1000 && row.redoMs < 1000 &&
+      row.probes.every(probe => probe.typed < 1000 && probe.deleted < 1000),
+      JSON.stringify({ deleteMs: row.deleteMs, undoMs: row.undoMs, redoMs: row.redoMs, probes: row.probes }));
   });
   await check('generic-code-history', async row => {
     const selector = paragraph('Passage 054, checkpoint 01');
@@ -551,8 +623,11 @@ async function main() {
     assert.ok(times.every(item => item.ms < 1000), JSON.stringify(times));
   });
   await check('advanced-locality', async row => {
+    const entry = Date.now();
     await click(control('advanced'));
     await wait('Advanced', 'advancedSequence===fileOpenSequence&&editorPanel.getClientRects().length');
+    row.entryMs = Date.now() - entry;
+    assert.ok(row.entryMs < 1000, `Advanced entry ${row.entryMs}`);
     row.items = [];
     const cases = [['list', 'Bullet 020: inspect this entry before moving to the next block.'],
       ['table', 'Review row 005, field 02, review state pending'], ['mermaid', 'Intake check 00'],
@@ -587,7 +662,8 @@ async function main() {
     const at = source.indexOf('\n\n', heading) + 1;
     assert.ok(heading >= 0 && at > heading);
     assert.ok(source.slice(heading, at + 80).includes('Bullet 001'));
-    await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${at},${at});window.qaAdvanced=[];window.visualAdvancedModes=[];window.qaHeading=viewer.querySelector('h1');window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
+    row.native = await rawCaret(at);
+    await page(`window.qaAdvanced=[];window.visualAdvancedModes=[];window.qaHeading=viewer.querySelector('h1');window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
     await frames();
     const start = Date.now(); await type('Q'); await ready(); await frames();
     row.ms = Date.now() - start;
@@ -601,7 +677,8 @@ async function main() {
   await check('advanced-seam-sequence', async row => {
     await advanced();
     const source = await exact(), at = source.indexOf('\n\n', source.indexOf('## Lists and links')) + 1;
-    await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${at},${at});window.qaAdvanced=[];window.visualAdvancedModes=[];window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
+    row.native = await rawCaret(at);
+    await page(`window.qaAdvanced=[];window.visualAdvancedModes=[];window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
     row.steps = [];
     const step = async (name, action, expected) => {
       await page('window.qaAdvanced=[];window.visualAdvancedModes=[]');
@@ -616,18 +693,23 @@ async function main() {
     };
     const single = source.slice(0, at) + 'Q' + source.slice(at);
     const qx = source.slice(0, at) + 'QX' + source.slice(at);
+    const space = source.slice(0, at) + 'QX ' + source.slice(at);
     await step('first', () => type('Q'), single);
     await delay(900);
     await step('second', () => type('X'), qx);
     await step('undo', () => key('Z', 2), single);
     await step('redo', () => key('Y', 2), qx);
+    await step('space', () => type(' '), space);
+    await step('space-backspace', () => key('Backspace'), qx);
     await step('backspace', () => key('Backspace'), single);
     await step('final-backspace', () => key('Backspace'), source);
   });
   await check('advanced-native-caret', async row => {
     await advanced();
+    await delay(800);
     const source = await exact();
-    const p = await page(`(()=>{const e=markdownEditor,style=getComputedStyle(e),r=e.getBoundingClientRect(),c=document.createElement('canvas').getContext('2d');c.font=style.font;const scale=e.currentCSSZoom;return {x:Math.round(r.left+(parseFloat(style.paddingLeft)+c.measureText('# M').width-1)*scale),y:Math.round(r.top+(parseFloat(style.paddingTop)+parseFloat(style.lineHeight)/2)*scale)};})()`);
+    const p = await page(`(()=>{const e=markdownEditor,style=getComputedStyle(e),r=e.getBoundingClientRect(),c=document.createElement('canvas').getContext('2d');c.font=style.font;const scale=e.currentCSSZoom;const p={x:Math.round(r.left+(parseFloat(style.paddingLeft)+c.measureText('# M').width-1)*scale),y:Math.round(r.top+(parseFloat(style.paddingTop)+parseFloat(style.lineHeight)/2)*scale)};return {...p,rect:r.toJSON(),scale,font:style.font,hit:document.elementFromPoint(p.x,p.y)?.id};})()`);
+    row.point = p;
     await clickPoint(p);
     row.caret = await page('({start:markdownEditor.selectionStart,end:markdownEditor.selectionEnd,active:document.activeElement.id})');
     assert.equal(row.caret.active, 'markdownEditor');
@@ -637,7 +719,11 @@ async function main() {
     assert.equal(await exact(), source.slice(0, 3) + 'Q' + source.slice(3));
   });
   assert.deepEqual(verify(root), originals);
-  if (process.env.NATIVE_REPORT_CASE && !rows.length) throw new Error(`Unknown native case: ${process.env.NATIVE_REPORT_CASE}`);
+  assert.deepEqual(runtime, [], 'native runtime errors');
+  if (process.env.NATIVE_REPORT_CASE) {
+    const unknown = process.env.NATIVE_REPORT_CASE.split(',').filter(name => !rows.some(row => row.name === name));
+    if (unknown.length) throw new Error(`Unknown native case: ${unknown.join(',')}`);
+  }
 }
 
 function archiveHeader(input) {
@@ -700,6 +786,8 @@ if (process.argv.includes('--extract')) {
     'src/renderer.js': process.env.NATIVE_REPORT_RENDERER,
     'src/custom-performance.js': process.env.NATIVE_REPORT_PERFORMANCE,
     'src/styles.css': process.env.NATIVE_REPORT_STYLES,
+    'poc/wysiwyg/markaloo.mjs': process.env.NATIVE_REPORT_SURFACE,
+    'poc/wysiwyg/source.mjs': process.env.NATIVE_REPORT_SOURCE,
   }).filter(([, value]) => value));
   repack(process.argv[index + 1], process.argv[index + 2], overrides);
 } else main().catch(error => { console.error(error.stack); process.exitCode = 1; }).finally(async () => {

@@ -3526,6 +3526,86 @@ function restoreAdvancedHistorySelection(before, after, selection) {
   markdownEditor.setSelectionRange(map(selection.start), map(selection.end));
 }
 
+function visualListHistoryMode(before, after) {
+  if (typeof before !== 'string' || typeof after !== 'string' || before === after) return null;
+  let from = 0, suffix = 0;
+  while (from < before.length && from < after.length && before[from] === after[from]) from++;
+  while (suffix < before.length - from && suffix < after.length - from &&
+      before[before.length - suffix - 1] === after[after.length - suffix - 1]) suffix++;
+  const line = (text, at, end) => end ? text.indexOf('\n', at) < 0 ? text.length : text.indexOf('\n', at) :
+    text.lastIndexOf('\n', at - 1) + 1;
+  const old = before.slice(line(before, from, false), line(before, before.length - suffix, true)).split(/\r\n?|\n/);
+  const next = after.slice(line(after, from, false), line(after, after.length - suffix, true)).split(/\r\n?|\n/);
+  while (old.length && next.length && old[0] === next[0]) { old.shift(); next.shift(); }
+  while (old.length && next.length && old.at(-1) === next.at(-1)) { old.pop(); next.pop(); }
+  if (!old.length && !next.length || ![old, next].every(lines => lines.every(text =>
+      !text || /^ *(?:[-+*]|\d{1,9}[.)]) +[^`<>\[\]#]+$/.test(text)))) return null;
+  const fences = text => [...text.matchAll(/```mermaid[\s\S]*?```/gi)].map(match => match[0]);
+  const prior = fences(before), following = fences(after);
+  if (prior.length !== following.length || prior.some((fence, i) => fence !== following[i])) return null;
+  if (window.visualHistoryModes) window.visualHistoryModes.push('light-format');
+  return 'light-format';
+}
+
+function patchVisualListHistory(source, generation, permit, snapshot) {
+  const projection = visualRendered;
+  if (!projection || projection.source === source || projection.sequence !== fileOpenSequence ||
+      projection.generation !== generation - 1) return false;
+  const before = projection.source;
+  let from = 0, suffix = 0;
+  while (from < before.length && from < source.length && before[from] === source[from]) from++;
+  while (suffix < before.length - from && suffix < source.length - from &&
+      before[before.length - suffix - 1] === source[source.length - suffix - 1]) suffix++;
+  const to = before.length - suffix, delta = source.length - before.length;
+  const indices = projection.blocks.map((block, i) => block.type === 'list' &&
+    (block.from <= from && from <= block.to || block.from <= to && to <= block.to ||
+      from <= block.from && block.to <= to) ? i : -1).filter(i => i >= 0);
+  if (!indices.length) return false;
+  let first = indices[0], last = indices.at(-1);
+  const whitespace = (left, right) => /^[\r\n\t ]*$/.test(before.slice(left.to, right.from));
+  while (first > 0 && projection.blocks[first - 1].type === 'list' &&
+      whitespace(projection.blocks[first - 1], projection.blocks[first])) first--;
+  while (last + 1 < projection.blocks.length && projection.blocks[last + 1].type === 'list' &&
+      whitespace(projection.blocks[last], projection.blocks[last + 1])) last++;
+  const old = projection.blocks.slice(first, last + 1);
+  if (old.some(block => !viewer.contains(block.body) || !['UL', 'OL'].includes(block.body.tagName))) return false;
+  const parent = old[0].body.parentElement;
+  if (old.some(block => block.body.parentElement !== parent)) return false;
+  const start = old[0].from, end = old.at(-1).to, candidate = source.slice(start, end + delta);
+  if (before.slice(0, start) !== source.slice(0, start) || before.slice(end) !== source.slice(end + delta)) return false;
+  const template = document.createElement('template');
+  template.innerHTML = sanitizeHtml(marked.parse(parseEmojis(candidate)));
+  const roots = [...template.content.children];
+  if (!roots.length || roots.some(root => !['UL', 'OL'].includes(root.tagName))) return false;
+  const tokens = marked.lexer(candidate);
+  if (tokens.filter(token => token.type === 'list').length !== roots.length) return false;
+  const replacement = [];
+  let cursor = 0, index = 0;
+  for (const token of tokens) {
+    const raw = token.raw;
+    if (token.type === 'list') {
+      const body = roots[index++];
+      body.dataset.blockHash = _blockHash(body.outerHTML);
+      visualCanonical.set(body, body.outerHTML);
+      replacement.push({ body, type: 'list', from: start + cursor, to: start + cursor + raw.trimEnd().length });
+    }
+    cursor += raw.length;
+  }
+  beginProjectedViewerMutation();
+  if (generation !== renderGeneration || projection !== visualRendered || old.some(block => !viewer.contains(block.body))) return true;
+  const scroller = getViewerScroller(), scrollTop = scroller.scrollTop, scrollLeft = scroller.scrollLeft;
+  old[0].body.before(...roots);
+  for (const block of old) block.body.remove();
+  visualRendered = { ...admitVisualProjectionRange(projection, first, old.length, replacement, source, true), generation };
+  _lastRenderedContent = source;
+  scroller.scrollTop = scrollTop; scroller.scrollLeft = scrollLeft;
+  tocTracking.invalidate();
+  if (snapshot) visualSurface.restoreListHistory(snapshot, source, visualRendered);
+  else refreshVisualSurface(false);
+  resyncSearchAfterRender(permit);
+  return true;
+}
+
 function replaceEditorSourceRange(start, end, replacement) {
   if (exactTypingSource !== null) {
     const source = window.CustomTabs.snapshotExactEditorContent();
@@ -3598,7 +3678,9 @@ function historyUndo() {
       undoRedoRendering = false;
       return;
     }
-    const initial = renderMarkdown(prevContent, null, viewport);
+    const mode = visualListHistoryMode(currentContent, prevContent);
+    viewport.visualHistoryList = mode === 'light-format';
+    const initial = renderMarkdown(prevContent, mode, viewport);
     Promise.all([initial, viewport.completion]).then(() => {
       if (readingViewport.isPermitCurrent(viewport.permit)) contentWrapper.scrollTop = scrollPos;
       undoRedoRendering = false;
@@ -3651,7 +3733,9 @@ function historyRedo() {
       undoRedoRendering = false;
       return;
     }
-    const initial = renderMarkdown(nextContent, null, viewport);
+    const mode = visualListHistoryMode(currentContent, nextContent);
+    viewport.visualHistoryList = mode === 'light-format';
+    const initial = renderMarkdown(nextContent, mode, viewport);
     Promise.all([initial, viewport.completion]).then(() => {
       if (readingViewport.isPermitCurrent(viewport.permit)) contentWrapper.scrollTop = scrollPos;
       undoRedoRendering = false;
@@ -6353,6 +6437,7 @@ const presentationTables = new WeakMap();
 const visualHistoryCarets = new WeakMap();
 const visualHistoryHeadings = new WeakMap();
 const visualHistoryEdges = new WeakMap();
+const visualListDeletionHistory = new WeakMap();
 const visualRoot = '../poc/wysiwyg/';
 
 async function loadVisualSurface() {
@@ -6437,6 +6522,10 @@ async function loadVisualSurface() {
     fieldDraftRetired: () => showNotification('The Visual field editor lost its document target. No field changes were applied.', 8000),
     undo: historyUndo,
     redo: historyRedo,
+    listHistorySnapshot(source, snapshot) {
+      const entry = undoHistory.at(-1), receipt = entry && visualListDeletionHistory.get(entry);
+      if (receipt?.candidate === source) receipt.afterSnapshot = snapshot;
+    },
   });
   exitEditBtn.title = 'Return to Visual Markdown';
   const label = exitEditBtn.querySelector('span');
@@ -7002,7 +7091,10 @@ function advancedPlainParagraph(projection, source) {
   if (end <= from || Math.max(to, end) - from > 4096 ||
       before.slice(to) !== source.slice(end)) return null;
   const old = before.slice(from, to), text = source.slice(from, end);
-  if (!plain.test(old) || !plain.test(text) || old.endsWith(' ') || text.endsWith(' ') ||
+  const heading = projection.blocks.find(previous => previous.type === 'heading' && previous.to === from - 1);
+  const list = projection.blocks.find(next => next.type === 'list' && next.from === to + 1);
+  const seamContinuation = heading && list;
+  if (!plain.test(old) || !plain.test(text) || !seamContinuation && (old.endsWith(' ') || text.endsWith(' ')) ||
       parseEmojis(text) !== text) return null;
   // The mounted root proves the old block; blank seams make this replacement
   // independent of the rest of the block grammar and reference definitions.
@@ -7015,14 +7107,13 @@ function advancedPlainParagraph(projection, source) {
     (tail === '\n' && before.length - to <= 2) ||
     projection.blocks.some(next => next.type === 'list' && next.from === to + 1 && before[to] === '\n');
   if (!starts || !ends) return null;
-  const heading = projection.blocks.find(previous => previous.type === 'heading' && previous.to === from - 1);
-  const list = projection.blocks.find(next => next.type === 'list' && next.from === to + 1);
   if (heading && list && !advancedHeadingListParagraph(heading, { from: list.from + source.length - before.length },
       source, from, end)) return null;
   const tokens = marked.lexer(text);
   if (tokens.length !== 1 || tokens[0].type !== 'paragraph' || tokens[0].raw !== text ||
       tokens[0].tokens?.length !== 1 || tokens[0].tokens[0].type !== 'text' ||
-      tokens[0].tokens[0].raw !== text || tokens[0].tokens[0].text !== text) return null;
+      tokens[0].tokens[0].raw !== text || (seamContinuation ? tokens[0].tokens[0].text.trimEnd() !== text.trimEnd() :
+      tokens[0].tokens[0].text !== text)) return null;
   return { block, old, text };
 }
 
@@ -7031,7 +7122,7 @@ function advancedHeadingListParagraph(heading, list, source, from, to) {
   const end = lineEnd < 0 ? source.length : lineEnd;
   const tokens = marked.lexer(source.slice(heading.from, end));
   return tokens.length === 3 && tokens[0].type === 'heading' && tokens[1].type === 'paragraph' &&
-    tokens[1].text === source.slice(from, to) && tokens[2].type === 'list';
+    tokens[1].text.trimEnd() === source.slice(from, to).trimEnd() && tokens[2].type === 'list';
 }
 
 function ownsAdvancedPreview(entry, owner) {
@@ -8626,6 +8717,13 @@ function renderNoteDraft() {
 
 function prepareVisualHistory(entry, reverse, viewport) {
   if (!visualSurface || !isEditMode || advancedSequence === fileOpenSequence) return;
+  const listHistory = typeof entry !== 'string' && visualListDeletionHistory.get(entry);
+  if (listHistory) {
+    visualListDeletionHistory.set(reverse, listHistory);
+    viewport.visualHistoryList = true;
+    viewport.listHistorySnapshot = entry.source === listHistory.before ? listHistory.beforeSnapshot : listHistory.afterSnapshot;
+    if (viewport.listHistorySnapshot) { viewport.visualEdit = true; return; }
+  }
   viewport.visualEdit = true;
   visualHeadingEdit = null;
   if (typeof entry === 'string') return;
@@ -8898,6 +8996,9 @@ function commitVisualSource(sequence, before, candidate, validation, splice, vie
   cancelEditorDeferredWork();
   historyPushExact(before);
   const entry = undoHistory.at(-1);
+  if (splice?.insert === '' && visualListHistoryMode(before, candidate)) {
+    visualListDeletionHistory.set(entry, { before, candidate, splice, beforeSnapshot: visualSurface.captureListHistory() });
+  }
   // Keep the proof on the existing exact history stop. Do not retain a DOM
   // projection or a document model for each keystroke.
   if (historyBlock && (historyBlock.block.record.type !== 'table' || cell)) {
@@ -12679,7 +12780,8 @@ function mermaidPreMarkup(code) {
 }
 
 // Light-format render: skip Mermaid redraw and highlight only new code.
-function renderLightFormat(content, generation, viewportPermit, modeReading = null, mermaidCount = 0, restoredFolds = null) {
+function renderLightFormat(content, generation, viewportPermit, modeReading = null, mermaidCount = 0,
+  restoredFolds = null, listHistory = false) {
   if (generation !== renderGeneration) return;
   const scrollSource = editorScroll.source(content);
   scrollSource.restoredFolds = restoredFolds;
@@ -12730,23 +12832,27 @@ function renderLightFormat(content, generation, viewportPermit, modeReading = nu
   }
   if (patched === false) return false;
   rawHtmlDocuments = stagedRawHtmlDocuments;
-  restoreMermaidSourceAttributes();
-  applyRawHtmlDocuments();
-  applyNoteStyles();
-  addTableMaximizeButtons();
-  initImageZoom();
-  buildTableOfContents();
-  makeHeadersCollapsible();
+  if (!listHistory) {
+    restoreMermaidSourceAttributes();
+    applyRawHtmlDocuments();
+    applyNoteStyles();
+    addTableMaximizeButtons();
+    initImageZoom();
+    buildTableOfContents();
+    makeHeadersCollapsible();
+  }
   // Deliberately AFTER makeHeadersCollapsible(): it wraps sections and applies
   // the restored `collapsed` state, so running before it measured every table
   // in a document the reader had collapsed, only for them to be hidden a
   // moment later. Measuring after also measures the layout the reader actually
   // gets rather than the transient flat one.
-  applyTableBreakout();
-  updateShowNotesToggleVisibility();
-  updateNotesList();
-  highlightNewElements(scrollSource);
-  addCodeBlockCopyButtons(scrollSource);
+  if (!listHistory) {
+    applyTableBreakout();
+    updateShowNotesToggleVisibility();
+    updateNotesList();
+    highlightNewElements(scrollSource);
+    addCodeBlockCopyButtons(scrollSource);
+  }
   editorScroll.commit(scrollSource);
   publishReadingPresentation(scrollSource);
 }
@@ -12882,7 +12988,9 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
     // A Visual form can veto before the mounted frame is touched.
     if (!window.markaloo?.wysiwygPocEnabled || !isEditMode || advancedSequence === fileOpenSequence) editorScroll.start();
     const previous = _lastRenderedContent;
-    if (typingOwner &&
+    if (viewport?.visualHistoryList && patchVisualListHistory(content, generation, viewportPermit, viewport.listHistorySnapshot)) {
+      rendered = Promise.resolve();
+    } else if (typingOwner &&
         patchAdvancedPreview(viewport.advancedTyping, typingProjection, generation, viewportPermit, typingOwner)) {
       rendered = advancedMermaidPending?.promise ?? Promise.resolve();
     } else {
@@ -12906,7 +13014,7 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
       _lastRenderedContent = content;
       if (mode === 'light-format' && previous !== null &&
           renderLightFormat(content, generation, viewportPermit, viewport?.modeReading || null, mermaidCount,
-            viewport?.restoredFolds) !== false) {
+            viewport?.restoredFolds, viewport?.visualHistoryList === true) !== false) {
         rendered = Promise.resolve();
       } else {
         rendered = renderMarkdownFull(content, generation, viewportPermit, viewport?.preservePosition === true,

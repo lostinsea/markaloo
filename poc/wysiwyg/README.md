@@ -62,6 +62,9 @@ original PNGs per case, and writes exact source/selection and timing evidence.
 `NATIVE_REPORT_CASE` optionally selects one case by name. The old
 `reported-regressions.cjs` modified the fixture and used Electron device scale
 as a proxy for app zoom; do not use its green result as native acceptance.
+The matrix verifies blue selection pixels inside captured originals, exact
+mixed selection text, native Raw caret clicks, exact source and history, and
+post-Delete/Undo/Redo table typing/deletion at 1, 5, 10 and 20 seconds.
 
 ### Preview package handoff
 

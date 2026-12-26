@@ -81,11 +81,30 @@ check('native Advanced heading list seam patches a single character without repa
 
 check('native TOC restores original active weight without changing level sizes', () => {
   const css = read('styles.css');
-  assert.ok(css.includes('.index-item.active, .index-item.level-1.active'));
-  const active = css.match(/\.index-item\.active,[^{]+\{([^}]+)\}/)[1];
+  const active = css.match(/\.index-item\.active\s*\{([^}]+)\}/)[1];
   assert.match(active, /font-weight:\s*500/);
   assert.match(css, /\.index-item\.level-1\s*\{[^}]*font-size:\s*14px/s);
+  assert.match(css, /\.index-item\.level-1\s*\{[^}]*font-weight:\s*600/s);
   assert.match(css, /\.index-item\.level-2\s*\{[^}]*font-size:\s*13px/s);
 });
 
-console.log(`=== ${checks.length}/3 passed ===`);
+check('native Advanced history keeps exact caret across splice', () => {
+  const method = between('function restoreAdvancedHistorySelection(', 'function historyUndo(');
+  const context = { advancedSequence: 1, fileOpenSequence: 1, normaliseReloadSnapshot: value => value.replace(/\r\n?/g, '\n'),
+    markdownEditor: { setSelectionRange(start, end) { this.range = [start, end]; } } };
+  vm.runInNewContext(`${method}\nglobalThis.run=restoreAdvancedHistorySelection;`, context);
+  context.run('aQXb', 'aQb', { start: 3, end: 3 });
+  assert.deepEqual(Array.from(context.markdownEditor.range), [2, 2]);
+  context.run('aQb', 'aQXb', { start: 2, end: 2 });
+  assert.deepEqual(Array.from(context.markdownEditor.range), [3, 3]);
+  context.run('aQXb', 'aQb', { start: 0, end: 1 });
+  assert.deepEqual(Array.from(context.markdownEditor.range), [0, 1]);
+});
+
+check('native mixed history uses targeted list patch and snapshot restore', () => {
+  assert.match(renderer, /if \(viewport\?\.visualHistoryList && patchVisualListHistory/);
+  assert.match(renderer, /visualSurface\.restoreListHistory\(snapshot, source, visualRendered\)/);
+  assert.match(read('../poc/wysiwyg/markaloo.mjs'), /session\.restore\(snapshot\)/);
+});
+
+console.log(`=== ${checks.length}/5 passed ===`);
