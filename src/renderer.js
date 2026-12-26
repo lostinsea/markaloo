@@ -7195,9 +7195,9 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
       !(left.type === 'paragraph' && /\[[^\]\r\n]+\]:[^\r\n]+\n$/.test(projection.source.slice(left.to, at)))) return false;
   beginProjectedViewerMutation();
   if (generation !== renderGeneration || projection !== visualRendered || !ownsAdvancedPreview(entry, owner)) return true;
-  const delta = insert.length, letter = insert.trim();
+  const delta = insert.length, letter = insert.trim(), seamText = standalone ? insert.slice(1, -1) : insert;
   const paragraph = () => {
-    const body = plainTextCanonical('p', letter);
+    const body = plainTextCanonical('p', seamText);
     visualCanonical.set(body, body.outerHTML);
     return body;
   };
@@ -7210,9 +7210,9 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
     // Text on the blank line after a heading is a paragraph
     // only when the following list really interrupts it. Do not let a
     // non-interrupting list silently become part of that paragraph.
-    if (!advancedHeadingListParagraph(left, { from: right.from + delta }, source, at, at + letter.length)) return false;
+    if (!advancedHeadingListParagraph(left, { from: right.from + delta }, source, at, at + seamText.length)) return false;
     body = paragraph();
-    index = ri; count = 0; replacement = [{ body, from: at, to: at + letter.length, type: 'paragraph' }];
+    index = ri; count = 0; replacement = [{ body, from: at, to: at + seamText.length, type: 'paragraph' }];
   } else if (left.type === 'list' && right.type === 'list') {
     if (insert.length !== 1) return false;
     if (normaliseReloadSnapshot(projection.source.slice(left.to, at)) !== '\n') return false;
@@ -7576,7 +7576,7 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
   const advanceScroll = editorScroll.preparePlainPreviewUpdate(projection.source, source, body, from, to, text);
   const seamContinuation = projection.blocks.some(previous => previous.type === 'heading' && previous.to === from - 1) &&
     projection.blocks.some(next => next.type === 'list' && next.from === to + 1);
-  if (!advanceScroll && !(seamContinuation && !editorScroll.matchesSource(projection.source))) return false;
+  if (!advanceScroll && editorScroll.matchesSource(projection.source)) return false;
   const canonical = plainTextCanonical(body.tagName, text);
   const display = readingDisplay?.finalized && readingDisplay.generation === generation - 1 && readingDisplay.tab === tab &&
     readingDisplay.selection === sequence && readingDisplay.source.original === projection.source ? readingDisplay : null;
@@ -12781,7 +12781,7 @@ function mermaidPreMarkup(code) {
 
 // Light-format render: skip Mermaid redraw and highlight only new code.
 function renderLightFormat(content, generation, viewportPermit, modeReading = null, mermaidCount = 0,
-  restoredFolds = null, listHistory = false) {
+  restoredFolds = null) {
   if (generation !== renderGeneration) return;
   const scrollSource = editorScroll.source(content);
   scrollSource.restoredFolds = restoredFolds;
@@ -12832,27 +12832,23 @@ function renderLightFormat(content, generation, viewportPermit, modeReading = nu
   }
   if (patched === false) return false;
   rawHtmlDocuments = stagedRawHtmlDocuments;
-  if (!listHistory) {
-    restoreMermaidSourceAttributes();
-    applyRawHtmlDocuments();
-    applyNoteStyles();
-    addTableMaximizeButtons();
-    initImageZoom();
-    buildTableOfContents();
-    makeHeadersCollapsible();
-  }
+  restoreMermaidSourceAttributes();
+  applyRawHtmlDocuments();
+  applyNoteStyles();
+  addTableMaximizeButtons();
+  initImageZoom();
+  buildTableOfContents();
+  makeHeadersCollapsible();
   // Deliberately AFTER makeHeadersCollapsible(): it wraps sections and applies
   // the restored `collapsed` state, so running before it measured every table
   // in a document the reader had collapsed, only for them to be hidden a
   // moment later. Measuring after also measures the layout the reader actually
   // gets rather than the transient flat one.
-  if (!listHistory) {
-    applyTableBreakout();
-    updateShowNotesToggleVisibility();
-    updateNotesList();
-    highlightNewElements(scrollSource);
-    addCodeBlockCopyButtons(scrollSource);
-  }
+  applyTableBreakout();
+  updateShowNotesToggleVisibility();
+  updateNotesList();
+  highlightNewElements(scrollSource);
+  addCodeBlockCopyButtons(scrollSource);
   editorScroll.commit(scrollSource);
   publishReadingPresentation(scrollSource);
 }
@@ -13014,7 +13010,7 @@ function renderMarkdown(content, forceMode = null, viewport = null) {
       _lastRenderedContent = content;
       if (mode === 'light-format' && previous !== null &&
           renderLightFormat(content, generation, viewportPermit, viewport?.modeReading || null, mermaidCount,
-            viewport?.restoredFolds, viewport?.visualHistoryList === true) !== false) {
+            viewport?.restoredFolds) !== false) {
         rendered = Promise.resolve();
       } else {
         rendered = renderMarkdownFull(content, generation, viewportPermit, viewport?.preservePosition === true,

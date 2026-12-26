@@ -508,6 +508,24 @@ async function main() {
     assert.equal(row.typed.status, '');
     assert.equal(await page('document.activeElement?.textContent'), 'Q');
   });
+  await check('list-toggle-middle', async row => {
+    const text = 'QA middle paragraph.';
+    await advanced();
+    const source = await exact();
+    await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${source.length},${source.length})`);
+    for (const char of '\n\n' + text) if (char === '\n') await key('Enter'); else await key(char);
+    await ready(); await visual();
+    await selectText(paragraph(text)); await click(control('bullet')); await ready();
+    await caret(list(text), text.length); await key('Enter'); await ready();
+    await type('Second'); await key('Enter'); await ready(); await type('Third'); await ready();
+    await caret(list('Second'), 3);
+    const off = Date.now(); await click(control('bullet')); await ready(); row.offMs = Date.now() - off;
+    const on = Date.now(); await click(control('ordered')); await ready(); row.onMs = Date.now() - on;
+    const sourceAfter = await exact();
+    row.source = sourceAfter.slice(sourceAfter.indexOf(text) - 10, sourceAfter.indexOf('Third') + 15);
+    assert.equal(await page('document.activeElement?.textContent'), 'Second');
+    assert.ok(row.offMs < 1000 && row.onMs < 1000, JSON.stringify(row));
+  });
   for (const direction of ['forward', 'backward']) await check(`lists-mixed-${direction}`, async row => {
     const a = 'Bullet 006: inspect this entry before moving to the next block.';
     const b = 'Bullet 007: inspect this entry before moving to the next block.';
@@ -544,10 +562,6 @@ async function main() {
     row.undo = await exact();
     row.keys = await page('window.nativeHistoryKeys');
     row.afterUndo = await page('({stack:undoHistory.map(e=>typeof e==="string"?e.length:e.source.length),redo:redoHistory.map(e=>typeof e==="string"?e.length:e.source.length),current:window.CustomTabs.snapshotExactEditorContent().length})');
-    if (row.undo !== before) {
-      await page('historyUndo()'); await ready();
-      row.directUndo = await exact();
-    }
     assert.equal(await exact(), before);
     await key('Y', 2); await ready();
     assert.equal(await exact(), row.after);

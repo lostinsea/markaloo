@@ -104,7 +104,7 @@ check('native Advanced history keeps exact caret across splice', () => {
 check('native mixed history uses targeted list patch and snapshot restore', () => {
   assert.match(renderer, /if \(viewport\?\.visualHistoryList && patchVisualListHistory/);
   assert.match(renderer, /visualSurface\.restoreListHistory\(snapshot, source, visualRendered\)/);
-  assert.match(read('../poc/wysiwyg/markaloo.mjs'), /session\.restore\(snapshot\)/);
+  assert.match(read('../poc/wysiwyg/markaloo.mjs'), /session\?\.restore\(snapshot\)/);
 });
 
 console.log(`=== ${checks.length}/5 passed ===`);
