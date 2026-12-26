@@ -61,9 +61,9 @@
     const MOUSE_THROTTLE_MS = 80;
 
     document.addEventListener('mousemove', (e) => {
-      // Selection and table/list drags must reach every native listener, even
-      // when a move is tiny, rapid, or leaves the editing surface.
-      if ((e.buttons & 1) || e.target.closest?.('#viewer, #markdownEditor')) {
+      // Held primary movement may be a table/list selection, including in a
+      // popup or after leaving the editor; ordinary unheld hover stays gated.
+      if (e.buttons & 1) {
         if (mouseMoveThrottleTimeout) clearTimeout(mouseMoveThrottleTimeout);
         mouseMoveThrottleTimeout = null;
         return;

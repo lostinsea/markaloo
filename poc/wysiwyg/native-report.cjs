@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { spawn } = require('node:child_process');
 
 const q = JSON.stringify;
@@ -124,7 +125,54 @@ async function type(text) {
 }
 async function shot(name) {
   const data = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
-  fs.writeFileSync(path.join(out, `${name}.png`), Buffer.from(data.data, 'base64'));
+  const png = Buffer.from(data.data, 'base64');
+  fs.writeFileSync(path.join(out, `${name}.png`), png);
+  return png;
+}
+function pixels(png) {
+  let width, height, type, offset = 8;
+  const chunks = [];
+  while (offset < png.length) {
+    const length = png.readUInt32BE(offset), kind = png.toString('ascii', offset + 4, offset + 8);
+    const data = png.subarray(offset + 8, offset + 8 + length);
+    if (kind === 'IHDR') { width = data.readUInt32BE(0); height = data.readUInt32BE(4); type = data[9]; }
+    if (kind === 'IDAT') chunks.push(data);
+    offset += 12 + length;
+  }
+  assert.ok(type === 2 || type === 6, `unsupported screenshot color ${type}`);
+  const channels = type === 6 ? 4 : 3, stride = width * channels, raw = zlib.inflateSync(Buffer.concat(chunks));
+  const rows = [];
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)], row = Buffer.alloc(stride), prior = rows[y - 1];
+    for (let x = 0; x < stride; x++) {
+      const a = x >= channels ? row[x - channels] : 0, b = prior?.[x] ?? 0, c = x >= channels ? prior?.[x - channels] ?? 0 : 0;
+      let p = 0;
+      if (filter === 1) p = a;
+      if (filter === 2) p = b;
+      if (filter === 3) p = Math.floor((a + b) / 2);
+      if (filter === 4) {
+        const estimate = a + b - c, pa = Math.abs(estimate - a), pb = Math.abs(estimate - b), pc = Math.abs(estimate - c);
+        p = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      row[x] = raw[y * (stride + 1) + 1 + x] + p;
+    }
+    rows.push(row);
+  }
+  return { width, height, channels, rows };
+}
+async function painted(name, selector) {
+  const rects = await page(`(()=>{const e=${selector};const r=e.getClientRects? [...e.getClientRects()] : [e.getBoundingClientRect()];return r.map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));})()`);
+  assert.ok(rects.some(rect => rect.width > 0 && rect.height > 0), `${name}: no painted geometry`);
+  const image = pixels(await shot(name));
+  let blue = 0;
+  for (const rect of rects) for (let y = Math.max(0, Math.ceil(rect.y)); y < Math.min(image.height, rect.y + rect.height); y++) {
+    for (let x = Math.max(0, Math.ceil(rect.x)); x < Math.min(image.width, rect.x + rect.width); x++) {
+      const offset = x * image.channels, row = image.rows[y];
+      if (row[offset + 2] > row[offset] + 35 && row[offset + 2] > row[offset + 1] + 10 && row[offset + 2] > 100) blue++;
+    }
+  }
+  assert.ok(blue > 5, `${name}: screenshot contains no blue painted selection in ${JSON.stringify(rects)}`);
+  return { blue, rects };
 }
 const control = name => `#wysiwyg-surface [data-action="${name}"]`;
 const list = text => `[...viewer.querySelectorAll('li[contenteditable=true],li span[contenteditable=true]')].find(n=>n.textContent===${q(text)})`;
@@ -205,7 +253,7 @@ async function closeTrial() {
   await delay(600);
 }
 async function check(name, operation) {
-  if (process.env.NATIVE_REPORT_CASE && name !== process.env.NATIVE_REPORT_CASE) return;
+  if (process.env.NATIVE_REPORT_CASE && !process.env.NATIVE_REPORT_CASE.split(',').includes(name)) return;
   const row = { name, zoom, status: 'FAIL' };
   rows.push(row);
   try {
@@ -235,10 +283,16 @@ async function main() {
     assert.ok(row.toc.faces.some(face => face.status === 'loaded'));
     assert.equal(row.toc.active?.weight, suite === 'candidate' ? '500' : '400');
     await shot(`toc-${zoom}-visible`);
+    await click('#indexPanel .index-item.level-1');
+    await delay(350);
+    row.h1 = await page(`(()=>{const e=document.querySelector('.index-item.level-1.active');return e&&{text:e.textContent,size:getComputedStyle(e).fontSize,weight:getComputedStyle(e).fontWeight};})()`);
+    assert.equal(row.h1?.weight, suite === 'candidate' ? '500' : '600');
+    await shot(`toc-h1-${zoom}-visible`);
   });
   await check('table-bullet', async row => {
     const selector = cell(2, 0);
     const original = await page(`${selector}.textContent`);
+    const initial = await exact();
     await selectText(selector);
     await click(control('bullet')); await ready();
     assert.equal(await page(`${selector}.querySelectorAll('li').length`), 1);
@@ -254,12 +308,23 @@ async function main() {
     await click(control('bullet')); await ready();
     row.first = await selection();
     row.html = await page(`${selector}.outerHTML`);
+    row.afterToggleSource = await exact();
+    await delay(900);
     await type('Q'); await ready();
     row.typed = { html: await page(`${selector}.outerHTML`), selection: await selection() };
+    row.typedSource = await exact();
     assert.equal(row.typed.selection.status, '');
     assert.match(row.typed.html, /Q/);
     assert.match(row.typed.html, /<ul>/);
+    assert.match(row.typed.html, /<\/ul><br>Q/);
     assert.match(row.typed.html, new RegExp(original.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    const at = row.afterToggleSource.indexOf('<ul><li>' + original);
+    const br = row.afterToggleSource.indexOf('<br>', at);
+    assert.ok(at >= 0 && br > at);
+    assert.equal(row.typedSource, row.afterToggleSource.slice(0, br + 4) + 'Q' + row.afterToggleSource.slice(br + 4));
+    await key('Z', 2); await ready(); assert.equal(await exact(), row.afterToggleSource);
+    await key('Y', 2); await ready(); assert.equal(await exact(), row.typedSource);
+    assert.notEqual(row.typedSource, initial);
   });
   await check('table-list-selection', async row => {
     const selector = cell(2, 0);
@@ -271,13 +336,19 @@ async function main() {
     await key('Enter'); await ready();
     await type('Second'); await ready();
     assert.equal(await page(`${selector}.querySelectorAll('li').length`), 2);
+    const before = await exact();
     row.drag = await selectText(selector);
     row.selected = await selection();
     assert.match(row.selected.text, new RegExp(original.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.match(row.selected.text, /Second/);
+    row.paint = await painted(`table-list-selection-${zoom}-selected`, 'getSelection().getRangeAt(0)');
     await key('Delete'); await ready();
     row.after = await page(`${selector}.textContent`);
     assert.equal(row.after, '');
+    const raw = `<ul><li>${original}</li><li>Second</li></ul>`;
+    assert.equal(await exact(), before.replace(raw, ''));
+    await key('Z', 2); await ready(); assert.equal(await exact(), before);
+    await key('Y', 2); await ready(); assert.equal(await exact(), before.replace(raw, ''));
   });
   await check('table-word-double-click', async row => {
     const selector = cell(2, 0);
@@ -304,6 +375,25 @@ async function main() {
     await type('Q'); await ready();
     row.typed = await page(`${selector}.outerHTML`);
     assert.match(row.typed, /<li>Q<\/li>/);
+  });
+  await check('table-popup-empty-list', async row => {
+    const selector = cell(2, 0);
+    await selectText(selector); await key('Delete'); await ready();
+    await caret(selector, 0);
+    await click(control('Table'));
+    await wait('Table dialog', 'document.querySelector("#tableCellDialog")?.open');
+    const popup = `document.querySelectorAll('#tableCellGrid [data-table-cell]')[6]`;
+    const p = await page(`(()=>{const e=${popup},r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
+    await clickPoint(p);
+    await click('#tableCellFormatActions [data-table-cell-format=bullet]');
+    row.created = await page(`${popup}.innerHTML`);
+    assert.match(row.created, /<ul><li><br><\/li><\/ul>/);
+    await type('Q');
+    row.typed = await page(`${popup}.innerHTML`);
+    assert.match(row.typed, /<li>Q<\/li>/);
+    await click('#tableCellUpdate'); await ready();
+    row.source = await exact();
+    assert.match(row.source, /<ul><li>Q<\/li><\/ul>/);
   });
   await check('table-selection', async row => {
     const selector = cell(2, 0);
@@ -385,9 +475,9 @@ async function main() {
     const left = await point(list(a), 0), right = await point(list('sdfsdf'), 6, false);
     await drag(...(direction === 'forward' ? [left, right] : [right, left]));
     row.selected = await selection();
-    await shot(`lists-mixed-${direction}-${zoom}-selection`);
-    assert.match(row.selected.held || row.selected.text, /Bullet 006/);
-    assert.match(row.selected.held || row.selected.text, /sdfsdf/);
+    row.paint = await painted(`lists-mixed-${direction}-${zoom}-selection`,
+      `CSS.highlights.get('markaloo-visual-drag')?[...CSS.highlights.get('markaloo-visual-drag')][0]:getSelection().getRangeAt(0)`);
+    assert.equal(row.selected.held || row.selected.text, `${a}\nBindana\nrsDfsadf\nsdfsdf`);
     const start = Date.now();
     await key('Delete'); await ready();
     row.ms = Date.now() - start;
@@ -411,10 +501,10 @@ async function main() {
     const left = await point(list(a), 0), right = await point(list('sdfsdf'), 6, false);
     await drag(left, right);
     assert.match((await selection()).held || (await selection()).text, /sdfsdf/);
-    await key('Delete'); await ready();
+    const start = Date.now(); await key('Delete'); await ready();
+    row.deleteMs = Date.now() - start;
     const after = await exact();
     row.probes = [];
-    const start = Date.now();
     for (const seconds of [1, 5, 10, 20]) {
       await delay(Math.max(0, seconds * 1000 - (Date.now() - start)));
       const selector = cell(2, 0);
@@ -425,10 +515,11 @@ async function main() {
       const deletion = Date.now(); await key('Backspace'); await ready(); await frames();
       const deleted = Date.now() - deletion;
       assert.equal(await exact(), after);
-      row.probes.push({ seconds, typed, deleted });
+      row.probes.push({ seconds, at: dispatch - start, typed, deleted });
       await shot(`history-stall-${zoom}-${seconds}`);
     }
-    assert.ok(row.probes.every(probe => probe.typed < 1000 && probe.deleted < 1000), JSON.stringify(row.probes));
+    assert.ok(row.deleteMs < 1000 && row.probes.every(probe => probe.typed < 1000 && probe.deleted < 1000),
+      JSON.stringify({ deleteMs: row.deleteMs, probes: row.probes }));
   });
   await check('generic-code-history', async row => {
     const selector = paragraph('Passage 054, checkpoint 01');
@@ -507,7 +598,46 @@ async function main() {
     assert.equal(row.after.rootNodes, 0);
     assert.ok(row.after.modes.includes('seam-local'));
   });
+  await check('advanced-seam-sequence', async row => {
+    await advanced();
+    const source = await exact(), at = source.indexOf('\n\n', source.indexOf('## Lists and links')) + 1;
+    await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${at},${at});window.qaAdvanced=[];window.visualAdvancedModes=[];window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
+    row.steps = [];
+    const step = async (name, action, expected) => {
+      await page('window.qaAdvanced=[];window.visualAdvancedModes=[]');
+      const pre = await page(`(()=>{const p=visualRendered,edit=advancedPlainParagraph(p,${q(expected)});return {edit:edit&&{from:edit.block.from,to:edit.block.to,text:edit.text},scroll:editorScroll.matchesSource(p.source),blocks:p.blocks.filter(b=>b.type==='heading'&&b.body.textContent==='Lists and links'||b.type==='paragraph'&&b.body.textContent==='Q'||b.type==='list'&&b.body.textContent.includes('Bullet 001')).map(b=>({type:b.type,from:b.from,to:b.to,text:b.body.textContent.slice(0,15)}))};})()`);
+      const start = Date.now(); await action(); await ready(); await frames();
+      const state = await page('({roots:window.qaAdvanced.filter(e=>e.target==="viewer").length,rootNodes:window.qaAdvanced.filter(e=>e.target==="viewer").reduce((n,e)=>n+e.added+e.removed,0),modes:window.visualAdvancedModes.slice()})');
+      row.steps.push({ name, ms: Date.now() - start, pre, ...state });
+      assert.equal(await exact(), expected, name);
+      assert.equal(state.roots, 0, name);
+      assert.equal(state.rootNodes, 0, name);
+      assert.ok(state.modes.includes('seam-local'), name);
+    };
+    const single = source.slice(0, at) + 'Q' + source.slice(at);
+    const qx = source.slice(0, at) + 'QX' + source.slice(at);
+    await step('first', () => type('Q'), single);
+    await delay(900);
+    await step('second', () => type('X'), qx);
+    await step('undo', () => key('Z', 2), single);
+    await step('redo', () => key('Y', 2), qx);
+    await step('backspace', () => key('Backspace'), single);
+    await step('final-backspace', () => key('Backspace'), source);
+  });
+  await check('advanced-native-caret', async row => {
+    await advanced();
+    const source = await exact();
+    const p = await page(`(()=>{const e=markdownEditor,style=getComputedStyle(e),r=e.getBoundingClientRect(),c=document.createElement('canvas').getContext('2d');c.font=style.font;const scale=e.currentCSSZoom;return {x:Math.round(r.left+(parseFloat(style.paddingLeft)+c.measureText('# M').width-1)*scale),y:Math.round(r.top+(parseFloat(style.paddingTop)+parseFloat(style.lineHeight)/2)*scale)};})()`);
+    await clickPoint(p);
+    row.caret = await page('({start:markdownEditor.selectionStart,end:markdownEditor.selectionEnd,active:document.activeElement.id})');
+    assert.equal(row.caret.active, 'markdownEditor');
+    assert.equal(row.caret.start, 3);
+    assert.equal(row.caret.end, 3);
+    await type('Q'); await ready();
+    assert.equal(await exact(), source.slice(0, 3) + 'Q' + source.slice(3));
+  });
   assert.deepEqual(verify(root), originals);
+  if (process.env.NATIVE_REPORT_CASE && !rows.length) throw new Error(`Unknown native case: ${process.env.NATIVE_REPORT_CASE}`);
 }
 
 function archiveHeader(input) {

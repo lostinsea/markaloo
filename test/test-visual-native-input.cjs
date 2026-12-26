@@ -36,18 +36,20 @@ check('native editing moves are never dropped by global hover throttling', () =>
   assert.equal(typeof move, 'function');
   const outside = event('outside', 100); move(outside); assert.equal(outside.stopped, false);
   const rapid = event('outside', 200); move(rapid); assert.equal(rapid.stopped, true);
-  const viewer = event('#viewer', 201); move(viewer); assert.equal(viewer.stopped, false);
-  assert.equal(cleared, 1);
-  const raw = event('#markdownEditor', 202); move(raw); assert.equal(raw.stopped, false);
+  const viewer = event('#viewer', 201); move(viewer); assert.equal(viewer.stopped, true);
+  const raw = event('#markdownEditor', 202); move(raw); assert.equal(raw.stopped, true);
   const held = event('outside', 202, 1); move(held); assert.equal(held.stopped, false);
+  assert.equal(cleared, 1);
   document.hidden = true;
   const hidden = event('outside', 300); move(hidden); assert.equal(hidden.stopped, true);
-  const editingHidden = event('#viewer', 301); move(editingHidden); assert.equal(editingHidden.stopped, false);
+  const editingHidden = event('#viewer', 301); move(editingHidden); assert.equal(editingHidden.stopped, true);
+  const heldHidden = event('#viewer', 301, 1); move(heldHidden); assert.equal(heldHidden.stopped, false);
 });
 
 check('native Advanced heading list seam patches a single character without repaint', () => {
   const seam = between('function advancedSeamEdit(', 'function patchAdvancedSeam(');
   const patch = between('function patchAdvancedSeam(', 'function advancedTableCellEdit(');
+  const helper = between('function advancedHeadingListParagraph(', 'function ownsAdvancedPreview(');
   const parent = { insertBefore() {} };
   const heading = { type: 'heading', from: 0, to: 8, body: { parentElement: parent } };
   const right = { type: 'list', from: 10, to: 26, body: { parentElement: parent } };
@@ -60,10 +62,12 @@ check('native Advanced heading list seam patches a single character without repa
     plainTextCanonical: (tag, text) => ({ tagName: tag.toUpperCase(), textContent: text, outerHTML: `<${tag}>${text}</${tag}>` }),
     visualCanonical: new Map(), admitVisualProjectionRange: (old, index, count, replacement) => ({ ...old, blocks: replacement }),
     tocTracking: { invalidate() {} }, resyncSearchAfterRender() {},
-    marked: { lexer: value => value.includes('- First') ? [{ type: 'heading' }, { type: 'paragraph', text: 'Q' }, { type: 'list' }] :
+    marked: { lexer: value => value.includes('- First') ? [{ type: 'heading' },
+      { type: 'paragraph', text: /\n([A-Za-z]+)\n/.exec(value)?.[1] }, { type: 'list' }] :
       [{ type: 'heading' }, { type: 'paragraph', text: 'Q\n2. First' }] },
   };
-  vm.runInNewContext(`${seam}\n${patch}\nglobalThis.run=patchAdvancedSeam;`, context);
+  vm.runInNewContext(`${helper}\n${seam}\n${patch}\nglobalThis.run=patchAdvancedSeam;globalThis.find=advancedSeamEdit;`, context);
+  assert.equal(context.find(projection, '## Lists\nQX\n- First\n- Second').insert, 'QX');
   const result = context.run({}, projection, 2, null, {}, '## Lists\nQ\n- First\n- Second');
   assert.equal(result, true);
   assert.equal(context.window.visualAdvancedModes[0], 'seam-local');
@@ -77,7 +81,8 @@ check('native Advanced heading list seam patches a single character without repa
 
 check('native TOC restores original active weight without changing level sizes', () => {
   const css = read('styles.css');
-  const active = css.match(/\.index-item\.active\s*\{([^}]+)\}/)[1];
+  assert.ok(css.includes('.index-item.active, .index-item.level-1.active'));
+  const active = css.match(/\.index-item\.active,[^{]+\{([^}]+)\}/)[1];
   assert.match(active, /font-weight:\s*500/);
   assert.match(css, /\.index-item\.level-1\s*\{[^}]*font-size:\s*14px/s);
   assert.match(css, /\.index-item\.level-2\s*\{[^}]*font-size:\s*13px/s);

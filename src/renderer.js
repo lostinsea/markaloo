@@ -3506,6 +3506,26 @@ function historyApply(entry) {
   return entry.source;
 }
 
+function advancedHistoryViewport(source, viewport) {
+  if (!isEditMode || advancedSequence !== fileOpenSequence || !advancedPosition) return;
+  const previous = advancedPosition;
+  if (previous.tab !== currentDocumentActionOwner() || previous.sequence !== fileOpenSequence) return;
+  const entry = advancedPosition = { ...previous, source };
+  viewport.advancedTyping = entry;
+}
+
+function restoreAdvancedHistorySelection(before, after, selection) {
+  if (!selection || advancedSequence !== fileOpenSequence) return;
+  const old = normaliseReloadSnapshot(before), next = normaliseReloadSnapshot(after);
+  let from = 0, suffix = 0;
+  while (from < old.length && from < next.length && old[from] === next[from]) from++;
+  while (suffix < old.length - from && suffix < next.length - from &&
+      old[old.length - suffix - 1] === next[next.length - suffix - 1]) suffix++;
+  const to = old.length - suffix, end = next.length - suffix;
+  const map = offset => offset < from ? offset : offset > to ? offset + end - to : end;
+  markdownEditor.setSelectionRange(map(selection.start), map(selection.end));
+}
+
 function replaceEditorSourceRange(start, end, replacement) {
   if (exactTypingSource !== null) {
     const source = window.CustomTabs.snapshotExactEditorContent();
@@ -3554,11 +3574,14 @@ function historyUndo() {
   if (undoHistory.length === 0) return;
   cancelEditorDeferredWork();
   const currentContent = isEditMode ? markdownEditor.value : originalMarkdown;
+  const selection = isEditMode && advancedSequence === fileOpenSequence ?
+    { start: markdownEditor.selectionStart, end: markdownEditor.selectionEnd } : null;
   const entry = undoHistory.at(-1);
   const reverse = historyCurrentFor(entry, currentContent);
   const viewport = { restoredFolds: historyHeadingFolds.get(entry) };
   const project = window.markaloo?.wysiwygPocEnabled ? prepareVisualHistory(entry, reverse, viewport) : null;
   const prevContent = historyApply(entry);
+  if (isEditMode) advancedHistoryViewport(prevContent, viewport);
   undoHistory.pop();
   redoHistory.push(reverse);
   updateEditorHistoryControls();
@@ -3567,6 +3590,7 @@ function historyUndo() {
   undoRedoRendering = true;
   if (isEditMode) {
     markdownEditor.value = prevContent;
+    restoreAdvancedHistorySelection(currentContent, prevContent, selection);
     exactTypingSource = window.CustomTabs.snapshotExactEditorContent();
     setDocumentDirtyFromContent(prevContent, { preserveScrollOwner: true, exact: typeof entry !== 'string' });
     clearTimeout(previewDebounceTimer);
@@ -3603,11 +3627,14 @@ function historyRedo() {
   if (redoHistory.length === 0) return;
   cancelEditorDeferredWork();
   const currentContent = isEditMode ? markdownEditor.value : originalMarkdown;
+  const selection = isEditMode && advancedSequence === fileOpenSequence ?
+    { start: markdownEditor.selectionStart, end: markdownEditor.selectionEnd } : null;
   const entry = redoHistory.at(-1);
   const reverse = historyCurrentFor(entry, currentContent);
   const viewport = { restoredFolds: historyHeadingFolds.get(entry) };
   const project = window.markaloo?.wysiwygPocEnabled ? prepareVisualHistory(entry, reverse, viewport) : null;
   const nextContent = historyApply(entry);
+  if (isEditMode) advancedHistoryViewport(nextContent, viewport);
   redoHistory.pop();
   undoHistory.push(reverse);
   updateEditorHistoryControls();
@@ -3616,6 +3643,7 @@ function historyRedo() {
   undoRedoRendering = true;
   if (isEditMode) {
     markdownEditor.value = nextContent;
+    restoreAdvancedHistorySelection(currentContent, nextContent, selection);
     exactTypingSource = window.CustomTabs.snapshotExactEditorContent();
     setDocumentDirtyFromContent(nextContent, { preserveScrollOwner: true, exact: typeof entry !== 'string' });
     clearTimeout(previewDebounceTimer);
@@ -6979,16 +7007,31 @@ function advancedPlainParagraph(projection, source) {
   // The mounted root proves the old block; blank seams make this replacement
   // independent of the rest of the block grammar and reference definitions.
   const starts = from === Number(before.charCodeAt(0) === 0xfeff) ||
-    /\n\n$/.test(normaliseReloadSnapshot(before.slice(Math.max(0, from - 4), from)));
+    /\n\n$/.test(normaliseReloadSnapshot(before.slice(Math.max(0, from - 4), from))) ||
+    projection.blocks.some(previous => previous.type === 'heading' && previous.to === from - 1 &&
+      before[previous.to] === '\n');
   const tail = normaliseReloadSnapshot(before.slice(to, to + 4));
   const ends = to === before.length || tail.startsWith('\n\n') ||
-    (tail === '\n' && before.length - to <= 2);
+    (tail === '\n' && before.length - to <= 2) ||
+    projection.blocks.some(next => next.type === 'list' && next.from === to + 1 && before[to] === '\n');
   if (!starts || !ends) return null;
+  const heading = projection.blocks.find(previous => previous.type === 'heading' && previous.to === from - 1);
+  const list = projection.blocks.find(next => next.type === 'list' && next.from === to + 1);
+  if (heading && list && !advancedHeadingListParagraph(heading, { from: list.from + source.length - before.length },
+      source, from, end)) return null;
   const tokens = marked.lexer(text);
   if (tokens.length !== 1 || tokens[0].type !== 'paragraph' || tokens[0].raw !== text ||
       tokens[0].tokens?.length !== 1 || tokens[0].tokens[0].type !== 'text' ||
       tokens[0].tokens[0].raw !== text || tokens[0].tokens[0].text !== text) return null;
   return { block, old, text };
+}
+
+function advancedHeadingListParagraph(heading, list, source, from, to) {
+  const lineEnd = source.indexOf('\n', list.from);
+  const end = lineEnd < 0 ? source.length : lineEnd;
+  const tokens = marked.lexer(source.slice(heading.from, end));
+  return tokens.length === 3 && tokens[0].type === 'heading' && tokens[1].type === 'paragraph' &&
+    tokens[1].text === source.slice(from, to) && tokens[2].type === 'list';
 }
 
 function ownsAdvancedPreview(entry, owner) {
@@ -7001,13 +7044,32 @@ function ownsAdvancedPreview(entry, owner) {
 
 function advancedSeamEdit(projection, source) {
   const before = projection?.source;
-  if (!before || ![1, 3].includes(source.length - before.length)) return null;
+  if (!before || before === source) return null;
   let prefix = 0;
   while (prefix < before.length && before[prefix] === source[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < before.length - prefix && suffix < source.length - prefix &&
+      before[before.length - suffix - 1] === source[source.length - suffix - 1]) suffix++;
+  const delta = source.length - before.length;
+  if (Math.abs(delta) > 128) return null;
+  if (delta < 0) {
+    const at = prefix, to = before.length - suffix;
+    const paragraph = projection.blocks.find(block => block.type === 'paragraph' && block.from === at && block.to === to);
+    const index = projection.blocks.indexOf(paragraph);
+    const left = projection.blocks[index - 1], right = projection.blocks[index + 1];
+    if (paragraph && left?.type === 'heading' && right?.type === 'list' &&
+        before.slice(left.to, at) === '\n' && before.slice(to, right.from) === '\n' &&
+        /^[A-Za-z][A-Za-z0-9 ,.!?:;'()/-]*$/.test(before.slice(at, to)) &&
+        source === before.slice(0, at) + before.slice(to)) {
+      return { at, insert: '', left, right, li: index - 1, ri: index + 1, removing: paragraph };
+    }
+    return null;
+  }
   for (let at = Math.max(1, prefix - 3); at <= Math.min(before.length - 1, prefix + 3); at++) {
     if (before.slice(at - 1, at + 1) !== '\n\n') continue;
-    const insert = source.slice(at, at + source.length - before.length);
-    if (!/^(?:[A-Za-z]|\n[A-Za-z]\n)$/.test(insert) || source !== before.slice(0, at) + insert + before.slice(at)) continue;
+    const insert = source.slice(at, at + delta);
+    if (!/^(?:[A-Za-z][A-Za-z0-9 ,.!?:;'()/-]*|\n[A-Za-z][A-Za-z0-9 ,.!?:;'()/-]*\n)$/.test(insert) ||
+        source !== before.slice(0, at) + insert + before.slice(at)) continue;
     const li = projection.blocks.findLastIndex(block => block.to <= at - 1), ri = projection.blocks.findIndex(block => block.from >= at + 1);
     const left = projection.blocks[li], right = projection.blocks[ri];
     if (!left || !right || !/^(?:\n|\r|\[([^\]\r\n]+)\]:[^\r\n]+)*$/.test(before.slice(left.to, right.from))) continue;
@@ -7020,8 +7082,20 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
   const seam = advancedSeamEdit(projection, source);
   if (!seam || projection !== visualRendered || projection.generation !== generation - 1 ||
       !ownsAdvancedPreview(entry, owner)) return false;
-  const { at, insert, left, right, li, ri } = seam;
-  const standalone = insert.length === 3;
+  const { at, insert, left, right, li, ri, removing } = seam;
+  if (removing) {
+    if (!viewer.contains(removing.body) || !isCanonicalPlainText(removing.body)) return false;
+    beginProjectedViewerMutation();
+    if (generation !== renderGeneration || projection !== visualRendered || !ownsAdvancedPreview(entry, owner)) return true;
+    removing.body.remove();
+    visualRendered = { ...admitVisualProjectionRange(projection, ri - 1, 1, [], source, true), generation };
+    _lastRenderedContent = source;
+    if (window.visualAdvancedModes) window.visualAdvancedModes.push('seam-local');
+    tocTracking.invalidate();
+    resyncSearchAfterRender(permit);
+    return true;
+  }
+  const standalone = insert.startsWith('\n') && insert.endsWith('\n');
   const outer = block => readingDiagramWrappers.get(block.body) ?? readingGeneratedContainers.get(block.body)?.wrapper ?? block.body;
   const slot = projectedImageInsertionSlot(left, right, null);
   if (!slot || slot.parent !== outer(right).parentElement) return false;
@@ -7037,21 +7111,19 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
     return body;
   };
   let replacement, index, count, body;
-  if (standalone || left.type === 'mermaid' && right.type === 'mermaid') {
+  if (standalone || left.type === 'mermaid' && right.type === 'mermaid' && insert.length === 1) {
     body = paragraph();
-    index = ri; count = 0; replacement = [{ body, from: at + (standalone ? 1 : 0), to: at + (standalone ? 2 : 1), type: 'paragraph' }];
+    index = ri; count = 0; replacement = [{ body, from: at + (standalone ? 1 : 0),
+      to: at + (standalone ? insert.length - 1 : insert.length), type: 'paragraph' }];
   } else if (left.type === 'heading' && right.type === 'list') {
-    // A single character on the blank line after a heading is a paragraph
+    // Text on the blank line after a heading is a paragraph
     // only when the following list really interrupts it. Do not let a
     // non-interrupting list silently become part of that paragraph.
-    const lineEnd = source.indexOf('\n', right.from + delta);
-    if (lineEnd < 0) return false;
-    const tokens = marked.lexer(source.slice(left.from, lineEnd));
-    if (tokens.length !== 3 || tokens[0].type !== 'heading' || tokens[1].type !== 'paragraph' ||
-        tokens[1].text !== letter || tokens[2].type !== 'list') return false;
+    if (!advancedHeadingListParagraph(left, { from: right.from + delta }, source, at, at + letter.length)) return false;
     body = paragraph();
-    index = ri; count = 0; replacement = [{ body, from: at, to: at + 1, type: 'paragraph' }];
+    index = ri; count = 0; replacement = [{ body, from: at, to: at + letter.length, type: 'paragraph' }];
   } else if (left.type === 'list' && right.type === 'list') {
+    if (insert.length !== 1) return false;
     if (normaliseReloadSnapshot(projection.source.slice(left.to, at)) !== '\n') return false;
     const row = [...left.body.children].at(-1), host = row?.querySelector('[data-wysiwyg-list-host]');
     if (row?.querySelector('ul,ol') || row?.children.length > Number(!!host) ||
@@ -7070,6 +7142,7 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
     left.body.dataset.blockHash = clean.dataset.blockHash; visualCanonical.set(left.body, clean.outerHTML);
     index = li; count = 1; replacement = [{ ...left, to: at + 1 }];
   } else if (left.type === 'table' && right.type === 'table') {
+    if (insert.length !== 1) return false;
     const raw = source.slice(left.from, right.to + delta);
     if (!/^[A-Za-z0-9 |.\-_,!()\/\r\n]+$/.test(raw) || parseEmojis(raw) !== raw) return false;
     const parsed = marked.lexer(raw);
@@ -7084,6 +7157,7 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
     outer(right).remove();
     index = li; count = 2; replacement = [{ ...left, to: right.to + delta }];
   } else if (right.type === 'paragraph' && right.body.tagName === 'P' && right.body.children.length === 1) {
+    if (insert.length !== 1) return false;
     const reference = /\[[^\]\r\n]+\]:[^\r\n]+\n$/.test(projection.source.slice(left.to, at));
     if (!['heading', 'mermaid', 'code'].includes(left.type) && !(left.type === 'paragraph' && reference)) return false;
     const image = right.body.querySelector('img'), root = right.body.firstElementChild;
@@ -7409,7 +7483,9 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
     isCanonicalPlainText(body);
   if (!mounted()) return false;
   const advanceScroll = editorScroll.preparePlainPreviewUpdate(projection.source, source, body, from, to, text);
-  if (!advanceScroll) return false;
+  const seamContinuation = projection.blocks.some(previous => previous.type === 'heading' && previous.to === from - 1) &&
+    projection.blocks.some(next => next.type === 'list' && next.from === to + 1);
+  if (!advanceScroll && !(seamContinuation && !editorScroll.matchesSource(projection.source))) return false;
   const canonical = plainTextCanonical(body.tagName, text);
   const display = readingDisplay?.finalized && readingDisplay.generation === generation - 1 && readingDisplay.tab === tab &&
     readingDisplay.selection === sequence && readingDisplay.source.original === projection.source ? readingDisplay : null;
@@ -7421,12 +7497,13 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
   body.dataset.blockHash = canonical.dataset.blockHash;
   visualCanonical.set(body, canonical.outerHTML);
   visualRendered = { ...admitVisualProjection(projection, block, body, block.type, source, true), generation };
-  const scroll = advanceScroll(canonical);
+  const scroll = advanceScroll?.(canonical);
   _lastRenderedContent = source;
-  rebindTableCopySources(scroll.prior, scroll.source);
+  if (seamContinuation && window.visualAdvancedModes) window.visualAdvancedModes.push('seam-local');
+  if (scroll) rebindTableCopySources(scroll.prior, scroll.source);
   tocTracking.invalidate();
   resyncSearchAfterRender(permit);
-  if (display?.source === scroll.prior) {
+  if (scroll && display?.source === scroll.prior) {
     const bookmarks = display.bookmarks.map(bookmark => bookmark.kind === 'diagram' && bookmark.start >= scroll.end
       ? { ...bookmark, start: bookmark.start + scroll.delta, end: bookmark.end + scroll.delta } : bookmark);
     const admission = captureReadingAdmission(scroll.source, generation);

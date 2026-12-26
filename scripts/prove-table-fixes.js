@@ -3910,8 +3910,8 @@ const REVERTS = [
   {
     id: "VISUAL-NATIVE-MOUSE-THROTTLE", what: "drop trusted editing mouse moves in the global hover throttle",
     file: path.join(SRC, "custom-performance.js"), suite: "test:visual-native-input",
-    from: "if ((e.buttons & 1) || e.target.closest?.('#viewer, #markdownEditor'))",
-    to: "if (false && ((e.buttons & 1) || e.target.closest?.('#viewer, #markdownEditor')))",
+    from: "if (e.buttons & 1)",
+    to: "if (false && (e.buttons & 1))",
     expect: [/^native editing moves are never dropped by global hover throttling$/],
     mustPass: [/^native Advanced heading list seam patches a single character without repaint$/,
       /^native TOC restores original active weight without changing level sizes$/],
@@ -3930,8 +3930,8 @@ const REVERTS = [
   {
     id: "VISUAL-NATIVE-TOC-WEIGHT", what: "remove the original active TOC font weight",
     file: path.join(SRC, "styles.css"), suite: "test:visual-native-input",
-    from: ".index-item.active {\n  background: var(--bg-tertiary);\n  border-left-color: var(--primary-color);\n  color: var(--primary-color);\n  font-weight: 500;",
-    to: ".index-item.active {\n  background: var(--bg-tertiary);\n  border-left-color: var(--primary-color);\n  color: var(--primary-color);\n  font-weight: 400;",
+    from: ".index-item.active, .index-item.level-1.active {\n  background: var(--bg-tertiary);\n  border-left-color: var(--primary-color);\n  color: var(--primary-color);\n  font-weight: 500;",
+    to: ".index-item.active, .index-item.level-1.active {\n  background: var(--bg-tertiary);\n  border-left-color: var(--primary-color);\n  color: var(--primary-color);\n  font-weight: 400;",
     expect: [/^native TOC restores original active weight without changing level sizes$/],
     mustPass: [/^native editing moves are never dropped by global hover throttling$/,
       /^native Advanced heading list seam patches a single character without repaint$/],

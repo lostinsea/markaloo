@@ -2468,7 +2468,7 @@ body > .container > .main-content > .content-wrapper > #indexPanel {
   outline-offset: -2px;
 }
 
-.index-item.active {
+.index-item.active, .index-item.level-1.active {
   background: var(--bg-tertiary);
   border-left-color: var(--primary-color);
   color: var(--primary-color);
