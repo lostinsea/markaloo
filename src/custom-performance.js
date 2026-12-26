@@ -61,6 +61,13 @@
     const MOUSE_THROTTLE_MS = 80;
 
     document.addEventListener('mousemove', (e) => {
+      // Selection and table/list drags must reach every native listener, even
+      // when a move is tiny, rapid, or leaves the editing surface.
+      if ((e.buttons & 1) || e.target.closest?.('#viewer, #markdownEditor')) {
+        if (mouseMoveThrottleTimeout) clearTimeout(mouseMoveThrottleTimeout);
+        mouseMoveThrottleTimeout = null;
+        return;
+      }
       // Drop events entirely when window is not active
       if (!isWindowFocused || document.hidden) {
         e.stopImmediatePropagation();

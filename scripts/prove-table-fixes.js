@@ -3908,6 +3908,36 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
+    id: "VISUAL-NATIVE-MOUSE-THROTTLE", what: "drop trusted editing mouse moves in the global hover throttle",
+    file: path.join(SRC, "custom-performance.js"), suite: "test:visual-native-input",
+    from: "if ((e.buttons & 1) || e.target.closest?.('#viewer, #markdownEditor'))",
+    to: "if (false && ((e.buttons & 1) || e.target.closest?.('#viewer, #markdownEditor')))",
+    expect: [/^native editing moves are never dropped by global hover throttling$/],
+    mustPass: [/^native Advanced heading list seam patches a single character without repaint$/,
+      /^native TOC restores original active weight without changing level sizes$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-NATIVE-ADVANCED-HEADING-SEAM", what: "redraw the whole document for a single character between heading and list",
+    file: RENDERER, suite: "test:visual-native-input",
+    from: "else if (left.type === 'heading' && right.type === 'list')",
+    to: "else if (false && left.type === 'heading' && right.type === 'list')",
+    expect: [/^native Advanced heading list seam patches a single character without repaint$/],
+    mustPass: [/^native editing moves are never dropped by global hover throttling$/,
+      /^native TOC restores original active weight without changing level sizes$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-NATIVE-TOC-WEIGHT", what: "remove the original active TOC font weight",
+    file: path.join(SRC, "styles.css"), suite: "test:visual-native-input",
+    from: ".index-item.active {\n  background: var(--bg-tertiary);\n  border-left-color: var(--primary-color);\n  color: var(--primary-color);\n  font-weight: 500;",
+    to: ".index-item.active {\n  background: var(--bg-tertiary);\n  border-left-color: var(--primary-color);\n  color: var(--primary-color);\n  font-weight: 400;",
+    expect: [/^native TOC restores original active weight without changing level sizes$/],
+    mustPass: [/^native editing moves are never dropped by global hover throttling$/,
+      /^native Advanced heading list seam patches a single character without repaint$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "HEADING-FOLD-PENDING-SAVES",
     what: "pass only the latest pending Save to the heading fold paint",
     file: RENDERER, suite: "test:heading-folds",
@@ -36294,6 +36324,14 @@ function runSuite(suite) {
   if (suite === EDITOR_140_SOURCE_SUITE) {
     return runNodeFixtureProofs(EDITOR_140_SOURCE_TEST, editor140SourceChecks.map(check => check.source).join("|"), editor140SourceChecks);
   }
+  if (suite === "test:visual-native-input") {
+    const result = spawnSync(process.execPath, [path.join(ROOT, "test", "test-visual-native-input.cjs")], {
+      cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { stdout: result.stdout || "", stderr: result.stderr || "",
+      exitCode: typeof result.status === "number" ? result.status : 1, signal: result.signal || null,
+      executionError: result.error ? String(result.error) : null };
+  }
   const virtual = VIRTUAL_SUITES[suite];
   const npmScript = virtual ? virtual.npmScript : suite || "test:tables";
   if (virtual?.environment.SEC08_OWNED_METADATA_FOCUSED_HARNESS === "1") {
@@ -37389,6 +37427,7 @@ function proveCompanionTranscriptRoles() {
       .map((r) => r.id)
       .join(",") ===
         "VISUAL-140-ADVANCED-OPEN-OWNERSHIP,VISUAL-140-ADVANCED-SEAM,VISUAL-140-LF-FIRST-KEY,VISUAL-140-WIDE-TABLE-LAYOUT," +
+        "VISUAL-NATIVE-MOUSE-THROTTLE,VISUAL-NATIVE-ADVANCED-HEADING-SEAM,VISUAL-NATIVE-TOC-WEIGHT," +
         "HEADING-FOLD-PENDING-SAVES,HEADING-FOLD-ADJACENT-HTML,HEADING-FOLD-TRANSFORMED-HTML,HEADING-FOLD-HIDDEN-RENDERED-TWIN," +
         "HEADING-FOLD-IGNORED-HTML-CLOSE,HEADING-FOLD-INEXACT-HTML-EDGES,HEADING-FOLD-UNAUTHORED-HTML-TAGS," +
         "HEADING-FOLD-APPEND-HTML-SIBLING,HEADING-FOLD-QUOTED-MARKER-DELETE,HEADING-FOLD-QUOTED-MARKER-DELETE-MODEL," +

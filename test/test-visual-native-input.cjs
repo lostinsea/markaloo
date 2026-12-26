@@ -1,0 +1,86 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const read = name => fs.readFileSync(path.join(__dirname, '..', 'src', name), 'utf8');
+const renderer = read('renderer.js');
+const between = (start, end) => {
+  const from = renderer.indexOf(start), to = renderer.indexOf(end, from + start.length);
+  assert.ok(from >= 0 && to > from);
+  return renderer.slice(from, to);
+};
+const checks = [];
+function check(name, operation) {
+  try { operation(); checks.push(name); console.log(`PASS ${name}`); }
+  catch (error) { console.log(`FAIL ${name}  -> ${error.message}`); console.error(error.stack); process.exitCode = 1; }
+}
+
+check('native editing moves are never dropped by global hover throttling', () => {
+  const listeners = new Map();
+  let timer = 0, cleared = 0;
+  const document = {
+    readyState: 'complete', hidden: false, hasFocus: () => true, querySelector: () => null,
+    addEventListener: (name, handler) => listeners.set(name, handler),
+  };
+  const window = { markaloo: { onWindowVisibilityChanged() {} }, addEventListener() {} };
+  vm.runInNewContext(read('custom-performance.js'), { document, window, console: { log() {} },
+    setTimeout: () => ++timer, clearTimeout: () => cleared++ });
+  const event = (target, x, buttons = 0) => ({
+    target: { closest: selector => selector === '#viewer, #markdownEditor' && target !== 'outside' },
+    clientX: x, clientY: 1, buttons, stopped: false, stopImmediatePropagation() { this.stopped = true; },
+  });
+  const move = listeners.get('mousemove');
+  assert.equal(typeof move, 'function');
+  const outside = event('outside', 100); move(outside); assert.equal(outside.stopped, false);
+  const rapid = event('outside', 200); move(rapid); assert.equal(rapid.stopped, true);
+  const viewer = event('#viewer', 201); move(viewer); assert.equal(viewer.stopped, false);
+  assert.equal(cleared, 1);
+  const raw = event('#markdownEditor', 202); move(raw); assert.equal(raw.stopped, false);
+  const held = event('outside', 202, 1); move(held); assert.equal(held.stopped, false);
+  document.hidden = true;
+  const hidden = event('outside', 300); move(hidden); assert.equal(hidden.stopped, true);
+  const editingHidden = event('#viewer', 301); move(editingHidden); assert.equal(editingHidden.stopped, false);
+});
+
+check('native Advanced heading list seam patches a single character without repaint', () => {
+  const seam = between('function advancedSeamEdit(', 'function patchAdvancedSeam(');
+  const patch = between('function patchAdvancedSeam(', 'function advancedTableCellEdit(');
+  const parent = { insertBefore() {} };
+  const heading = { type: 'heading', from: 0, to: 8, body: { parentElement: parent } };
+  const right = { type: 'list', from: 10, to: 26, body: { parentElement: parent } };
+  const source = '## Lists\n\n- First\n- Second';
+  const projection = { source, generation: 1, blocks: [heading, right] };
+  const context = {
+    visualRendered: projection, renderGeneration: 2, window: { visualAdvancedModes: [] },
+    ownsAdvancedPreview: () => true, readingDiagramWrappers: new Map(), readingGeneratedContainers: new Map(),
+    projectedImageInsertionSlot: () => ({ parent, reference: null }), beginProjectedViewerMutation() {},
+    plainTextCanonical: (tag, text) => ({ tagName: tag.toUpperCase(), textContent: text, outerHTML: `<${tag}>${text}</${tag}>` }),
+    visualCanonical: new Map(), admitVisualProjectionRange: (old, index, count, replacement) => ({ ...old, blocks: replacement }),
+    tocTracking: { invalidate() {} }, resyncSearchAfterRender() {},
+    marked: { lexer: value => value.includes('- First') ? [{ type: 'heading' }, { type: 'paragraph', text: 'Q' }, { type: 'list' }] :
+      [{ type: 'heading' }, { type: 'paragraph', text: 'Q\n2. First' }] },
+  };
+  vm.runInNewContext(`${seam}\n${patch}\nglobalThis.run=patchAdvancedSeam;`, context);
+  const result = context.run({}, projection, 2, null, {}, '## Lists\nQ\n- First\n- Second');
+  assert.equal(result, true);
+  assert.equal(context.window.visualAdvancedModes[0], 'seam-local');
+  assert.equal(context.visualRendered.blocks[0].textContent, undefined);
+  assert.equal(context.visualRendered.blocks[0].body.textContent, 'Q');
+  const ordered = '## Lists\n\n2. First\n3. Second';
+  const other = { source: ordered, generation: 1, blocks: [heading, { ...right, to: ordered.length }] };
+  context.visualRendered = other;
+  assert.equal(context.run({}, other, 2, null, {}, '## Lists\nQ\n2. First\n3. Second'), false);
+});
+
+check('native TOC restores original active weight without changing level sizes', () => {
+  const css = read('styles.css');
+  const active = css.match(/\.index-item\.active\s*\{([^}]+)\}/)[1];
+  assert.match(active, /font-weight:\s*500/);
+  assert.match(css, /\.index-item\.level-1\s*\{[^}]*font-size:\s*14px/s);
+  assert.match(css, /\.index-item\.level-2\s*\{[^}]*font-size:\s*13px/s);
+});
+
+console.log(`=== ${checks.length}/3 passed ===`);

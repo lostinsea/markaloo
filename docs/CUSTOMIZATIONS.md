@@ -1669,7 +1669,7 @@ Regression coverage: `npm run test:tabs` (see below).
 **Solutions**:
 - **Electron upgraded to ^43.2.0** — the `_cornerMask` bug is fixed from ^37 onward (merged in [electron/electron#48376](https://github.com/electron/electron/pull/48376)); ^41.7.1 or later is additionally required to clear the security advisories affecting every earlier line
 - **`backgroundThrottling: true`** in `main.js` BrowserWindow options — lets Electron reduce activity when window is in background
-- **`custom-performance.js`** — throttles mousemove to 80ms intervals, drops events entirely when window is unfocused, dismisses floating panels (recent files, toasts) on blur
+- **`custom-performance.js`** — throttles mousemove to 80ms intervals outside editing, drops those events when the window is unfocused, and dismisses floating panels (recent files, toasts) on blur. Every move in the viewer/Raw editor or with the primary button held must reach native selection and drag listeners; dropping one can leave the selection collapsed.
 - **Electron upgrade is protected** via `scripts/post-upstream-merge.sh` which re-pins to `^43.2.0` after any upstream merge
 
 **Important**: If an upstream merge resets `package.json` electron to `^27`, run `./scripts/post-upstream-merge.sh` to restore `^43.2.0`. Electron 43+ requires Node >= 22.12, which is pinned in `.nvmrc` and enforced by `engine-strict`, so the Electron pin and the Node pin must be raised together.

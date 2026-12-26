@@ -2472,6 +2472,7 @@ body > .container > .main-content > .content-wrapper > #indexPanel {
   background: var(--bg-tertiary);
   border-left-color: var(--primary-color);
   color: var(--primary-color);
+  font-weight: 500;
 }
 
 /* Header level indentation */

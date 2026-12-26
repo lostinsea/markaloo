@@ -7040,6 +7040,17 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
   if (standalone || left.type === 'mermaid' && right.type === 'mermaid') {
     body = paragraph();
     index = ri; count = 0; replacement = [{ body, from: at + (standalone ? 1 : 0), to: at + (standalone ? 2 : 1), type: 'paragraph' }];
+  } else if (left.type === 'heading' && right.type === 'list') {
+    // A single character on the blank line after a heading is a paragraph
+    // only when the following list really interrupts it. Do not let a
+    // non-interrupting list silently become part of that paragraph.
+    const lineEnd = source.indexOf('\n', right.from + delta);
+    if (lineEnd < 0) return false;
+    const tokens = marked.lexer(source.slice(left.from, lineEnd));
+    if (tokens.length !== 3 || tokens[0].type !== 'heading' || tokens[1].type !== 'paragraph' ||
+        tokens[1].text !== letter || tokens[2].type !== 'list') return false;
+    body = paragraph();
+    index = ri; count = 0; replacement = [{ body, from: at, to: at + 1, type: 'paragraph' }];
   } else if (left.type === 'list' && right.type === 'list') {
     if (normaliseReloadSnapshot(projection.source.slice(left.to, at)) !== '\n') return false;
     const row = [...left.body.children].at(-1), host = row?.querySelector('[data-wysiwyg-list-host]');

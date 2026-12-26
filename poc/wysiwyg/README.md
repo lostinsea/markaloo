@@ -49,6 +49,20 @@ and checks toolbar/keyboard history followed by typing and deletion in the same
 live table. It captures each Advanced target separately from mounted DOM and
 generation evidence; screenshots must still be viewed independently.
 
+The growing canonical native matrix is `npm run test:visual-native-report`.
+Run it only in Windows Sandbox. Set `NATIVE_REPORT_OUT` to an empty absolute
+directory, `NATIVE_REPORT_FIXTURE` to the directory containing the four exact
+canonical files, `NATIVE_REPORT_EXE` to the installed preview executable, and
+`NATIVE_REPORT_ZOOM` to `140` or `100`. Set `NATIVE_REPORT_SUITE=candidate`
+for a fixed candidate; leave it unset for the published baseline. The driver
+holds Electron at device scale 1 and uses the app's own View menu for zoom.
+It copies the exact original per trial, uses trusted CDP mouse drags and
+keyDown/char/keyUp input (not DOM selection or `Input.insertText`), captures
+original PNGs per case, and writes exact source/selection and timing evidence.
+`NATIVE_REPORT_CASE` optionally selects one case by name. The old
+`reported-regressions.cjs` modified the fixture and used Electron device scale
+as a proxy for app zoom; do not use its green result as native acceptance.
+
 ### Preview package handoff
 
 Build and verify in Windows Sandbox with Git available and a clean checkout

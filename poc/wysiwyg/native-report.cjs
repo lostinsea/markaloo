@@ -1,0 +1,578 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const q = JSON.stringify;
+const out = process.env.NATIVE_REPORT_OUT;
+const root = process.env.NATIVE_REPORT_FIXTURE;
+const exe = process.env.NATIVE_REPORT_EXE;
+const zoom = Number(process.env.NATIVE_REPORT_ZOOM || 140);
+const port = Number(process.env.NATIVE_REPORT_PORT || 9242);
+const app = process.env.NATIVE_REPORT_APP;
+const suite = process.env.NATIVE_REPORT_SUITE || 'baseline';
+const manifest = {
+  'wysiwyg-stress.md': [526366, 'BA45A0489FAA969F040E7B33D0699ADD357F4680438586E255F0A81BE2966300'],
+  'markaloo-file.png': [109363, '7D0F051CFFE8442F9270826282426E0FB4E882A31F17CD4F10F147CEE96BDD1D'],
+  'markaloo-icon.png': [238151, 'DC9000006510AA46FD5DDDEB6EED1CF1103A6C188DB780131493E0C76823F989'],
+  'markaloo-logo.png': [238151, 'DC9000006510AA46FD5DDDEB6EED1CF1103A6C188DB780131493E0C76823F989'],
+};
+const digest = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').toUpperCase();
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const rows = [], pending = new Map(), runtime = [];
+let child, socket, id = 0, trial, trialId = 0;
+
+function write() {
+  fs.writeFileSync(path.join(out, 'native-report.json'), JSON.stringify({ zoom, suite, rows, runtime }, null, 2));
+}
+function verify(directory) {
+  return Object.fromEntries(Object.entries(manifest).map(([name, [size, hash]]) => {
+    const file = path.join(directory, name), actual = fs.statSync(file).size, sha = digest(file);
+    assert.equal(actual, size, name);
+    assert.equal(sha, hash, name);
+    return [name, { size: actual, sha }];
+  }));
+}
+function copy(name) {
+  const destination = path.join(out, name);
+  fs.mkdirSync(destination, { recursive: true });
+  for (const file of Object.keys(manifest)) fs.copyFileSync(path.join(root, file), path.join(destination, file));
+  verify(destination);
+  return destination;
+}
+function command(method, params = {}) {
+  const key = ++id;
+  return new Promise((resolve, reject) => {
+    pending.set(key, { resolve, reject });
+    socket.send(JSON.stringify({ id: key, method, params }));
+  });
+}
+async function page(expression) {
+  const result = await command('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+  return result.result.value;
+}
+async function wait(label, expression, timeout = 30000) {
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    try { if (await page(expression)) return; } catch {}
+    await delay(75);
+  }
+  throw new Error(`Timed out: ${label}`);
+}
+async function frames() {
+  await page('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+}
+async function mouse(type, p, buttons = 0, count = 1) {
+  await command('Input.dispatchMouseEvent', { type, x: p.x, y: p.y,
+    button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: count });
+}
+async function point(selector, offset = 0, scroll = true) {
+  return page(`(()=>{const root=${selector};if(!root)throw Error('missing point target');if(${scroll})root.scrollIntoView({block:'center',behavior:'instant'});const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let n,left=${offset};while(n=w.nextNode()){if(left<=n.length)break;left-=n.length;}if(!n){n=root;left=0;}const r=document.createRange();r.setStart(n,left);r.collapse(true);let b=r.getBoundingClientRect();if(${scroll}&&b.height&&(b.top<75||b.bottom>innerHeight-20)){const s=getViewerScroller(),box=s.getBoundingClientRect();s.scrollTop+=(b.top-(box.top+box.height/2))/s.currentCSSZoom;b=r.getBoundingClientRect();}if(!b.height)throw Error('point has no paint');return {x:Math.round(b.left),y:Math.round(b.top+b.height/2)};})()`);
+}
+async function target(selector) {
+  return page(`(()=>{const e=document.querySelector(${q(selector)});if(!e)throw Error(${q(selector)});const r=e.getBoundingClientRect();if(!r.height)throw Error('hidden '+${q(selector)});const p={x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};const hit=document.elementFromPoint(p.x,p.y);if(!e.contains(hit))throw Error('covered '+${q(selector)}+' '+hit?.outerHTML.slice(0,150));return p;})()`);
+}
+async function click(selector) {
+  const p = await target(selector);
+  await mouse('mouseMoved', p);
+  await mouse('mousePressed', p, 1);
+  await mouse('mouseReleased', p);
+  await frames();
+}
+async function clickPoint(p, count = 1) {
+  await mouse('mouseMoved', p);
+  await mouse('mousePressed', p, 1, count);
+  await mouse('mouseReleased', p, 0, count);
+  await frames();
+}
+async function selectText(selector, from = 0, to = null, backward = false) {
+  const text = await page(`${selector}.textContent`);
+  if (to == null) to = text.length;
+  const a = await point(selector, from), b = await point(selector, to, false);
+  await page(`window.nativeDrag=[];window.nativeDragListener??=e=>{const s=getSelection(),p=Number.isFinite(e.clientX)?document.caretPositionFromPoint(e.clientX,e.clientY):null;window.nativeDrag.push({type:e.type,x:e.clientX,y:e.clientY,buttons:e.buttons,detail:e.detail,trusted:e.isTrusted,target:e.target.outerHTML?.slice(0,110),hit:p&&{node:p.offsetNode?.nodeName,text:p.offsetNode?.textContent?.slice(0,20),offset:p.offset,parent:p.offsetNode?.parentElement?.tagName},anchor:s.anchorNode?.textContent?.slice(0,20),ao:s.anchorOffset,focus:s.focusNode?.textContent?.slice(0,20),fo:s.focusOffset});};for(const type of ['mousedown','mousemove','mouseup','selectionchange','dragstart','pointermove']){window.addEventListener(type,window.nativeDragListener,true);window.addEventListener(type,window.nativeDragListener);}if(!window.nativePrototype){window.nativePrototype=true;for(const method of ['stopPropagation','stopImmediatePropagation','preventDefault']){const fn=Event.prototype[method];Event.prototype[method]=function(){if(this.type==='mousemove'&&this.buttons)window.nativeDrag.push({method,stack:new Error().stack});return fn.call(this);};}}`);
+  if (backward) await drag(b, a); else await drag(a, b);
+  await frames();
+  return { a, b, events: await page('window.nativeDrag'), selected: await selection() };
+}
+async function drag(a, b) {
+  await mouse('mouseMoved', a);
+  await mouse('mousePressed', a, 1);
+  await mouse('mouseMoved', { x: Math.round((a.x + b.x) / 2), y: Math.round((a.y + b.y) / 2) }, 1);
+  await frames();
+  await mouse('mouseMoved', b, 1);
+  await frames();
+  await mouse('mouseReleased', b);
+  await frames();
+}
+async function key(key, modifiers = 0) {
+  const codes = { Enter: 13, Delete: 46, Backspace: 8, ArrowLeft: 37, ArrowRight: 39, ArrowUp: 38, ArrowDown: 40, End: 35, Z: 90, Y: 89, A: 65, '.': 190, ' ': 32 };
+  const names = { '.': 'Period', ' ': 'Space' };
+  const code = codes[key] ?? key.toUpperCase().charCodeAt(0);
+  const value = key.length === 1 ? key.toLowerCase() : key;
+  const common = { key: value, code: names[key] ?? (key.length === 1 ? (/\d/.test(key) ? `Digit${key}` : `Key${key.toUpperCase()}`) : key),
+    windowsVirtualKeyCode: code, modifiers };
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', ...common, ...(key === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {}) });
+  if (key.length === 1 && !modifiers) await command('Input.dispatchKeyEvent', { type: 'char', ...common, text: key, unmodifiedText: key });
+  await command('Input.dispatchKeyEvent', { type: 'keyUp', ...common });
+}
+async function type(text) {
+  for (const char of text) await key(char);
+}
+async function shot(name) {
+  const data = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+  fs.writeFileSync(path.join(out, `${name}.png`), Buffer.from(data.data, 'base64'));
+}
+const control = name => `#wysiwyg-surface [data-action="${name}"]`;
+const list = text => `[...viewer.querySelectorAll('li[contenteditable=true],li span[contenteditable=true]')].find(n=>n.textContent===${q(text)})`;
+const paragraph = text => `[...viewer.querySelectorAll('p[contenteditable=true]')].find(n=>n.textContent.startsWith(${q(text)}))`;
+const cell = (row, column) => `viewer.querySelectorAll('table')[1].rows[${row}].cells[${column}]`;
+const exact = () => page('window.CustomTabs.snapshotExactEditorContent()');
+const selection = () => page(`(()=>{const s=getSelection(),r=s.rangeCount?s.getRangeAt(0):null;const h=CSS.highlights.get('markaloo-visual-drag');return {text:s.toString(),anchor:s.anchorNode?.nodeName,anchorOffset:s.anchorOffset,focus:s.focusNode?.nodeName,focusOffset:s.focusOffset,active:document.activeElement?.outerHTML.slice(0,180),held:h?[...h].map(r=>r.toString()).join(''):'',range:r?.toString(),status:document.querySelector('#wysiwyg-surface [role=status]')?.textContent??''};})()`);
+const ready = () => wait('Visual settlement', 'visualRendered?.source===window.CustomTabs.snapshotExactEditorContent()&&!readingRenderCompletion');
+async function advanced() {
+  if (await page('advancedSequence===fileOpenSequence')) return;
+  await click(control('advanced'));
+  await wait('Advanced', 'advancedSequence===fileOpenSequence&&editorPanel.getClientRects().length');
+}
+async function visual() {
+  if (await page('advancedSequence!==fileOpenSequence')) return;
+  await click('#exitEditBtn');
+  await wait('Visual', 'advancedSequence!==fileOpenSequence&&!!document.querySelector("#wysiwyg-surface")?.getClientRects().length');
+  await ready();
+}
+async function caret(selector, offset) {
+  const p = await point(selector, offset);
+  await clickPoint(p);
+}
+async function shift(selector, from, count) {
+  await caret(selector, from);
+  for (let i = 0; i < count; i++) await key('ArrowRight', 8);
+  await frames();
+}
+async function openTrial() {
+  trial = copy(`trial-${++trialId}`);
+  const file = path.join(trial, 'wysiwyg-stress.md');
+  const args = ['--no-sandbox', '--force-device-scale-factor=1', `--remote-debugging-port=${port}`,
+    `--user-data-dir=${path.join(trial, 'profile')}`];
+  if (app) args.push(app);
+  args.push(file);
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  if (app) env.MARKALOO_WYSIWYG_POC = '1';
+  child = spawn(exe, args, { stdio: 'ignore', env });
+  let entry;
+  for (let i = 0; i < 150 && !entry; i++) {
+    try { entry = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item => item.type === 'page'); } catch {}
+    if (!entry) await delay(100);
+  }
+  assert.ok(entry, 'debugger page');
+  socket = new WebSocket(entry.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  socket.onmessage = event => {
+    const message = JSON.parse(event.data), p = pending.get(message.id);
+    if (message.method === 'Runtime.exceptionThrown') runtime.push(message.params.exceptionDetails);
+    if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error') runtime.push(message.params.entry);
+    if (p) { pending.delete(message.id); if (message.error) p.reject(new Error(message.error.message)); else p.resolve(message.result); }
+  };
+  await command('Page.enable'); await command('Runtime.enable'); await command('Log.enable');
+  await wait('fixture', `currentFilePath===${q(file)}&&document.querySelector('#viewer h1')`);
+  await wait('Visual runtime', '!!visualSurface&&!readingRenderCompletion');
+  if (!await page('!!document.querySelector("#wysiwyg-surface")?.getClientRects().length')) await click('#openEditorBtn');
+  await wait('Visual owner', '!!document.querySelector("#wysiwyg-surface")?.getClientRects().length');
+  if (zoom !== 100) {
+    await click('#menuBtn');
+    await click('#viewBtn');
+    const displayed = () => page('document.querySelector("#zoomReset")?.textContent.trim()');
+    while ((await displayed()) !== `${zoom}%`) {
+      const before = await displayed();
+      await click('#zoomIn');
+      const after = await displayed();
+      assert.notEqual(after, before, 'app zoom did not change');
+    }
+    await click('#menuBtn');
+  }
+  assert.equal(await page('zoomLevel'), zoom, 'application zoom');
+  assert.equal(await page('window.devicePixelRatio'), 1, 'Electron scale must be 1');
+  await ready();
+}
+async function closeTrial() {
+  if (socket) { socket.close(); socket = null; }
+  if (child) { child.kill(); child = null; }
+  await delay(600);
+}
+async function check(name, operation) {
+  if (process.env.NATIVE_REPORT_CASE && name !== process.env.NATIVE_REPORT_CASE) return;
+  const row = { name, zoom, status: 'FAIL' };
+  rows.push(row);
+  try {
+    await openTrial();
+    await shot(`${name}-${zoom}-before`);
+    await operation(row);
+    row.status = 'PASS';
+  } catch (error) { row.error = error.stack; }
+  console.log(`${row.status} ${name} ${zoom}${row.error ? '\n' + row.error : ''}`);
+  try { await shot(`${name}-${zoom}-after`); } catch {}
+  write();
+  await closeTrial();
+}
+async function main() {
+  assert.ok(out && root && exe, 'set NATIVE_REPORT_OUT, NATIVE_REPORT_FIXTURE and NATIVE_REPORT_EXE');
+  fs.mkdirSync(out, { recursive: true });
+  const originals = verify(root);
+  fs.writeFileSync(path.join(out, 'originals.json'), JSON.stringify(originals, null, 2));
+  await check('toc-font', async row => {
+    if (!await page('document.querySelector("#indexPanel").classList.contains("visible")')) await click('#toggleTocBtn');
+    await delay(350);
+    await page('document.querySelector(".index-list").scrollTop=0');
+    await click('#indexPanel .index-item.level-2');
+    await delay(350);
+    row.toc = await page(`(()=>{const e=document.querySelector('.index-item.level-2'),h=document.querySelector('.index-header'),a=document.querySelector('.index-item.active');return {zoom:zoomLevel,scale:devicePixelRatio,body:getComputedStyle(document.body).fontFamily,heading:getComputedStyle(viewer.querySelector('h1')).fontFamily,header:{size:getComputedStyle(h).fontSize,line:getComputedStyle(h).lineHeight},item:{size:getComputedStyle(e).fontSize,line:getComputedStyle(e).lineHeight,family:getComputedStyle(e).fontFamily,weight:getComputedStyle(e).fontWeight},active:a&&{text:a.textContent,weight:getComputedStyle(a).fontWeight},faces:[...document.fonts].filter(f=>f.family.includes('Fira')).map(f=>({family:f.family,status:f.status}))};})()`);
+    assert.match(row.toc.item.family, /Fira Code Local/);
+    assert.ok(row.toc.faces.some(face => face.status === 'loaded'));
+    assert.equal(row.toc.active?.weight, suite === 'candidate' ? '500' : '400');
+    await shot(`toc-${zoom}-visible`);
+  });
+  await check('table-bullet', async row => {
+    const selector = cell(2, 0);
+    const original = await page(`${selector}.textContent`);
+    await selectText(selector);
+    await click(control('bullet')); await ready();
+    assert.equal(await page(`${selector}.querySelectorAll('li').length`), 1);
+    const item = `${selector}.querySelector('li')`;
+    const length = await page(`${item}.textContent.length`);
+    await caret(item, length);
+    await key('Enter'); await ready();
+    assert.equal(await page(`${selector}.querySelectorAll('li').length`), 2);
+    await type('Second'); await ready();
+    await key('Enter'); await ready();
+    assert.equal(await page(`${selector}.querySelectorAll('li').length`), 3);
+    row.enter = await page(`${selector}.outerHTML`);
+    await click(control('bullet')); await ready();
+    row.first = await selection();
+    row.html = await page(`${selector}.outerHTML`);
+    await type('Q'); await ready();
+    row.typed = { html: await page(`${selector}.outerHTML`), selection: await selection() };
+    assert.equal(row.typed.selection.status, '');
+    assert.match(row.typed.html, /Q/);
+    assert.match(row.typed.html, /<ul>/);
+    assert.match(row.typed.html, new RegExp(original.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  });
+  await check('table-list-selection', async row => {
+    const selector = cell(2, 0);
+    const original = await page(`${selector}.textContent`);
+    await selectText(selector);
+    await click(control('bullet')); await ready();
+    const item = `${selector}.querySelector('li')`;
+    await caret(item, (await page(`${item}.textContent.length`)));
+    await key('Enter'); await ready();
+    await type('Second'); await ready();
+    assert.equal(await page(`${selector}.querySelectorAll('li').length`), 2);
+    row.drag = await selectText(selector);
+    row.selected = await selection();
+    assert.match(row.selected.text, new RegExp(original.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(row.selected.text, /Second/);
+    await key('Delete'); await ready();
+    row.after = await page(`${selector}.textContent`);
+    assert.equal(row.after, '');
+  });
+  await check('table-word-double-click', async row => {
+    const selector = cell(2, 0);
+    const p = await point(selector, 11);
+    await clickPoint(p);
+    await clickPoint(p, 2);
+    row.selected = await selection();
+    row.popup = await page('!!document.querySelector("#tableCellDialog")?.open');
+    assert.equal(row.popup, false);
+    assert.equal(row.selected.text, 'row');
+  });
+  await check('table-empty-double-click', async row => {
+    const selector = cell(2, 0);
+    await selectText(selector);
+    await key('Delete'); await ready();
+    const p = await page(`(()=>{const e=${selector},r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
+    await clickPoint(p);
+    await clickPoint(p, 2);
+    row.popup = await page('!!document.querySelector("#tableCellDialog")?.open');
+    assert.equal(row.popup, false);
+    await click(control('bullet')); await ready();
+    row.created = await page(`${selector}.outerHTML`);
+    assert.match(row.created, /<ul><li><br><\/li><\/ul>/);
+    await type('Q'); await ready();
+    row.typed = await page(`${selector}.outerHTML`);
+    assert.match(row.typed, /<li>Q<\/li>/);
+  });
+  await check('table-selection', async row => {
+    const selector = cell(2, 0);
+    const length = await page(`${selector}.textContent.length`);
+    const a = await point(selector, 0), b = await point(selector, length, false);
+    await drag(a, b);
+    row.selected = await selection();
+    assert.equal(row.selected.text, await page(`${selector}.textContent`));
+    await key('Delete'); await ready();
+    row.after = await page(`${selector}.textContent`);
+    assert.equal(row.after, '');
+  });
+  await check('lists-empty', async row => {
+    const text = 'Nested observation';
+    const selector = list(text);
+    await caret(selector, text.length);
+    await key('End'); await frames();
+    row.caret = await selection();
+    await key('Enter'); await ready();
+    row.enter = await selection();
+    await click(control('bullet')); await ready();
+    row.toggle = await selection();
+    await type('Q'); await ready();
+    row.typed = await selection();
+    assert.equal(row.typed.status, '');
+    assert.equal(await page('document.activeElement?.textContent'), 'Q');
+  });
+  await check('lists-multiple', async row => {
+    const a = 'Bullet 006: inspect this entry before moving to the next block.';
+    const b = 'Bullet 007: inspect this entry before moving to the next block.';
+    const left = await point(list(a), 0), right = await point(list(b), b.length);
+    const a2 = await point(list(a), 0), b2 = await point(list(b), b.length, false);
+    await drag(a2, b2);
+    row.points = { left, right, a2, b2 };
+    row.selected = await selection();
+    assert.match(row.selected.held || row.selected.text, /Bullet 006/);
+    assert.match(row.selected.held || row.selected.text, /Bullet 007/);
+    const before = await exact();
+    await key('Delete'); await ready();
+    row.after = (await exact()).split('\n').filter(line => /Bullet 00[56789]|Nested observation/.test(line)).slice(0, 8);
+    assert.equal(await exact(), before.replace(`- ${a}\n- ${b}\n`, ''));
+  });
+  await check('lists-ordered-empty', async row => {
+    const text = 'QA ordered paragraph.';
+    await advanced();
+    const source = await exact();
+    await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${source.length},${source.length})`);
+    for (const char of '\n\n' + text) if (char === '\n') await key('Enter'); else await key(char);
+    await ready();
+    await visual();
+    const selector = paragraph(text);
+    await selectText(selector);
+    await click(control('ordered')); await ready();
+    const item = list(text);
+    await caret(item, text.length);
+    await key('Enter'); await ready();
+    row.enter = await selection();
+    await click(control('ordered')); await ready();
+    row.toggle = await selection();
+    await type('Q'); await ready();
+    row.typed = await selection();
+    assert.equal(row.typed.status, '');
+    assert.equal(await page('document.activeElement?.textContent'), 'Q');
+  });
+  for (const direction of ['forward', 'backward']) await check(`lists-mixed-${direction}`, async row => {
+    const a = 'Bullet 006: inspect this entry before moving to the next block.';
+    const b = 'Bullet 007: inspect this entry before moving to the next block.';
+    const ordered = '1. Bindana\n2. rsDfsadf\n3. sdfsdf';
+    await advanced();
+    const source = await exact(), at = source.indexOf('\n', source.indexOf(a));
+    assert.ok(at >= 0);
+    await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${at},${at})`);
+    for (const char of '\n' + ordered) if (char === '\n') await key('Enter'); else await key(char);
+    await ready();
+    await visual();
+    const before = await exact();
+    row.setup = before.slice(before.indexOf(a) - 10, before.indexOf(b) + b.length + 10);
+    assert.ok(before.includes(`- ${a}\n${ordered}\n- ${b}`));
+    const left = await point(list(a), 0), right = await point(list('sdfsdf'), 6, false);
+    await drag(...(direction === 'forward' ? [left, right] : [right, left]));
+    row.selected = await selection();
+    await shot(`lists-mixed-${direction}-${zoom}-selection`);
+    assert.match(row.selected.held || row.selected.text, /Bullet 006/);
+    assert.match(row.selected.held || row.selected.text, /sdfsdf/);
+    const start = Date.now();
+    await key('Delete'); await ready();
+    row.ms = Date.now() - start;
+    row.warning = await page(`document.querySelector('#wysiwyg-surface [role=status]')?.textContent??''`);
+    row.after = await exact();
+    assert.equal(row.after, before.replace(`- ${a}\n${ordered}\n`, ''));
+    assert.ok(row.after.includes(`- ${b}`));
+    await key('Z', 2); await ready();
+    assert.equal(await exact(), before);
+    await key('Y', 2); await ready();
+    assert.equal(await exact(), row.after);
+  });
+  await check('history-stall', async row => {
+    const a = 'Bullet 006: inspect this entry before moving to the next block.';
+    const ordered = '1. Bindana\n2. rsDfsadf\n3. sdfsdf';
+    await advanced();
+    const source = await exact(), at = source.indexOf('\n', source.indexOf(a));
+    await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${at},${at})`);
+    for (const char of '\n' + ordered) if (char === '\n') await key('Enter'); else await key(char);
+    await ready(); await visual();
+    const left = await point(list(a), 0), right = await point(list('sdfsdf'), 6, false);
+    await drag(left, right);
+    assert.match((await selection()).held || (await selection()).text, /sdfsdf/);
+    await key('Delete'); await ready();
+    const after = await exact();
+    row.probes = [];
+    const start = Date.now();
+    for (const seconds of [1, 5, 10, 20]) {
+      await delay(Math.max(0, seconds * 1000 - (Date.now() - start)));
+      const selector = cell(2, 0);
+      await caret(selector, 0);
+      const dispatch = Date.now(); await type('Q'); await ready(); await frames();
+      const typed = Date.now() - dispatch;
+      assert.match(await page(`${selector}.textContent`), /^Q/);
+      const deletion = Date.now(); await key('Backspace'); await ready(); await frames();
+      const deleted = Date.now() - deletion;
+      assert.equal(await exact(), after);
+      row.probes.push({ seconds, typed, deleted });
+      await shot(`history-stall-${zoom}-${seconds}`);
+    }
+    assert.ok(row.probes.every(probe => probe.typed < 1000 && probe.deleted < 1000), JSON.stringify(row.probes));
+  });
+  await check('generic-code-history', async row => {
+    const selector = paragraph('Passage 054, checkpoint 01');
+    await caret(selector, 8);
+    const before = await exact();
+    row.caret = await selection();
+    await click(control('code'));
+    row.toolbar = await page(`({disabled:document.querySelector(${q(control('code'))})?.disabled,dialog:document.querySelector('#wysiwyg-surface dialog')?.open,status:document.querySelector('#wysiwyg-surface [role=status]')?.textContent})`);
+    await wait('Code dialog', 'document.querySelector("#wysiwyg-surface dialog")?.open');
+    await click('#wysiwyg-surface dialog button[type=submit]');
+    await ready();
+    const after = await exact();
+    row.applied = after !== before;
+    assert.equal(row.applied, true);
+    assert.ok(!after.includes('```generic'));
+    await shot(`generic-code-${zoom}-applied`);
+    const times = [];
+    for (const [name, operation, expected] of [
+      ['toolbar-undo', () => click(control('undo')), before],
+      ['toolbar-redo', () => click(control('redo')), after],
+      ['keyboard-undo', () => key('Z', 2), before],
+      ['keyboard-redo', () => key('Y', 2), after],
+    ]) {
+      const start = Date.now(); await operation(); await ready(); await frames();
+      times.push({ name, ms: Date.now() - start, exact: await exact() === expected });
+      assert.equal(await exact(), expected, name);
+    }
+    row.times = times;
+    assert.ok(times.every(item => item.ms < 1000), JSON.stringify(times));
+  });
+  await check('advanced-locality', async row => {
+    await click(control('advanced'));
+    await wait('Advanced', 'advancedSequence===fileOpenSequence&&editorPanel.getClientRects().length');
+    row.items = [];
+    const cases = [['list', 'Bullet 020: inspect this entry before moving to the next block.'],
+      ['table', 'Review row 005, field 02, review state pending'], ['mermaid', 'Intake check 00'],
+      ['image', 'Markaloo logo'], ['seam', '## Lists and links']];
+    for (const [kind, text] of cases) {
+      const source = await exact(), at = source.indexOf(text);
+      if (at < 0) { row.items.push({ kind, missing: true }); continue; }
+      const position = kind === 'seam' ? source.indexOf('\n\n', at) + 1 : at + 1;
+      await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${position},${position});window.qaAdvanced=[];window.visualAdvancedModes=[];window.qaHeading=viewer.querySelector('h1');window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
+      await frames();
+      const before = await page('({generation:renderGeneration,heading:viewer.querySelector("h1")===window.qaHeading})');
+      const started = Date.now();
+      if (kind === 'seam') {
+        await key('Enter'); await type('Q'); await key('Enter');
+      } else await type('Q');
+      await ready();
+      await frames();
+      const after = await page('({generation:renderGeneration,heading:viewer.querySelector("h1")===window.qaHeading,mutations:window.qaAdvanced.length,roots:window.qaAdvanced.filter(e=>e.target==="viewer").length,rootNodes:window.qaAdvanced.filter(e=>e.target==="viewer").reduce((n,e)=>n+e.added+e.removed,0),modes:window.visualAdvancedModes.slice()})');
+      row.items.push({ kind, ms: Date.now() - started, before, after });
+      await shot(`advanced-${kind}-${zoom}`);
+      await key('Z', 2); await ready();
+    }
+    for (const item of row.items) {
+      assert.equal(item.after.heading, true, item.kind);
+      assert.equal(item.after.generation - item.before.generation, 1, item.kind);
+      assert.ok(item.after.roots <= 1 && item.after.rootNodes <= 4, `${item.kind}: ${JSON.stringify(item.after)}`);
+    }
+  });
+  await check('advanced-single-seam', async row => {
+    await advanced();
+    const source = await exact(), heading = source.indexOf('## Lists and links');
+    const at = source.indexOf('\n\n', heading) + 1;
+    assert.ok(heading >= 0 && at > heading);
+    assert.ok(source.slice(heading, at + 80).includes('Bullet 001'));
+    await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${at},${at});window.qaAdvanced=[];window.visualAdvancedModes=[];window.qaHeading=viewer.querySelector('h1');window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
+    await frames();
+    const start = Date.now(); await type('Q'); await ready(); await frames();
+    row.ms = Date.now() - start;
+    row.after = await page('({heading:viewer.querySelector("h1")===window.qaHeading,roots:window.qaAdvanced.filter(e=>e.target==="viewer").length,rootNodes:window.qaAdvanced.filter(e=>e.target==="viewer").reduce((n,e)=>n+e.added+e.removed,0),modes:window.visualAdvancedModes.slice()})');
+    assert.equal(await exact(), source.slice(0, at) + 'Q' + source.slice(at));
+    assert.equal(row.after.heading, true);
+    assert.equal(row.after.roots, 0);
+    assert.equal(row.after.rootNodes, 0);
+    assert.ok(row.after.modes.includes('seam-local'));
+  });
+  assert.deepEqual(verify(root), originals);
+}
+
+function archiveHeader(input) {
+  const size = input.readUInt32LE(12);
+  const json = input.toString('utf8', 16, 16 + size).replace(/\0+$/, '');
+  return { size, json, header: JSON.parse(json), base: 8 + input.readUInt32LE(4) };
+}
+
+function extract(source, destination) {
+  const input = fs.readFileSync(source);
+  const { header, base } = archiveHeader(input);
+  function visit(node, directory) {
+    for (const [name, entry] of Object.entries(node.files || {})) {
+      const target = path.join(directory, name);
+      if (entry.files) {
+        fs.mkdirSync(target, { recursive: true });
+        visit(entry, target);
+      } else if (entry.link) {
+        fs.symlinkSync(entry.link, target, 'dir');
+      } else {
+        fs.writeFileSync(target, input.subarray(base + Number(entry.offset), base + Number(entry.offset) + entry.size));
+      }
+    }
+  }
+  fs.mkdirSync(destination, { recursive: true });
+  visit(header, destination);
+}
+
+function repack(source, destination, overrides) {
+  const input = fs.readFileSync(source), { header, base } = archiveHeader(input);
+  const contents = [];
+  let offset = 0;
+  function visit(node, prefix = '') {
+    for (const [name, entry] of Object.entries(node.files || {})) {
+      const file = prefix + name;
+      if (entry.files) visit(entry, file + '/');
+      else if (!entry.link) {
+        const data = overrides[file] ? fs.readFileSync(overrides[file]) :
+          input.subarray(base + Number(entry.offset), base + Number(entry.offset) + entry.size);
+        entry.size = data.length; entry.offset = String(offset);
+        contents.push(data); offset += data.length;
+      }
+    }
+  }
+  visit(header);
+  const json = Buffer.from(JSON.stringify(header));
+  const size = json.length;
+  const head = Buffer.alloc(17 + size);
+  head.writeUInt32LE(4, 0); head.writeUInt32LE(size + 9, 4);
+  head.writeUInt32LE(size + 5, 8); head.writeUInt32LE(size, 12);
+  json.copy(head, 16);
+  fs.writeFileSync(destination, Buffer.concat([head, ...contents]));
+}
+
+if (process.argv.includes('--extract')) {
+  extract(process.argv[process.argv.indexOf('--extract') + 1], process.argv[process.argv.indexOf('--extract') + 2]);
+} else if (process.argv.includes('--repack')) {
+  const index = process.argv.indexOf('--repack');
+  const overrides = Object.fromEntries(Object.entries({
+    'src/renderer.js': process.env.NATIVE_REPORT_RENDERER,
+    'src/custom-performance.js': process.env.NATIVE_REPORT_PERFORMANCE,
+    'src/styles.css': process.env.NATIVE_REPORT_STYLES,
+  }).filter(([, value]) => value));
+  repack(process.argv[index + 1], process.argv[index + 2], overrides);
+} else main().catch(error => { console.error(error.stack); process.exitCode = 1; }).finally(async () => {
+  await closeTrial();
+  if (rows.some(row => row.status !== 'PASS')) process.exitCode = 1;
+});
