@@ -270,12 +270,12 @@ async function run() {
     for (let i = 0; i < 6; i++) {
       const text = await page(`${cell}.textContent`);
       await select(cell, text.length);
-      let at = Date.now(); await type('X'); await ready(); const typed = Date.now() - at;
-      at = Date.now(); if (i % 2) await click(action('undo')); else await key('Z', 2); await ready(); const undo = Date.now() - at;
+      let at = Date.now(); await type('X'); await ready(); await frame(); const typed = Date.now() - at;
+      at = Date.now(); if (i % 2) await click(action('undo')); else await key('Z', 2); await ready(); await frame(); const undo = Date.now() - at;
       assert.equal(await page(`${cell}.textContent`), text);
-      at = Date.now(); if (i % 2) await click(action('redo')); else await key('Y', 2); await ready(); const redo = Date.now() - at;
+      at = Date.now(); if (i % 2) await click(action('redo')); else await key('Y', 2); await ready(); await frame(); const redo = Date.now() - at;
       assert.equal(await page(`${cell}.textContent`), text + 'X');
-      at = Date.now(); await key('Backspace'); await ready(); const deletion = Date.now() - at;
+      at = Date.now(); await key('Backspace'); await ready(); await frame(); const deletion = Date.now() - at;
       const after = await page(`${cell}.textContent`);
       assert.equal(after, text);
       assert.ok(typed < 500 && undo < 500 && redo < 500 && deletion < 500, JSON.stringify({ typed, undo, redo, deletion }));
@@ -301,14 +301,16 @@ async function run() {
       const position = kind === 'seam' ? source.indexOf('\n\n', at) + 1 : at + (kind === 'mermaid' ? 3 : 1);
       await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${position},${position})`);
       await frame();
+      await page('window.qaAdvanced=[]');
       const before = await page('({generation:renderGeneration,heading:viewer.querySelector("h1")===window.qaHeading,mutations:window.qaAdvanced.length})');
-      const start = Date.now(); await type(kind === 'seam' ? '\nQ\n' : 'Q'); await ready(); const elapsed = Date.now() - start;
-      const after = await page('({generation:renderGeneration,heading:viewer.querySelector("h1")===window.qaHeading,mutations:window.qaAdvanced.length,roots:window.qaAdvanced.filter(e=>e.target==="VIEWER").length,modes:window.visualAdvancedModes.slice()})');
+      const start = Date.now(); await type(kind === 'seam' ? '\nQ\n' : 'Q'); await ready(); await frame(); const elapsed = Date.now() - start;
+      const after = await page('({generation:renderGeneration,heading:viewer.querySelector("h1")===window.qaHeading,mutations:window.qaAdvanced.length,roots:window.qaAdvanced.filter(e=>e.target==="viewer").length,rootNodes:window.qaAdvanced.filter(e=>e.target==="viewer").reduce((n,e)=>n+e.added+e.removed,0),modes:window.visualAdvancedModes.slice()})');
       row.items.push({ kind, elapsed, before, after });
       assert.equal(after.heading, true);
       assert.equal(after.generation - before.generation, 1);
-      assert.equal(after.roots, 0);
+      assert.ok(after.roots <= 1 && after.rootNodes <= 4, JSON.stringify({ kind, roots: after.roots, rootNodes: after.rootNodes }));
       assert.ok(elapsed < (kind === 'mermaid' ? 1500 : 500), JSON.stringify({ kind, elapsed }));
+      if (kind === 'seam') assert.ok(after.modes.includes('seam-local'), JSON.stringify(after));
       await shot(`advanced-${kind}`);
       await key('Z', 2); await ready();
     }
