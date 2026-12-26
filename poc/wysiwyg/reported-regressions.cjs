@@ -43,6 +43,7 @@ args.push(copy);
 const child = spawn(exe, args, { stdio: 'ignore' });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let socket, id = 0;
+const runtimeErrors = [];
 const pending = new Map(), rows = [];
 function command(method, params = {}) {
   const key = ++id;
@@ -126,11 +127,17 @@ async function setup() {
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   socket.onmessage = event => {
     const message = JSON.parse(event.data), p = pending.get(message.id);
+    if (message.method === 'Runtime.exceptionThrown') runtimeErrors.push(message.params.exceptionDetails);
+    if (message.method === 'Log.entryAdded') runtimeErrors.push(message.params.entry);
     if (!p) return; pending.delete(message.id);
     if (message.error) p.reject(new Error(message.error.message)); else p.resolve(message.result);
   };
-  await command('Page.enable'); await command('Runtime.enable');
-  await wait('fixture open', `currentFilePath===${q(copy)}&&document.querySelector('#viewer h1')`);
+  await command('Page.enable'); await command('Runtime.enable'); await command('Log.enable');
+  try { await wait('fixture open', `currentFilePath===${q(copy)}&&document.querySelector('#viewer h1')`); }
+  catch (error) {
+    const state = await page(`({path:window.currentFilePath??null,preload:!!window.markaloo,custom:!!window.CustomTabs,lexical:(()=>{try{return typeof currentFilePath}catch(e){return e.message}})(),body:document.body?.innerText.slice(0,500),title:document.title,url:location.href})`);
+    console.error('Fixture state', JSON.stringify(state), JSON.stringify(runtimeErrors)); await shot('fixture-failed'); throw error;
+  }
   await wait('Visual runtime', '!!visualSurface&&!readingRenderCompletion');
   if (!await page('!!document.querySelector("#wysiwyg-surface")?.getClientRects().length')) await click('#openEditorBtn');
   await wait('Visual owner', '!!document.querySelector("#wysiwyg-surface")?.getClientRects().length');
