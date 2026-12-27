@@ -868,6 +868,22 @@ async function main() {
     await step('backspace', () => key('Backspace'), single);
     await step('undo', () => key('Z', 2), source);
   });
+  await check('advanced-mermaid-middle', async row => {
+    await advanced();
+    const source = await exact(), at = source.indexOf('\n\n```mermaid', source.indexOf('```mermaid', source.indexOf('## Diagrams')) + 1) + 1;
+    await rawCaret(at); await key('Enter'); await type('Q'); await key('Enter'); await ready();
+    const base = await exact(), start = base.indexOf('\nQ\n', at);
+    await rawCaret(start + 2); await type('X'); await ready();
+    const qx = await exact(), qAt = qx.indexOf('\nQX\n', at);
+    await rawCaret(qAt + 1); await type('A'); await ready();
+    assert.equal(await exact(), qx.slice(0, qAt + 1) + 'A' + qx.slice(qAt + 1));
+    row.middle = await page(`visualRendered.blocks.find(b=>b.type==='paragraph'&&b.from===${qAt+1})?.body.textContent`);
+    assert.equal(row.middle, 'AQX');
+    await rawCaret(qAt + 2); await key('Delete'); await ready();
+    assert.equal(await exact(), qx.slice(0, qAt + 1) + 'A' + qx.slice(qAt + 2));
+    row.deleted = await page(`visualRendered.blocks.find(b=>b.type==='paragraph'&&b.from===${qAt+1})?.body.textContent`);
+    assert.equal(row.deleted, 'AX');
+  });
   await check('advanced-native-caret', async row => {
     await advanced();
     await delay(800);

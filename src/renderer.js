@@ -7147,11 +7147,11 @@ function advancedSeamEdit(projection, source) {
     const at = prefix, to = before.length - suffix;
     const mermaidLeft = projection.blocks.findLast(block => block.type === 'mermaid' && block.to <= at);
     const mermaidRight = projection.blocks.find(block => block.type === 'mermaid' && block.from >= to);
-    if (mermaidLeft && mermaidRight &&     /^\n{2,3}$/.test(source.slice(mermaidLeft.to, mermaidRight.from + delta)) &&
+    if (mermaidLeft && mermaidRight && /^\n{2,3}$/.test(source.slice(mermaidLeft.to, mermaidRight.from + delta)) &&
         before.slice(mermaidLeft.to, mermaidRight.from).includes('\n')) {
-      const paragraph = projection.blocks.find(block => block.type === 'paragraph' &&
-        block.from >= mermaidLeft.to && block.to <= mermaidRight.from);
-      if (paragraph && (to === paragraph.to || at === paragraph.from) &&
+      const paragraphs = projection.blocks.filter(block => block.from >= mermaidLeft.to && block.to <= mermaidRight.from);
+      const paragraph = paragraphs.length === 1 && paragraphs[0].type === 'paragraph' && paragraphs[0];
+      if (paragraph && at === paragraph.from && to === paragraph.to &&
           source === before.slice(0, at) + before.slice(to)) {
         return { at, insert: '', left: mermaidLeft, right: mermaidRight,
           li: projection.blocks.indexOf(mermaidLeft), ri: projection.blocks.indexOf(mermaidRight),
@@ -7162,12 +7162,11 @@ function advancedSeamEdit(projection, source) {
   const paragraph = projection.blocks.find(block => block.type === 'paragraph' && block.from <= prefix &&
     prefix <= block.to && projection.blocks[projection.blocks.indexOf(block) - 1]?.type === 'mermaid' &&
     projection.blocks[projection.blocks.indexOf(block) + 1]?.type === 'mermaid');
-  if (paragraph && delta === -1 && before[prefix] &&
-      before.slice(paragraph.from, paragraph.to).length > 1 &&
-      source === before.slice(0, prefix) + before.slice(prefix + 1)) {
+  if (paragraph && delta < 0 && prefix >= paragraph.from && before.length - suffix <= paragraph.to &&
+      source === before.slice(0, prefix) + before.slice(before.length - suffix)) {
     const index = projection.blocks.indexOf(paragraph);
     return { at: prefix, insert: '', left: projection.blocks[index - 1], right: projection.blocks[index + 1],
-      li: index - 1, ri: index + 1, continuing: paragraph, deleting: true };
+      li: index - 1, ri: index + 1, continuing: paragraph, deleting: true, oldEnd: before.length - suffix };
   }
   if (delta < 0) {
     const at = prefix, to = before.length - suffix;
@@ -7208,7 +7207,7 @@ function advancedSeamEdit(projection, source) {
         ri: projection.blocks.indexOf(right), blank: true };
     }
   }
-  if (paragraph && delta !== 0 && /^[A-Za-z]$/.test(source.slice(prefix, prefix + delta))) {
+  if (paragraph && delta !== 0 && /^[A-Za-z0-9 ,.!?:;'()/-]+$/.test(source.slice(prefix, prefix + delta))) {
     const index = projection.blocks.indexOf(paragraph);
     return { at: prefix, insert: source.slice(prefix, prefix + delta), left: projection.blocks[index - 1],
       right: projection.blocks[index + 1], li: index - 1, ri: index + 1, continuing: paragraph };
@@ -7238,7 +7237,7 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
   const seam = advancedSeamEdit(projection, source);
   if (!seam || projection !== visualRendered || projection.generation !== generation - 1 ||
       !ownsAdvancedPreview(entry, owner)) return false;
-  const { at, insert, left, right, li, ri, removing, blank, continuing, mermaidText, deleting } = seam;
+  const { at, insert, left, right, li, ri, removing, blank, continuing, mermaidText, deleting, oldEnd } = seam;
   if (blank) {
     if (generation !== renderGeneration || projection !== visualRendered || !ownsAdvancedPreview(entry, owner)) return true;
     visualRendered = { ...admitVisualProjectionRange(projection, ri, 0, [], source, true), generation };
@@ -7247,7 +7246,8 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
     return true;
   }
   if (continuing) {
-    const body = continuing.body, old = body.textContent, text = deleting ? old.slice(0, -1) : old + insert;
+    const body = continuing.body, old = body.textContent, offset = at - continuing.from;
+    const text = old.slice(0, offset) + insert + old.slice(deleting ? oldEnd - continuing.from : offset);
     if (!isCanonicalPlainText(body)) return false;
     beginProjectedViewerMutation();
     body.firstChild.data = text;

@@ -116,8 +116,15 @@ check('native Advanced Mermaid seam is tried before fence replacement', () => {
 
 check('native paused Mermaid seam preserves blank and paragraph deletion', () => {
   assert.match(renderer, /if \(delta === 1 && source\[prefix\] === '\\n'/);
-  assert.match(renderer, /if \(paragraph && delta === -1/);
+  assert.match(renderer, /if \(paragraph && delta < 0/);
   assert.match(renderer, /const mermaidParagraph = projection\.blocks\.find/);
 });
 
-console.log(`=== ${checks.length}/7 passed ===`);
+check('native Mermaid continuation keeps middle insertion and deletion exact', () => {
+  assert.match(renderer, /const body = continuing\.body, old = body\.textContent, offset = at - continuing\.from/);
+  assert.match(renderer, /old\.slice\(0, offset\) \+ insert \+ old\.slice\(deleting \? oldEnd - continuing\.from : offset\)/);
+  assert.match(renderer, /const paragraphs = projection\.blocks\.filter/);
+  assert.match(renderer, /paragraphs\.length === 1/);
+});
+
+console.log(`=== ${checks.length}/8 passed ===`);
