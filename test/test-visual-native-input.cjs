@@ -107,4 +107,11 @@ check('native mixed history uses targeted list patch and snapshot restore', () =
   assert.match(read('../poc/wysiwyg/markaloo.mjs'), /session\?\.restore\(snapshot\)/);
 });
 
-console.log(`=== ${checks.length}/5 passed ===`);
+check('native Advanced Mermaid seam is tried before fence replacement', () => {
+  const start = renderer.indexOf('function patchAdvancedPreview(');
+  const seam = renderer.indexOf('if (patchAdvancedSeam(entry, projection, generation, permit, owner, source)) return true;', start);
+  const fence = renderer.indexOf('if (projection.blocks.some(block => block.type === \'mermaid\'', start);
+  assert.ok(seam >= 0 && fence > seam && renderer.slice(seam, seam + 95).startsWith('if (patchAdvancedSeam'));
+});
+
+console.log(`=== ${checks.length}/6 passed ===`);

@@ -15,6 +15,8 @@ const zoom = Number(process.env.NATIVE_REPORT_ZOOM || 140);
 const port = Number(process.env.NATIVE_REPORT_PORT || 9242);
 const app = process.env.NATIVE_REPORT_APP;
 const suite = process.env.NATIVE_REPORT_SUITE || 'baseline';
+const samples = Number(process.env.NATIVE_REPORT_SAMPLES || 1);
+const sampleMode = process.env.NATIVE_REPORT_SAMPLE_MODE || 'single';
 const manifest = {
   'wysiwyg-stress.md': [526366, 'BA45A0489FAA969F040E7B33D0699ADD357F4680438586E255F0A81BE2966300'],
   'markaloo-file.png': [109363, '7D0F051CFFE8442F9270826282426E0FB4E882A31F17CD4F10F147CEE96BDD1D'],
@@ -198,7 +200,7 @@ async function visual() {
 }
 async function rawCaret(at) {
   await delay(800);
-  const p = await page(`(()=>{const e=markdownEditor,s=getComputedStyle(e),r=e.getBoundingClientRect(),m=document.createElement('div');m.style.cssText='position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;box-sizing:border-box;';for(const k of ['fontFamily','fontSize','fontWeight','fontStyle','lineHeight','letterSpacing','tabSize','paddingTop','paddingBottom','paddingLeft','paddingRight'])m.style[k]=s[k];m.style.width=e.clientWidth+'px';m.append(document.createTextNode(e.value.slice(0,${at})));const marker=document.createElement('span');marker.textContent='\\u200b';m.append(marker);document.body.append(m);const offset=marker.getBoundingClientRect().top-m.getBoundingClientRect().top;const line=parseFloat(s.lineHeight);e.scrollTop=Math.max(0,offset-(e.clientHeight/2));const top=r.top+(offset-e.scrollTop+line/2)*e.currentCSSZoom;const p={x:Math.round(r.left+(parseFloat(s.paddingLeft)+1)*e.currentCSSZoom),y:Math.round(top),offset,scroll:e.scrollTop,hit:document.elementFromPoint(Math.round(r.left+(parseFloat(s.paddingLeft)+1)*e.currentCSSZoom),Math.round(top))?.id};m.remove();return p;})()`);
+  const p = await page(`(()=>{const e=markdownEditor,s=getComputedStyle(e),r=e.getBoundingClientRect(),m=document.createElement('div');m.style.cssText='position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;box-sizing:border-box;';for(const k of ['fontFamily','fontSize','fontWeight','fontStyle','lineHeight','letterSpacing','tabSize','paddingTop','paddingBottom','paddingLeft','paddingRight'])m.style[k]=s[k];m.style.width=e.clientWidth+'px';m.append(document.createTextNode(e.value.slice(0,${at})));const marker=document.createElement('span');marker.textContent='\\u200b';m.append(marker);document.body.append(m);const offset=marker.getBoundingClientRect().top-m.getBoundingClientRect().top;const horizontal=marker.getBoundingClientRect().left-m.getBoundingClientRect().left;const line=parseFloat(s.lineHeight);e.scrollTop=Math.max(0,offset-(e.clientHeight/2));const top=r.top+(offset-e.scrollTop+line/2)*e.currentCSSZoom;const x=r.left+(horizontal+1)*e.currentCSSZoom;const p={x:Math.round(x),y:Math.round(top),offset,scroll:e.scrollTop,hit:document.elementFromPoint(Math.round(x),Math.round(top))?.id};m.remove();return p;})()`);
   await clickPoint(p);
   const state = await page('({start:markdownEditor.selectionStart,end:markdownEditor.selectionEnd,active:document.activeElement.id})');
   assert.equal(state.active, 'markdownEditor', JSON.stringify({ p, state }));
@@ -218,7 +220,12 @@ async function shift(selector, from, count) {
 async function openTrial() {
   trial = copy(`trial-${++trialId}`);
   const file = path.join(trial, 'wysiwyg-stress.md');
-  const args = ['--no-sandbox', '--force-device-scale-factor=1', `--remote-debugging-port=${port}`,
+  const instancePort = port + Number(process.env.NATIVE_REPORT_PORT_OFFSET || 0);
+  if (process.env.NATIVE_REPORT_MATRIX === '1') {
+    const warm = process.env.NATIVE_REPORT_SAMPLE_MODE === 'warm';
+    if (warm && process.env.NATIVE_REPORT_SAMPLES && Number(process.env.NATIVE_REPORT_SAMPLES) < 2) throw new Error('warm matrix requires samples');
+  }
+  const args = ['--no-sandbox', '--force-device-scale-factor=1', `--remote-debugging-port=${instancePort}`,
     `--user-data-dir=${path.join(trial, 'profile')}`];
   if (app) args.push(app);
   args.push(file);
@@ -228,7 +235,7 @@ async function openTrial() {
   child = spawn(exe, args, { stdio: 'ignore', env });
   let entry;
   for (let i = 0; i < 150 && !entry; i++) {
-    try { entry = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item => item.type === 'page'); } catch {}
+    try { entry = (await (await fetch(`http://127.0.0.1:${instancePort}/json/list`)).json()).find(item => item.type === 'page'); } catch {}
     if (!entry) await delay(100);
   }
   assert.ok(entry, 'debugger page');
@@ -266,14 +273,43 @@ async function closeTrial() {
   if (child) { child.kill(); child = null; }
   await delay(600);
 }
+function caseFilter() {
+  return (process.env.NATIVE_REPORT_CASE || '').split(',').filter(Boolean);
+}
 async function check(name, operation) {
-  if (process.env.NATIVE_REPORT_CASE && !process.env.NATIVE_REPORT_CASE.split(',').includes(name)) return;
-  const row = { name, zoom, status: 'FAIL' };
+  if (caseFilter().length && !caseFilter().includes(name)) return;
+  if (sampleMode === 'cold' && samples > 1) {
+    for (let i = 1; i <= samples; i++) {
+      const row = { name, zoom, sample: i, population: 'cold', status: 'FAIL' };
+      rows.push(row);
+      try { await openTrial(); await shot(`${name}-${zoom}-cold-${i}-before`); await operation(row); row.status = 'PASS'; }
+      catch (error) { row.error = error.stack; }
+      console.log(`${row.status} ${name} ${zoom} cold-${i}${row.error ? '\n' + row.error : ''}`);
+      try { await shot(`${name}-${zoom}-cold-${i}-after`); } catch {}
+      write(); await closeTrial();
+    }
+    return;
+  }
+  const row = { name, zoom, status: 'FAIL', ...(samples > 1 ? { population: 'warm', samples } : {}) };
   rows.push(row);
   try {
     await openTrial();
     await shot(`${name}-${zoom}-before`);
-    await operation(row);
+    if (samples > 1) {
+      row.samples = [];
+      for (let i = 1; i <= samples; i++) {
+        const sample = { name, zoom, sample: i, status: 'FAIL' };
+        try { await operation(sample); sample.status = 'PASS'; } catch (error) { sample.error = error.stack; }
+        row.samples.push(sample);
+        console.log(`${sample.status} ${name} ${zoom} warm-${i}${sample.error ? '\n' + sample.error : ''}`);
+        try { await shot(`${name}-${zoom}-warm-${i}-after`); } catch {}
+        write();
+        if (i < samples && sample.status === 'PASS') {
+          await key('Z', 2); await ready();
+        }
+      }
+      assert.ok(row.samples.every(sample => sample.status === 'PASS'), 'warm samples failed');
+    } else await operation(row);
     row.status = 'PASS';
   } catch (error) { row.error = error.stack; }
   console.log(`${row.status} ${name} ${zoom}${row.error ? '\n' + row.error : ''}`);
@@ -281,11 +317,80 @@ async function check(name, operation) {
   write();
   await closeTrial();
 }
+function statistics(values) {
+  const sorted = values.slice().sort((a, b) => a - b);
+  const middle = sorted.length / 2;
+  return { n: sorted.length, p50: sorted.length % 2 ? sorted[Math.floor(middle)] : (sorted[middle - 1] + sorted[middle]) / 2,
+    p95: sorted[Math.max(0, Math.ceil(sorted.length * .95) - 1)] };
+}
+async function timingCase(name, setup, action) {
+  await check(name, async row => {
+    if (sampleMode === 'warm' && row.sample > 1) {
+      const source = await exact();
+      if (source !== fs.readFileSync(path.join(trial, 'wysiwyg-stress.md'), 'utf8')) {
+        for (let i = 0; i < 15 && await page('!document.querySelector("#wysiwyg-surface [data-action=undo]")?.disabled'); i++) {
+          await key('Z', 2); await ready();
+          if (await exact() === fs.readFileSync(path.join(trial, 'wysiwyg-stress.md'), 'utf8')) break;
+        }
+      }
+    }
+    await setup();
+    const at = Date.now(); await action(row); await ready(); await frames();
+    row.ms = Date.now() - at;
+    assert.ok(row.ms < 1000, `${name}: ${row.ms}`);
+  });
+}
 async function main() {
   assert.ok(out && root && exe, 'set NATIVE_REPORT_OUT, NATIVE_REPORT_FIXTURE and NATIVE_REPORT_EXE');
   fs.mkdirSync(out, { recursive: true });
   const originals = verify(root);
   fs.writeFileSync(path.join(out, 'originals.json'), JSON.stringify(originals, null, 2));
+  if (process.env.NATIVE_REPORT_MATRIX === '1') {
+    const selected = process.env.NATIVE_REPORT_CASE;
+    if (!selected) throw new Error('Set NATIVE_REPORT_CASE to a comma-separated timing case list');
+  }
+  if (process.env.NATIVE_REPORT_MATRIX === '1') {
+    await timingCase('matrix-r2', async () => {
+      const selector = cell(2, 0);
+      if (await page(`${selector}.textContent`) === '') { await key('Z', 2); await ready(); }
+      await selectText(selector); await click(control('bullet')); await ready();
+      const item = `${selector}.querySelector('li')`; await caret(item, (await page(`${item}.textContent.length`)));
+      await key('Enter'); await ready(); await type('Second'); await ready(); await selectText(selector);
+    }, async row => { await key('Delete'); row.after = await page(`${cell(2, 0)}.textContent`); assert.equal(row.after, ''); });
+    await timingCase('matrix-r3', async () => {
+      const selector = cell(2, 0); await selectText(selector); await click(control('bullet')); await ready();
+      const item = `${selector}.querySelector('li')`; await caret(item, (await page(`${item}.textContent.length`)));
+      await key('Enter'); await ready(); await type('Second'); await ready(); await key('Enter'); await ready();
+      await click(control('bullet')); await ready();
+    }, async row => { await type('Q'); row.text = await page(`${cell(2, 0)}.textContent`); assert.match(row.text, /Q/); });
+    await timingCase('matrix-r4', async () => {
+      await advanced(); const source = await exact(); const at = source.lastIndexOf('Duplicate row 001, field 01, review state pending') + 12;
+      await rawCaret(at);
+    }, async row => { const before = await exact(); await type('Q'); const source = await exact(); row.source = source !== before && source.includes('Q'); assert.equal(row.source, true); });
+    await timingCase('matrix-r5', async () => {
+      const text = 'Bullet 008: inspect this entry before moving to the next block.';
+      await caret(list(text), text.length); await key('End'); await key('Enter'); await ready();
+    }, async row => { await type('Q'); row.active = await page('document.activeElement?.textContent'); assert.equal(row.active, 'Q'); });
+    await timingCase('matrix-r6', async () => {
+      const selector = paragraph('Passage 054, checkpoint 01'); await caret(selector, 8); await key('Enter'); await ready();
+    }, async row => { await type('Q'); row.active = await page('document.activeElement?.textContent'); assert.match(row.active, /^Q/); });
+    await timingCase('matrix-r7', async () => {
+      const text = 'Bullet 008: inspect this entry before moving to the next block.';
+      await caret(list(text), text.length); await key('End'); await click(control('bullet')); await ready();
+    }, async row => { await click(control('ordered')); row.pressed = await page(`document.querySelector(${q(control('ordered'))}).ariaPressed`); assert.equal(row.pressed, 'true'); });
+    assert.deepEqual(runtime, [], 'native runtime errors');
+    if (samples > 1) {
+      const groups = new Map();
+      for (const row of rows) {
+        if (!groups.has(row.name)) groups.set(row.name, []);
+        if (row.samples) groups.get(row.name).push(...row.samples.map(sample => sample.ms).filter(Number.isFinite));
+        else if (Number.isFinite(row.ms)) groups.get(row.name).push(row.ms);
+      }
+      fs.writeFileSync(path.join(out, 'timing-summary.json'), JSON.stringify(Object.fromEntries(
+        [...groups].map(([name, values]) => [name, statistics(values)])), null, 2));
+    }
+    return;
+  }
   await check('toc-font', async row => {
     if (!await page('document.querySelector("#indexPanel").classList.contains("visible")')) await click('#toggleTocBtn');
     await delay(350);
@@ -391,7 +496,7 @@ async function main() {
     row.typed = await page(`${selector}.outerHTML`);
     assert.match(row.typed, /<li>Q<\/li>/);
   });
-  await check('table-popup-empty-list', async row => {
+  for (const kind of ['bullet', 'number']) await check(`table-popup-empty-${kind}`, async row => {
     const selector = cell(2, 0);
     await selectText(selector); await key('Delete'); await ready();
     const main = await page(`(()=>{const e=${selector},r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
@@ -401,15 +506,22 @@ async function main() {
     const popup = `document.querySelectorAll('#tableCellGrid [data-table-cell]')[6]`;
     const p = await page(`(()=>{const e=${popup},r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
     await clickPoint(p);
-    await click('#tableCellFormatActions [data-table-cell-format=bullet]');
+    await click(`#tableCellFormatActions [data-table-cell-format=${kind}]`);
     row.created = await page(`${popup}.innerHTML`);
-    assert.equal(await page(`!!${popup}.querySelector('ul>li>br')`), true);
+    const tag = kind === 'bullet' ? 'ul' : 'ol';
+    assert.equal(await page(`!!${popup}.querySelector('${tag}>li>br')`), true);
+    row.marker = await page(`(()=>{const e=${popup}.querySelector('${tag}'),s=getComputedStyle(e);return {tag:e.tagName,listStyle:s.listStyleType,display:s.display,marker:e.querySelector('li')?.textContent};})()`);
+    assert.equal(row.marker.listStyle, kind === 'bullet' ? 'disc' : 'decimal');
     await type('Q');
     row.typed = await page(`${popup}.innerHTML`);
     assert.equal(await page(`${popup}.querySelector('li')?.textContent`), 'Q');
     await click('#tableCellUpdate'); await ready();
     row.source = await exact();
-    assert.match(row.source, /<ul><li>Q<\/li><\/ul>/);
+    assert.ok(row.source.includes(`<${tag}><li>Q</li></${tag}>`));
+    await key('Z', 2); await ready();
+    assert.equal(await exact(), row.source.replace(`<${tag}><li>Q</li></${tag}>`, ''));
+    await key('Y', 2); await ready();
+    assert.equal(await exact(), row.source);
   });
   await check('table-selection', async row => {
     const selector = cell(2, 0);
@@ -753,11 +865,66 @@ async function main() {
     assert.equal(await exact(), source.slice(0, at) + 'Q' + source.slice(at));
     assert.equal(row.roots, 0);
   });
+  for (const kind of ['table-gap', 'image-gap', 'mermaid-gap', 'mermaid-inside', 'ordinary-space']) {
+    await check(`advanced-${kind}`, async row => {
+      await advanced();
+      const source = await exact();
+      const loc = kind === 'table-gap' ? source.indexOf('\n\n| Field 01', source.indexOf('## Tables')) + 1 :
+        kind === 'image-gap' ? source.indexOf('\n\n![', source.indexOf('## Images')) + 1 :
+        kind === 'mermaid-gap' ? source.indexOf('\n\n```mermaid', source.indexOf('```mermaid', source.indexOf('## Diagrams')) + 1) + 1 :
+        kind === 'mermaid-inside' ? source.indexOf('Intake check 00') + 5 :
+        source.indexOf('Passage 054, checkpoint 01') + 7;
+      assert.ok(loc > 0, `${kind}: target not found`);
+      await wait('ready Advanced scroll map', 'editorScroll.matchesSource(window.CustomTabs.snapshotExactEditorContent())');
+      row.native = await rawCaret(loc);
+      if (kind === 'mermaid-gap') {
+        row.seam = await page(`(()=>{const p=visualRendered,s=${q(source)},at=${loc},r=p.blocks.find(b=>b.from>=at+1),l=p.blocks.findLast(b=>b.to<=at-1);const slot=projectedImageInsertionSlot(l,r,null);return {at,around:s.slice(at-15,at+15),left:l&&{type:l.type,from:l.from,to:l.to,tag:l.body.tagName},right:r&&{type:r.type,from:r.from,to:r.to,tag:r.body.tagName},slot:slot&&{parent:slot.parent?.tagName,reference:slot.reference?.tagName,left:slot.left?.tagName,right:slot.right?.tagName}};})()`);
+      }
+      await page(`window.qaAdvanced=[];window.visualAdvancedModes=[];window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
+      const start = Date.now();
+      if (kind.endsWith('gap')) { await key('Enter'); await type('Q'); await key('Enter'); }
+      else if (kind === 'ordinary-space') await type(' ');
+      else await type('Q');
+      await ready(); await frames();
+      row.ms = Date.now() - start;
+      row.roots = await page('window.qaAdvanced.filter(e=>e.target==="viewer").length');
+      row.rootNodes = await page('window.qaAdvanced.filter(e=>e.target==="viewer").reduce((n,e)=>n+e.added+e.removed,0)');
+      row.modes = await page('window.visualAdvancedModes.slice()');
+      const inserted = kind.endsWith('gap') ? '\nQ\n' : kind === 'ordinary-space' ? ' ' : 'Q';
+      assert.equal(await exact(), source.slice(0, loc) + inserted + source.slice(loc));
+      if (kind.endsWith('gap') || kind === 'ordinary-space') assert.equal(row.roots, 0, kind);
+      if (kind === 'mermaid-inside') assert.ok(row.roots <= 1 && row.rootNodes <= 4, kind);
+      await shot(`advanced-${kind}-${zoom}`);
+    });
+  }
+  await check('raw-table-latency', async row => {
+    const start = Date.now();
+    await advanced();
+    row.entry = Date.now() - start;
+    const source = await exact(), at = source.lastIndexOf('Duplicate row 001, field 01, review state pending') + 12;
+    await rawCaret(at);
+    await page(`window.qaAdvanced=[];window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
+    const keyStart = Date.now(); await type('Q'); await ready(); await frames(); row.edit = Date.now() - keyStart;
+    row.roots = await page('window.qaAdvanced.filter(e=>e.target==="viewer").length');
+    assert.equal(await exact(), source.slice(0, at) + 'Q' + source.slice(at));
+    assert.equal(row.roots, 0);
+    assert.ok(row.entry < 1000 && row.edit < 1000, JSON.stringify(row));
+  });
   assert.deepEqual(verify(root), originals);
   assert.deepEqual(runtime, [], 'native runtime errors');
   if (process.env.NATIVE_REPORT_CASE) {
     const unknown = process.env.NATIVE_REPORT_CASE.split(',').filter(name => !rows.some(row => row.name === name));
     if (unknown.length) throw new Error(`Unknown native case: ${unknown.join(',')}`);
+  }
+  if (samples > 1) {
+    const groups = new Map();
+    for (const row of rows) {
+      const name = row.name; if (!groups.has(name)) groups.set(name, []);
+      if (row.samples) groups.get(name).push(...row.samples.map(sample => sample.ms).filter(Number.isFinite));
+      else if (Number.isFinite(row.ms)) groups.get(name).push(row.ms);
+    }
+    fs.writeFileSync(path.join(out, 'timing-summary.json'), JSON.stringify(Object.fromEntries(
+      [...groups].map(([name, values]) => [name, statistics(values)])), null, 2));
   }
 }
 

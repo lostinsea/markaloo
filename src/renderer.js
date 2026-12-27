@@ -7459,6 +7459,7 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
   const edit = advancedPlainParagraph(projection, source);
   if (!edit) {
     const old = projection.source;
+    if (patchAdvancedSeam(entry, projection, generation, permit, owner, source)) return true;
     let left = 0, right = 0;
     while (left < old.length && left < source.length && old[left] === source[left]) left++;
     while (right < old.length - left && right < source.length - left &&
@@ -7499,7 +7500,6 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
         return true;
       }
     }
-    if (patchAdvancedSeam(entry, projection, generation, permit, owner, source)) return true;
     const list = advancedListTextEdit(projection, projection.source, source);
     if (list) {
       const { entry: block, node, text } = list;

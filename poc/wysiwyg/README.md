@@ -65,6 +65,16 @@ as a proxy for app zoom; do not use its green result as native acceptance.
 The matrix verifies blue selection pixels inside captured originals, exact
 mixed selection text, native Raw caret clicks, exact source and history, and
 post-Delete/Undo/Redo table typing/deletion at 1, 5, 10 and 20 seconds.
+Use `NATIVE_REPORT_MATRIX=1`, `NATIVE_REPORT_SAMPLES=5`,
+`NATIVE_REPORT_SAMPLE_MODE=cold` (fresh process per sample) or `warm` (same
+process and mounted document), and `NATIVE_REPORT_CASE` with
+`matrix-r2,matrix-r3,matrix-r4,matrix-r5,matrix-r6,matrix-r7`. Run separately
+at application 100 and 140 with independent output directories. The JSON
+retains each sample and `timing-summary.json` reports sorted p50 and nearest-rank
+p95. Advanced between tables, images and Mermaid, inside Mermaid, ordinary
+spaces and Raw table entry/edit have separate native case names.
+For concurrent zoom runs, set different `NATIVE_REPORT_PORT_OFFSET` values
+to isolate debugger ports.
 
 ### Preview package handoff
 
