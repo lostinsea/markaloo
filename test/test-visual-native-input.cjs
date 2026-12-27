@@ -127,4 +127,47 @@ check('native Mermaid continuation keeps middle insertion and deletion exact', (
   assert.match(renderer, /paragraphs\.length === 1/);
 });
 
-console.log(`=== ${checks.length}/8 passed ===`);
+check('native Mermaid punctuation preserves a mounted paragraph at exact fences', () => {
+  const helper = between('function advancedMermaidParagraph(', 'function advancedPlainParagraph(');
+  const context = {};
+  vm.runInNewContext(`${helper}\nglobalThis.run=advancedMermaidParagraph;`, context);
+  const left = { type: 'mermaid', from: 0, to: 1 }, paragraph = { type: 'paragraph', from: 3, to: 7 },
+    right = { type: 'mermaid', from: 9, to: 10 };
+  assert.equal(context.run({ blocks: [left, paragraph, right] }, paragraph), true);
+  assert.equal(context.run({ blocks: [left, paragraph, { ...right, from: 8 }] }, paragraph), false);
+  assert.equal(context.run({ blocks: [left, paragraph, { type: 'list', from: 9 }] }, paragraph), false);
+  assert.match(renderer, /seamContinuation = heading && list \|\| advancedMermaidParagraph\(projection, block\)/);
+  assert.match(renderer, /seamContinuation && !editorScroll\.matchesSource\(projection\.source\)/);
+});
+
+check('native Mermaid history restores exact grouped deletion and Redo', () => {
+  const seam = between('function advancedSeamEdit(', 'function patchAdvancedSeam(');
+  const context = {};
+  vm.runInNewContext(`${seam}\nglobalThis.run=advancedSeamEdit;`, context);
+  const left = { type: 'mermaid', from: 0, to: 1 }, right = { type: 'mermaid', from: 3, to: 4 };
+  const original = { source: 'A\n\nB', blocks: [left, right] };
+  const redo = context.run(original, 'A\n\nQ\nB');
+  assert.equal(redo?.mermaidText, true);
+  assert.equal(redo?.at, 3);
+  assert.equal(redo?.insert, 'Q');
+  const paragraph = { type: 'paragraph', from: 3, to: 4 };
+  const grouped = { source: 'A\n\nQ\nB', blocks: [left, paragraph, { ...right, from: 5, to: 6 }] };
+  assert.equal(context.run(grouped, 'A\n\nB')?.removing, paragraph);
+});
+
+check('native Mermaid exact splice rejects replacement and unsafe Markdown', () => {
+  const seam = between('function advancedSeamEdit(', 'function patchAdvancedSeam(');
+  const context = {};
+  vm.runInNewContext(`${seam}\nglobalThis.run=advancedSeamEdit;`, context);
+  const left = { type: 'mermaid', from: 0, to: 1 }, paragraph = { type: 'paragraph', from: 3, to: 5 },
+    right = { type: 'mermaid', from: 7, to: 8 };
+  assert.equal(context.run({ source: 'A\n\nQX\n\nB', blocks: [left, paragraph, right] }, 'A\n\nQYZ\n\nB'), null);
+  assert.equal(context.run({ source: 'A\n\nQ\n\nB', blocks: [left, { ...paragraph, to: 4 }, { ...right, from: 6, to: 7 }] },
+    'A\n\n\n\nB')?.removing?.from, 3);
+  assert.match(renderer, /prefix === before\.length - suffix/);
+  assert.match(renderer, /source === before\.slice\(0, prefix\) \+ source\.slice\(prefix, prefix \+ delta\) \+ before\.slice\(prefix\)/);
+  assert.match(renderer, /old !== expected \|\| next !== text \|\| parseEmojis\(text\) !== text/);
+  assert.match(renderer, /https\?:\\\/\\\/\|www\\\./);
+});
+
+console.log(`=== ${checks.length}/11 passed ===`);

@@ -76,6 +76,12 @@ spaces and Raw table entry/edit have separate native case names.
 For concurrent zoom runs, set different `NATIVE_REPORT_PORT_OFFSET` values
 to isolate debugger ports.
 
+The Mermaid gap also has separate native cases for paused Enter, Q, X,
+Backspace, grouped Undo/Redo, middle insertion/deletion, positive replacement,
+final-character deletion, and space/digit/period. The semantic cases prove
+that bullets, numbered lists, links, emoji, escapes and entities still render
+as Markdown instead of being treated as plain-text continuation.
+
 ### Preview package handoff
 
 Build and verify in Windows Sandbox with Git available and a clean checkout

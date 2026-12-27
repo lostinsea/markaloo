@@ -7077,6 +7077,12 @@ function isCanonicalPlainText(body) {
   return visualCanonical.get(body) === canonical.outerHTML && body.dataset.blockHash === canonical.dataset.blockHash;
 }
 
+function advancedMermaidParagraph(projection, block) {
+  const index = projection.blocks.indexOf(block);
+  return projection.blocks[index - 1]?.type === 'mermaid' && projection.blocks[index - 1].to === block.from - 2 &&
+    projection.blocks[index + 1]?.type === 'mermaid' && projection.blocks[index + 1].from === block.to + 2;
+}
+
 function advancedPlainParagraph(projection, source) {
   const before = projection.source;
   if (before === source) return null;
@@ -7093,7 +7099,7 @@ function advancedPlainParagraph(projection, source) {
   const old = before.slice(from, to), text = source.slice(from, end);
   const heading = projection.blocks.find(previous => previous.type === 'heading' && previous.to === from - 1);
   const list = projection.blocks.find(next => next.type === 'list' && next.from === to + 1);
-  const seamContinuation = heading && list;
+  const seamContinuation = heading && list || advancedMermaidParagraph(projection, block);
   if (!plain.test(old) || !plain.test(text) || !seamContinuation && (old.endsWith(' ') || text.endsWith(' ')) ||
       parseEmojis(text) !== text) return null;
   // The mounted root proves the old block; blank seams make this replacement
@@ -7151,7 +7157,8 @@ function advancedSeamEdit(projection, source) {
         before.slice(mermaidLeft.to, mermaidRight.from).includes('\n')) {
       const paragraphs = projection.blocks.filter(block => block.from >= mermaidLeft.to && block.to <= mermaidRight.from);
       const paragraph = paragraphs.length === 1 && paragraphs[0].type === 'paragraph' && paragraphs[0];
-      if (paragraph && at === paragraph.from && to === paragraph.to &&
+      if (paragraph && at <= paragraph.from && to >= paragraph.to &&
+          /^\n?$/.test(before.slice(at, paragraph.from) + before.slice(paragraph.to, to)) &&
           source === before.slice(0, at) + before.slice(to)) {
         return { at, insert: '', left: mermaidLeft, right: mermaidRight,
           li: projection.blocks.indexOf(mermaidLeft), ri: projection.blocks.indexOf(mermaidRight),
@@ -7166,7 +7173,8 @@ function advancedSeamEdit(projection, source) {
       source === before.slice(0, prefix) + before.slice(before.length - suffix)) {
     const index = projection.blocks.indexOf(paragraph);
     return { at: prefix, insert: '', left: projection.blocks[index - 1], right: projection.blocks[index + 1],
-      li: index - 1, ri: index + 1, continuing: paragraph, deleting: true, oldEnd: before.length - suffix };
+      li: index - 1, ri: index + 1, continuing: paragraph, deleting: true, oldEnd: before.length - suffix,
+      removing: before.slice(paragraph.from, paragraph.to).length === 1 ? paragraph : null };
   }
   if (delta < 0) {
     const at = prefix, to = before.length - suffix;
@@ -7207,7 +7215,10 @@ function advancedSeamEdit(projection, source) {
         ri: projection.blocks.indexOf(right), blank: true };
     }
   }
-  if (paragraph && delta !== 0 && /^[A-Za-z0-9 ,.!?:;'()/-]+$/.test(source.slice(prefix, prefix + delta))) {
+  if (paragraph && delta !== 0 && prefix === before.length - suffix &&
+      source === before.slice(0, prefix) + source.slice(prefix, prefix + delta) + before.slice(prefix) &&
+      /^[A-Za-z0-9 ,.!?:;'()/-]+$/.test(source.slice(prefix, prefix + delta)) &&
+      !/^\s*(?:[-+*]\s|\d+[.)]\s)/.test(source.slice(paragraph.from, paragraph.to + delta))) {
     const index = projection.blocks.indexOf(paragraph);
     return { at: prefix, insert: source.slice(prefix, prefix + delta), left: projection.blocks[index - 1],
       right: projection.blocks[index + 1], li: index - 1, ri: index + 1, continuing: paragraph };
@@ -7219,6 +7230,17 @@ function advancedSeamEdit(projection, source) {
     if (left && right && before.slice(left.to, right.from) === '\n\n\n' &&
         at === left.to + 2) return { at, insert: source[prefix], left, right, li: projection.blocks.indexOf(left),
           ri: projection.blocks.indexOf(right), mermaidText: true };
+  }
+  if (delta === 2 && /^[A-Za-z]\n$|^\n[A-Za-z]$/.test(source.slice(prefix, prefix + delta))) {
+    const raw = source.slice(prefix, prefix + delta), at = prefix + Number(raw[0] === '\n');
+    const left = projection.blocks.findLast(block => block.type === 'mermaid' && block.to <= at);
+    const right = projection.blocks.find(block => block.type === 'mermaid' && block.from >= at);
+    if (left && right && before.slice(left.to, right.from) === '\n\n' &&
+        (prefix === left.to + 1 || prefix === left.to + 2) &&
+        source === before.slice(0, prefix) + raw + before.slice(prefix)) {
+      return { at, insert: raw.trim(), left, right, li: projection.blocks.indexOf(left),
+        ri: projection.blocks.indexOf(right), mermaidText: true };
+    }
   }
   for (let at = Math.max(1, prefix - 3); at <= Math.min(before.length - 1, prefix + 3); at++) {
     if (before.slice(at - 1, at + 1) !== '\n\n') continue;
@@ -7246,8 +7268,22 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
     return true;
   }
   if (continuing) {
+    if (removing) {
+      if (!isCanonicalPlainText(continuing.body)) return false;
+      beginProjectedViewerMutation();
+      continuing.body.remove();
+      visualRendered = { ...admitVisualProjectionRange(projection, ri - 1, 1, [], source, true), generation };
+      _lastRenderedContent = source;
+      if (window.visualAdvancedModes) window.visualAdvancedModes.push('seam-local');
+      return true;
+    }
     const body = continuing.body, old = body.textContent, offset = at - continuing.from;
     const text = old.slice(0, offset) + insert + old.slice(deleting ? oldEnd - continuing.from : offset);
+    const expected = projection.source.slice(continuing.from, continuing.to);
+    const next = expected.slice(0, offset) + insert + expected.slice(deleting ? oldEnd - continuing.from : offset);
+    if (old !== expected || next !== text || parseEmojis(text) !== text ||
+        /(?:https?:\/\/|www\.|:[\w+-]+:|[\\&<>`*_[\]#]|^\s*[-+*]\s|^\s*\d+[.)]\s)/i.test(text) ||
+        /^\s*\d+\.\s/.test(text)) return false;
     if (!isCanonicalPlainText(body)) return false;
     beginProjectedViewerMutation();
     body.firstChild.data = text;
@@ -7660,7 +7696,7 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
   if (!mounted()) return false;
   const advanceScroll = editorScroll.preparePlainPreviewUpdate(projection.source, source, body, from, to, text);
   const seamContinuation = projection.blocks.some(previous => previous.type === 'heading' && previous.to === from - 1) &&
-    projection.blocks.some(next => next.type === 'list' && next.from === to + 1);
+    projection.blocks.some(next => next.type === 'list' && next.from === to + 1) || advancedMermaidParagraph(projection, block);
   if (!advanceScroll && !(seamContinuation && !editorScroll.matchesSource(projection.source))) return false;
   const canonical = plainTextCanonical(body.tagName, text);
   const display = readingDisplay?.finalized && readingDisplay.generation === generation - 1 && readingDisplay.tab === tab &&

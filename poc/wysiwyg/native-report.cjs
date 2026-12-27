@@ -114,12 +114,19 @@ async function drag(a, b) {
 async function key(key, modifiers = 0) {
   const codes = { Enter: 13, Delete: 46, Backspace: 8, ArrowLeft: 37, ArrowRight: 39, ArrowUp: 38, ArrowDown: 40, End: 35, Z: 90, Y: 89, A: 65, '.': 190, ' ': 32 };
   const names = { '.': 'Period', ' ': 'Space' };
+  const punctuation = { '&': [55, 'Digit7', 8], '*': [56, 'Digit8', 8], ':': [186, 'Semicolon', 8],
+    '/': [191, 'Slash', 0], '\\': [220, 'Backslash', 0], ';': [186, 'Semicolon', 0],
+    ',': [188, 'Comma', 0], '-': [189, 'Minus', 0], '=': [187, 'Equal', 0], '!': [49, 'Digit1', 8] };
+  if (punctuation[key]) {
+    const [virtual, code, shift] = punctuation[key];
+    codes[key] = virtual; names[key] = code; modifiers |= shift;
+  }
   const code = codes[key] ?? key.toUpperCase().charCodeAt(0);
   const value = key.length === 1 ? key.toLowerCase() : key;
   const common = { key: value, code: names[key] ?? (key.length === 1 ? (/\d/.test(key) ? `Digit${key}` : `Key${key.toUpperCase()}`) : key),
     windowsVirtualKeyCode: code, modifiers };
   await command('Input.dispatchKeyEvent', { type: 'keyDown', ...common, ...(key === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {}) });
-  if (key.length === 1 && !modifiers) await command('Input.dispatchKeyEvent', { type: 'char', ...common, text: key, unmodifiedText: key });
+  if (key.length === 1 && !(modifiers & 3)) await command('Input.dispatchKeyEvent', { type: 'char', ...common, text: key, unmodifiedText: key });
   await command('Input.dispatchKeyEvent', { type: 'keyUp', ...common });
 }
 async function type(text) {
@@ -458,6 +465,7 @@ async function main() {
     await type('Second'); await ready();
     assert.equal(await page(`${selector}.querySelectorAll('li').length`), 2);
     const before = await exact();
+    if (char === '.') row.pre = await page(`(()=>{const p=visualRendered,b=p.blocks.find(b=>b.type==='paragraph'&&b.from===${start+1});const s=${q(before.slice(0, offset) + char + before.slice(offset))};return {edit:advancedPlainParagraph(p,s),seam:advancedSeamEdit(p,s),scroll:editorScroll.matchesSource(p.source),neighbors:p.blocks.slice(p.blocks.indexOf(b)-1,p.blocks.indexOf(b)+2).map(b=>({type:b.type,from:b.from,to:b.to})),text:b?.body.textContent,lex:marked.lexer(s.slice(b.from,b.to+1)).map(t=>({type:t.type,raw:t.raw,tokens:t.tokens?.map(x=>({type:x.type,raw:x.raw,text:x.text}))}))};})()`);
     row.drag = await selectText(selector);
     row.selected = await selection();
     assert.match(row.selected.text, new RegExp(original.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -867,6 +875,8 @@ async function main() {
     await delay(450);
     await step('backspace', () => key('Backspace'), single);
     await step('undo', () => key('Z', 2), source);
+    await delay(450);
+    await step('redo', () => key('Y', 2), single);
   });
   await check('advanced-mermaid-middle', async row => {
     await advanced();
@@ -884,6 +894,77 @@ async function main() {
     row.deleted = await page(`visualRendered.blocks.find(b=>b.type==='paragraph'&&b.from===${qAt+1})?.body.textContent`);
     assert.equal(row.deleted, 'AX');
   });
+  await check('advanced-mermaid-characters', async row => {
+    await advanced();
+    const source = await exact(), at = source.indexOf('\n\n```mermaid', source.indexOf('```mermaid', source.indexOf('## Diagrams')) + 1) + 1;
+    await rawCaret(at); await key('Enter'); await type('Q'); await key('Enter'); await ready();
+    const base = await exact(), start = base.indexOf('\nQ\n', at);
+    await rawCaret(start + 2);
+    row.items = [];
+    let offset = start + 2;
+    for (const char of [' ', '1', '.']) {
+      await delay(450);
+      const before = await exact();
+      await page('window.qaAdvanced=[];window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==="childList").map(e=>({target:e.target.id||e.target.tagName}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});');
+      const begin = Date.now(); await type(char); await ready(); await frames();
+      const roots = await page('window.qaAdvanced.filter(e=>e.target==="viewer").length');
+      const target = await page(`visualRendered.blocks.find(b=>b.type==='paragraph'&&b.from===${start+1})?.body.textContent`);
+      row.items.push({ char, ms: Date.now() - begin, roots, target });
+      if (char === '.') row.debug = await page(`(()=>{const p=visualRendered;return {blocks:p.blocks.filter(b=>b.type==='paragraph'&&b.from>${start-10}&&b.from<${start+10}).map(b=>({from:b.from,to:b.to,text:b.body.textContent})),modes:window.visualAdvancedModes};})()`);
+      assert.equal(await exact(), before.slice(0, offset) + char + before.slice(offset));
+      assert.equal(roots, 0);
+      assert.equal(target, before.slice(start + 1, offset) + char);
+      offset++;
+    }
+  });
+  await check('advanced-mermaid-replacement', async row => {
+    await advanced();
+    const source = await exact(), at = source.indexOf('\n\n```mermaid', source.indexOf('```mermaid', source.indexOf('## Diagrams')) + 1) + 1;
+    await rawCaret(at); await key('Enter'); await type('QX'); await key('Enter'); await ready();
+    const before = await exact(), start = before.indexOf('\nQX\n', at) + 2;
+    await rawCaret(start);
+    await key('ArrowRight', 8);
+    await type('YZ'); await ready();
+    assert.equal(await exact(), before.slice(0, start) + 'YZ' + before.slice(start + 1));
+    row.text = await page(`visualRendered.blocks.find(b=>b.type==='paragraph'&&b.from===${start-1})?.body.textContent`);
+    assert.equal(row.text, 'QYZ');
+  });
+  await check('advanced-mermaid-final-delete', async row => {
+    await advanced();
+    const source = await exact(), at = source.indexOf('\n\n```mermaid', source.indexOf('```mermaid', source.indexOf('## Diagrams')) + 1) + 1;
+    await rawCaret(at); await key('Enter'); await type('Q'); await key('Enter'); await ready();
+    const before = await exact(), start = before.indexOf('\nQ\n', at);
+    await rawCaret(start + 2); await key('Backspace'); await ready();
+    assert.equal(await exact(), before.slice(0, start + 1) + before.slice(start + 2));
+    row.count = await page(`visualRendered.blocks.filter(b=>b.type==='paragraph'&&b.from===${start+1}).length`);
+    assert.equal(row.count, 0);
+  });
+  for (const [name, input, replace, selector, value] of [
+    ['bullet', '- ', false, 'li', 'Q'],
+    ['numbered', '1. ', false, 'li', 'Q'],
+    ['url', 'https://example.invalid', true, 'a', 'https://example.invalid'],
+    ['emoji', ':smile:', true, 'p', '😄'],
+    ['escape', '\\*', false, 'p', '*Q'],
+    ['entity', '&amp;', false, 'p', '&Q'],
+  ]) {
+    await check(`advanced-mermaid-semantic-${name}`, async row => {
+      await advanced();
+      const source = await exact(), at = source.indexOf('\n\n```mermaid', source.indexOf('```mermaid', source.indexOf('## Diagrams')) + 1) + 1;
+      await rawCaret(at); await key('Enter'); await type('Q'); await key('Enter'); await ready();
+      const before = await exact(), start = before.indexOf('\nQ\n', at) + 1;
+      await rawCaret(start);
+      if (replace) await key('ArrowRight', 8);
+      await type(input); await ready(); await frames();
+      const expected = before.slice(0, start) + input + before.slice(start + Number(replace));
+      const actual = await exact();
+      assert.equal(actual.slice(start - 8, start + input.length + 8), expected.slice(start - 8, start + input.length + 8));
+      assert.equal(actual, expected);
+      row.text = await page(`(()=>{const p=visualRendered,b=p.blocks.find(b=>b.type!=='mermaid'&&b.from<=${start}&&${start}<b.to);const n=b?.body.matches(${q(selector)})?b.body:b?.body.querySelector(${q(selector)});return {type:b?.type,text:n?.textContent,href:n?.getAttribute('href')};})()`);
+      assert.equal(row.text.text, value);
+      if (name === 'url') assert.equal(row.text.href, input);
+      if (name === 'bullet' || name === 'numbered') assert.equal(row.text.type, 'list');
+    });
+  }
   await check('advanced-native-caret', async row => {
     await advanced();
     await delay(800);
