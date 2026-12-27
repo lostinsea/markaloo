@@ -4012,6 +4012,15 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
+    id: "VISUAL-NATIVE-R7-LOCAL-CONVERSION", what: "scan the whole large document for literal R7 list conversions",
+    file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: "test:visual-native-input",
+    from: "validateLocalListConversion(current, owner, before, changed, original, replacement) ||",
+    to: "false ||",
+    expect: [/^native R7 literal list conversions validate only their exact roots$/],
+    mustPass: [/^native editing moves are never dropped by global hover throttling$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "HEADING-FOLD-PENDING-SAVES",
     what: "pass only the latest pending Save to the heading fold paint",
     file: RENDERER, suite: "test:heading-folds",
@@ -37501,7 +37510,7 @@ function proveCompanionTranscriptRoles() {
       .map((r) => r.id)
       .join(",") ===
         "VISUAL-140-ADVANCED-OPEN-OWNERSHIP,VISUAL-140-ADVANCED-SEAM,VISUAL-140-LF-FIRST-KEY,VISUAL-140-WIDE-TABLE-LAYOUT," +
-        "VISUAL-NATIVE-MOUSE-THROTTLE,VISUAL-NATIVE-ADVANCED-HEADING-SEAM,VISUAL-NATIVE-TOC-WEIGHT,VISUAL-NATIVE-ADVANCED-HISTORY-CARET,VISUAL-NATIVE-MIXED-HISTORY,VISUAL-NATIVE-MERMAID-SEAM,VISUAL-NATIVE-MERMAID-PAUSED,VISUAL-NATIVE-MERMAID-MIDDLE,VISUAL-NATIVE-MERMAID-PUNCTUATION,VISUAL-NATIVE-MERMAID-HISTORY,VISUAL-NATIVE-MERMAID-EDGES," +
+        "VISUAL-NATIVE-MOUSE-THROTTLE,VISUAL-NATIVE-ADVANCED-HEADING-SEAM,VISUAL-NATIVE-TOC-WEIGHT,VISUAL-NATIVE-ADVANCED-HISTORY-CARET,VISUAL-NATIVE-MIXED-HISTORY,VISUAL-NATIVE-MERMAID-SEAM,VISUAL-NATIVE-MERMAID-PAUSED,VISUAL-NATIVE-MERMAID-MIDDLE,VISUAL-NATIVE-MERMAID-PUNCTUATION,VISUAL-NATIVE-MERMAID-HISTORY,VISUAL-NATIVE-MERMAID-EDGES,VISUAL-NATIVE-R7-LOCAL-CONVERSION," +
         "HEADING-FOLD-PENDING-SAVES,HEADING-FOLD-ADJACENT-HTML,HEADING-FOLD-TRANSFORMED-HTML,HEADING-FOLD-HIDDEN-RENDERED-TWIN," +
         "HEADING-FOLD-IGNORED-HTML-CLOSE,HEADING-FOLD-INEXACT-HTML-EDGES,HEADING-FOLD-UNAUTHORED-HTML-TAGS," +
         "HEADING-FOLD-APPEND-HTML-SIBLING,HEADING-FOLD-QUOTED-MARKER-DELETE,HEADING-FOLD-QUOTED-MARKER-DELETE-MODEL," +

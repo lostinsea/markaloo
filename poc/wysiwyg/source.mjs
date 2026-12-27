@@ -837,6 +837,66 @@ function validateLocalList(current, { from, to, first, count }, changed, origina
   return rebaseSingleRecord(records, first, replacement.length - original.length);
 }
 
+function validateLocalListConversion(current, { from, to, first, count }, before, changed, original, replacement) {
+  // Literal middle-item conversions cannot consume a blank-bounded neighbor.
+  // Keep the exact outer list roots and prove the changed roots with a local lexer.
+  const list = type => type === nodes.bullet_list || type === nodes.ordered_list;
+  const marker = type => type === nodes.bullet_list ? 'bullet' : type === nodes.ordered_list ? 'ordered' : null;
+  const neighbor = (record, type) => {
+    if (!record || record.type !== 'list' || !marker(type)) return false;
+    const raw = current.source.slice(record.from, record.to);
+    return (/^ {0,3}[-+*](?: |$)/.test(raw) ? 'bullet' : 'ordered') === marker(type);
+  };
+  const literal = raw => /^[A-Za-z0-9][A-Za-z0-9 ,.!?:;'()/-]*$/.test(raw);
+  if (count > 1 && before.childCount === count && changed.childCount === count) {
+    let index = -1;
+    for (let i = 0; i < count; i++) {
+      if (before.child(i).eq(changed.child(i))) continue;
+      if (index !== -1) return null;
+      index = i;
+    }
+    if (index < 0 || before.child(index).type !== nodes.paragraph || !list(changed.child(index).type)) return null;
+    const record = current.records[first + index], at = record.from - from, end = record.to - from;
+    const delta = replacement.length - original.length, raw = replacement.slice(at, end + delta);
+    if (!blankBounded(current.source, record.from, record.to, true) || !literal(original.slice(at, end)) ||
+        !literalList(raw) || replacement.slice(0, at) !== original.slice(0, at) ||
+        replacement.slice(end + delta) !== original.slice(end) ||
+        neighbor(current.records[first + index - 1], changed.child(index).type) ||
+        neighbor(current.records[first + index + 1], changed.child(index).type)) return null;
+    const local = scan(raw);
+    if (local?.length !== 1 || local[0].from !== 0 || local[0].to !== raw.length ||
+        !block(local[0].token)?.eq(changed.child(index))) return null;
+    const updated = recordIndex(local)[0];
+    const records = current.records.map((entry, i) => i === first + index ?
+      { ...updated, from: record.from, to: record.to + delta } :
+      i > first + index ? { ...entry, from: entry.from + delta, to: entry.to + delta } : entry);
+    return { records, count };
+  }
+  if (count !== 1 || before.childCount !== 1 || changed.childCount < 1 || changed.childCount > 3 ||
+      !blankBounded(current.source, from, to, true)) return null;
+  const old = before.firstChild.type, next = [];
+  changed.forEach(node => next.push(node.type));
+  const unwrapped = list(old) && changed.childCount === 3 && list(next[0]) && next[0] === old &&
+    next[1] === nodes.paragraph && list(next[2]) && next[2] === old;
+  const wrapped = old === nodes.paragraph && changed.childCount === 1 && list(next[0]);
+  if (!unwrapped && !wrapped) return null;
+  const local = scan(replacement);
+  if (!local?.length || local.length !== changed.childCount || local[0].from !== 0 ||
+      local.at(-1).to !== replacement.length || local.some((record, index) => {
+        const raw = replacement.slice(record.from, record.to);
+        return record.token.type !== (list(next[index]) ? 'list' : 'paragraph') ||
+          !block(record.token)?.eq(changed.child(index)) || !(list(next[index]) ? literalList(raw) : literal(raw));
+      })) return null;
+  if (unwrapped && !literalList(original)) return null;
+  if (wrapped && !literal(original)) return null;
+  if (neighbor(current.records[first - 1], next[0]) || neighbor(current.records[first + 1], next.at(-1))) return null;
+  const records = current.records.slice(0, first);
+  for (const record of recordIndex(local)) records.push({ ...record, from: from + record.from, to: from + record.to });
+  const delta = replacement.length - original.length;
+  for (const record of current.records.slice(first + 1)) records.push({ ...record, from: record.from + delta, to: record.to + delta });
+  return { records, count: changed.childCount };
+}
+
 function validateLocalListInSection(current, { from, to, first, count }, before, changed, original, replacement) {
   if (count < 2 || before.childCount !== count || changed.childCount !== count) return null;
   let index = -1;
@@ -1253,8 +1313,9 @@ function rewrite(current, owner, before, changed, fullValidation, expandShortcod
     validateLocalParagraphInSection(current, owner, before, changed, original, replacement) ||
     validateLocalHeadingMarks(current, owner, before, changed, original, replacement) ||
     validateLocalList(current, owner, changed, original, replacement) ||
+    validateLocalListConversion(current, owner, before, changed, original, replacement) ||
     validateLocalListInSection(current, owner, before, changed, original, replacement));
-  let validated = local ? { records: local, count } :
+  let validated = local ? { records: local.records ?? local, count: local.count ?? count } :
     validateWhole(current, owner, changed, candidate, replacement, delta, leading, trailing);
   if (!validated && listConversion?.unwrap) {
     const previous = records[first - 1], following = records[first + count];

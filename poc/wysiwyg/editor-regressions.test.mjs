@@ -415,6 +415,29 @@ test('140 middle ordered list Enter remains mounted and local', () => {
     { childCount: 2, child: i => node(i ? 'ordered' : 'paragraph') }, '', ''), null);
 });
 
+test('140 middle Bullet off and Numbered remain local across exact list roots', () => {
+  const text = 'Before\n\n- QA140 left\n- QA140 middle\n- QA140 right\n\nAfter';
+  const select = (session, target, offset = 3) => {
+    let at;
+    session.state.doc.descendants((node, position) => { if (node.isText && node.text === target) at = position; });
+    assert.notEqual(at, undefined);
+    session.submit(session.state.tr.setSelection(TextSelection.create(session.state.doc, at + offset)));
+  };
+  for (const whole of [false, true]) {
+    const session = createSession(text, { fullValidation: whole });
+    select(session, 'QA140 middle');
+    assert.equal(commands.get('bullet')(session.state, tr => session.submit(tr)), true);
+    assert.equal(session.source, 'Before\n\n- QA140 left\n\nQA140 middle\n\n- QA140 right\n\nAfter');
+    assert.equal(session.validation, whole ? 'whole' : 'local');
+    assert.equal(session.renderedBlocks().length, 5);
+    select(session, 'QA140 middle');
+    assert.equal(commands.get('ordered')(session.state, tr => session.submit(tr)), true);
+    assert.equal(session.source, 'Before\n\n- QA140 left\n\n1. QA140 middle\n\n- QA140 right\n\nAfter');
+    assert.equal(session.validation, whole ? 'whole' : 'local');
+    assert.equal(session.renderedBlocks().length, 5);
+  }
+});
+
 test('140 backward cross-host selection focuses the viewer rather than clamping to one host', () => {
   const method = between(surface, '  function place(', '  function revealCaret(');
   let focused = '', selection;

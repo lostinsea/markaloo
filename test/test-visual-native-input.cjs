@@ -170,4 +170,13 @@ check('native Mermaid exact splice rejects replacement and unsafe Markdown', () 
   assert.match(renderer, /https\?:\\\/\\\/\|www\\\./);
 });
 
-console.log(`=== ${checks.length}/11 passed ===`);
+check('native R7 literal list conversions validate only their exact roots', () => {
+  const source = read('../poc/wysiwyg/source.mjs');
+  assert.match(source, /validateLocalListConversion\(current, owner, before, changed, original, replacement\)/);
+  assert.match(source, /const unwrapped = list\(old\) && changed\.childCount === 3/);
+  assert.match(source, /const wrapped = old === nodes\.paragraph && changed\.childCount === 1/);
+  assert.match(source, /neighbor\(current\.records\[first - 1\], next\[0\]\)/);
+  assert.match(source, /local\.count \?\? count/);
+});
+
+console.log(`=== ${checks.length}/12 passed ===`);
