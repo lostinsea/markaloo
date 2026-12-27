@@ -26,7 +26,7 @@ const manifest = {
 const digest = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').toUpperCase();
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const rows = [], pending = new Map(), runtime = [];
-let child, socket, id = 0, trial, trialId = 0;
+let child, socket, id = 0, trial, trialId = 0, r7SetupFile;
 
 function write() {
   fs.writeFileSync(path.join(out, 'native-report.json'), JSON.stringify({ zoom, suite, rows, runtime }, null, 2));
@@ -39,11 +39,20 @@ function verify(directory) {
     return [name, { size: actual, sha }];
   }));
 }
-function copy(name) {
+function copy(name, setup) {
   const destination = path.join(out, name);
   fs.mkdirSync(destination, { recursive: true });
   for (const file of Object.keys(manifest)) fs.copyFileSync(path.join(root, file), path.join(destination, file));
-  verify(destination);
+  if (setup) {
+    const [size, sha] = manifest['wysiwyg-stress.md'];
+    assert.equal(fs.statSync(path.join(destination, 'wysiwyg-stress.md')).size, size);
+    assert.equal(digest(path.join(destination, 'wysiwyg-stress.md')), sha);
+    fs.copyFileSync(setup, path.join(destination, 'wysiwyg-stress.md'));
+    for (const [file, [bytes, hash]] of Object.entries(manifest).slice(1)) {
+      assert.equal(fs.statSync(path.join(destination, file)).size, bytes);
+      assert.equal(digest(path.join(destination, file)), hash);
+    }
+  } else verify(destination);
   return destination;
 }
 function command(method, params = {}) {
@@ -224,8 +233,8 @@ async function shift(selector, from, count) {
   for (let i = 0; i < count; i++) await key('ArrowRight', 8);
   await frames();
 }
-async function openTrial() {
-  trial = copy(`trial-${++trialId}`);
+async function openTrial(setup) {
+  trial = copy(`trial-${++trialId}`, setup);
   const file = path.join(trial, 'wysiwyg-stress.md');
   const instancePort = port + Number(process.env.NATIVE_REPORT_PORT_OFFSET || 0);
   if (process.env.NATIVE_REPORT_MATRIX === '1') {
@@ -285,11 +294,12 @@ function caseFilter() {
 }
 async function check(name, operation) {
   if (caseFilter().length && !caseFilter().includes(name)) return;
+  const setup = name.startsWith('matrix-r7-') && r7SetupFile ? r7SetupFile : null;
   if (sampleMode === 'cold' && samples > 1) {
     for (let i = 1; i <= samples; i++) {
       const row = { name, zoom, sample: i, population: 'cold', status: 'FAIL' };
       rows.push(row);
-      try { await openTrial(); await shot(`${name}-${zoom}-cold-${i}-before`); await operation(row); row.status = 'PASS'; }
+      try { await openTrial(setup); await shot(`${name}-${zoom}-cold-${i}-before`); await operation(row); row.status = 'PASS'; }
       catch (error) { row.error = error.stack; }
       console.log(`${row.status} ${name} ${zoom} cold-${i}${row.error ? '\n' + row.error : ''}`);
       try { await shot(`${name}-${zoom}-cold-${i}-after`); } catch {}
@@ -300,7 +310,7 @@ async function check(name, operation) {
   const row = { name, zoom, status: 'FAIL', ...(samples > 1 ? { population: 'warm', samples } : {}) };
   rows.push(row);
   try {
-    await openTrial();
+    await openTrial(setup);
     await shot(`${name}-${zoom}-before`);
     if (samples > 1) {
       row.samples = [];
@@ -342,10 +352,111 @@ async function timingCase(name, setup, action) {
       }
     }
     await setup();
+    if (name.startsWith('matrix-r7-')) {
+      await page('window.qaR7=[];window.qaR7Events=[];window.qaR7Generation=renderGeneration;window.qaR7Observer?.disconnect();window.qaR7Observer=new MutationObserver(entries=>{for(const e of entries)if(e.type==="childList"&&viewer.contains(e.target)||e.type==="childList"&&e.target===viewer||e.type==="characterData"&&viewer.contains(e.target)||e.type==="attributes")window.qaR7Events.push({kind:"mutation",t:performance.now(),target:e.target.id||e.target.tagName||e.target.nodeName,root:e.target===viewer,added:e.addedNodes?.length??0,removed:e.removedNodes?.length??0});window.qaR7.push(...entries.filter(e=>e.type==="childList"&&e.target===viewer));});window.qaR7Observer.observe(viewer,{childList:true,subtree:true,characterData:true});window.qaR7Observer.observe(document.querySelector("#wysiwyg-surface [role=status]"),{attributes:true,attributeFilter:["data-validation"]});window.qaR7Listener?.abort();window.qaR7Listener=new AbortController();for(const type of ["pointerdown","click","keydown"])document.addEventListener(type,e=>{if(e.target.closest?.("[data-action]")||e.target.closest?.("[contenteditable=true]")){window.qaR7Events.push({kind:type,t:performance.now(),action:e.target.closest?.("[data-action]")?.dataset.action,key:e.key});if(type==="click"||type==="keydown")requestAnimationFrame(()=>window.qaR7Events.push({kind:"raf",t:performance.now()}));}},{capture:true,signal:window.qaR7Listener.signal});');
+    }
     const at = Date.now(); await action(row); await ready(); await frames();
     row.ms = Date.now() - at;
+    if (name.startsWith('matrix-r7-')) {
+      row.events = await page('({origin:performance.timeOrigin,events:window.qaR7Events})');
+      row.dispatch = at;
+      const trigger = row.events.events.find(event => name === 'matrix-r7-enter' ? event.kind === 'keydown' && event.key === 'Enter' :
+        name === 'matrix-r7-key' ? event.kind === 'keydown' && event.key === 'q' : event.kind === 'click');
+      const mutation = row.events.events.find(event => event.kind === 'mutation' && event.target !== 'SPAN' &&
+        (event.added || event.removed || event.target === '#text'));
+      const raf = row.events.events.find(event => event.kind === 'raf');
+      if (trigger && mutation) row.responseMs = Math.round((mutation.t - trigger.t) * 10) / 10;
+      if (trigger && raf) row.rafMs = Math.round((raf.t - trigger.t) * 10) / 10;
+      row.validation = await page('document.querySelector("#wysiwyg-surface [role=status]")?.dataset.validation');
+      row.roots = await page('window.qaR7.length');
+      row.generationDelta = await page('renderGeneration-window.qaR7Generation');
+      assert.equal(row.validation, 'local');
+      assert.equal(row.roots, 0);
+      assert.equal(row.generationDelta, 0);
+      assert.ok(Number.isFinite(row.responseMs), JSON.stringify(row.events));
+    }
     assert.ok(row.ms < 1000, `${name}: ${row.ms}`);
   });
+}
+const r7Text = ['QA140 left', 'QA140 middle', 'QA140 right'];
+async function r7Setup() {
+  await advanced();
+  const source = await exact(), at = source.indexOf('\n\n', source.indexOf('Passage 054, checkpoint 01')) + 1;
+  assert.ok(at > 0);
+  await rawCaret(at); await key('Enter'); await type(r7Text[0]); await key('Enter'); await ready(); await visual();
+  await selectText(paragraph(r7Text[0])); await click(control('bullet')); await ready();
+  await caret(list(r7Text[0]), r7Text[0].length); await key('Enter'); await ready();
+  await type(r7Text[1]); await key('Enter'); await ready(); await type(r7Text[2]); await ready();
+  const after = await exact();
+  assert.ok(after.includes(`- ${r7Text[0]}\n- ${r7Text[1]}\n- ${r7Text[2]}`), after.slice(at, at + 120));
+  return after;
+}
+async function ensureR7Setup() {
+  if (r7SetupFile) return;
+  await openTrial();
+  await r7Setup();
+  await click(control('save')); await ready();
+  const saved = fs.readFileSync(path.join(trial, 'wysiwyg-stress.md'), 'utf8');
+  assert.equal(saved, await exact());
+  assert.notEqual(digest(path.join(trial, 'wysiwyg-stress.md')), manifest['wysiwyg-stress.md'][1]);
+  r7SetupFile = path.join(out, 'r7-setup.md');
+  fs.copyFileSync(path.join(trial, 'wysiwyg-stress.md'), r7SetupFile);
+  fs.writeFileSync(path.join(out, 'r7-setup.json'), JSON.stringify({ sha256: digest(r7SetupFile),
+    bytes: fs.statSync(r7SetupFile).size, source: saved.slice(saved.indexOf(r7Text[0]) - 10, saved.indexOf(r7Text[2]) + r7Text[2].length + 10) }, null, 2));
+  await closeTrial();
+}
+async function r7Middle() {
+  await caret(list(r7Text[1]), 3);
+  assert.equal(await page('document.activeElement?.textContent'), r7Text[1]);
+}
+async function r7Off() {
+  await click(control('bullet')); await ready();
+  assert.equal(await page(`document.querySelector(${q(control('bullet'))}).ariaPressed`), 'false');
+  assert.equal(await page(`document.querySelector(${q(control('ordered'))}).ariaPressed`), 'false');
+  assert.match(await exact(), /(?:^|\n)QA140 middle(?:\n|$)/);
+}
+async function r7On() {
+  await click(control('ordered')); await ready();
+  assert.equal(await page(`document.querySelector(${q(control('ordered'))}).ariaPressed`), 'true');
+  assert.match(await exact(), /(?:^|\n)1\. QA140 middle(?:\n|$)/);
+}
+async function r7Enter() {
+  await key('End'); await key('Enter'); await ready();
+  assert.equal(await page('document.activeElement?.textContent'), '');
+  const source = await exact();
+  assert.match(source.slice(source.indexOf(r7Text[1]), source.indexOf(r7Text[2])), /(?:^|\n)2\.(?: |\n|$)/);
+}
+async function r7Key() {
+  await type('Q'); await ready();
+  assert.equal(await page('document.activeElement?.textContent'), 'Q');
+  const source = await exact();
+  assert.match(source.slice(source.indexOf(r7Text[1]), source.indexOf(r7Text[2])), /(?:^|\n)2\. Q(?:\n|$)/);
+}
+async function r7Neighbors(row) {
+  row.neighbors = await page(`(()=>{const s=window.CustomTabs.snapshotExactEditorContent();return [${r7Text.map(q).join(',')}].map(t=>({text:t,line:s.split('\\n').find(l=>l.includes(t))}));})()`);
+  assert.equal(row.neighbors[0].line, '- QA140 left');
+  assert.equal(row.neighbors[2].line, '- QA140 right');
+}
+async function r3Setup() {
+  const selector = cell(2, 0); await selectText(selector); await click(control('bullet')); await ready();
+  const item = `${selector}.querySelector('li')`; await caret(item, await page(`${item}.textContent.length`));
+  await key('Enter'); await ready(); await type('Second'); await ready(); await key('Enter'); await ready();
+  assert.equal(await page(`${selector}.querySelectorAll('li').length`), 3);
+  await click(control('bullet')); await ready();
+  assert.equal(await page(`${selector}.querySelectorAll('li').length`), 2);
+  assert.equal(await page(`${selector}.lastElementChild.tagName`), 'BR');
+}
+async function r3Click(below) {
+  const selector = cell(2, 0);
+  const point = await page(`(()=>{const e=${selector},u=e.querySelector('ul'),l=u.querySelector('li:last-child'),r=l.getBoundingClientRect(),c=e.getBoundingClientRect(),s=getComputedStyle(e),line=parseFloat(s.lineHeight);return {x:Math.round(r.left+2),y:Math.round(r.bottom+line*(.5+Number(${below}))),bottom:r.bottom,cell:c.toJSON(),line,hit:document.elementFromPoint(Math.round(r.left+2),Math.round(r.bottom+line*(.5+Number(${below}))))?.outerHTML.slice(0,150)};})()`);
+  assert.ok(point.y < point.cell.bottom, JSON.stringify(point));
+  await clickPoint(point);
+  const state = await selection();
+  assert.equal(state.status, '');
+  assert.ok(state.active?.includes('<td'), JSON.stringify(state));
+  assert.equal(state.anchor, 'TD');
+  assert.equal(state.anchorOffset, 2);
+  return { point, state, below };
 }
 async function main() {
   assert.ok(out && root && exe, 'set NATIVE_REPORT_OUT, NATIVE_REPORT_FIXTURE and NATIVE_REPORT_EXE');
@@ -357,6 +468,13 @@ async function main() {
     if (!selected) throw new Error('Set NATIVE_REPORT_CASE to a comma-separated timing case list');
   }
   if (process.env.NATIVE_REPORT_MATRIX === '1') {
+    if (caseFilter().some(name => name.startsWith('matrix-r7-'))) await ensureR7Setup();
+    await check('matrix-r1-functional', async row => {
+      const selector = cell(2, 0), source = await exact(), target = await point(selector, 3);
+      await clickPoint(target, 2); await delay(1000);
+      row.selected = await selection(); row.popup = await page('!!document.querySelector("#tableCellDialog")?.open');
+      assert.equal(row.selected.text, 'Duplicate'); assert.equal(row.popup, false); assert.equal(await exact(), source);
+    });
     await timingCase('matrix-r2', async () => {
       const selector = cell(2, 0);
       if (await page(`${selector}.textContent`) === '') { await key('Z', 2); await ready(); }
@@ -370,6 +488,18 @@ async function main() {
       await key('Enter'); await ready(); await type('Second'); await ready(); await key('Enter'); await ready();
       await click(control('bullet')); await ready();
     }, async row => { await type('Q'); row.text = await page(`${cell(2, 0)}.textContent`); assert.match(row.text, /Q/); });
+    for (const [name, below] of [['matrix-r3-click-immediate', false], ['matrix-r3-click-below', true]]) {
+      await timingCase(name, r3Setup, async row => {
+        const start = Date.now(); row.click = await r3Click(below); row.clickMs = Date.now() - start;
+        await type('Q'); await ready();
+        row.html = await page(`${cell(2, 0)}.outerHTML`);
+        row.source = await exact();
+        assert.match(row.html, /Q/);
+        assert.match(row.html, /<\/ul><br>Q<\/td>/);
+        assert.equal(await page(`${cell(2, 0)}.querySelectorAll('li').length`), 2);
+        assert.equal((await selection()).status, '');
+      });
+    }
     await timingCase('matrix-r4', async () => {
       await advanced(); const source = await exact(); const at = source.lastIndexOf('Duplicate row 001, field 01, review state pending') + 12;
       await rawCaret(at);
@@ -385,16 +515,39 @@ async function main() {
       const text = 'Bullet 008: inspect this entry before moving to the next block.';
       await caret(list(text), text.length); await key('End'); await click(control('bullet')); await ready();
     }, async row => { await click(control('ordered')); row.pressed = await page(`document.querySelector(${q(control('ordered'))}).ariaPressed`); assert.equal(row.pressed, 'true'); });
+    await timingCase('matrix-r7-bullet-off', r7Middle, async row => {
+      await r7Off(); await r7Neighbors(row);
+    });
+    await timingCase('matrix-r7-numbered', async () => { await r7Middle(); await r7Off(); }, async row => {
+      await r7On(); await r7Neighbors(row);
+    });
+    await timingCase('matrix-r7-enter', async () => { await r7Middle(); await r7Off(); await r7On(); }, async row => {
+      await r7Enter(); await r7Neighbors(row);
+    });
+    await timingCase('matrix-r7-key', async () => { await r7Middle(); await r7Off(); await r7On(); await r7Enter(); }, async row => {
+      await r7Key(); await r7Neighbors(row);
+    });
+    await check('matrix-r7-chain', async row => {
+      await r7Middle();
+      for (const [name, action] of [['bullet-off', r7Off], ['numbered', r7On], ['enter', r7Enter], ['key', r7Key]]) {
+        const start = Date.now(); await action(); await frames(); row[name] = Date.now() - start;
+      }
+      await r7Neighbors(row);
+    });
     assert.deepEqual(runtime, [], 'native runtime errors');
     if (samples > 1) {
       const groups = new Map();
       for (const row of rows) {
         if (!groups.has(row.name)) groups.set(row.name, []);
-        if (row.samples) groups.get(row.name).push(...row.samples.map(sample => sample.ms).filter(Number.isFinite));
-        else if (Number.isFinite(row.ms)) groups.get(row.name).push(row.ms);
+        if (row.samples) groups.get(row.name).push(...row.samples.map(sample => sample.responseMs ?? sample.ms).filter(Number.isFinite));
+        else if (Number.isFinite(row.responseMs ?? row.ms)) groups.get(row.name).push(row.responseMs ?? row.ms);
       }
       fs.writeFileSync(path.join(out, 'timing-summary.json'), JSON.stringify(Object.fromEntries(
-        [...groups].map(([name, values]) => [name, statistics(values)])), null, 2));
+        [...groups].map(([name, values]) => {
+          const summary = statistics(values);
+          return [name, { ...summary, ...(name.startsWith('matrix-r7-') && { endpoint: 'trusted event to first viewer mutation',
+            gate: { p50: 100, p95: 200, pass: summary.p50 <= 100 && summary.p95 <= 200 } }) }];
+        })), null, 2));
     }
     const unknown = caseFilter().filter(name => !rows.some(row => row.name === name));
     if (unknown.length) throw new Error(`Unknown native case: ${unknown.join(',')}`);

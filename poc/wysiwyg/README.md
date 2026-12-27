@@ -76,6 +76,20 @@ spaces and Raw table entry/edit have separate native case names.
 For concurrent zoom runs, set different `NATIVE_REPORT_PORT_OFFSET` values
 to isolate debugger ports.
 
+`matrix-r1-functional` verifies a native double-click of `Duplicate` without
+opening the popup; R1 is functional-only. `matrix-r3-click-immediate` and
+`matrix-r3-click-below` separately record native clicks and their exact caret;
+their click timings are exploratory, not the R3 direct-first-key gate.
+`matrix-r7-bullet-off`, `matrix-r7-numbered`, `matrix-r7-enter`, and
+`matrix-r7-key` independently persist the same three-item setup before each
+cold process. `matrix-r7-chain` records the primary handoff separately. The
+setup is an explicitly modified disposable copy, never a replacement for the
+canonical original; its hash and exact list are retained beside the report.
+R7 timing uses the trusted click/keydown event to the first mounted viewer
+mutation; the next RAF and outer driver/settlement time are separate. The
+proposed p50/p95 gate is 100/200 ms; compositor evidence is not inferred from
+the DOM mutation or RAF timestamp.
+
 The Mermaid gap also has separate native cases for paused Enter, Q, X,
 Backspace, grouped Undo/Redo, middle insertion/deletion, positive replacement,
 final-character deletion, and space/digit/period. The semantic cases prove
