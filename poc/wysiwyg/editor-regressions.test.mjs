@@ -438,6 +438,24 @@ test('140 middle Bullet off and Numbered remain local across exact list roots', 
   }
 });
 
+test('140 literal list conversion refuses a local shortcut before indented followers', () => {
+  for (const action of ['bullet', 'ordered']) for (const follower of ['  indented', '    code']) {
+    const source = `Before\n\nQA140 middle\n\n${follower}\n\nAfter`;
+    const session = createSession(source);
+    const target = session.renderedBlocks().find(block => block.type === 'paragraph' &&
+      block.node?.textContent === 'QA140 middle');
+    assert.ok(target, `${action}: ${follower}`);
+    session.submit(session.state.tr.setSelection(TextSelection.create(session.state.doc, target.position + 2)));
+    let result;
+    assert.equal(commands.get(action)(session.state, tr => { result = session.submit(tr); }), true);
+    assert.ok(result.status === 'rejected' || result.status === 'changed' && session.validation === 'whole',
+      `${action}: ${follower}: ${result.status}/${session.validation}`);
+    if (result.status === 'rejected') assert.equal(session.source, source);
+  }
+  assert.match(read('./source.mjs'), /!follower\(record\.to, current\.records\[first \+ index \+ 1\]\)/);
+  assert.match(read('./source.mjs'), /!follower\(to, current\.records\[first \+ 1\]\)/);
+});
+
 test('140 backward cross-host selection focuses the viewer rather than clamping to one host', () => {
   const method = between(surface, '  function place(', '  function revealCaret(');
   let focused = '', selection;

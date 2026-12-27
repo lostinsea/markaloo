@@ -847,6 +847,8 @@ function validateLocalListConversion(current, { from, to, first, count }, before
     const raw = current.source.slice(record.from, record.to);
     return (/^ {0,3}[-+*](?: |$)/.test(raw) ? 'bullet' : 'ordered') === marker(type);
   };
+  const follower = (end, record) => !record || record.from - end <= 4096 &&
+    /^(?:\r\n|\r(?!\n)|\n){2,}[^ \t\r\n]$/.test(current.source.slice(end, record.from + 1));
   const literal = raw => /^[A-Za-z0-9][A-Za-z0-9 ,.!?:;'()/-]*$/.test(raw);
   if (count > 1 && before.childCount === count && changed.childCount === count) {
     let index = -1;
@@ -862,7 +864,8 @@ function validateLocalListConversion(current, { from, to, first, count }, before
         !literalList(raw) || replacement.slice(0, at) !== original.slice(0, at) ||
         replacement.slice(end + delta) !== original.slice(end) ||
         neighbor(current.records[first + index - 1], changed.child(index).type) ||
-        neighbor(current.records[first + index + 1], changed.child(index).type)) return null;
+        neighbor(current.records[first + index + 1], changed.child(index).type) ||
+        !follower(record.to, current.records[first + index + 1])) return null;
     const local = scan(raw);
     if (local?.length !== 1 || local[0].from !== 0 || local[0].to !== raw.length ||
         !block(local[0].token)?.eq(changed.child(index))) return null;
@@ -889,7 +892,8 @@ function validateLocalListConversion(current, { from, to, first, count }, before
       })) return null;
   if (unwrapped && !literalList(original)) return null;
   if (wrapped && !literal(original)) return null;
-  if (neighbor(current.records[first - 1], next[0]) || neighbor(current.records[first + 1], next.at(-1))) return null;
+  if (neighbor(current.records[first - 1], next[0]) || neighbor(current.records[first + 1], next.at(-1)) ||
+      !follower(to, current.records[first + 1])) return null;
   const records = current.records.slice(0, first);
   for (const record of recordIndex(local)) records.push({ ...record, from: from + record.from, to: from + record.to });
   const delta = replacement.length - original.length;
