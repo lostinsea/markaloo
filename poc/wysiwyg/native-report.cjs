@@ -362,9 +362,9 @@ async function timingCase(name, setup, action) {
       row.dispatch = at;
       const trigger = row.events.events.find(event => name === 'matrix-r7-enter' ? event.kind === 'keydown' && event.key === 'Enter' :
         name === 'matrix-r7-key' ? event.kind === 'keydown' && event.key === 'q' : event.kind === 'click');
-      const mutation = row.events.events.find(event => event.kind === 'mutation' && event.target !== 'SPAN' &&
+      const mutation = row.events.events.find(event => event.kind === 'mutation' && trigger && event.t >= trigger.t && event.target !== 'SPAN' &&
         (event.added || event.removed || event.target === '#text'));
-      const raf = row.events.events.find(event => event.kind === 'raf');
+      const raf = row.events.events.find(event => event.kind === 'raf' && trigger && event.t >= trigger.t);
       if (trigger && mutation) row.responseMs = Math.round((mutation.t - trigger.t) * 10) / 10;
       if (trigger && raf) row.rafMs = Math.round((raf.t - trigger.t) * 10) / 10;
       row.validation = await page('document.querySelector("#wysiwyg-surface [role=status]")?.dataset.validation');
@@ -542,12 +542,22 @@ async function main() {
         if (row.samples) groups.get(row.name).push(...row.samples.map(sample => sample.responseMs ?? sample.ms).filter(Number.isFinite));
         else if (Number.isFinite(row.responseMs ?? row.ms)) groups.get(row.name).push(row.responseMs ?? row.ms);
       }
-      fs.writeFileSync(path.join(out, 'timing-summary.json'), JSON.stringify(Object.fromEntries(
-        [...groups].map(([name, values]) => {
-          const summary = statistics(values);
-          return [name, { ...summary, ...(name.startsWith('matrix-r7-') && { endpoint: 'trusted event to first viewer mutation',
+      const summaries = Object.fromEntries([...groups].map(([name, values]) => {
+        const summary = statistics(values);
+        return [name, { ...summary, ...(name.startsWith('matrix-r7-') && name !== 'matrix-r7-chain' &&
+          { endpoint: 'trusted event to first viewer mutation',
             gate: { p50: 100, p95: 200, pass: summary.p50 <= 100 && summary.p95 <= 200 } }) }];
-        })), null, 2));
+      }));
+      fs.writeFileSync(path.join(out, 'timing-summary.json'), JSON.stringify(summaries, null, 2));
+      for (const [name, summary] of Object.entries(summaries)) {
+        if (summary.gate && !summary.gate.pass) {
+          for (const row of rows.filter(row => row.name === name)) {
+            row.status = 'FAIL';
+            row.error = `Aggregate R7 gate failed: p50 ${summary.p50} <= 100 ms, p95 ${summary.p95} <= 200 ms`;
+          }
+        }
+      }
+      write();
     }
     const unknown = caseFilter().filter(name => !rows.some(row => row.name === name));
     if (unknown.length) throw new Error(`Unknown native case: ${unknown.join(',')}`);
