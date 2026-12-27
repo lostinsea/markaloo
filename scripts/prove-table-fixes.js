@@ -3967,6 +3967,15 @@ const REVERTS = [
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
   {
+    id: "VISUAL-NATIVE-MERMAID-PAUSED", what: "redraw the whole document on a paused Mermaid blank seam",
+    file: RENDERER, suite: "test:visual-native-input",
+    from: "if (delta === 1 && source[prefix] === '\\n' && source === before.slice(0, prefix) + '\\n' + before.slice(prefix))",
+    to: "if (false && delta === 1 && source[prefix] === '\\n' && source === before.slice(0, prefix) + '\\n' + before.slice(prefix))",
+    expect: [/^native paused Mermaid seam preserves blank and paragraph deletion$/],
+    mustPass: [/^native editing moves are never dropped by global hover throttling$/],
+    requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
     id: "HEADING-FOLD-PENDING-SAVES",
     what: "pass only the latest pending Save to the heading fold paint",
     file: RENDERER, suite: "test:heading-folds",
@@ -37456,7 +37465,7 @@ function proveCompanionTranscriptRoles() {
       .map((r) => r.id)
       .join(",") ===
         "VISUAL-140-ADVANCED-OPEN-OWNERSHIP,VISUAL-140-ADVANCED-SEAM,VISUAL-140-LF-FIRST-KEY,VISUAL-140-WIDE-TABLE-LAYOUT," +
-        "VISUAL-NATIVE-MOUSE-THROTTLE,VISUAL-NATIVE-ADVANCED-HEADING-SEAM,VISUAL-NATIVE-TOC-WEIGHT,VISUAL-NATIVE-ADVANCED-HISTORY-CARET,VISUAL-NATIVE-MIXED-HISTORY,VISUAL-NATIVE-MERMAID-SEAM," +
+        "VISUAL-NATIVE-MOUSE-THROTTLE,VISUAL-NATIVE-ADVANCED-HEADING-SEAM,VISUAL-NATIVE-TOC-WEIGHT,VISUAL-NATIVE-ADVANCED-HISTORY-CARET,VISUAL-NATIVE-MIXED-HISTORY,VISUAL-NATIVE-MERMAID-SEAM,VISUAL-NATIVE-MERMAID-PAUSED," +
         "HEADING-FOLD-PENDING-SAVES,HEADING-FOLD-ADJACENT-HTML,HEADING-FOLD-TRANSFORMED-HTML,HEADING-FOLD-HIDDEN-RENDERED-TWIN," +
         "HEADING-FOLD-IGNORED-HTML-CLOSE,HEADING-FOLD-INEXACT-HTML-EDGES,HEADING-FOLD-UNAUTHORED-HTML-TAGS," +
         "HEADING-FOLD-APPEND-HTML-SIBLING,HEADING-FOLD-QUOTED-MARKER-DELETE,HEADING-FOLD-QUOTED-MARKER-DELETE-MODEL," +

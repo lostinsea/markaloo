@@ -114,4 +114,10 @@ check('native Advanced Mermaid seam is tried before fence replacement', () => {
   assert.ok(seam >= 0 && fence > seam && renderer.slice(seam, seam + 95).startsWith('if (patchAdvancedSeam'));
 });
 
-console.log(`=== ${checks.length}/6 passed ===`);
+check('native paused Mermaid seam preserves blank and paragraph deletion', () => {
+  assert.match(renderer, /if \(delta === 1 && source\[prefix\] === '\\n'/);
+  assert.match(renderer, /if \(paragraph && delta === -1/);
+  assert.match(renderer, /const mermaidParagraph = projection\.blocks\.find/);
+});
+
+console.log(`=== ${checks.length}/7 passed ===`);

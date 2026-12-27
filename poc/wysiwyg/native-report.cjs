@@ -389,6 +389,8 @@ async function main() {
       fs.writeFileSync(path.join(out, 'timing-summary.json'), JSON.stringify(Object.fromEntries(
         [...groups].map(([name, values]) => [name, statistics(values)])), null, 2));
     }
+    const unknown = caseFilter().filter(name => !rows.some(row => row.name === name));
+    if (unknown.length) throw new Error(`Unknown native case: ${unknown.join(',')}`);
     return;
   }
   await check('toc-font', async row => {
@@ -839,6 +841,32 @@ async function main() {
     await step('space-backspace', () => key('Backspace'), qx);
     await step('backspace', () => key('Backspace'), single);
     await step('final-backspace', () => key('Backspace'), source);
+  });
+  await check('advanced-mermaid-paused', async row => {
+    await advanced();
+    const source = await exact(), at = source.indexOf('\n\n```mermaid', source.indexOf('```mermaid', source.indexOf('## Diagrams')) + 1) + 1;
+    await rawCaret(at);
+    await page(`window.qaAdvanced=[];window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
+    const step = async (name, action, expected) => {
+      await page('window.qaAdvanced=[]');
+      const start = Date.now(); await action(); await ready(); await frames();
+      const roots = await page('window.qaAdvanced.filter(e=>e.target==="viewer").length');
+      row[name] = { ms: Date.now() - start, roots };
+      if (name === 'undo') row.debug = await page(`(()=>{const p=visualRendered;return {source:p.source.slice(195980,196015),blocks:p.blocks.filter(b=>b.from>195960&&b.from<196030).map(b=>({type:b.type,from:b.from,to:b.to,text:b.body.textContent.slice(0,20)})),expected:${q(expected)}.slice(195980,196015),entry:advancedPosition&&{source:advancedPosition.source.slice(195980,196015)},generation:renderGeneration};})()`);
+      assert.equal(await exact(), expected, name);
+      assert.equal(roots, 0, name);
+    };
+    const enter = source.slice(0, at) + '\n' + source.slice(at);
+    const single = source.slice(0, at) + '\nQ' + source.slice(at);
+    const qx = source.slice(0, at) + '\nQX' + source.slice(at);
+    await step('enter', () => key('Enter'), enter);
+    await delay(450);
+    await step('q', () => type('Q'), single);
+    await delay(450);
+    await step('x', () => type('X'), qx);
+    await delay(450);
+    await step('backspace', () => key('Backspace'), single);
+    await step('undo', () => key('Z', 2), source);
   });
   await check('advanced-native-caret', async row => {
     await advanced();

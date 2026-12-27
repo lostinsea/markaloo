@@ -7145,6 +7145,49 @@ function advancedSeamEdit(projection, source) {
   if (Math.abs(delta) > 128) return null;
   if (delta < 0) {
     const at = prefix, to = before.length - suffix;
+    const mermaidLeft = projection.blocks.findLast(block => block.type === 'mermaid' && block.to <= at);
+    const mermaidRight = projection.blocks.find(block => block.type === 'mermaid' && block.from >= to);
+    if (mermaidLeft && mermaidRight &&     /^\n{2,3}$/.test(source.slice(mermaidLeft.to, mermaidRight.from + delta)) &&
+        before.slice(mermaidLeft.to, mermaidRight.from).includes('\n')) {
+      const paragraph = projection.blocks.find(block => block.type === 'paragraph' &&
+        block.from >= mermaidLeft.to && block.to <= mermaidRight.from);
+      if (paragraph && (to === paragraph.to || at === paragraph.from) &&
+          source === before.slice(0, at) + before.slice(to)) {
+        return { at, insert: '', left: mermaidLeft, right: mermaidRight,
+          li: projection.blocks.indexOf(mermaidLeft), ri: projection.blocks.indexOf(mermaidRight),
+          removing: paragraph };
+      }
+    }
+  }
+  const paragraph = projection.blocks.find(block => block.type === 'paragraph' && block.from <= prefix &&
+    prefix <= block.to && projection.blocks[projection.blocks.indexOf(block) - 1]?.type === 'mermaid' &&
+    projection.blocks[projection.blocks.indexOf(block) + 1]?.type === 'mermaid');
+  if (paragraph && delta === -1 && before[prefix] &&
+      before.slice(paragraph.from, paragraph.to).length > 1 &&
+      source === before.slice(0, prefix) + before.slice(prefix + 1)) {
+    const index = projection.blocks.indexOf(paragraph);
+    return { at: prefix, insert: '', left: projection.blocks[index - 1], right: projection.blocks[index + 1],
+      li: index - 1, ri: index + 1, continuing: paragraph, deleting: true };
+  }
+  if (delta < 0) {
+    const at = prefix, to = before.length - suffix;
+    const leftMermaid = projection.blocks.findLast(block => block.type === 'mermaid' && block.to <= at);
+    const rightMermaid = projection.blocks.find(block => block.type === 'mermaid' && block.from >= to);
+    if (leftMermaid && rightMermaid && /^\n{3,4}$/.test(before.slice(leftMermaid.to, rightMermaid.from)) &&
+        source === before.slice(0, at) + before.slice(to) && to - at === 1 &&
+        (at === leftMermaid.to + 1 || at === leftMermaid.to + 2)) {
+      return { at, insert: '', left: leftMermaid, right: rightMermaid,
+        li: projection.blocks.indexOf(leftMermaid), ri: projection.blocks.indexOf(rightMermaid), blank: true };
+    }
+    const mermaidParagraph = projection.blocks.find(block => block.type === 'paragraph' &&
+      block.from <= at && at <= block.to && projection.blocks[projection.blocks.indexOf(block) - 1]?.type === 'mermaid' &&
+      projection.blocks[projection.blocks.indexOf(block) + 1]?.type === 'mermaid');
+    if (mermaidParagraph && at === mermaidParagraph.from && to === mermaidParagraph.to &&
+        source === before.slice(0, at) + before.slice(to)) {
+      const index = projection.blocks.indexOf(mermaidParagraph);
+      return { at, insert: '', left: projection.blocks[index - 1], right: projection.blocks[index + 1],
+        li: index - 1, ri: index + 1, removing: mermaidParagraph };
+    }
     const paragraph = projection.blocks.find(block => block.type === 'paragraph' && block.from === at && block.to === to);
     const index = projection.blocks.indexOf(paragraph);
     const left = projection.blocks[index - 1], right = projection.blocks[index + 1];
@@ -7155,6 +7198,28 @@ function advancedSeamEdit(projection, source) {
       return { at, insert: '', left, right, li: index - 1, ri: index + 1, removing: paragraph };
     }
     return null;
+  }
+  if (delta === 1 && source[prefix] === '\n' && source === before.slice(0, prefix) + '\n' + before.slice(prefix)) {
+    const left = projection.blocks.findLast(block => block.to <= prefix && block.type === 'mermaid');
+    const right = projection.blocks.find(block => block.from >= prefix && block.type === 'mermaid');
+    if (left && right && before.slice(left.to, right.from) === '\n\n' &&
+        (prefix === left.to + 1 || prefix === left.to + 2)) {
+      return { at: prefix, insert: '\n', left, right, li: projection.blocks.indexOf(left),
+        ri: projection.blocks.indexOf(right), blank: true };
+    }
+  }
+  if (paragraph && delta !== 0 && /^[A-Za-z]$/.test(source.slice(prefix, prefix + delta))) {
+    const index = projection.blocks.indexOf(paragraph);
+    return { at: prefix, insert: source.slice(prefix, prefix + delta), left: projection.blocks[index - 1],
+      right: projection.blocks[index + 1], li: index - 1, ri: index + 1, continuing: paragraph };
+  }
+  if (delta === 1 && /^[A-Za-z]$/.test(source[prefix])) {
+    const at = prefix;
+    const left = projection.blocks.findLast(block => block.type === 'mermaid' && block.to <= at);
+    const right = projection.blocks.find(block => block.type === 'mermaid' && block.from >= at);
+    if (left && right && before.slice(left.to, right.from) === '\n\n\n' &&
+        at === left.to + 2) return { at, insert: source[prefix], left, right, li: projection.blocks.indexOf(left),
+          ri: projection.blocks.indexOf(right), mermaidText: true };
   }
   for (let at = Math.max(1, prefix - 3); at <= Math.min(before.length - 1, prefix + 3); at++) {
     if (before.slice(at - 1, at + 1) !== '\n\n') continue;
@@ -7173,7 +7238,27 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
   const seam = advancedSeamEdit(projection, source);
   if (!seam || projection !== visualRendered || projection.generation !== generation - 1 ||
       !ownsAdvancedPreview(entry, owner)) return false;
-  const { at, insert, left, right, li, ri, removing } = seam;
+  const { at, insert, left, right, li, ri, removing, blank, continuing, mermaidText, deleting } = seam;
+  if (blank) {
+    if (generation !== renderGeneration || projection !== visualRendered || !ownsAdvancedPreview(entry, owner)) return true;
+    visualRendered = { ...admitVisualProjectionRange(projection, ri, 0, [], source, true), generation };
+    _lastRenderedContent = source;
+    if (window.visualAdvancedModes) window.visualAdvancedModes.push('seam-local');
+    return true;
+  }
+  if (continuing) {
+    const body = continuing.body, old = body.textContent, text = deleting ? old.slice(0, -1) : old + insert;
+    if (!isCanonicalPlainText(body)) return false;
+    beginProjectedViewerMutation();
+    body.firstChild.data = text;
+    const canonical = plainTextCanonical('p', text);
+    body.dataset.blockHash = canonical.dataset.blockHash;
+    visualCanonical.set(body, canonical.outerHTML);
+    visualRendered = { ...admitVisualProjection(projection, continuing, body, 'paragraph', source, true), generation };
+    _lastRenderedContent = source;
+    if (window.visualAdvancedModes) window.visualAdvancedModes.push('seam-local');
+    return true;
+  }
   if (removing) {
     if (!viewer.contains(removing.body) || !isCanonicalPlainText(removing.body)) return false;
     beginProjectedViewerMutation();
@@ -7202,7 +7287,7 @@ function patchAdvancedSeam(entry, projection, generation, permit, owner, source)
     return body;
   };
   let replacement, index, count, body;
-  if (standalone || left.type === 'mermaid' && right.type === 'mermaid' && insert.length === 1) {
+  if (standalone || mermaidText || left.type === 'mermaid' && right.type === 'mermaid' && insert.length === 1) {
     body = paragraph();
     index = ri; count = 0; replacement = [{ body, from: at + (standalone ? 1 : 0),
       to: at + (standalone ? insert.length - 1 : insert.length), type: 'paragraph' }];
