@@ -7545,6 +7545,20 @@ async function patchAdvancedMermaid(entry, projection, generation, owner, source
     ownsAdvancedPreview(entry, owner) && pre.parentElement === wrapper && pre.firstElementChild === original;
   const geometry = { ...mermaidDocumentMeasurement(pre, next), width: viewerMermaidColumnWidth() };
   if (!(geometry.width > 0)) return false;
+  if (patchAdvancedMermaidLabel(pre, original, before, source, range)) {
+    if (!current()) return false;
+    pre.dataset.mermaidSrc = next;
+    pre.dataset.blockHash = canonical.dataset.blockHash;
+    visualCanonical.set(pre, canonical.outerHTML);
+    diagramFenceBodies.set(pre, canonical.innerHTML);
+    rememberReadingMermaidSvg(pre);
+    mermaidSvgCache.set(next, pre.innerHTML);
+    applyMermaidBreakout(publishBreakoutBudget(), false, wrapper);
+    visualRendered = { ...admitVisualProjection(projection, block, pre, block.type, source, true), generation };
+    _lastRenderedContent = source;
+    tocTracking.invalidate();
+    return true;
+  }
   const [measured] = await queueMermaidWork(() =>
     measureMermaidAtDocumentScale([geometry], { suppressErrors: false }, current));
   if (!measured || !current() || measured.clone.children.length !== 1) return false;
@@ -7563,6 +7577,41 @@ async function patchAdvancedMermaid(entry, projection, generation, owner, source
   visualRendered = { ...admitVisualProjection(projection, block, pre, block.type, source, true), generation };
   _lastRenderedContent = source;
   tocTracking.invalidate();
+  return true;
+}
+
+function patchAdvancedMermaidLabel(pre, svg, before, source, range) {
+  const delta = source.length - before.length;
+  const oldLines = before.slice(range.from, range.to).split('\n');
+  const newLines = source.slice(range.from, range.to + delta).split('\n');
+  if (oldLines.length !== newLines.length) return false;
+  const changed = oldLines.map((line, index) => line === newLines[index] ? -1 : index).filter(index => index >= 0);
+  if (changed.length !== 1) return false;
+  const index = changed[0];
+  const pattern = /^\s*([A-Za-z_][\w-]*)\s*\["([A-Za-z0-9 _.,:;!?()-]+)"\](.*)$/;
+  const old = pattern.exec(oldLines[index]), next = pattern.exec(newLines[index]);
+  if (!old || !next || old[1] !== next[1] || old[3] !== next[3] || old[2] === next[2]) return false;
+  const nodes = [...svg.querySelectorAll('g.node')].filter(node =>
+    node.id === old[1] || node.id.includes(`-${old[1]}-`));
+  if (nodes.length !== 1) return false;
+  const node = nodes[0], label = node.querySelector('.nodeLabel') || node.querySelector('text');
+  const rect = node.querySelector('rect');
+  if (!label || !rect || label.textContent.trim() !== old[2]) return false;
+  const style = getComputedStyle(label), canvas = document.createElement('canvas').getContext('2d');
+  if (!canvas) return false;
+  canvas.font = style.font || `${style.fontSize} ${style.fontFamily}`;
+  const oldWidth = canvas.measureText(old[2]).width, newWidth = canvas.measureText(next[2]).width;
+  const scale = label.currentCSSZoom || 1;
+  const foreign = label.closest?.('foreignObject');
+  const labelWidth = foreign?.width?.baseVal?.value || Number(foreign?.getAttribute?.('width')) ||
+    label.getBoundingClientRect().width / scale;
+  const nodeWidth = rect.width?.baseVal?.value || Number(rect.getAttribute?.('width')) ||
+    rect.getBoundingClientRect().width / scale;
+  if (!(oldWidth > 0 && newWidth > 0 && labelWidth > 0 && nodeWidth > labelWidth) ||
+      newWidth > labelWidth + (nodeWidth - labelWidth) / 2) return false;
+  beginProjectedViewerMutation();
+  label.textContent = next[2];
+  if (label.getAttribute('aria-label') === old[2]) label.setAttribute('aria-label', next[2]);
   return true;
 }
 

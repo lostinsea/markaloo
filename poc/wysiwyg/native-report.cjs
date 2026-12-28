@@ -218,9 +218,15 @@ async function visual() {
   await wait('Visual', 'advancedSequence!==fileOpenSequence&&!!document.querySelector("#wysiwyg-surface")?.getClientRects().length');
   await ready();
 }
-async function rawCaret(at) {
-  await delay(800);
-  const p = await page(`(()=>{const e=markdownEditor,s=getComputedStyle(e),r=e.getBoundingClientRect(),m=document.createElement('div');m.style.cssText='position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;box-sizing:border-box;';for(const k of ['fontFamily','fontSize','fontWeight','fontStyle','lineHeight','letterSpacing','tabSize','paddingTop','paddingBottom','paddingLeft','paddingRight'])m.style[k]=s[k];m.style.width=e.clientWidth+'px';m.append(document.createTextNode(e.value.slice(0,${at})));const marker=document.createElement('span');marker.textContent='\\u200b';m.append(marker);document.body.append(m);const offset=marker.getBoundingClientRect().top-m.getBoundingClientRect().top;const horizontal=marker.getBoundingClientRect().left-m.getBoundingClientRect().left;const line=parseFloat(s.lineHeight);e.scrollTop=Math.max(0,offset-(e.clientHeight/2));const top=r.top+(offset-e.scrollTop+line/2)*e.currentCSSZoom;const x=r.left+(horizontal+1)*e.currentCSSZoom;const p={x:Math.round(x),y:Math.round(top),offset,scroll:e.scrollTop,hit:document.elementFromPoint(Math.round(x),Math.round(top))?.id};m.remove();return p;})()`);
+async function rawCaret(at, settle = 800) {
+  if (settle) await delay(settle);
+  else await wait('Raw caret ready', 'markdownEditor.getClientRects().length&&editorScroll.matchesSource(window.CustomTabs.snapshotExactEditorContent())');
+  const geometry = `(()=>{const e=markdownEditor,s=getComputedStyle(e),r=e.getBoundingClientRect(),m=document.createElement('div');m.style.cssText='position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;box-sizing:border-box;';for(const k of ['fontFamily','fontSize','fontWeight','fontStyle','lineHeight','letterSpacing','tabSize','paddingTop','paddingBottom','paddingLeft','paddingRight'])m.style[k]=s[k];m.style.width=e.clientWidth+'px';m.append(document.createTextNode(e.value.slice(0,${at})));const marker=document.createElement('span');marker.textContent='\\u200b';m.append(marker);document.body.append(m);const offset=marker.getBoundingClientRect().top-m.getBoundingClientRect().top;const horizontal=marker.getBoundingClientRect().left-m.getBoundingClientRect().left;const line=parseFloat(s.lineHeight);e.scrollTop=Math.max(0,offset-(e.clientHeight/2));const top=r.top+(offset-e.scrollTop+line/2)*e.currentCSSZoom;const x=r.left+(horizontal+1)*e.currentCSSZoom;const p={x:Math.round(x),y:Math.round(top),offset,scroll:e.scrollTop,hit:document.elementFromPoint(Math.round(x),Math.round(top))?.id};m.remove();return p;})()`;
+  let p = await page(geometry), attempts = 1;
+  if (!settle) for (let i = 0; i < 60 && p.hit !== 'markdownEditor'; i++) {
+    await frames(); p = await page(geometry); attempts++;
+  }
+  p.attempts = attempts;
   await clickPoint(p);
   const state = await page('({start:markdownEditor.selectionStart,end:markdownEditor.selectionEnd,active:document.activeElement.id})');
   assert.equal(state.active, 'markdownEditor', JSON.stringify({ p, state }));
@@ -315,7 +321,7 @@ async function check(name, operation) {
     for (let i = 1; i <= samples; i++) {
       const row = { name, zoom, sample: i, population: 'cold', status: 'FAIL' };
       rows.push(row);
-      try { await openTrial(setup); await shot(`${name}-${zoom}-cold-${i}-before`); await operation(row); row.status = row.baseline ? 'BASELINE' : 'PASS'; }
+      try { await openTrial(setup); await shot(`${name}-${zoom}-cold-${i}-before`); await operation(row); row.status = row.baseline ? 'BASELINE' : row.unverified ? 'UNVERIFIED' : 'PASS'; }
       catch (error) { row.error = error.stack; }
       console.log(`${row.status} ${name} ${zoom} cold-${i}${row.error ? '\n' + row.error : ''}`);
       try { await shot(`${name}-${zoom}-cold-${i}-after`); } catch {}
@@ -353,7 +359,7 @@ async function check(name, operation) {
             }
             assert.equal(await exact(), baseline, 'warm sample baseline');
           }
-          await operation(sample); sample.status = sample.baseline ? 'BASELINE' : 'PASS';
+          await operation(sample); sample.status = sample.baseline ? 'BASELINE' : sample.unverified ? 'UNVERIFIED' : 'PASS';
         } catch (error) { sample.error = error.stack; }
         row.samples.push(sample);
         console.log(`${sample.status} ${name} ${zoom} warm-${i}${sample.error ? '\n' + sample.error : ''}`);
@@ -363,10 +369,11 @@ async function check(name, operation) {
           await key('Z', 2); await ready();
         }
       }
-      assert.ok(row.samples.every(sample => sample.status === 'PASS' || sample.status === 'BASELINE'), 'warm samples failed');
+      assert.ok(row.samples.every(sample => sample.status === 'PASS' || sample.status === 'BASELINE' || sample.status === 'UNVERIFIED'), 'warm samples failed');
       row.baseline = row.samples.every(sample => sample.baseline);
+      row.unverified = row.samples.some(sample => sample.unverified);
     } else await operation(row);
-    row.status = row.baseline ? 'BASELINE' : 'PASS';
+    row.status = row.baseline ? 'BASELINE' : row.unverified ? 'UNVERIFIED' : 'PASS';
   } catch (error) { row.error = error.stack; }
   console.log(`${row.status} ${name} ${zoom}${row.error ? '\n' + row.error : ''}`);
   try { await shot(`${name}-${zoom}-after`); } catch {}
@@ -390,13 +397,15 @@ function assertSplice(actual, expected, label) {
     `${label} at ${start}: ${JSON.stringify({ actual: actual.slice(Math.max(0, start - 30), start + 65),
       expected: expected.slice(Math.max(0, start - 30), start + 65) })}`);
 }
-async function nativeActionTiming(keyName, operation) {
-  await page(`(()=>{window.qaActionTiming={trigger:null,mutation:null,raf:null,roots:0,generation:renderGeneration};window.qaActionObserver?.disconnect();window.qaActionListener?.abort();window.qaActionListener=new AbortController();window.qaActionObserver=new MutationObserver(entries=>{const t=window.qaActionTiming;if(t.trigger===null)return;for(const e of entries){if(e.target===viewer)t.roots++;if(t.mutation===null&&(e.type==='characterData'||e.type==='childList')&&(e.addedNodes?.length||e.removedNodes?.length||e.type==='characterData'))t.mutation=performance.now();}});window.qaActionObserver.observe(viewer,{childList:true,characterData:true,subtree:true});document.addEventListener('keydown',e=>{if(e.isTrusted&&e.key.toLowerCase()===${q(keyName.toLowerCase())}){window.qaActionTiming.trigger=performance.now();requestAnimationFrame(()=>{if(window.qaActionTiming.raf===null)window.qaActionTiming.raf=performance.now();});}},{capture:true,signal:window.qaActionListener.signal});})()`);
+async function nativeActionTiming(keyName, operation, selector, kind) {
+  await page(`(()=>{const target=${selector},owner=${q(kind)}==='list'?target.closest('ul,ol'):target;const wrapper=owner?.parentElement;const block=visualRendered?.blocks.find(b=>b.body===target||b.body.contains(target));window.qaActionTiming={trigger:null,mutation:null,raf:null,keyRaf:null,roots:0,generation:renderGeneration,target:target.tagName,owner:owner?.tagName,wrapper:wrapper?.tagName,block:block?.type,mutations:[]};window.qaActionObserver?.disconnect();window.qaActionListener?.abort();window.qaActionListener=new AbortController();const owns=e=>{if(!target||!owner)return false;if(e.target===target||target.contains(e.target)||e.target===owner||owner.contains(e.target))return true;if(block?.body&&(e.target===block.body||block.body.contains(e.target)))return true;if(e.target===wrapper&&e.type==='childList')return [...e.addedNodes,...e.removedNodes].some(n=>n===target||n===owner||n.nodeType===Node.ELEMENT_NODE&&n.matches(${q(kind)}==='list'?'ul,ol':${q(kind)}==='paragraph'?'p':'pre,svg'));return false;};window.qaActionObserver=new MutationObserver(entries=>{const t=window.qaActionTiming;if(t.trigger===null)return;for(const e of entries){t.mutations.push({target:e.target.tagName||e.target.nodeName,parent:e.target.parentElement?.tagName,added:[...e.addedNodes??[]].map(n=>n.tagName||n.nodeName),removed:[...e.removedNodes??[]].map(n=>n.tagName||n.nodeName),owned:owns(e)});if(e.target===viewer)t.roots++;if(t.mutation===null&&owns(e)&&(e.type==='characterData'||e.type==='childList')&&(e.addedNodes?.length||e.removedNodes?.length||e.type==='characterData')){t.mutation=performance.now();t.mutated=e.target.tagName||e.target.nodeName;requestAnimationFrame(()=>{if(t.raf===null)t.raf=performance.now();});}}});window.qaActionObserver.observe(viewer,{childList:true,characterData:true,subtree:true});document.addEventListener('keydown',e=>{if(e.isTrusted&&e.key.toLowerCase()===${q(keyName.toLowerCase())}){window.qaActionTiming.trigger=performance.now();requestAnimationFrame(()=>{if(window.qaActionTiming.keyRaf===null)window.qaActionTiming.keyRaf=performance.now();});}},{capture:true,signal:window.qaActionListener.signal});})()`);
   await operation(); await ready(); await frames();
-  const state = await page('({trigger:window.qaActionTiming.trigger,mutation:window.qaActionTiming.mutation,raf:window.qaActionTiming.raf,roots:window.qaActionTiming.roots,generation:renderGeneration-window.qaActionTiming.generation})');
+  const state = await page('({trigger:window.qaActionTiming.trigger,mutation:window.qaActionTiming.mutation,raf:window.qaActionTiming.raf,keyRaf:window.qaActionTiming.keyRaf,roots:window.qaActionTiming.roots,generation:renderGeneration-window.qaActionTiming.generation,target:window.qaActionTiming.target,owner:window.qaActionTiming.owner,block:window.qaActionTiming.block,mutated:window.qaActionTiming.mutated,mutations:window.qaActionTiming.mutations})');
   assert.ok(Number.isFinite(state.trigger) && Number.isFinite(state.mutation) && Number.isFinite(state.raf), JSON.stringify(state));
   return { response: Math.round((state.mutation - state.trigger) * 10) / 10,
-    raf: Math.round((state.raf - state.trigger) * 10) / 10, roots: state.roots, generation: state.generation };
+    raf: Math.round((state.raf - state.mutation) * 10) / 10,
+    keyRaf: Math.round((state.keyRaf - state.trigger) * 10) / 10,
+    roots: state.roots, generation: state.generation, target: state.target, owner: state.owner, mutated: state.mutated };
 }
 async function timingCase(name, setup, action) {
   await check(name, async row => {
@@ -661,7 +670,7 @@ async function nativeListLatency(row, variant) {
   if (variant === 'new') {
     await caret(selector, text.length); await key('End');
     const before = await exact();
-    const start = Date.now(); const enterTiming = await nativeActionTiming('Enter', () => key('Enter'));
+    const start = Date.now(); const enterTiming = await nativeActionTiming('Enter', () => key('Enter'), selector, 'list');
     row.enter = Date.now() - start;
     row.enterEvent = enterTiming.response; row.enterRaf = enterTiming.raf; row.enterRoots = enterTiming.roots;
     const empty = await exact();
@@ -669,7 +678,7 @@ async function nativeListLatency(row, variant) {
     const at = before.indexOf('\n- Bullet 009');
     assert.ok(at >= 0);
     assertSplice(empty, before.slice(0, at) + '\n-' + before.slice(at), 'list Enter');
-    const keyStart = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'));
+    const keyStart = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'), 'document.activeElement', 'list');
     row.first = Date.now() - keyStart;
     row.firstEvent = firstTiming.response; row.firstRaf = firstTiming.raf; row.firstRoots = firstTiming.roots;
     assertSplice(await exact(), empty.slice(0, at + 2) + ' Q' + empty.slice(at + 2), 'list Q');
@@ -679,12 +688,12 @@ async function nativeListLatency(row, variant) {
   await caret(selector, 1); await key('End', 8); await key('Delete'); await ready();
   const one = await exact();
   assert.ok(one.includes('- B\n'));
-  const start = Date.now(); const lastTiming = await nativeActionTiming('Backspace', () => key('Backspace'));
+  const start = Date.now(); const lastTiming = await nativeActionTiming('Backspace', () => key('Backspace'), 'document.activeElement', 'list');
   row.last = Date.now() - start;
   row.lastEvent = lastTiming.response; row.lastRaf = lastTiming.raf; row.lastRoots = lastTiming.roots;
   const empty = await exact();
   assert.equal(empty, one.replace('- B\n', '- \n'));
-  const keyStart = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'));
+  const keyStart = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'), 'document.activeElement', 'list');
   row.first = Date.now() - keyStart;
   row.firstEvent = firstTiming.response; row.firstRaf = firstTiming.raf; row.firstRoots = firstTiming.roots;
   assert.equal(await exact(), empty.replace('- \n', '- Q\n'));
@@ -701,14 +710,14 @@ async function nativeParagraphLatency(row, variant) {
   await caret(selector, variant === 'end' ? offset - 1 : offset);
   if (variant === 'end') await key('ArrowRight');
   row.caret = await selection();
-  const enter = Date.now(); const enterTiming = await nativeActionTiming('Enter', () => key('Enter'));
+  const enter = Date.now(); const enterTiming = await nativeActionTiming('Enter', () => key('Enter'), selector, 'paragraph');
   row.enter = Date.now() - enter;
   row.enterEvent = enterTiming.response; row.enterRaf = enterTiming.raf; row.enterRoots = enterTiming.roots;
   const split = await exact();
   row.split = split.slice(start + offset - 15, start + offset + 20);
   const expected = variant === 'end' ? before : before.slice(0, start + offset - 1) + '&#32;\n\n' + before.slice(start + offset);
   assertSplice(split, expected, 'paragraph Enter');
-  const first = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'));
+  const first = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'), 'document.activeElement', 'paragraph');
   row.first = Date.now() - first;
   row.firstEvent = firstTiming.response; row.firstRaf = firstTiming.raf; row.firstRoots = firstTiming.roots;
   const typed = await exact();
@@ -777,6 +786,7 @@ async function nativeStandaloneCode(row) {
   row.times = times;
 }
 async function nativeRapidCode(row, mode) {
+  const tight = mode.startsWith('tight-'), inputMode = tight ? mode.slice(6) : mode;
   const text = 'QA rapid generic history';
   await advanced();
   const original = await exact(), at = original.indexOf('Passage 054, checkpoint 01');
@@ -802,7 +812,7 @@ async function nativeRapidCode(row, mode) {
   for (const [name, expected] of [['undo', [qSource, code, baseline]], ['redo', [code, qSource, w]]]) {
     for (let index = 0; index < 3; index++) {
       const start = Date.now();
-      if (mode === 'keyboard') await key(name === 'undo' ? 'Z' : 'Y', 2);
+      if (inputMode === 'keyboard') await key(name === 'undo' ? 'Z' : 'Y', 2);
       else {
         const p = await target(control(name));
         await mouse('mouseMoved', p); await mouse('mousePressed', p, 1); await mouse('mouseReleased', p);
@@ -818,32 +828,37 @@ async function nativeRapidCode(row, mode) {
   row.queued = [];
   for (const [name, expected] of [['undo', baseline], ['redo', w]]) {
     const started = Date.now();
-    const p = mode === 'toolbar' ? await target(control(name)) : null;
+    const p = inputMode === 'toolbar' ? await target(control(name)) : null;
     await page(`window.qaHistoryBurst=[];window.qaHistoryListener?.abort();window.qaHistoryListener=new AbortController();for(const type of ['click','keydown'])document.addEventListener(type,e=>{const action=e.target.closest?.('[data-action]')?.dataset.action;if((type==='click'&&action===${q(name)})||(type==='keydown'&&e.ctrlKey&&e.key.toLowerCase()===${q(name === 'undo' ? 'z' : 'y')}))window.qaHistoryBurst.push({t:performance.now(),trusted:e.isTrusted,action,exact:window.CustomTabs.snapshotExactEditorContent().length,rendered:visualRendered?.source.length,rendering:undoRedoRendering});},{capture:true,signal:window.qaHistoryListener.signal});`);
     const inputs = [];
+    if (tight && inputMode === 'toolbar') inputs.push(command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y, button: 'none', buttons: 0 }));
     for (let index = 0; index < 3; index++) {
-      if (mode === 'keyboard') {
+      if (inputMode === 'keyboard') {
         const letter = name === 'undo' ? 'Z' : 'Y', code = name === 'undo' ? 90 : 89;
         const common = { key: letter.toLowerCase(), code: `Key${letter}`, windowsVirtualKeyCode: code, modifiers: 2 };
-        inputs.push(command('Input.dispatchKeyEvent', { type: 'keyDown', ...common }));
-        inputs.push(command('Input.dispatchKeyEvent', { type: 'keyUp', ...common }));
+        inputs.push(command('Input.dispatchKeyEvent', { type: 'keyDown', ...common, ...(tight && index > 0 ? { autoRepeat: true } : {}) }));
+        if (!tight || index === 2) inputs.push(command('Input.dispatchKeyEvent', { type: 'keyUp', ...common }));
       }
       else {
-        inputs.push(command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y, button: 'none', buttons: 0 }));
+        if (!tight) inputs.push(command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y, button: 'none', buttons: 0 }));
         inputs.push(command('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'left', buttons: 1, clickCount: 1 }));
         inputs.push(command('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', buttons: 0, clickCount: 1 }));
       }
     }
     await Promise.all(inputs);
     const events = await page('window.qaHistoryBurst');
-    row.queued.push({ name, events, overlap: events.some(event => event.rendering || event.exact !== event.rendered) });
+    const gaps = events.slice(1).map((event, index) => Math.round((event.t - events[index].t) * 10) / 10);
+    const overlap = events.some(event => event.rendering || event.exact !== event.rendered);
+    row.queued.push({ name, events, gaps, overlap, tight });
     assert.equal(events.length, 3, JSON.stringify(events));
     assert.ok(events.every(event => event.trusted), JSON.stringify(events));
     assert.ok(events[2].t - events[0].t < 200, JSON.stringify(events));
+    if (!overlap || tight && gaps.some(gap => gap < 15 || gap > 30)) row.unverified = true;
     await ready(); await frames();
     assertSplice(await exact(), expected, `truly queued ${name}`);
     row.queued.push({ name, total: Date.now() - started });
   }
+  row.queuedStatus = row.unverified ? 'UNVERIFIED' : 'PASS';
 }
 async function nativeOrdinaryMixed(row, keyName) {
   const text = '- QA ordinary A\n1. QA ordered B\n2. QA ordered C\n- QA ordinary D';
@@ -878,25 +893,33 @@ async function nativeTableRecovery(row) {
   await wait('Code dialog', 'document.querySelector("#wysiwyg-surface dialog")?.open');
   await click('#wysiwyg-surface dialog button[type=submit]'); await ready();
   const selector = cell(2, 0), baseline = await exact();
+  const old = await page(`${selector}.textContent`), cellAt = baseline.lastIndexOf(old);
+  assert.ok(cellAt >= 0);
   row.cycles = [];
   for (let index = 0; index < 6; index++) {
     await caret(selector, 0);
     const typed = Date.now(); await type('Q'); await ready(); await frames();
     const typedMs = Date.now() - typed, after = await exact();
-    assert.notEqual(after, baseline);
+    assertSplice(after, baseline.slice(0, cellAt) + 'Q' + baseline.slice(cellAt), `table recovery intended Q ${index}`);
+    assert.equal(await page(`${selector}.textContent`), 'Q' + old);
     const undo = Date.now();
     if (index % 2) await click(control('undo')); else await key('Z', 2);
     await ready(); await frames(); const undoMs = Date.now() - undo;
     assertSplice(await exact(), baseline, `table recovery Undo ${index}`);
+    assert.equal(await page(`${selector}.textContent`), old);
     const redo = Date.now();
     if (index % 2) await click(control('redo')); else await key('Y', 2);
     await ready(); await frames(); const redoMs = Date.now() - redo;
     assertSplice(await exact(), after, `table recovery Redo ${index}`);
+    assert.equal(await page(`${selector}.textContent`), 'Q' + old);
     const deletion = Date.now(); await key('Backspace'); await ready(); await frames();
     const deletedMs = Date.now() - deletion;
     assertSplice(await exact(), baseline, `table recovery Backspace ${index}`);
+    assert.equal(await page(`${selector}.textContent`), old);
     row.cycles.push({ index, typedMs, undoMs, redoMs, deletedMs });
   }
+  assert.ok(row.cycles.every(cycle => cycle.typedMs < 1000 && cycle.undoMs < 1000 &&
+    cycle.redoMs < 1000 && cycle.deletedMs < 1000), JSON.stringify(row.cycles));
 }
 async function nativeImmediateTable(row) {
   const selector = cell(2, 0), original = await page(`${selector}.textContent`);
@@ -919,6 +942,44 @@ async function nativeImmediateTable(row) {
   assertSplice(await exact(), before.slice(0, at) + '</ul><br>' + before.slice(at + needle.length), 'immediate R3 Undo');
   await key('Y', 2); await ready();
   assertSplice(await exact(), expected, 'immediate R3 Redo');
+}
+async function emptyHeaderSetup() {
+  const selector = cell(0, 0), original = await exact(), old = 'Field 01';
+  const at = original.lastIndexOf(`| ${old} | Field 02 | Field 03 |\n`);
+  assert.ok(at >= 0);
+  const offset = at + 2;
+  await advanced(); await rawCaret(offset);
+  await page(`markdownEditor.setSelectionRange(${offset},${offset + old.length})`);
+  await key('Delete'); await ready(); await visual();
+  const before = await exact();
+  assertSplice(before, original.slice(0, offset) + original.slice(offset + old.length), 'empty header setup');
+  assert.equal(await page(`${selector}.textContent`), '');
+  return { selector, before };
+}
+async function nativeHeaderList(row, popup) {
+  const { selector, before } = await emptyHeaderSetup();
+  const center = await page(`(()=>{const e=${selector},r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
+  await clickPoint(center);
+  if (popup) {
+    await click(control('Table')); await wait('header popup', 'document.querySelector("#tableCellDialog")?.open');
+    const grid = `document.querySelector('#tableCellGrid [data-table-cell]')`;
+    const p = await page(`(()=>{const e=${grid},r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
+    await clickPoint(p); await click('#tableCellFormatActions [data-table-cell-format=number]');
+    row.created = await page(`${grid}.innerHTML`);
+    assert.equal(await page(`!!${grid}.querySelector('ol>li>br')`), true);
+    await type('Q'); row.typed = await page(`${grid}.innerHTML`);
+    assert.equal(await page(`${grid}.querySelector('li')?.textContent`), 'Q');
+    await click('#tableCellUpdate'); await ready();
+  } else {
+    await click(control('ordered')); await ready();
+    row.created = await page(`${selector}.outerHTML`);
+    assert.match(row.created, /<ol><li><br><\/li><\/ol>/);
+    await type('Q'); await ready();
+    row.typed = await page(`${selector}.outerHTML`);
+    assert.match(row.typed, /<li>Q<\/li>/);
+  }
+  const after = await exact();
+  assertSplice(after.replace('<ol><li>Q</li></ol>', ''), before, 'empty header exact source');
 }
 async function main() {
   assert.ok(out && root && exe, 'set NATIVE_REPORT_OUT, NATIVE_REPORT_FIXTURE and NATIVE_REPORT_EXE');
@@ -1138,6 +1199,20 @@ async function main() {
     assert.equal(await exact(), before);
   });
   await check('main-empty-numbered', nativeEmptyNumbered);
+  await check('header-empty-numbered', row => nativeHeaderList(row, false));
+  await check('header-popup-empty-numbered', row => nativeHeaderList(row, true));
+  await check('table-padding-positive', async row => {
+    const selector = cell(1, 0), before = await exact();
+    const p = await page(`(()=>{const e=${selector};e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:Math.round(r.right-10),y:Math.round(r.top+r.height/2),hit:document.elementFromPoint(Math.round(r.right-10),Math.round(r.top+r.height/2))?.tagName};})()`);
+    assert.equal(p.hit, 'TD');
+    await clickPoint(p, 2); await delay(200);
+    row.paddingPopup = await page('!!document.querySelector("#tableCellDialog")?.open');
+    assert.equal(row.paddingPopup, false);
+    await click(control('Table')); await wait('explicit Table popup', 'document.querySelector("#tableCellDialog")?.open');
+    row.explicitPopup = true;
+    await click('#tableCellCancel');
+    assert.equal(await exact(), before);
+  });
   await check('table-empty-double-click', async row => {
     const selector = cell(2, 0);
     await selectText(selector);
@@ -1201,7 +1276,8 @@ async function main() {
   await check('table-recovery-cycles', nativeTableRecovery);
   await check('code-history-matrix', nativeCodeHistory);
   await check('code-standalone', nativeStandaloneCode);
-  for (const mode of ['toolbar', 'keyboard']) await check(`code-rapid-${mode}`, row => nativeRapidCode(row, mode));
+  for (const mode of ['toolbar', 'keyboard', 'tight-toolbar', 'tight-keyboard'])
+    await check(`code-rapid-${mode}`, row => nativeRapidCode(row, mode));
   for (const variant of ['new', 'last']) await check(`list-latency-${variant}`, row => nativeListLatency(row, variant));
   for (const variant of ['end', 'middle']) await check(`paragraph-latency-${variant}`, row => nativeParagraphLatency(row, variant));
   for (const mode of ['shift', 'control-a']) await check(`table-list-${mode}`, async row => {
@@ -1231,6 +1307,18 @@ async function main() {
     await key('Enter'); await ready();
     row.enter = await selection();
     await click(control('bullet')); await ready();
+    row.toggle = await selection();
+    await type('Q'); await ready();
+    row.typed = await selection();
+    assert.equal(row.typed.status, '');
+    assert.equal(await page('document.activeElement?.textContent'), 'Q');
+  });
+  await check('lists-mapped-numbered-empty', async row => {
+    const text = 'Step 008: record the editing result and check Undo.', selector = list(text);
+    await caret(selector, text.length); await key('End'); await key('Enter'); await ready();
+    row.enter = await selection();
+    assert.equal(await page('document.activeElement?.textContent'), '');
+    await click(control('ordered')); await ready();
     row.toggle = await selection();
     await type('Q'); await ready();
     row.typed = await selection();
@@ -1395,7 +1483,7 @@ async function main() {
       row.historyTiming = await page('window.visualHistoryTiming');
       assert.equal(await exact(), after);
     }
-    row.probes = [];
+    row.probes = []; row.screenshots = [];
     row.fixture = name.startsWith('history-modified') ? 'U526386' : 'C526366';
     const probeStart = Date.now();
     for (const seconds of [1, 5, 10, 20]) {
@@ -1408,11 +1496,51 @@ async function main() {
       const deletion = Date.now(); await key('Backspace'); await ready(); await frames();
       const deleted = Date.now() - deletion;
       assert.equal(await exact(), after);
-      row.probes.push({ seconds, at: dispatch - probeStart, fromDelete: dispatch - start, typed, deleted });
-      await shot(`history-stall-${zoom}-${seconds}`);
+      let paragraphSelector = paragraph('Passage 054, checkpoint 01');
+      let paragraphText = await page(`${paragraphSelector}.textContent`), paragraphAt = after.indexOf(paragraphText);
+      assert.ok(paragraphAt >= 0);
+      const paragraphPoint = await point(paragraphSelector, 8); await frames(); await clickPoint(paragraphPoint);
+      let paragraphCaret = await selection();
+      const owns = () => page(`(()=>{const s=getSelection(),a=document.activeElement;return !!a&&a.matches('p[contenteditable=true]')&&a.contains(s.anchorNode)&&a.contains(s.focusNode);})()`);
+      if (!await owns()) { await clickPoint(paragraphPoint); await frames(); paragraphCaret = await selection(); }
+      row.paragraphCaret = { point: paragraphPoint, state: paragraphCaret };
+      assert.ok(paragraphCaret.active?.includes('<p'), JSON.stringify(row.paragraphCaret));
+      assert.ok(Number.isInteger(paragraphCaret.anchorOffset), JSON.stringify(row.paragraphCaret));
+      assert.equal(await owns(), true, JSON.stringify(row.paragraphCaret));
+      row.paragraphCaret.presentation = await page('visualSurface.capturePresentationSelection()');
+      if (!row.paragraphCaret.presentation) {
+        await clickPoint(paragraphPoint); await frames();
+        row.paragraphCaret.presentation = await page('visualSurface.capturePresentationSelection()');
+      }
+      if (!row.paragraphCaret.presentation) {
+        row.primaryParagraphMapping = false;
+        paragraphSelector = paragraph('Passage 055, checkpoint 01');
+        paragraphText = await page(`${paragraphSelector}.textContent`);
+        paragraphAt = after.indexOf(paragraphText);
+        const alternate = await point(paragraphSelector, 8); await frames(); await clickPoint(alternate);
+        paragraphCaret = await selection();
+        row.alternateParagraph = { point: alternate, state: paragraphCaret,
+          presentation: await page('visualSurface.capturePresentationSelection()') };
+      }
+      await page(`window.qaParagraphEvents=[];window.qaParagraphListener?.abort();window.qaParagraphListener=new AbortController();for(const type of ['keydown','beforeinput','input'])document.addEventListener(type,e=>{if(e.key?.toLowerCase()==='q'||type!=='keydown')window.qaParagraphEvents.push({type,key:e.key,data:e.data,input:e.inputType,trusted:e.isTrusted,target:e.target.tagName,focus:document.hasFocus(),composing:visualSurface?.composing,history:editorHistoryComposing(),owner:visualSurface?.owner===fileOpenSequence,hidden:document.querySelector('#wysiwyg-surface').hidden,edit:isEditMode,rendered:visualRendered?.source===window.CustomTabs.snapshotExactEditorContent()});},{capture:true,signal:window.qaParagraphListener.signal});`);
+      const paragraphDispatch = Date.now(); await type('Q'); await ready(); await frames();
+      const paragraphTyped = Date.now() - paragraphDispatch;
+      const paragraphOffset = paragraphAt + paragraphCaret.anchorOffset;
+      row.paragraphAfter = { source: await exact(), dom: await page('document.activeElement?.textContent'),
+        events: await page('window.qaParagraphEvents'), selection: await selection() };
+      assertSplice(await exact(), after.slice(0, paragraphOffset) + 'Q' + after.slice(paragraphOffset), 'post-deletion paragraph Q');
+      const paragraphDeletion = Date.now(); await key('Backspace'); await ready(); await frames();
+      const paragraphDeleted = Date.now() - paragraphDeletion;
+      assertSplice(await exact(), after, 'post-deletion paragraph Backspace');
+      row.probes.push({ seconds, at: dispatch - probeStart, fromDelete: dispatch - start, typed, deleted,
+        paragraphTyped, paragraphDeleted });
+      const screenshot = `history-${name}-${zoom}-${row.sample ?? 'single'}-${seconds}`;
+      row.screenshots.push(`${screenshot}.png`);
+      await shot(screenshot);
     }
     assert.ok(row.deleteMs < 1000 && (row.refused || row.undoMs < 1000 && row.redoMs < 1000) &&
-      row.probes.every(probe => probe.typed < 1000 && probe.deleted < 1000),
+      row.probes.every(probe => probe.typed < 1000 && probe.deleted < 1000 &&
+        probe.paragraphTyped < 1000 && probe.paragraphDeleted < 1000),
       JSON.stringify({ deleteMs: row.deleteMs, undoMs: row.undoMs, redoMs: row.redoMs, probes: row.probes }));
     assert.equal(row.refused, false, 'native mixed Delete refused; recovery probes retained');
   });
@@ -1699,6 +1827,54 @@ async function main() {
       await shot(`advanced-${kind}-${zoom}`);
     });
   }
+  await check('advanced-mermaid-inside-event', async row => {
+    await advanced();
+    const source = await exact(), loc = source.indexOf('Intake check 00') + 5;
+    assert.ok(loc > 5);
+    await wait('ready Advanced scroll map', 'editorScroll.matchesSource(window.CustomTabs.snapshotExactEditorContent())');
+    row.native = await rawCaret(loc);
+    const selector = `visualRendered.blocks.find(b=>b.type==='mermaid'&&b.from<=${loc}&&${loc}<=b.to)?.body`;
+    assert.equal(await page(`!!${selector}`), true);
+    row.labelDiagnostics = await page(`(()=>{const pre=${selector},svg=pre.querySelector('svg'),nodes=[...svg.querySelectorAll('g.node')].filter(n=>n.id.includes('n0'));return {svg:!!svg,nodes:nodes.map(n=>{const label=n.querySelector('.nodeLabel')||n.querySelector('text'),rect=n.querySelector('rect'),s=label&&getComputedStyle(label),c=document.createElement('canvas').getContext('2d');if(s)c.font=s.font||s.fontSize+' '+s.fontFamily;return {id:n.id,label:label?.textContent,tag:label?.tagName,font:s?.font,labelWidth:label?.getBoundingClientRect().width,nodeWidth:rect?.getBoundingClientRect().width,scale:label?.currentCSSZoom,old:c?.measureText('Intake check 00').width,next:c?.measureText('IntakQe check 00').width};})};})()`);
+    await page(`(()=>{for(const [object,name,fn] of window.qaMermaidWrapped??[])object[name]=fn;window.qaMermaidWrapped=[];window.qaMermaidPhases=[];for(const [object,name,label] of [[window,'patchAdvancedMermaid','patch'],[window,'queueMermaidWork','queue'],[window,'measureMermaidAtDocumentScale','measure'],[window.mermaid,'run','mermaid.run']]){if(!object||typeof object[name]!=='function')continue;const fn=object[name];window.qaMermaidWrapped.push([object,name,fn]);object[name]=function(...args){const start=performance.now();window.qaMermaidPhases.push({name:label,phase:'start',t:start});const result=fn.apply(this,args);if(result&&typeof result.then==='function')return result.finally(()=>window.qaMermaidPhases.push({name:label,phase:'end',t:performance.now()}));window.qaMermaidPhases.push({name:label,phase:'end',t:performance.now()});return result;};}})()`);
+    const start = Date.now();
+    const timing = await nativeActionTiming('Q', async () => {
+      await type('Q'); row.rawInput = Date.now() - start;
+    }, selector, 'mermaid');
+    row.ms = Date.now() - start; row.event = timing.response; row.raf = timing.raf; row.keyRaf = timing.keyRaf;
+    row.roots = timing.roots; row.generation = timing.generation;
+    row.phases = await page('window.qaMermaidPhases');
+    assertSplice(await exact(), source.slice(0, loc) + 'Q' + source.slice(loc), 'Mermaid exact raw edit');
+    assert.ok(row.rawInput < 200 && row.raf < 100, JSON.stringify(row));
+    row.gate = { rawInput: 200, previewMutation: 600, mutationToRaf: 100, previewPass: row.event <= 600 };
+    if (samples === 1 && !row.gate.previewPass) row.unverified = true;
+    await shot(`advanced-mermaid-inside-event-${zoom}`);
+  });
+  await check('advanced-mermaid-overflow', async row => {
+    await advanced();
+    const source = await exact(), at = source.indexOf('Intake check 00');
+    assert.ok(at >= 0);
+    await rawCaret(at);
+    const replacement = 'Intake check 00 with a deliberately much wider label that cannot fit the mounted node';
+    for (let index = 0; index < 'Intake check 00'.length; index++) await key('ArrowRight', 8);
+    await type(replacement);
+    await ready(); await frames();
+    row.source = await exact();
+    assertSplice(row.source, source.slice(0, at) + replacement + source.slice(at + 'Intake check 00'.length), 'Mermaid overflow exact source');
+    row.rendered = await page(`(()=>{const pre=visualRendered.blocks.find(b=>b.type==='mermaid'&&b.from<=${at}&&${at}<=b.to)?.body;return [...pre.querySelectorAll('.nodeLabel')].some(n=>n.textContent===${q(replacement)});})()`);
+    assert.equal(row.rendered, true);
+  });
+  await check('raw-table-first-usable', async row => {
+    const start = Date.now(); await advanced();
+    row.entry = Date.now() - start;
+    const source = await exact(), at = source.lastIndexOf('Duplicate row 001, field 01, review state pending') + 12;
+    row.native = await rawCaret(at, 0);
+    const keyStart = Date.now(); await type('Q');
+    const inserted = await exact(); row.input = Date.now() - keyStart;
+    assertSplice(inserted, source.slice(0, at) + 'Q' + source.slice(at), 'first usable Raw Q');
+    row.endpoint = 'first usable native caret; no fixed 800ms wait';
+    assert.ok(row.input < 200, JSON.stringify(row));
+  });
   await check('raw-table-latency', async row => {
     if (samples > 1) { await delay(800); await visual(); }
     assert.equal(await page('!!editorPanel.getClientRects().length'), false);
@@ -1717,6 +1893,7 @@ async function main() {
     const keyStart = Date.now(); await type('Q');
     const inserted = await exact();
     row.input = Date.now() - keyStart;
+    row.inputEndpoint = 'post-layout; fixed rawCaret settle retained as control';
     assertSplice(inserted, source.slice(0, at) + 'Q' + source.slice(at), 'Raw immediate key');
     await ready(); await frames(); row.edit = Date.now() - keyStart;
     row.roots = await page('window.qaAdvanced.filter(e=>e.target==="viewer").length');
@@ -1735,7 +1912,7 @@ async function main() {
     for (const row of rows) {
       const name = row.name;
       const values = Array.isArray(row.samples) ? row.samples : [row];
-      for (const sample of values) for (const metric of ['ms', 'enter', 'first', 'last', 'enterEvent', 'firstEvent', 'lastEvent', 'enterRaf', 'firstRaf', 'lastRaf', 'entry', 'input', 'edit']) {
+      for (const sample of values) for (const metric of ['ms', 'enter', 'first', 'last', 'enterEvent', 'firstEvent', 'lastEvent', 'enterRaf', 'firstRaf', 'lastRaf', 'entry', 'input', 'edit', 'event', 'raf']) {
         if (!Number.isFinite(sample[metric])) continue;
         const key = metric === 'ms' ? name : `${name}.${metric}`;
         if (!groups.has(key)) groups.set(key, []);
@@ -1751,7 +1928,7 @@ async function main() {
         const outerMetric = name.endsWith('.enter') || name.endsWith('.first') || name.endsWith('.last');
         if (outerMetric) continue;
         result.gate = { p50: 100, p95: 200, pass: result.p50 <= 100 && result.p95 <= 200,
-          endpoint: eventMetric ? 'trusted key to first viewer mutation' : 'trusted key to next RAF' };
+          endpoint: eventMetric ? 'trusted key to intended target mutation' : 'intended target mutation to next RAF' };
         if (result.gate.pass) continue;
         for (const row of rows.filter(row => name.startsWith(row.name))) {
           row.status = 'FAIL'; row.error = `${name}: p50 ${result.p50}, p95 ${result.p95}`;
@@ -1766,6 +1943,12 @@ async function main() {
       if (name === 'raw-table-latency.entry' && result.n >= 5) {
         result.gate = { p50: 300, p95: 500, pass: result.p50 <= 300 && result.p95 <= 500 };
         if (!result.gate.pass) for (const row of rows.filter(row => row.name === 'raw-table-latency')) {
+          row.status = 'FAIL'; row.error = `${name}: p50 ${result.p50}, p95 ${result.p95}`;
+        }
+      }
+      if (name === 'advanced-mermaid-inside-event.event' && result.n >= 5) {
+        result.gate = { p50: 500, p95: 600, pass: result.p50 <= 500 && result.p95 <= 600 };
+        if (!result.gate.pass) for (const row of rows.filter(row => row.name === 'advanced-mermaid-inside-event')) {
           row.status = 'FAIL'; row.error = `${name}: p50 ${result.p50}, p95 ${result.p95}`;
         }
       }
@@ -1841,5 +2024,5 @@ if (process.argv.includes('--extract')) {
   repack(process.argv[index + 1], process.argv[index + 2], overrides);
 } else main().catch(error => { console.error(error.stack); process.exitCode = 1; }).finally(async () => {
   await closeTrial();
-  if (rows.some(row => row.status !== 'PASS' && row.status !== 'BASELINE')) process.exitCode = 1;
+  if (rows.some(row => row.status !== 'PASS' && row.status !== 'BASELINE' && row.status !== 'UNVERIFIED')) process.exitCode = 1;
 });

@@ -3589,9 +3589,22 @@ export function createSurface(viewer, callbacks) {
       }
       mapping = rendered;
       for (const entry of rendered.blocks) {
-        if (entry.type !== 'list' || old.has(entry.body)) continue;
         const block = blocks.get(entry.from);
         if (!block || block.to !== entry.to) continue;
+        if (entry.type === 'table' && !keyboardTables.has(entry.body)) addKeyboardTable(entry.body);
+        if (block.kind === 'Image' && entry.body.tagName === 'P') {
+          const images = entry.body.querySelectorAll('img');
+          const image = images.length === 1 && images[0];
+          if (image && !image.closest('a') && !imageHosts.has(image)) addImageHost(image, block);
+        }
+        if (block.node && (block.node.type.name === 'paragraph' && entry.body.tagName === 'P' ||
+            block.node.type.name === 'heading' && entry.body.tagName === `H${block.node.attrs.level}`)) {
+          if (!hosts.has(entry.body)) addHost(entry.body, block.position + 1, block.node, block);
+        } else if (block.node?.type.spec.code && entry.body.tagName === 'PRE') {
+          const code = entry.body.querySelector(':scope > code');
+          if (code && !hosts.has(code)) addCodeHost(entry.body, block);
+        }
+        if (entry.type !== 'list' || old.has(entry.body)) continue;
         if (block.listText) bindListText(entry.body, block);
         else if (block.node && entry.body.children.length === block.node.childCount) {
           block.node.forEach((item, offset, index) =>

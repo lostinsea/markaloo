@@ -96,6 +96,18 @@ const presentationPositionChecks = [
 ];
 const EDITOR_140_SOURCE_TEST = path.join(ROOT, "poc", "wysiwyg", "editor-regressions.test.mjs");
 const EDITOR_140_SOURCE_SUITE = "visual:editor-140-source";
+const HISTORY_REBIND_TEST = path.join(ROOT, "poc", "wysiwyg", "history-rebind.test.cjs");
+const HISTORY_REBIND_SUITE = "visual:history-rebind";
+const historyRebindChecks = [
+  /^list history rebinds replaced paragraph, heading and code hosts$/,
+  /^list history retains an unchanged mounted projection$/,
+];
+const MERMAID_LABEL_TEST = path.join(ROOT, "poc", "wysiwyg", "mermaid-label.test.cjs");
+const MERMAID_LABEL_SUITE = "visual:mermaid-label";
+const mermaidLabelChecks = [
+  /^Mermaid label-only edit patches a fitting mounted label$/,
+  /^Mermaid label edit refuses overflow and structural changes$/,
+];
 const editor140SourceChecks = [
   /^140 editor source controls remain independently executable$/,
   /^140 word double-click selects painted text but not table padding$/,
@@ -5460,6 +5472,22 @@ const REVERTS = [
     from: 'fs.copyFileSync(path.join(ROOT, "assets", "fonts", file), path.join(fonts, file));',
     to: 'fs.copyFileSync(path.join(ROOT, "missing-fonts", file), path.join(fonts, file));',
     expect: [editor140SourceChecks[45]], mustPass: [editor140SourceChecks[0]],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1886", what: "leave replaced prose and code hosts unbound after list history replay",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: HISTORY_REBIND_SUITE,
+    from: "if (block.node && (block.node.type.name === 'paragraph' && entry.body.tagName === 'P' ||",
+    to: "if (false && (block.node.type.name === 'paragraph' && entry.body.tagName === 'P' ||",
+    expect: [historyRebindChecks[0]], mustPass: [historyRebindChecks[1]],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1887", what: "force full Mermaid rendering for a fitting single-label edit",
+    file: RENDERER, suite: MERMAID_LABEL_SUITE,
+    from: "if (nodes.length !== 1) return false;",
+    to: "if (true) return false;",
+    expect: [mermaidLabelChecks[0]], mustPass: [mermaidLabelChecks[1]],
     requireMustPassAssertions: true, requireExactFailures: true,
   },
   {
@@ -36406,6 +36434,12 @@ function runSuite(suite) {
   }
   if (suite === EDITOR_140_SOURCE_SUITE) {
     return runNodeFixtureProofs(EDITOR_140_SOURCE_TEST, editor140SourceChecks.map(check => check.source).join("|"), editor140SourceChecks);
+  }
+  if (suite === HISTORY_REBIND_SUITE) {
+    return runNodeFixtureProofs(HISTORY_REBIND_TEST, historyRebindChecks.map(check => check.source).join("|"), historyRebindChecks);
+  }
+  if (suite === MERMAID_LABEL_SUITE) {
+    return runNodeFixtureProofs(MERMAID_LABEL_TEST, mermaidLabelChecks.map(check => check.source).join("|"), mermaidLabelChecks);
   }
   if (suite === "test:visual-native-input") {
     const result = spawnSync(process.execPath, [path.join(ROOT, "test", "test-visual-native-input.cjs")], {

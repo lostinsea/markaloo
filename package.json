@@ -65,6 +65,8 @@
     "test:visual-followup-100": "electron --force-device-scale-factor=1 poc/wysiwyg/markaloo-check.cjs --followup-100",
     "test:visual-advanced-gaps": "node poc/wysiwyg/advanced-gaps-run.cjs",
     "test:visual-editor-source": "node --test poc/wysiwyg/editor-regressions.test.mjs",
+    "test:visual-history-rebind": "node --test poc/wysiwyg/history-rebind.test.cjs",
+    "test:visual-mermaid-label": "node --test poc/wysiwyg/mermaid-label.test.cjs",
     "test:visual-native-input": "node test/test-visual-native-input.cjs",
     "test:visual-native-report": "node poc/wysiwyg/native-report.cjs",
     "test:visual-editor-installed-140": "node poc/wysiwyg/installed-140.cjs",
