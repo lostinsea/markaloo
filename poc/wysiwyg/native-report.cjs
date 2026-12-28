@@ -329,6 +329,9 @@ async function check(name, operation) {
     await openTrial(setup);
     await shot(`${name}-${zoom}-before`);
     if (samples > 1) {
+      if (sampleMode === 'warm' && name === 'raw-table-latency') {
+        await advanced(); await visual(); await frames();
+      }
       row.samples = [];
       for (let i = 1; i <= samples; i++) {
         const sample = { name, zoom, sample: i, status: 'FAIL' };
@@ -1617,6 +1620,12 @@ async function main() {
       }
       if (name === 'raw-table-latency.input' && result.n >= 5) {
         result.gate = { p50: 100, p95: 200, pass: result.p50 <= 100 && result.p95 <= 200 };
+        if (!result.gate.pass) for (const row of rows.filter(row => row.name === 'raw-table-latency')) {
+          row.status = 'FAIL'; row.error = `${name}: p50 ${result.p50}, p95 ${result.p95}`;
+        }
+      }
+      if (name === 'raw-table-latency.entry' && result.n >= 5) {
+        result.gate = { p50: 300, p95: 500, pass: result.p50 <= 300 && result.p95 <= 500 };
         if (!result.gate.pass) for (const row of rows.filter(row => row.name === 'raw-table-latency')) {
           row.status = 'FAIL'; row.error = `${name}: p50 ${result.p50}, p95 ${result.p95}`;
         }

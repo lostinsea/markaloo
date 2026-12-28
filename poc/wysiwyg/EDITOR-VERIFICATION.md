@@ -21,7 +21,8 @@ setup-only and is separate from the canonical trial.
 Evidence for the official 140 runs is in
 `C:\Users\madhu\AppData\Local\sandbox-mcp\runs\20261228-184512\out\files\official-140-first`,
 `official-140-fixed`, `official-140-verified`, `official-140-rapid` and
-`official-140-bound`, `official-140-final2` and `official-140-warm`.
+`official-140-bound`, `official-140-final2`, `official-140-warm` and
+`official-140-raw-cold`.
 The 100 runs are `official-100`, `official-100-bound` and `official-100-warm`
 under the same `out\files` path. The first
 driver run had two harness failures
@@ -36,7 +37,7 @@ the report records and verifies the launched EXE and installed ASAR hashes.
 | 1 / R1 table popup | Second duplicate `Duplicate` word; empty cell double click; no structural popup | Prior official R1 `Duplicate` passed; not empty control | `table-word-double-click` (`row`, row 002), `table-empty-double-click`, and `table-duplicate-double-click` (`Duplicate`, row 001) PASS | Native 100 PASS; padding positive control remains |
 | 2 / R2 whole cell | Forward/backward native drag and Delete/Backspace, mixed prose/list, Q after, exact Undo/Redo | Old `reported-regressions` derivative uses synthetic selection and wrong zoom; not acceptance | Pure list PASS; all four mixed native variants PASS with exact source, Q and Undo/Redo; 20px end margin explicitly recorded | Native 100 forward Delete/Backspace PASS; backward 100, Shift/keyboard and Save/reopen remain |
 | 3 / R3 immediate typing | Empty bullet -> Bullet off -> Q without click; separate immediate/below controls | Prior official immediate and below: same TD offset 2 after one `<br>`; Q inserted | `table-bullet` and `table-bullet-immediate` PASS exact Q and Undo/Redo; immediate sends Q without settlement/diagnostic wait | Native 100 immediate PASS; distinct visual immediate vs below cannot be claimed from prior coordinates |
-| 4 / R4 Advanced entry and table edit | Advanced native click; exact Raw caret and Q; mutation count | Prior Advanced seams were not full timing matrix | `raw-table-latency` PASS: entry 320ms, settled edit 435ms, 0 roots; settled edit includes Raw debounce | Native 100 warm 5: entry p50 278/p95 293ms, immediate key p50 75/p95 154ms, settled edit p50 435/p95 454ms; 140 five warm raw rerun and cold 5 remain |
+| 4 / R4 Advanced entry and table edit | Advanced native click; exact Raw caret and Q; mutation count | Prior Advanced seams were not full timing matrix | `raw-table-latency` 140 cold 5 PASS: entry p50 274/p95 275ms, immediate key 87/122ms, settled edit 405/436ms, 0 roots; an earlier unprimed 634ms entry is retained as an outlier, not a cold p95 | Native 100 warm 5: entry 278/293ms, key 75/154ms, settled edit 435/454ms; 140 primed warm running |
 | 5 / R5 list latency | New bullet, final character, first key, Enter/first key | Prior old `reported-regressions` is derivative, not acceptance | `list-latency-new/last` PASS exact source/history; 140 warm 5: new Enter p50 87/p95 169ms; new Q 92/93ms; last Backspace 86/152ms; refill Q 85/95ms | Native 100 warm 5: new Enter 85/175ms, new Q 91/93ms, last Backspace 87/148ms, refill Q 93/95ms; cold 5 remains |
 | 6 / R6 paragraph first key | Enter at boundary and middle, then Q; Undo/Redo | Prior evidence does not cover exact native 140 application gate | `paragraph-latency-end/middle` PASS exact source/history; 140 warm 5: end Enter 55/145ms, Q 91/116ms; middle Enter 93/155ms, Q 86/91ms | Native 100 warm 5: end Enter 55/56ms, Q 87/150ms; middle Enter 93/154ms, Q 85/119ms; cold 5 remains |
 | 7 / R7 chain | Middle bullet off -> Numbered -> Enter -> Q, neighbors | Prior official 140 cold Bullet-off 5/5 plus corrected timing matrix both zooms | `list-toggle-middle` PASS chain but no p50/p95 in this run | Prior `timing-summary18.json` reports R7 each variant 5 cold/5 warm at 140/100, DOM/RAF not compositor; revision is not embedded in that summary |
@@ -49,6 +50,9 @@ the report records and verifies the launched EXE and installed ASAR hashes.
 | 14 / font and TOC | Fira; base 13; H1-H6 14/13/12/12/11/11; H1 active 600/H2 500 | Prior original verified these values | `toc-font` PASS: computed 13/14/13/12/12/11/11; H4-H6 clone because canonical has only H1-H3 | Native 100 PASS; H4-H6 rendered in canonical remain unverified |
 | 15 / table after history | Table typing/deletion after Undo/Redo, cold/warm/recovery | Prior derivative `history-table-cycles` not native official canonical | `history-stall` PASS: table Q/Backspace at 1s 157/120ms, 5s 125/122ms, 10s 94/123ms, 20s 97/117ms; exact source | Six native cycles after code history and 100; current probes are a single live trial, not five |
 
+Viewed originals include `mixed-table-forward-delete.png`,
+`official-140-first/advanced-table-gap-140.png`, and
+`official-140-first/history-stall-140-20.png`.
 Status is not overall complete. The old `reported-regressions.cjs` modified
 the fixture and used Electron device scale as a zoom proxy; its PASS rows
 cannot close canonical application 140/100 items. The same applies to DOM-only
