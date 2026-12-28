@@ -329,10 +329,10 @@ async function check(name, operation) {
     await openTrial(setup);
     await shot(`${name}-${zoom}-before`);
     if (samples > 1) {
-      if (sampleMode === 'warm' && name === 'raw-table-latency') {
-        await advanced(); await visual(); await frames();
-      }
       row.samples = [];
+      if (sampleMode === 'warm' && name === 'raw-table-latency') {
+        await advanced(); await delay(800); await visual(); await frames();
+      }
       for (let i = 1; i <= samples; i++) {
         const sample = { name, zoom, sample: i, status: 'FAIL' };
         try {
@@ -1572,10 +1572,17 @@ async function main() {
     });
   }
   await check('raw-table-latency', async row => {
-    if (samples > 1) await visual();
+    if (samples > 1) { await delay(800); await visual(); }
+    assert.equal(await page('!!editorPanel.getClientRects().length'), false);
+    await page(`(()=>{window.qaAdvancedEntry={trigger:null,visible:null};window.qaAdvancedEntryObserver?.disconnect();window.qaAdvancedEntryListener?.abort();window.qaAdvancedEntryListener=new AbortController();const record=()=>{if(window.qaAdvancedEntry.trigger!==null&&window.qaAdvancedEntry.visible===null&&editorPanel.getClientRects().length)window.qaAdvancedEntry.visible=performance.now();};window.qaAdvancedEntryObserver=new MutationObserver(record);window.qaAdvancedEntryObserver.observe(editorPanel,{attributes:true,subtree:false});window.qaAdvancedEntryObserver.observe(contentWrapper,{attributes:true,subtree:false});document.addEventListener('click',e=>{if(e.target.closest?.('[data-action=advanced]')){window.qaAdvancedEntry.trigger=performance.now();record();requestAnimationFrame(record);}},{capture:true,signal:window.qaAdvancedEntryListener.signal});})()`);
     const start = Date.now();
     await advanced();
-    row.entry = Date.now() - start;
+    row.driverEntry = Date.now() - start;
+    const event = await page('window.qaAdvancedEntry');
+    assert.ok(Number.isFinite(event.trigger) && Number.isFinite(event.visible), JSON.stringify(event));
+    row.entry = Math.round((event.visible - event.trigger) * 10) / 10;
+    await wait('Advanced split layout', 'contentWrapper.classList.contains("split-view")');
+    row.layout = Date.now() - start;
     const source = await exact(), at = source.lastIndexOf('Duplicate row 001, field 01, review state pending') + 12;
     await rawCaret(at);
     await page(`window.qaAdvanced=[];window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
@@ -1599,7 +1606,7 @@ async function main() {
     const groups = new Map();
     for (const row of rows) {
       const name = row.name;
-      const values = row.samples || [row];
+      const values = Array.isArray(row.samples) ? row.samples : [row];
       for (const sample of values) for (const metric of ['ms', 'enter', 'first', 'last', 'entry', 'input', 'edit']) {
         if (!Number.isFinite(sample[metric])) continue;
         const key = metric === 'ms' ? name : `${name}.${metric}`;
