@@ -299,8 +299,8 @@ function caseFilter() {
 async function check(name, operation) {
   if (caseFilter().length && !caseFilter().includes(name)) return;
   const setup = name.startsWith('matrix-r7-') && r7SetupFile ? r7SetupFile :
-    name === 'history-modified' ? process.env.NATIVE_REPORT_MODIFIED : null;
-  if (name === 'history-modified') {
+    name.startsWith('history-modified') ? process.env.NATIVE_REPORT_MODIFIED : null;
+  if (name.startsWith('history-modified')) {
     if (!setup) {
       if (caseFilter().includes(name)) {
         rows.push({ name, zoom, status: 'FAIL', error: 'set NATIVE_REPORT_MODIFIED to the exact user-modified fixture' });
@@ -333,10 +333,20 @@ async function check(name, operation) {
       if (sampleMode === 'warm' && name === 'raw-table-latency') {
         await advanced(); await delay(800); await visual(); await frames();
       }
+      if (sampleMode === 'warm' && (name.startsWith('list-latency-') || name.startsWith('paragraph-latency-') ||
+          name.startsWith('matrix-r7-') && name !== 'matrix-r7-chain')) {
+        await operation({ name, zoom, sample: 0, status: 'PRIME' });
+        const baseline = fs.readFileSync(path.join(trial, 'wysiwyg-stress.md'), 'utf8');
+        for (let attempt = 0; attempt < 15 && await exact() !== baseline; attempt++) {
+          await key('Z', 2); await ready();
+        }
+        assert.equal(await exact(), baseline, 'warm prime baseline');
+      }
       for (let i = 1; i <= samples; i++) {
         const sample = { name, zoom, sample: i, status: 'FAIL' };
         try {
-          if (i > 1 && (name.startsWith('list-latency-') || name.startsWith('paragraph-latency-'))) {
+          if (i > 1 && (name.startsWith('list-latency-') || name.startsWith('paragraph-latency-') ||
+              name.startsWith('matrix-r7-') && name !== 'matrix-r7-chain')) {
             const baseline = fs.readFileSync(path.join(trial, 'wysiwyg-stress.md'), 'utf8');
             for (let attempt = 0; attempt < 15 && await exact() !== baseline; attempt++) {
               await key('Z', 2); await ready();
@@ -515,11 +525,22 @@ async function nativeMixedTable(row, direction, keyName) {
   const before = await exact();
   assert.equal(before, original.slice(0, at) + replacement + original.slice(at + old.length));
   assert.equal(await page(`${selector}.querySelectorAll('li').length`), 2);
-  const dragResult = await selectText(selector, 0, await page(`${selector}.textContent.length`), direction === 'backward', 20);
+  let dragResult;
+  if (direction === 'shift') {
+    await caret(selector, 0);
+    const length = await page(`${selector}.textContent.length`);
+    for (let index = 0; index < length + 12; index++) {
+      await key('ArrowRight', 8);
+      if ((await selection()).text.includes('Omega')) break;
+    }
+    dragResult = { selected: await selection(), mode: 'trusted Shift+ArrowRight' };
+  } else {
+    dragResult = await selectText(selector, 0, await page(`${selector}.textContent.length`), direction === 'backward', 20);
+    assert.ok(dragResult.events.some(event => event.type === 'mousedown' && event.trusted));
+    assert.ok(dragResult.events.some(event => event.type === 'mousemove' && event.buttons === 1 && event.trusted));
+    assert.ok(dragResult.events.some(event => event.type === 'mouseup' && event.trusted));
+  }
   row.drag = dragResult;
-  assert.ok(dragResult.events.some(event => event.type === 'mousedown' && event.trusted));
-  assert.ok(dragResult.events.some(event => event.type === 'mousemove' && event.buttons === 1 && event.trusted));
-  assert.ok(dragResult.events.some(event => event.type === 'mouseup' && event.trusted));
   assert.match(dragResult.selected.text, /Alpha/);
   assert.match(dragResult.selected.text, /Beta/);
   assert.match(dragResult.selected.text, /Gamma/);
@@ -543,6 +564,36 @@ async function nativeMixedTable(row, direction, keyName) {
   assert.equal(await exact(), empty);
   await key('Y', 2); await ready();
   assert.equal(await exact(), row.edit);
+}
+async function nativeMixedSave(row) {
+  const selector = cell(1, 0), original = await exact();
+  const old = 'Duplicate row 001, field 01, review state pending';
+  const at = original.lastIndexOf(old);
+  const replacement = 'Alpha <ul><li>Beta</li><li>Gamma</li></ul> Omega';
+  assert.ok(at >= 0);
+  await advanced(); await rawCaret(at);
+  await page(`markdownEditor.setSelectionRange(${at},${at + old.length})`);
+  await command('Input.insertText', { text: replacement });
+  await ready(); await visual();
+  const before = await exact();
+  assertSplice(before, original.slice(0, at) + replacement + original.slice(at + old.length), 'Save setup');
+  await selectText(selector, 0, await page(`${selector}.textContent.length`), false, 20);
+  assert.match((await selection()).text, /Omega/);
+  await key('Delete'); await ready();
+  const empty = before.replace(replacement, '');
+  assertSplice(await exact(), empty, 'Save deletion');
+  await click(control('save')); await ready();
+  for (let attempt = 0; attempt < 100 && fs.readFileSync(path.join(trial, 'wysiwyg-stress.md'), 'utf8') !== empty; attempt++) await delay(50);
+  const disk = fs.readFileSync(path.join(trial, 'wysiwyg-stress.md'), 'utf8');
+  assertSplice(disk, empty, 'saved mixed cell');
+  const saved = path.join(out, 'mixed-table-saved.md');
+  fs.copyFileSync(path.join(trial, 'wysiwyg-stress.md'), saved);
+  row.saved = { bytes: fs.statSync(saved).size, hash: digest(saved) };
+  await closeTrial();
+  await openTrial(saved);
+  assertSplice(await exact(), empty, 'reopened mixed cell');
+  assert.equal(await page(`${selector}.textContent`), '');
+  assert.equal(await page(`${cell(1, 1)}.textContent`), 'Duplicate row 001, field 02, review state pending');
 }
 async function nativeCodeHistory(row) {
   const text = 'QA history standalone';
@@ -778,6 +829,59 @@ async function nativeRapidCode(row, mode) {
     await ready(); await frames();
     assertSplice(await exact(), expected, `truly queued ${name}`);
     row.queued.push({ name, total: Date.now() - started });
+  }
+}
+async function nativeOrdinaryMixed(row, keyName) {
+  const text = '- QA ordinary A\n1. QA ordered B\n2. QA ordered C\n- QA ordinary D';
+  await advanced();
+  const original = await exact(), at = original.indexOf('Passage 054, checkpoint 01');
+  await rawCaret(at);
+  await command('Input.insertText', { text: text + '\n\n' });
+  await ready(); await visual();
+  const before = await exact();
+  assertSplice(before, original.slice(0, at) + text + '\n\n' + original.slice(at), 'ordinary mixed setup');
+  const a = list('QA ordinary A'), b = list('QA ordered C');
+  await selectText(a, 0, 0);
+  const left = await point(a, 0), right = await point(b, (await page(`${b}.textContent.length`)), false);
+  await drag(left, right);
+  row.selection = await selection();
+  assert.match(row.selection.held || row.selection.text, /QA ordinary A/);
+  assert.match(row.selection.held || row.selection.text, /QA ordered B/);
+  assert.match(row.selection.held || row.selection.text, /QA ordered C/);
+  const start = Date.now(); await key(keyName); await ready(); await frames();
+  row.ms = Date.now() - start;
+  const expected = before.replace('- QA ordinary A\n1. QA ordered B\n2. QA ordered C\n', '');
+  assertSplice(await exact(), expected, 'ordinary mixed deletion');
+  await key('Z', 2); await ready(); assertSplice(await exact(), before, 'ordinary mixed Undo');
+  await key('Y', 2); await ready(); assertSplice(await exact(), expected, 'ordinary mixed Redo');
+}
+async function nativeTableRecovery(row) {
+  const text = 'QA recovery generic';
+  await advanced();
+  const original = await exact(), at = original.indexOf('Passage 054, checkpoint 01');
+  await rawCaret(at); await command('Input.insertText', { text: text + '\n\n' }); await ready(); await visual();
+  await caret(paragraph(text), 4); await click(control('code'));
+  await wait('Code dialog', 'document.querySelector("#wysiwyg-surface dialog")?.open');
+  await click('#wysiwyg-surface dialog button[type=submit]'); await ready();
+  const selector = cell(2, 0), baseline = await exact();
+  row.cycles = [];
+  for (let index = 0; index < 6; index++) {
+    await caret(selector, 0);
+    const typed = Date.now(); await type('Q'); await ready(); await frames();
+    const typedMs = Date.now() - typed, after = await exact();
+    assert.notEqual(after, baseline);
+    const undo = Date.now();
+    if (index % 2) await click(control('undo')); else await key('Z', 2);
+    await ready(); await frames(); const undoMs = Date.now() - undo;
+    assertSplice(await exact(), baseline, `table recovery Undo ${index}`);
+    const redo = Date.now();
+    if (index % 2) await click(control('redo')); else await key('Y', 2);
+    await ready(); await frames(); const redoMs = Date.now() - redo;
+    assertSplice(await exact(), after, `table recovery Redo ${index}`);
+    const deletion = Date.now(); await key('Backspace'); await ready(); await frames();
+    const deletedMs = Date.now() - deletion;
+    assertSplice(await exact(), baseline, `table recovery Backspace ${index}`);
+    row.cycles.push({ index, typedMs, undoMs, redoMs, deletedMs });
   }
 }
 async function nativeImmediateTable(row) {
@@ -1074,9 +1178,13 @@ async function main() {
     row.after = await page(`${selector}.textContent`);
     assert.equal(row.after, '');
   });
-  for (const direction of ['forward', 'backward'])
+  for (const direction of ['forward', 'backward', 'shift'])
     for (const keyName of ['Delete', 'Backspace'])
       await check(`mixed-table-${direction}-${keyName.toLowerCase()}`, row => nativeMixedTable(row, direction, keyName));
+  await check('mixed-table-save', nativeMixedSave);
+  for (const keyName of ['Delete', 'Backspace'])
+    await check(`ordinary-mixed-${keyName.toLowerCase()}`, row => nativeOrdinaryMixed(row, keyName));
+  await check('table-recovery-cycles', nativeTableRecovery);
   await check('code-history-matrix', nativeCodeHistory);
   await check('code-standalone', nativeStandaloneCode);
   for (const mode of ['toolbar', 'keyboard']) await check(`code-rapid-${mode}`, row => nativeRapidCode(row, mode));
@@ -1236,7 +1344,8 @@ async function main() {
     await key('Y', 2); await ready();
     assert.equal(await exact(), row.after);
   });
-  for (const name of ['history-stall', 'history-modified']) await check(name, async row => {
+  for (const name of ['history-stall', 'history-modified', 'history-modified-backward',
+    'history-modified-backspace', 'history-modified-after-history']) await check(name, async row => {
     const a = 'Bullet 006: inspect this entry before moving to the next block.';
     const ordered = '1. Bindana\n2. rsDfsadf\n3. sdfsdf';
     await advanced();
@@ -1244,19 +1353,24 @@ async function main() {
     await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${at},${at})`);
     for (const char of '\n' + ordered) if (char === '\n') await key('Enter'); else await key(char);
     await ready(); await visual();
+    if (name.endsWith('after-history')) {
+      const selector = paragraph('Passage 054, checkpoint 01');
+      await caret(selector, 8); await type('Q'); await ready();
+      await key('Z', 2); await ready(); await key('Y', 2); await ready(); await key('Z', 2); await ready();
+    }
     const left = await point(list(a), 0), right = await point(list('sdfsdf'), 6, false);
-    await drag(left, right);
+    await drag(...(name.endsWith('backward') ? [right, left] : [left, right]));
     assert.match((await selection()).held || (await selection()).text, /sdfsdf/);
     row.selection = await selection();
     const prior = await exact();
-    const start = Date.now(); await key('Delete'); await ready();
+    const start = Date.now(); await key(name.endsWith('backspace') ? 'Backspace' : 'Delete'); await ready();
     row.deleteMs = Date.now() - start;
     const after = await exact();
     row.refused = after === prior;
     assert.equal((row.selection.held || row.selection.text).split('\n').filter(Boolean).join('\n'),
       `${a}\nBindana\nrsDfsadf\nsdfsdf`);
     if (!row.refused) assertSplice(after, prior.replace(`- ${a}\n${ordered}\n`, ''), 'modified mixed deletion');
-    if (name === 'history-modified') row.fixtureHash = digest(process.env.NATIVE_REPORT_MODIFIED);
+    if (name.startsWith('history-modified')) row.fixtureHash = digest(process.env.NATIVE_REPORT_MODIFIED);
     row.historyMode = await page(`visualListHistoryMode(${q(after)},${q(prior)})`);
     await page(`window.visualHistoryModes=[];window.visualHistoryTiming=[];for(const [object,name] of [[window,'renderMarkdown'],[window,'patchViewerDOM'],[visualSurface,'show']]){if(typeof object[name]!=='function')continue;const fn=object[name];object[name]=function(...args){const t=performance.now();const result=fn.apply(this,args);window.visualHistoryTiming.push({name,ms:performance.now()-t});return result;};}`);
     if (!row.refused) {
@@ -1268,7 +1382,7 @@ async function main() {
       assert.equal(await exact(), after);
     }
     row.probes = [];
-    row.fixture = name === 'history-modified' ? 'U526386' : 'C526366';
+    row.fixture = name.startsWith('history-modified') ? 'U526386' : 'C526366';
     const probeStart = Date.now();
     for (const seconds of [1, 5, 10, 20]) {
       await delay(Math.max(0, seconds * 1000 - (Date.now() - probeStart)));
