@@ -17,6 +17,8 @@ const app = process.env.NATIVE_REPORT_APP;
 const suite = process.env.NATIVE_REPORT_SUITE || 'baseline';
 const samples = Number(process.env.NATIVE_REPORT_SAMPLES || 1);
 const sampleMode = process.env.NATIVE_REPORT_SAMPLE_MODE || 'single';
+const revision = process.env.NATIVE_REPORT_REVISION || null;
+const official = revision === '826f3dc006201a739a443961b3b1f8b8fb4f3c16';
 const manifest = {
   'wysiwyg-stress.md': [526366, 'BA45A0489FAA969F040E7B33D0699ADD357F4680438586E255F0A81BE2966300'],
   'markaloo-file.png': [109363, '7D0F051CFFE8442F9270826282426E0FB4E882A31F17CD4F10F147CEE96BDD1D'],
@@ -27,9 +29,10 @@ const digest = file => crypto.createHash('sha256').update(fs.readFileSync(file))
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const rows = [], pending = new Map(), runtime = [];
 let child, socket, id = 0, trial, trialId = 0, r7SetupFile;
+let binary;
 
 function write() {
-  fs.writeFileSync(path.join(out, 'native-report.json'), JSON.stringify({ zoom, suite, rows, runtime }, null, 2));
+  fs.writeFileSync(path.join(out, 'native-report.json'), JSON.stringify({ zoom, suite, revision, binary, rows, runtime }, null, 2));
 }
 function verify(directory) {
   return Object.fromEntries(Object.entries(manifest).map(([name, [size, hash]]) => {
@@ -101,10 +104,11 @@ async function clickPoint(p, count = 1) {
   await mouse('mouseReleased', p, 0, count);
   await frames();
 }
-async function selectText(selector, from = 0, to = null, backward = false) {
+async function selectText(selector, from = 0, to = null, backward = false, endMargin = 0) {
   const text = await page(`${selector}.textContent`);
   if (to == null) to = text.length;
   const a = await point(selector, from), b = await point(selector, to, false);
+  if (to === text.length) b.x += endMargin;
   await page(`window.nativeDrag=[];window.nativeDragListener??=e=>{const s=getSelection(),p=Number.isFinite(e.clientX)?document.caretPositionFromPoint(e.clientX,e.clientY):null;window.nativeDrag.push({type:e.type,x:e.clientX,y:e.clientY,buttons:e.buttons,detail:e.detail,trusted:e.isTrusted,target:e.target.outerHTML?.slice(0,110),hit:p&&{node:p.offsetNode?.nodeName,text:p.offsetNode?.textContent?.slice(0,20),offset:p.offset,parent:p.offsetNode?.parentElement?.tagName},anchor:s.anchorNode?.textContent?.slice(0,20),ao:s.anchorOffset,focus:s.focusNode?.textContent?.slice(0,20),fo:s.focusOffset});};for(const type of ['mousedown','mousemove','mouseup','selectionchange','dragstart','pointermove']){window.addEventListener(type,window.nativeDragListener,true);window.addEventListener(type,window.nativeDragListener);}if(!window.nativePrototype){window.nativePrototype=true;for(const method of ['stopPropagation','stopImmediatePropagation','preventDefault']){const fn=Event.prototype[method];Event.prototype[method]=function(){if(this.type==='mousemove'&&this.buttons)window.nativeDrag.push({method,stack:new Error().stack});return fn.call(this);};}}`);
   if (backward) await drag(b, a); else await drag(a, b);
   await frames();
@@ -294,12 +298,24 @@ function caseFilter() {
 }
 async function check(name, operation) {
   if (caseFilter().length && !caseFilter().includes(name)) return;
-  const setup = name.startsWith('matrix-r7-') && r7SetupFile ? r7SetupFile : null;
+  const setup = name.startsWith('matrix-r7-') && r7SetupFile ? r7SetupFile :
+    name === 'history-modified' ? process.env.NATIVE_REPORT_MODIFIED : null;
+  if (name === 'history-modified') {
+    if (!setup) {
+      if (caseFilter().includes(name)) {
+        rows.push({ name, zoom, status: 'FAIL', error: 'set NATIVE_REPORT_MODIFIED to the exact user-modified fixture' });
+        write();
+      }
+      return;
+    }
+    assert.equal(fs.statSync(setup).size, 526386);
+    assert.equal(digest(setup), '94AF357AB9FB0F5736FC4C52344160A48FE7CF7D8170A1CF864124F307D8164E');
+  }
   if (sampleMode === 'cold' && samples > 1) {
     for (let i = 1; i <= samples; i++) {
       const row = { name, zoom, sample: i, population: 'cold', status: 'FAIL' };
       rows.push(row);
-      try { await openTrial(setup); await shot(`${name}-${zoom}-cold-${i}-before`); await operation(row); row.status = 'PASS'; }
+      try { await openTrial(setup); await shot(`${name}-${zoom}-cold-${i}-before`); await operation(row); row.status = row.baseline ? 'BASELINE' : 'PASS'; }
       catch (error) { row.error = error.stack; }
       console.log(`${row.status} ${name} ${zoom} cold-${i}${row.error ? '\n' + row.error : ''}`);
       try { await shot(`${name}-${zoom}-cold-${i}-after`); } catch {}
@@ -316,7 +332,16 @@ async function check(name, operation) {
       row.samples = [];
       for (let i = 1; i <= samples; i++) {
         const sample = { name, zoom, sample: i, status: 'FAIL' };
-        try { await operation(sample); sample.status = 'PASS'; } catch (error) { sample.error = error.stack; }
+        try {
+          if (i > 1 && (name.startsWith('list-latency-') || name.startsWith('paragraph-latency-'))) {
+            const baseline = fs.readFileSync(path.join(trial, 'wysiwyg-stress.md'), 'utf8');
+            for (let attempt = 0; attempt < 15 && await exact() !== baseline; attempt++) {
+              await key('Z', 2); await ready();
+            }
+            assert.equal(await exact(), baseline, 'warm sample baseline');
+          }
+          await operation(sample); sample.status = sample.baseline ? 'BASELINE' : 'PASS';
+        } catch (error) { sample.error = error.stack; }
         row.samples.push(sample);
         console.log(`${sample.status} ${name} ${zoom} warm-${i}${sample.error ? '\n' + sample.error : ''}`);
         try { await shot(`${name}-${zoom}-warm-${i}-after`); } catch {}
@@ -325,9 +350,10 @@ async function check(name, operation) {
           await key('Z', 2); await ready();
         }
       }
-      assert.ok(row.samples.every(sample => sample.status === 'PASS'), 'warm samples failed');
+      assert.ok(row.samples.every(sample => sample.status === 'PASS' || sample.status === 'BASELINE'), 'warm samples failed');
+      row.baseline = row.samples.every(sample => sample.baseline);
     } else await operation(row);
-    row.status = 'PASS';
+    row.status = row.baseline ? 'BASELINE' : 'PASS';
   } catch (error) { row.error = error.stack; }
   console.log(`${row.status} ${name} ${zoom}${row.error ? '\n' + row.error : ''}`);
   try { await shot(`${name}-${zoom}-after`); } catch {}
@@ -339,6 +365,17 @@ function statistics(values) {
   const middle = sorted.length / 2;
   return { n: sorted.length, p50: sorted.length % 2 ? sorted[Math.floor(middle)] : (sorted[middle - 1] + sorted[middle]) / 2,
     p95: sorted[Math.max(0, Math.ceil(sorted.length * .95) - 1)] };
+}
+function assertSplice(actual, expected, label) {
+  if (actual === expected) return;
+  let start = 0;
+  while (start < actual.length && start < expected.length && actual[start] === expected[start]) start++;
+  let end = 0;
+  while (end < actual.length - start && end < expected.length - start &&
+    actual[actual.length - end - 1] === expected[expected.length - end - 1]) end++;
+  assert.equal(actual.slice(start, actual.length - end), expected.slice(start, expected.length - end),
+    `${label} at ${start}: ${JSON.stringify({ actual: actual.slice(Math.max(0, start - 30), start + 65),
+      expected: expected.slice(Math.max(0, start - 30), start + 65) })}`);
 }
 async function timingCase(name, setup, action) {
   await check(name, async row => {
@@ -458,9 +495,320 @@ async function r3Click(below) {
   assert.equal(state.anchorOffset, 2);
   return { point, state, below };
 }
+async function nativeMixedTable(row, direction, keyName) {
+  const selector = cell(1, 0);
+  const original = await exact();
+  const old = 'Duplicate row 001, field 01, review state pending';
+  const at = original.lastIndexOf(old);
+  assert.ok(at >= 0);
+  const replacement = 'Alpha <ul><li>Beta</li><li>Gamma</li></ul> Omega';
+  await advanced();
+  await rawCaret(at);
+  await page(`markdownEditor.setSelectionRange(${at},${at + old.length})`);
+  // The fixture-only splice is not an observed user action; drag and deletion below are trusted.
+  await command('Input.insertText', { text: replacement });
+  await ready();
+  await visual();
+  const before = await exact();
+  assert.equal(before, original.slice(0, at) + replacement + original.slice(at + old.length));
+  assert.equal(await page(`${selector}.querySelectorAll('li').length`), 2);
+  const dragResult = await selectText(selector, 0, await page(`${selector}.textContent.length`), direction === 'backward', 20);
+  row.drag = dragResult;
+  assert.ok(dragResult.events.some(event => event.type === 'mousedown' && event.trusted));
+  assert.ok(dragResult.events.some(event => event.type === 'mousemove' && event.buttons === 1 && event.trusted));
+  assert.ok(dragResult.events.some(event => event.type === 'mouseup' && event.trusted));
+  assert.match(dragResult.selected.text, /Alpha/);
+  assert.match(dragResult.selected.text, /Beta/);
+  assert.match(dragResult.selected.text, /Gamma/);
+  assert.match(dragResult.selected.text, /Omega/);
+  row.paint = await painted(`mixed-table-${direction}-${keyName}-${zoom}`, 'getSelection().getRangeAt(0)',
+    [`${selector}.querySelector('li:first-child')`, `${selector}.querySelector('li:last-child')`]);
+  const start = Date.now();
+  await key(keyName); await ready(); await frames();
+  row.ms = Date.now() - start;
+  const empty = before.replace(replacement, '');
+  assert.equal(await exact(), empty);
+  assert.equal(await page(`${selector}.textContent`), '');
+  await type('Q'); await ready();
+  row.edit = await exact();
+  assertSplice(row.edit, empty.slice(0, at + 1) + 'Q' + empty.slice(at + 1), 'table Q');
+  await key('Z', 2); await ready();
+  assert.equal(await exact(), empty);
+  await key('Z', 2); await ready();
+  assert.equal(await exact(), before);
+  await key('Y', 2); await ready();
+  assert.equal(await exact(), empty);
+  await key('Y', 2); await ready();
+  assert.equal(await exact(), row.edit);
+}
+async function nativeCodeHistory(row) {
+  const text = 'QA history standalone';
+  await advanced();
+  const original = await exact(), at = original.indexOf('Passage 054, checkpoint 01');
+  await rawCaret(at);
+  await command('Input.insertText', { text: text + '\n\n' });
+  await ready(); await visual();
+  await caret(paragraph(text), 4);
+  const before = await exact();
+  assertSplice(before, original.slice(0, at) + text + '\n\n' + original.slice(at), 'code history setup');
+  row.initialHistory = await page('({undo:undoHistory.length,redo:redoHistory.length})');
+  // File-open/initial editor state is not an empty-stack trial; explicitly reset it before the boundary control.
+  await page('historyClear()');
+  assert.equal(await page('document.querySelector("#undoButton").disabled'), true);
+  assert.equal(await page('document.querySelector("#redoButton").disabled'), true);
+  await click(control('undo')); await click(control('redo'));
+  assert.equal(await exact(), before);
+  await click(control('code'));
+  await wait('Code dialog', 'document.querySelector("#wysiwyg-surface dialog")?.open');
+  await click('#wysiwyg-surface dialog button[type=submit]');
+  await ready();
+  const after = await exact();
+  assertSplice(after, before.replace(text, '```\n' + text + '\n```'), 'generic history');
+  row.before = before.slice(before.indexOf('Passage 054'), before.indexOf('Passage 054') + 140);
+  row.after = after.slice(after.indexOf('Passage 054') - 20, after.indexOf('Passage 054') + 150);
+  const times = [];
+  for (const [name, operation, expected] of [
+    ['toolbar-undo', () => click(control('undo')), before],
+    ['toolbar-redo', () => click(control('redo')), after],
+    ['keyboard-undo', () => key('Z', 2), before],
+    ['keyboard-redo', () => key('Y', 2), after],
+    ['keyboard-undo-again', () => key('Z', 2), before],
+    ['keyboard-redo-again', () => key('Y', 2), after],
+    ['keyboard-undo-final', () => key('Z', 2), before],
+  ]) {
+    const start = Date.now();
+    await operation(); await ready(); await frames();
+    const ms = Date.now() - start;
+    times.push({ name, ms, exact: await exact() === expected });
+    assert.equal(await exact(), expected, name);
+    assert.ok(ms < 500, `${name}: ${ms}`);
+  }
+  assert.equal(await page('document.querySelector("#redoButton").disabled'), false);
+  row.newCaret = await selection();
+  await type('Q'); await ready();
+  assert.equal(await page('document.querySelector("#redoButton").disabled'), true);
+  assert.ok(Number.isInteger(row.newCaret.anchorOffset) && row.newCaret.anchorOffset >= 0 &&
+    row.newCaret.anchorOffset <= text.length);
+  const typedAt = at + row.newCaret.anchorOffset;
+  assertSplice(await exact(), before.slice(0, typedAt) + 'Q' + before.slice(typedAt), 'new edit clears redo');
+  row.times = times;
+}
+async function nativeListLatency(row, variant) {
+  const text = 'Bullet 008: inspect this entry before moving to the next block.';
+  const selector = list(text);
+  if (variant === 'new') {
+    await caret(selector, text.length); await key('End');
+    const before = await exact();
+    const start = Date.now(); await key('Enter'); await ready(); await frames();
+    row.enter = Date.now() - start;
+    const empty = await exact();
+    row.empty = empty.slice(empty.indexOf(text), empty.indexOf(text) + text.length + 35);
+    const at = before.indexOf('\n- Bullet 009');
+    assert.ok(at >= 0);
+    assertSplice(empty, before.slice(0, at) + '\n-' + before.slice(at), 'list Enter');
+    const keyStart = Date.now(); await type('Q'); await ready(); await frames();
+    row.first = Date.now() - keyStart;
+    assertSplice(await exact(), empty.slice(0, at + 2) + ' Q' + empty.slice(at + 2), 'list Q');
+    assert.ok(row.enter < 1000 && row.first < 1000);
+    return;
+  }
+  await caret(selector, 1); await key('End', 8); await key('Delete'); await ready();
+  const one = await exact();
+  assert.ok(one.includes('- B\n'));
+  const start = Date.now(); await key('Backspace'); await ready(); await frames();
+  row.last = Date.now() - start;
+  const empty = await exact();
+  assert.equal(empty, one.replace('- B\n', '- \n'));
+  const keyStart = Date.now(); await type('Q'); await ready(); await frames();
+  row.first = Date.now() - keyStart;
+  assert.equal(await exact(), empty.replace('- \n', '- Q\n'));
+  assert.ok(row.last < 1000 && row.first < 1000);
+  await key('Z', 2); await ready(); assert.equal(await exact(), empty);
+  await key('Y', 2); await ready(); assert.equal(await exact(), empty.replace('- \n', '- Q\n'));
+}
+async function nativeParagraphLatency(row, variant) {
+  const selector = paragraph('Passage 054, checkpoint 01');
+  const text = await page(`${selector}.textContent`);
+  const before = await exact(), start = before.indexOf(text);
+  const offset = variant === 'end' ? text.length : 8;
+  assert.ok(start >= 0);
+  await caret(selector, variant === 'end' ? offset - 1 : offset);
+  if (variant === 'end') await key('ArrowRight');
+  row.caret = await selection();
+  const enter = Date.now(); await key('Enter'); await ready(); await frames();
+  row.enter = Date.now() - enter;
+  const split = await exact();
+  row.split = split.slice(start + offset - 15, start + offset + 20);
+  const expected = variant === 'end' ? before : before.slice(0, start + offset - 1) + '&#32;\n\n' + before.slice(start + offset);
+  assertSplice(split, expected, 'paragraph Enter');
+  const first = Date.now(); await type('Q'); await ready(); await frames();
+  row.first = Date.now() - first;
+  const typed = await exact();
+  const insert = variant === 'end' ? start + offset : split.indexOf('\n\n', start + offset - 1) + 2;
+  const addition = variant === 'end' ? '\n\nQ' : 'Q';
+  assertSplice(typed, split.slice(0, insert) + addition + split.slice(insert), 'paragraph Q');
+  assert.ok(row.enter < 1000 && row.first < 1000);
+  await key('Z', 2); await ready(); assert.equal(await exact(), split);
+  await key('Y', 2); await ready(); assert.equal(await exact(), typed);
+}
+async function nativeEmptyNumbered(row) {
+  const selector = cell(1, 0);
+  await selectText(selector); await key('Delete'); await ready();
+  const before = await exact();
+  const p = await page(`(()=>{const e=${selector},r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
+  await clickPoint(p);
+  await click(control('ordered')); await ready();
+  row.created = await page(`${selector}.outerHTML`);
+  assert.match(row.created, /<ol><li><br><\/li><\/ol>/);
+  const created = await exact();
+  assertSplice(created.replace('<ol><li><br></li></ol>', ''), before, 'empty Numbered source');
+  await type('Q'); await ready();
+  row.typed = await page(`${selector}.outerHTML`);
+  assert.match(row.typed, /<li>Q<\/li>/);
+  const after = await exact();
+  assertSplice(after.replace('<ol><li>Q</li></ol>', ''), before, 'typed Numbered source');
+  await key('Z', 2); await ready();
+  assertSplice(await exact(), created, 'empty Numbered typing Undo');
+  await key('Z', 2); await ready();
+  assert.equal(await exact(), before);
+  await key('Y', 2); await ready();
+  assertSplice(await exact(), created, 'empty Numbered Redo');
+  await key('Y', 2); await ready();
+  assertSplice(await exact(), after, 'empty Numbered typing Redo');
+}
+async function nativeStandaloneCode(row) {
+  const text = 'QA standalone code history';
+  await advanced();
+  const original = await exact(), at = original.indexOf('Passage 054, checkpoint 01');
+  assert.ok(at >= 0);
+  await rawCaret(at);
+  // Setup-only splice: the toolbar action and history inputs below are native.
+  await command('Input.insertText', { text: text + '\n\n' });
+  await ready(); await visual();
+  const before = await exact();
+  assertSplice(before, original.slice(0, at) + text + '\n\n' + original.slice(at), 'code setup');
+  await caret(paragraph(text), 4);
+  const start = Date.now(); await click(control('code'));
+  await wait('Code dialog', 'document.querySelector("#wysiwyg-surface dialog")?.open');
+  await click('#wysiwyg-surface dialog button[type=submit]'); await ready(); await frames();
+  row.apply = Date.now() - start;
+  const after = await exact();
+  row.source = after.slice(at - 10, at + 95);
+  assertSplice(after, before.replace(text, '```\n' + text + '\n```'), 'generic standalone');
+  const times = [];
+  for (const [name, operation, expected] of [
+    ['toolbar-undo', () => click(control('undo')), before],
+    ['toolbar-redo', () => click(control('redo')), after],
+    ['keyboard-undo', () => key('Z', 2), before],
+    ['keyboard-redo', () => key('Y', 2), after],
+  ]) {
+    const at = Date.now(); await operation(); await ready(); await frames();
+    times.push({ name, ms: Date.now() - at, exact: await exact() === expected });
+    assertSplice(await exact(), expected, name);
+  }
+  row.times = times;
+}
+async function nativeRapidCode(row, mode) {
+  const text = 'QA rapid generic history';
+  await advanced();
+  const original = await exact(), at = original.indexOf('Passage 054, checkpoint 01');
+  await rawCaret(at);
+  await command('Input.insertText', { text: text + '\n\n' });
+  await ready(); await visual();
+  const baseline = await exact();
+  await caret(paragraph(text), 4);
+  await click(control('code'));
+  await wait('Code dialog', 'document.querySelector("#wysiwyg-surface dialog")?.open');
+  await click('#wysiwyg-surface dialog button[type=submit]'); await ready();
+  const code = await exact();
+  assertSplice(code, baseline.replace(text, '```\n' + text + '\n```'), 'rapid code setup');
+  await caret(paragraph('Passage 054, checkpoint 01'), 8);
+  await type('Q'); await ready();
+  const qSource = await exact();
+  await type('W'); await ready();
+  const w = await exact();
+  assert.ok(new Set([baseline, code, qSource, w]).size === 4);
+  row.history = await page('({undo:undoHistory.length,redo:redoHistory.length})');
+  assert.ok(row.history.undo >= 3, JSON.stringify(row.history));
+  const snapshots = [baseline, code, qSource, w], actions = [];
+  for (const [name, expected] of [['undo', [qSource, code, baseline]], ['redo', [code, qSource, w]]]) {
+    for (let index = 0; index < 3; index++) {
+      const start = Date.now();
+      if (mode === 'keyboard') await key(name === 'undo' ? 'Z' : 'Y', 2);
+      else {
+        const p = await target(control(name));
+        await mouse('mouseMoved', p); await mouse('mousePressed', p, 1); await mouse('mouseReleased', p);
+      }
+      const actual = await exact();
+      actions.push({ name, index, ms: Date.now() - start, exact: actual === expected[index] });
+      assertSplice(actual, expected[index], `rapid ${name} ${index}`);
+    }
+    await ready(); await frames();
+  }
+  row.actions = actions;
+  row.snapshots = snapshots.map(source => source.length);
+  row.queued = [];
+  for (const [name, expected] of [['undo', baseline], ['redo', w]]) {
+    const started = Date.now();
+    const p = mode === 'toolbar' ? await target(control(name)) : null;
+    await page(`window.qaHistoryBurst=[];window.qaHistoryListener?.abort();window.qaHistoryListener=new AbortController();for(const type of ['click','keydown'])document.addEventListener(type,e=>{const action=e.target.closest?.('[data-action]')?.dataset.action;if((type==='click'&&action===${q(name)})||(type==='keydown'&&e.ctrlKey&&e.key.toLowerCase()===${q(name === 'undo' ? 'z' : 'y')}))window.qaHistoryBurst.push({t:performance.now(),trusted:e.isTrusted,action,exact:window.CustomTabs.snapshotExactEditorContent().length,rendered:visualRendered?.source.length,rendering:undoRedoRendering});},{capture:true,signal:window.qaHistoryListener.signal});`);
+    const inputs = [];
+    for (let index = 0; index < 3; index++) {
+      if (mode === 'keyboard') {
+        const letter = name === 'undo' ? 'Z' : 'Y', code = name === 'undo' ? 90 : 89;
+        const common = { key: letter.toLowerCase(), code: `Key${letter}`, windowsVirtualKeyCode: code, modifiers: 2 };
+        inputs.push(command('Input.dispatchKeyEvent', { type: 'keyDown', ...common }));
+        inputs.push(command('Input.dispatchKeyEvent', { type: 'keyUp', ...common }));
+      }
+      else {
+        inputs.push(command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y, button: 'none', buttons: 0 }));
+        inputs.push(command('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'left', buttons: 1, clickCount: 1 }));
+        inputs.push(command('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', buttons: 0, clickCount: 1 }));
+      }
+    }
+    await Promise.all(inputs);
+    const events = await page('window.qaHistoryBurst');
+    row.queued.push({ name, events, overlap: events.some(event => event.rendering || event.exact !== event.rendered) });
+    assert.equal(events.length, 3, JSON.stringify(events));
+    assert.ok(events.every(event => event.trusted), JSON.stringify(events));
+    assert.ok(events[2].t - events[0].t < 200, JSON.stringify(events));
+    await ready(); await frames();
+    assertSplice(await exact(), expected, `truly queued ${name}`);
+    row.queued.push({ name, total: Date.now() - started });
+  }
+}
+async function nativeImmediateTable(row) {
+  const selector = cell(2, 0), original = await page(`${selector}.textContent`);
+  await selectText(selector); await click(control('bullet')); await ready();
+  const item = `${selector}.querySelector('li')`;
+  await caret(item, (await page(`${item}.textContent.length`))); await key('Enter'); await ready();
+  await type('Second'); await ready(); await key('Enter'); await ready();
+  const before = await exact();
+  const needle = '<li><br></li></ul>', at = before.lastIndexOf(needle);
+  assert.ok(at >= 0);
+  const p = await target(control('bullet'));
+  await mouse('mouseMoved', p); await mouse('mousePressed', p, 1); await mouse('mouseReleased', p);
+  const keyStart = Date.now(); await type('Q'); await ready(); await frames();
+  row.first = Date.now() - keyStart;
+  const expected = before.slice(0, at) + '</ul><br>Q' + before.slice(at + needle.length);
+  assertSplice(await exact(), expected, 'immediate R3 Q');
+  assert.equal((await selection()).status, '');
+  assert.ok((await page(`${selector}.textContent`)).includes(original));
+  await key('Z', 2); await ready();
+  assertSplice(await exact(), before.slice(0, at) + '</ul><br>' + before.slice(at + needle.length), 'immediate R3 Undo');
+  await key('Y', 2); await ready();
+  assertSplice(await exact(), expected, 'immediate R3 Redo');
+}
 async function main() {
   assert.ok(out && root && exe, 'set NATIVE_REPORT_OUT, NATIVE_REPORT_FIXTURE and NATIVE_REPORT_EXE');
   fs.mkdirSync(out, { recursive: true });
+  binary = { exe, exeHash: digest(exe), asar: path.join(path.dirname(exe), 'resources', 'app.asar'), app: app || null };
+  binary.asarHash = digest(binary.asar);
+  if (official) {
+    assert.equal(app, undefined, 'official revision cannot use a source override');
+    assert.equal(binary.exeHash, '61933F60ABA04420182612C7E5379EBAE688AE820FAA7EBC6AB2C754018F68CB');
+    assert.equal(binary.asarHash, 'AB46C70989A0FE91532E215A00705D71394D28E9C8CB2AE7599AE657A6201B57');
+  }
   const originals = verify(root);
   fs.writeFileSync(path.join(out, 'originals.json'), JSON.stringify(originals, null, 2));
   if (process.env.NATIVE_REPORT_MATRIX === '1') {
@@ -570,14 +918,20 @@ async function main() {
     await click('#indexPanel .index-item.level-2');
     await delay(350);
     row.toc = await page(`(()=>{const e=document.querySelector('.index-item.level-2'),h=document.querySelector('.index-header'),a=document.querySelector('.index-item.active');return {zoom:zoomLevel,scale:devicePixelRatio,body:getComputedStyle(document.body).fontFamily,heading:getComputedStyle(viewer.querySelector('h1')).fontFamily,header:{size:getComputedStyle(h).fontSize,line:getComputedStyle(h).lineHeight},item:{size:getComputedStyle(e).fontSize,line:getComputedStyle(e).lineHeight,family:getComputedStyle(e).fontFamily,weight:getComputedStyle(e).fontWeight},active:a&&{text:a.textContent,weight:getComputedStyle(a).fontWeight},faces:[...document.fonts].filter(f=>f.family.includes('Fira')).map(f=>({family:f.family,status:f.status}))};})()`);
+    assert.equal(await page('document.querySelector(".index-item.level-2").classList.contains("active")'), true);
     assert.match(row.toc.item.family, /Fira Code Local/);
     assert.ok(row.toc.faces.some(face => face.status === 'loaded'));
-    assert.equal(row.toc.active?.weight, suite === 'candidate' ? '500' : '400');
+    if (suite === 'baseline') {
+      row.baseline = true;
+      assert.equal(row.toc.active?.weight, '400');
+    } else assert.equal(row.toc.active?.weight, '500');
     await shot(`toc-${zoom}-visible`);
     await click('#indexPanel .index-item.level-1');
     await delay(350);
     row.h1 = await page(`(()=>{const e=document.querySelector('.index-item.level-1.active');return e&&{text:e.textContent,size:getComputedStyle(e).fontSize,weight:getComputedStyle(e).fontWeight};})()`);
     assert.equal(row.h1?.weight, '600');
+    row.levels = await page(`(()=>{const parent=document.querySelector('.index-list');const levels={};for(const level of [0,1,2,3,4,5,6]){const selector=level?'.index-item.level-'+level:'.index-item';let e=level?parent.querySelector(selector):null;const cloned=!e;if(!e){e=document.createElement('button');e.className='index-item'+(level?' level-'+level:'');parent.append(e);}const s=getComputedStyle(e);levels[level]={size:s.fontSize,weight:s.fontWeight,cloned};if(cloned)e.remove();}return levels;})()`);
+    assert.deepEqual(Object.values(row.levels).map(level => level.size), ['13px', '14px', '13px', '12px', '12px', '11px', '11px']);
     await shot(`toc-h1-${zoom}-visible`);
   });
   await check('table-bullet', async row => {
@@ -617,6 +971,7 @@ async function main() {
     await key('Y', 2); await ready(); assert.equal(await exact(), row.typedSource);
     assert.notEqual(row.typedSource, initial);
   });
+  await check('table-bullet-immediate', nativeImmediateTable);
   await check('table-list-selection', async row => {
     const selector = cell(2, 0);
     const original = await page(`${selector}.textContent`);
@@ -628,7 +983,6 @@ async function main() {
     await type('Second'); await ready();
     assert.equal(await page(`${selector}.querySelectorAll('li').length`), 2);
     const before = await exact();
-    if (char === '.') row.pre = await page(`(()=>{const p=visualRendered,b=p.blocks.find(b=>b.type==='paragraph'&&b.from===${start+1});const s=${q(before.slice(0, offset) + char + before.slice(offset))};return {edit:advancedPlainParagraph(p,s),seam:advancedSeamEdit(p,s),scroll:editorScroll.matchesSource(p.source),neighbors:p.blocks.slice(p.blocks.indexOf(b)-1,p.blocks.indexOf(b)+2).map(b=>({type:b.type,from:b.from,to:b.to})),text:b?.body.textContent,lex:marked.lexer(s.slice(b.from,b.to+1)).map(t=>({type:t.type,raw:t.raw,tokens:t.tokens?.map(x=>({type:x.type,raw:x.raw,text:x.text}))}))};})()`);
     row.drag = await selectText(selector);
     row.selected = await selection();
     assert.match(row.selected.text, new RegExp(original.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -653,6 +1007,16 @@ async function main() {
     assert.equal(row.popup, false);
     assert.equal(row.selected.text, 'row');
   });
+  await check('table-duplicate-double-click', async row => {
+    const selector = cell(1, 0), before = await exact();
+    await clickPoint(await point(selector, 3), 2); await delay(1000);
+    row.selected = await selection();
+    row.popup = await page('!!document.querySelector("#tableCellDialog")?.open');
+    assert.equal(row.selected.text, 'Duplicate');
+    assert.equal(row.popup, false);
+    assert.equal(await exact(), before);
+  });
+  await check('main-empty-numbered', nativeEmptyNumbered);
   await check('table-empty-double-click', async row => {
     const selector = cell(2, 0);
     await selectText(selector);
@@ -707,6 +1071,14 @@ async function main() {
     row.after = await page(`${selector}.textContent`);
     assert.equal(row.after, '');
   });
+  for (const direction of ['forward', 'backward'])
+    for (const keyName of ['Delete', 'Backspace'])
+      await check(`mixed-table-${direction}-${keyName.toLowerCase()}`, row => nativeMixedTable(row, direction, keyName));
+  await check('code-history-matrix', nativeCodeHistory);
+  await check('code-standalone', nativeStandaloneCode);
+  for (const mode of ['toolbar', 'keyboard']) await check(`code-rapid-${mode}`, row => nativeRapidCode(row, mode));
+  for (const variant of ['new', 'last']) await check(`list-latency-${variant}`, row => nativeListLatency(row, variant));
+  for (const variant of ['end', 'middle']) await check(`paragraph-latency-${variant}`, row => nativeParagraphLatency(row, variant));
   for (const mode of ['shift', 'control-a']) await check(`table-list-${mode}`, async row => {
     const selector = cell(2, 0), original = await page(`${selector}.textContent`);
     await selectText(selector); await click(control('bullet')); await ready();
@@ -820,7 +1192,8 @@ async function main() {
     assert.equal(row.enter.active, 'Q');
     assert.ok(row.offMs < 1000 && row.onMs < 1000, JSON.stringify(row));
   });
-  for (const direction of ['forward', 'backward']) await check(`lists-mixed-${direction}`, async row => {
+  for (const direction of ['forward', 'backward']) for (const keyName of ['Delete', 'Backspace'])
+    await check(`lists-mixed-${direction}${keyName === 'Backspace' ? '-backspace' : ''}`, async row => {
     const a = 'Bullet 006: inspect this entry before moving to the next block.';
     const b = 'Bullet 007: inspect this entry before moving to the next block.';
     const ordered = '1. Bindana\n2. rsDfsadf\n3. sdfsdf';
@@ -837,13 +1210,13 @@ async function main() {
     const left = await point(list(a), 0), right = await point(list('sdfsdf'), 6, false);
     await drag(...(direction === 'forward' ? [left, right] : [right, left]));
     row.selected = await selection();
-    row.paint = await painted(`lists-mixed-${direction}-${zoom}-selection`,
+    row.paint = await painted(`lists-mixed-${direction}-${keyName}-${zoom}-selection`,
       `CSS.highlights.get('markaloo-visual-drag')?[...CSS.highlights.get('markaloo-visual-drag')][0]:getSelection().getRangeAt(0)`,
       [list(a), list('Bindana'), list('rsDfsadf'), list('sdfsdf')]);
     assert.equal((row.selected.held || row.selected.text).split('\n').filter(Boolean).join('\n'),
       `${a}\nBindana\nrsDfsadf\nsdfsdf`);
     const start = Date.now();
-    await key('Delete'); await ready();
+    await key(keyName); await ready();
     row.ms = Date.now() - start;
     row.warning = await page(`document.querySelector('#wysiwyg-surface [role=status]')?.textContent??''`);
     row.after = await exact();
@@ -860,7 +1233,7 @@ async function main() {
     await key('Y', 2); await ready();
     assert.equal(await exact(), row.after);
   });
-  await check('history-stall', async row => {
+  for (const name of ['history-stall', 'history-modified']) await check(name, async row => {
     const a = 'Bullet 006: inspect this entry before moving to the next block.';
     const ordered = '1. Bindana\n2. rsDfsadf\n3. sdfsdf';
     await advanced();
@@ -871,19 +1244,28 @@ async function main() {
     const left = await point(list(a), 0), right = await point(list('sdfsdf'), 6, false);
     await drag(left, right);
     assert.match((await selection()).held || (await selection()).text, /sdfsdf/);
+    row.selection = await selection();
     const prior = await exact();
     const start = Date.now(); await key('Delete'); await ready();
     row.deleteMs = Date.now() - start;
     const after = await exact();
+    row.refused = after === prior;
+    assert.equal((row.selection.held || row.selection.text).split('\n').filter(Boolean).join('\n'),
+      `${a}\nBindana\nrsDfsadf\nsdfsdf`);
+    if (!row.refused) assertSplice(after, prior.replace(`- ${a}\n${ordered}\n`, ''), 'modified mixed deletion');
+    if (name === 'history-modified') row.fixtureHash = digest(process.env.NATIVE_REPORT_MODIFIED);
     row.historyMode = await page(`visualListHistoryMode(${q(after)},${q(prior)})`);
     await page(`window.visualHistoryModes=[];window.visualHistoryTiming=[];for(const [object,name] of [[window,'renderMarkdown'],[window,'patchViewerDOM'],[visualSurface,'show']]){if(typeof object[name]!=='function')continue;const fn=object[name];object[name]=function(...args){const t=performance.now();const result=fn.apply(this,args);window.visualHistoryTiming.push({name,ms:performance.now()-t});return result;};}`);
-    const undo = Date.now(); await key('Z', 2); await ready(); row.undoMs = Date.now() - undo;
-    assert.equal(await exact(), prior);
-    const redo = Date.now(); await key('Y', 2); await ready(); row.redoMs = Date.now() - redo;
-    row.historyModes = await page('window.visualHistoryModes');
-    row.historyTiming = await page('window.visualHistoryTiming');
-    assert.equal(await exact(), after);
+    if (!row.refused) {
+      const undo = Date.now(); await key('Z', 2); await ready(); row.undoMs = Date.now() - undo;
+      assert.equal(await exact(), prior);
+      const redo = Date.now(); await key('Y', 2); await ready(); row.redoMs = Date.now() - redo;
+      row.historyModes = await page('window.visualHistoryModes');
+      row.historyTiming = await page('window.visualHistoryTiming');
+      assert.equal(await exact(), after);
+    }
     row.probes = [];
+    row.fixture = name === 'history-modified' ? 'U526386' : 'C526366';
     const probeStart = Date.now();
     for (const seconds of [1, 5, 10, 20]) {
       await delay(Math.max(0, seconds * 1000 - (Date.now() - probeStart)));
@@ -898,9 +1280,10 @@ async function main() {
       row.probes.push({ seconds, at: dispatch - probeStart, fromDelete: dispatch - start, typed, deleted });
       await shot(`history-stall-${zoom}-${seconds}`);
     }
-    assert.ok(row.deleteMs < 1000 && row.undoMs < 1000 && row.redoMs < 1000 &&
+    assert.ok(row.deleteMs < 1000 && (row.refused || row.undoMs < 1000 && row.redoMs < 1000) &&
       row.probes.every(probe => probe.typed < 1000 && probe.deleted < 1000),
       JSON.stringify({ deleteMs: row.deleteMs, undoMs: row.undoMs, redoMs: row.redoMs, probes: row.probes }));
+    assert.equal(row.refused, false, 'native mixed Delete refused; recovery probes retained');
   });
   await check('generic-code-history', async row => {
     const selector = paragraph('Passage 054, checkpoint 01');
@@ -1186,17 +1569,22 @@ async function main() {
     });
   }
   await check('raw-table-latency', async row => {
+    if (samples > 1) await visual();
     const start = Date.now();
     await advanced();
     row.entry = Date.now() - start;
     const source = await exact(), at = source.lastIndexOf('Duplicate row 001, field 01, review state pending') + 12;
     await rawCaret(at);
     await page(`window.qaAdvanced=[];window.qaObserver?.disconnect();window.qaObserver=new MutationObserver(entries=>window.qaAdvanced.push(...entries.filter(e=>e.type==='childList').map(e=>({target:e.target.id||e.target.tagName,added:e.addedNodes.length,removed:e.removedNodes.length}))));window.qaObserver.observe(viewer,{childList:true,subtree:true});`);
-    const keyStart = Date.now(); await type('Q'); await ready(); await frames(); row.edit = Date.now() - keyStart;
+    const keyStart = Date.now(); await type('Q');
+    const inserted = await exact();
+    row.input = Date.now() - keyStart;
+    assertSplice(inserted, source.slice(0, at) + 'Q' + source.slice(at), 'Raw immediate key');
+    await ready(); await frames(); row.edit = Date.now() - keyStart;
     row.roots = await page('window.qaAdvanced.filter(e=>e.target==="viewer").length');
     assert.equal(await exact(), source.slice(0, at) + 'Q' + source.slice(at));
     assert.equal(row.roots, 0);
-    assert.ok(row.entry < 1000 && row.edit < 1000, JSON.stringify(row));
+    assert.ok(row.entry < 1000 && row.input < 200 && row.edit < 1000, JSON.stringify(row));
   });
   assert.deepEqual(verify(root), originals);
   assert.deepEqual(runtime, [], 'native runtime errors');
@@ -1207,12 +1595,35 @@ async function main() {
   if (samples > 1) {
     const groups = new Map();
     for (const row of rows) {
-      const name = row.name; if (!groups.has(name)) groups.set(name, []);
-      if (row.samples) groups.get(name).push(...row.samples.map(sample => sample.ms).filter(Number.isFinite));
-      else if (Number.isFinite(row.ms)) groups.get(name).push(row.ms);
+      const name = row.name;
+      const values = row.samples || [row];
+      for (const sample of values) for (const metric of ['ms', 'enter', 'first', 'last', 'entry', 'input', 'edit']) {
+        if (!Number.isFinite(sample[metric])) continue;
+        const key = metric === 'ms' ? name : `${name}.${metric}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(sample[metric]);
+      }
     }
-    fs.writeFileSync(path.join(out, 'timing-summary.json'), JSON.stringify(Object.fromEntries(
-      [...groups].map(([name, values]) => [name, statistics(values)])), null, 2));
+    const summary = Object.fromEntries([...groups].map(([name, values]) => [name, statistics(values)]));
+    fs.writeFileSync(path.join(out, 'timing-summary.json'), JSON.stringify(summary, null, 2));
+    for (const [name, result] of Object.entries(summary)) {
+      if ((name.startsWith('list-latency-') || name.startsWith('paragraph-latency-')) &&
+          result.n >= 5) {
+        result.gate = { p50: 100, p95: 200, pass: result.p50 <= 100 && result.p95 <= 200 };
+        if (result.gate.pass) continue;
+        for (const row of rows.filter(row => name.startsWith(row.name))) {
+          row.status = 'FAIL'; row.error = `${name}: p50 ${result.p50}, p95 ${result.p95}`;
+        }
+      }
+      if (name === 'raw-table-latency.input' && result.n >= 5) {
+        result.gate = { p50: 100, p95: 200, pass: result.p50 <= 100 && result.p95 <= 200 };
+        if (!result.gate.pass) for (const row of rows.filter(row => row.name === 'raw-table-latency')) {
+          row.status = 'FAIL'; row.error = `${name}: p50 ${result.p50}, p95 ${result.p95}`;
+        }
+      }
+    }
+    fs.writeFileSync(path.join(out, 'timing-summary.json'), JSON.stringify(summary, null, 2));
+    write();
   }
 }
 
@@ -1282,5 +1693,5 @@ if (process.argv.includes('--extract')) {
   repack(process.argv[index + 1], process.argv[index + 2], overrides);
 } else main().catch(error => { console.error(error.stack); process.exitCode = 1; }).finally(async () => {
   await closeTrial();
-  if (rows.some(row => row.status !== 'PASS')) process.exitCode = 1;
+  if (rows.some(row => row.status !== 'PASS' && row.status !== 'BASELINE')) process.exitCode = 1;
 });

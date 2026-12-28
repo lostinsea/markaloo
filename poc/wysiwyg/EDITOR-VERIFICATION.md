@@ -1,0 +1,57 @@
+# Editor regression verification matrix
+
+This is the growing issue-to-evidence register. The official package for
+this pass is revision `826f3dc006201a739a443961b3b1f8b8fb4f3c16`, version
+`0.15.0`, installer SHA-256
+`70B1787FA299F5279493319E46164D06E7CF5F6B7EDCE5321C9FF8418A254EB7`.
+Windows Sandbox is offline. The installed ASAR hash is
+`AB46C70989A0FE91532E215A00705D71394D28E9C8CB2AE7599AE657A6201B57`;
+installed executable hash is
+`61933F60ABA04420182612C7E5379EBAE688AE820FAA7EBC6AB2C754018F68CB`.
+The canonical document is 526366 bytes, SHA-256
+`BA45A0489FAA969F040E7B33D0699ADD357F4680438586E255F0A81BE2966300`.
+The adjacent media hashes are checked by `native-report.cjs`; every trial
+starts from a fresh copy and verifies the originals again. The official
+package was installed once in this Sandbox; the driver uses Electron scale 1
+and explicitly verifies the application's 140/100 menu zoom. `native-report.cjs`
+uses CDP mouse/keyDown/char/keyUp (trusted), not `Input.insertText` for tested
+actions. The mixed-table control's exact fixture splice is explicitly marked
+setup-only and is separate from the canonical trial.
+
+Evidence for the official 140 runs is in
+`C:\Users\madhu\AppData\Local\sandbox-mcp\runs\20261228-184512\out\files\official-140-first`,
+`official-140-fixed`, `official-140-verified`, `official-140-rapid` and
+`official-140-bound`, `official-140-final2` and `official-140-warm`.
+The 100 runs are `official-100`, `official-100-bound` and `official-100-warm`
+under the same `out\files` path. The first
+driver run had two harness failures
+(an undefined diagnostic variable in R2 and baseline TOC weighting); these
+were corrected and rerun, not counted as product failures. Additional
+candidate reruns have distinct `out140-*` directories in the Sandbox. New
+bound runs use `NATIVE_REPORT_REVISION=826f3dc006201a739a443961b3b1f8b8fb4f3c16`;
+the report records and verifies the launched EXE and installed ASAR hashes.
+
+| Todo / report | Exact action and variant | Prior evidence | New official 140 native evidence | 100 / remaining |
+| --- | --- | --- | --- | --- |
+| 1 / R1 table popup | Second duplicate `Duplicate` word; empty cell double click; no structural popup | Prior official R1 `Duplicate` passed; not empty control | `table-word-double-click` (`row`, row 002), `table-empty-double-click`, and `table-duplicate-double-click` (`Duplicate`, row 001) PASS | Native 100 PASS; padding positive control remains |
+| 2 / R2 whole cell | Forward/backward native drag and Delete/Backspace, mixed prose/list, Q after, exact Undo/Redo | Old `reported-regressions` derivative uses synthetic selection and wrong zoom; not acceptance | Pure list PASS; all four mixed native variants PASS with exact source, Q and Undo/Redo; 20px end margin explicitly recorded | Native 100 forward Delete/Backspace PASS; backward 100, Shift/keyboard and Save/reopen remain |
+| 3 / R3 immediate typing | Empty bullet -> Bullet off -> Q without click; separate immediate/below controls | Prior official immediate and below: same TD offset 2 after one `<br>`; Q inserted | `table-bullet` and `table-bullet-immediate` PASS exact Q and Undo/Redo; immediate sends Q without settlement/diagnostic wait | Native 100 immediate PASS; distinct visual immediate vs below cannot be claimed from prior coordinates |
+| 4 / R4 Advanced entry and table edit | Advanced native click; exact Raw caret and Q; mutation count | Prior Advanced seams were not full timing matrix | `raw-table-latency` PASS: entry 320ms, settled edit 435ms, 0 roots; settled edit includes Raw debounce | Native 100 warm 5: entry p50 278/p95 293ms, immediate key p50 75/p95 154ms, settled edit p50 435/p95 454ms; 140 five warm raw rerun and cold 5 remain |
+| 5 / R5 list latency | New bullet, final character, first key, Enter/first key | Prior old `reported-regressions` is derivative, not acceptance | `list-latency-new/last` PASS exact source/history; 140 warm 5: new Enter p50 87/p95 169ms; new Q 92/93ms; last Backspace 86/152ms; refill Q 85/95ms | Native 100 warm 5: new Enter 85/175ms, new Q 91/93ms, last Backspace 87/148ms, refill Q 93/95ms; cold 5 remains |
+| 6 / R6 paragraph first key | Enter at boundary and middle, then Q; Undo/Redo | Prior evidence does not cover exact native 140 application gate | `paragraph-latency-end/middle` PASS exact source/history; 140 warm 5: end Enter 55/145ms, Q 91/116ms; middle Enter 93/155ms, Q 86/91ms | Native 100 warm 5: end Enter 55/56ms, Q 87/150ms; middle Enter 93/154ms, Q 85/119ms; cold 5 remains |
+| 7 / R7 chain | Middle bullet off -> Numbered -> Enter -> Q, neighbors | Prior official 140 cold Bullet-off 5/5 plus corrected timing matrix both zooms | `list-toggle-middle` PASS chain but no p50/p95 in this run | Prior `timing-summary18.json` reports R7 each variant 5 cold/5 warm at 140/100, DOM/RAF not compositor; revision is not embedded in that summary |
+| 8 / Advanced seams | Between tables/images/Mermaid, within Mermaid, ordinary space | Prior native seams passed; do not infer mutations for all cases | `advanced-table-gap`, `advanced-image-gap`, `advanced-mermaid-gap`, `advanced-mermaid-inside`, `advanced-ordinary-space` PASS; 0 roots, 280/362/393/821/359ms | Native 100 PASS; mutation/timing in `official-100/native-report.json` |
+| 9 / empty toolbar | Empty Bullet and Numbered, ordinary and mapped | Prior `reported-regressions` was derivative and synthetic setup | `lists-empty`, `lists-ordered-empty` PASS | Native 100 PASS; mapped numbered variant remains |
+| 10 / mixed lists selection deletion | Mixed bullets/numbered, forward/backward, Delete/Backspace, neighbors/history | Prior `reported-regressions` derivative not acceptance | `lists-multiple` PASS exact deletion; `lists-mixed-forward/backward` PASS exact source and Undo/Redo with Delete | Native 100 forward/backward Backspace PASS; ordinary paragraph variant and Save/reopen remain |
+| 11 / ~20s slowdown after failed deletion | Exact trigger, then paragraph typing/deleting at 1/5/10/20s and table | Prior failure trigger did not reproduce on fresh canonical; exact U fixture found | `history-stall` PASS native Delete/Undo/Redo plus table probes; bound `history-modified` uses exact U526386 (`94AF...`), reconstructed ordered setup and asserts full selection/exact deletion, PASS | Native 100 modified PASS; exact failed-selection trigger remains unverified because native Delete succeeds |
+| 12 / generic Code Undo/Redo | Apply generic Code, toolbar/key Undo/Redo, rapid queued, empty controls | Prior `generic-code-history` covered single operations only | `generic-code-history`, `code-history-matrix`, `code-standalone`, `code-rapid-toolbar/keyboard` PASS; bound rerun PASS | Native 100 `code-history-matrix`, `code-standalone`, `code-rapid-toolbar/keyboard` PASS; `generic-code-history` 100 unverified; trusted 140 burst spans 55–62ms, overlap false, so queued stall is unverified; proposed 200ms p95 not sampled |
+| 13 / empty-cell list | Main and popup empty Bullet/Numbered; type immediately | Prior `reported-regressions` had synthetic setup and device-scale 1.4 | `table-empty-double-click` main Bullet, `main-empty-numbered`, `table-popup-empty-bullet/number` PASS | Native 100 main empty Numbered and popup Bullet/Numbered PASS; headers remain |
+| 14 / font and TOC | Fira; base 13; H1-H6 14/13/12/12/11/11; H1 active 600/H2 500 | Prior original verified these values | `toc-font` PASS: computed 13/14/13/12/12/11/11; H4-H6 clone because canonical has only H1-H3 | Native 100 PASS; H4-H6 rendered in canonical remain unverified |
+| 15 / table after history | Table typing/deletion after Undo/Redo, cold/warm/recovery | Prior derivative `history-table-cycles` not native official canonical | `history-stall` PASS: table Q/Backspace at 1s 157/120ms, 5s 125/122ms, 10s 94/123ms, 20s 97/117ms; exact source | Six native cycles after code history and 100; current probes are a single live trial, not five |
+
+Status is not overall complete. The old `reported-regressions.cjs` modified
+the fixture and used Electron device scale as a zoom proxy; its PASS rows
+cannot close canonical application 140/100 items. The same applies to DOM-only
+or synthetic selection. Single native R5/R6 timings are Node wall-clock,
+including CDP and settlement; prior R7 timings separately record DOM/RAF.
+Compositor paint is unverified.

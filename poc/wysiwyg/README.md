@@ -54,7 +54,13 @@ Run it only in Windows Sandbox. Set `NATIVE_REPORT_OUT` to an empty absolute
 directory, `NATIVE_REPORT_FIXTURE` to the directory containing the four exact
 canonical files, `NATIVE_REPORT_EXE` to the installed preview executable, and
 `NATIVE_REPORT_ZOOM` to `140` or `100`. Set `NATIVE_REPORT_SUITE=candidate`
-for a fixed candidate; leave it unset for the published baseline. The driver
+for a fixed candidate; leave it unset for the published baseline. For the
+official 826f3dc package, set `NATIVE_REPORT_REVISION` to
+`826f3dc006201a739a443961b3b1f8b8fb4f3c16`; the driver records and verifies
+the launched EXE and ASAR hashes. `NATIVE_REPORT_MODIFIED` optionally points
+to the exact 526386-byte user-modified fixture for `history-modified`; omit
+it to skip that optional case, or request it explicitly to make absence fail.
+The driver
 holds Electron at device scale 1 and uses the app's own View menu for zoom.
 It copies the exact original per trial, uses trusted CDP mouse drags and
 keyDown/char/keyUp input (not DOM selection or `Input.insertText`), captures
@@ -80,6 +86,16 @@ to isolate debugger ports.
 opening the popup; R1 is functional-only. `matrix-r3-click-immediate` and
 `matrix-r3-click-below` separately record native clicks and their exact caret;
 their click timings are exploratory, not the R3 direct-first-key gate.
+`table-bullet-immediate` sends trusted Q directly after the trusted Bullet
+click, without a settlement or diagnostic wait; `table-bullet` is a delayed
+control. `lists-mixed-forward-backspace` and `lists-mixed-backward-backspace`
+separately verify the mixed list and numbered selection with native Backspace.
+`mixed-table-forward-delete`, `mixed-table-backward-delete`,
+`mixed-table-forward-backspace` and `mixed-table-backward-backspace` explicitly
+splice `Alpha <ul><li>Beta</li><li>Gamma</li></ul> Omega` into B's second
+duplicate table, row 001, field 01, then use trusted mouse drags and keyboard
+Delete/Backspace. `code-history-matrix` resets the empty history boundary and
+checks generic Code plus native toolbar/keyboard Undo/Redo and exact source.
 `matrix-r7-bullet-off`, `matrix-r7-numbered`, `matrix-r7-enter`, and
 `matrix-r7-key` independently persist the same three-item setup before each
 cold process. `matrix-r7-chain` records the primary handoff separately. The
