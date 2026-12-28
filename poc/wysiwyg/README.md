@@ -99,6 +99,8 @@ checks generic Code plus native toolbar/keyboard Undo/Redo and exact source.
 `test:visual-history-rebind` and `test:visual-mermaid-label` are standalone
 Node proofs for the post-list-history host rebind and fitting Mermaid label
 patch. `R1886` and `R1887` are their exact revert records.
+`R1888` pins effective duplicate Mermaid declarations, and `R1889` pins
+foreignObject viewport clipping.
 `matrix-r7-bullet-off`, `matrix-r7-numbered`, `matrix-r7-enter`, and
 `matrix-r7-key` independently persist the same three-item setup before each
 cold process. `matrix-r7-chain` records the primary handoff separately. The

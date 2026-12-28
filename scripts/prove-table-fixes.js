@@ -107,6 +107,7 @@ const MERMAID_LABEL_SUITE = "visual:mermaid-label";
 const mermaidLabelChecks = [
   /^Mermaid label-only edit patches a fitting mounted label$/,
   /^Mermaid label edit refuses overflow and structural changes$/,
+  /^Mermaid label edit falls back when a later duplicate declaration is effective$/,
 ];
 const editor140SourceChecks = [
   /^140 editor source controls remain independently executable$/,
@@ -5488,6 +5489,22 @@ const REVERTS = [
     from: "if (nodes.length !== 1) return false;",
     to: "if (true) return false;",
     expect: [mermaidLabelChecks[0]], mustPass: [mermaidLabelChecks[1]],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1888", what: "patch an earlier Mermaid duplicate label instead of its effective declaration",
+    file: RENDERER, suite: MERMAID_LABEL_SUITE,
+    from: "if (effective(oldLines) !== index || effective(newLines) !== index) return false;",
+    to: "if (false) return false;",
+    expect: [mermaidLabelChecks[2]], mustPass: [mermaidLabelChecks[0]],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1889", what: "accept Mermaid text that clips its foreignObject viewport",
+    file: RENDERER, suite: MERMAID_LABEL_SUITE,
+    from: "if (newWidth > labelWidth && (!expand || newWidth + 1 > nodeWidth - 12)) return false;",
+    to: "if (false) return false;",
+    expect: [mermaidLabelChecks[1]], mustPass: [mermaidLabelChecks[0]],
     requireMustPassAssertions: true, requireExactFailures: true,
   },
   {

@@ -321,7 +321,7 @@ async function check(name, operation) {
     for (let i = 1; i <= samples; i++) {
       const row = { name, zoom, sample: i, population: 'cold', status: 'FAIL' };
       rows.push(row);
-      try { await openTrial(setup); await shot(`${name}-${zoom}-cold-${i}-before`); await operation(row); row.status = row.baseline ? 'BASELINE' : row.unverified ? 'UNVERIFIED' : 'PASS'; }
+      try { await openTrial(setup); await shot(`${name}-${zoom}-cold-${i}-before`); await operation(row); row.status = row.baseline ? 'BASELINE' : row.failure ? 'FAIL' : row.unverified ? 'UNVERIFIED' : 'PASS'; }
       catch (error) { row.error = error.stack; }
       console.log(`${row.status} ${name} ${zoom} cold-${i}${row.error ? '\n' + row.error : ''}`);
       try { await shot(`${name}-${zoom}-cold-${i}-after`); } catch {}
@@ -359,7 +359,7 @@ async function check(name, operation) {
             }
             assert.equal(await exact(), baseline, 'warm sample baseline');
           }
-          await operation(sample); sample.status = sample.baseline ? 'BASELINE' : sample.unverified ? 'UNVERIFIED' : 'PASS';
+          await operation(sample); sample.status = sample.baseline ? 'BASELINE' : sample.failure ? 'FAIL' : sample.unverified ? 'UNVERIFIED' : 'PASS';
         } catch (error) { sample.error = error.stack; }
         row.samples.push(sample);
         console.log(`${sample.status} ${name} ${zoom} warm-${i}${sample.error ? '\n' + sample.error : ''}`);
@@ -372,8 +372,9 @@ async function check(name, operation) {
       assert.ok(row.samples.every(sample => sample.status === 'PASS' || sample.status === 'BASELINE' || sample.status === 'UNVERIFIED'), 'warm samples failed');
       row.baseline = row.samples.every(sample => sample.baseline);
       row.unverified = row.samples.some(sample => sample.unverified);
+      row.failure = row.samples.some(sample => sample.failure);
     } else await operation(row);
-    row.status = row.baseline ? 'BASELINE' : row.unverified ? 'UNVERIFIED' : 'PASS';
+    row.status = row.baseline ? 'BASELINE' : row.failure ? 'FAIL' : row.unverified ? 'UNVERIFIED' : 'PASS';
   } catch (error) { row.error = error.stack; }
   console.log(`${row.status} ${name} ${zoom}${row.error ? '\n' + row.error : ''}`);
   try { await shot(`${name}-${zoom}-after`); } catch {}
@@ -397,8 +398,8 @@ function assertSplice(actual, expected, label) {
     `${label} at ${start}: ${JSON.stringify({ actual: actual.slice(Math.max(0, start - 30), start + 65),
       expected: expected.slice(Math.max(0, start - 30), start + 65) })}`);
 }
-async function nativeActionTiming(keyName, operation, selector, kind) {
-  await page(`(()=>{const target=${selector},owner=${q(kind)}==='list'?target.closest('ul,ol'):target;const wrapper=owner?.parentElement;const block=visualRendered?.blocks.find(b=>b.body===target||b.body.contains(target));window.qaActionTiming={trigger:null,mutation:null,raf:null,keyRaf:null,roots:0,generation:renderGeneration,target:target.tagName,owner:owner?.tagName,wrapper:wrapper?.tagName,block:block?.type,mutations:[]};window.qaActionObserver?.disconnect();window.qaActionListener?.abort();window.qaActionListener=new AbortController();const owns=e=>{if(!target||!owner)return false;if(e.target===target||target.contains(e.target)||e.target===owner||owner.contains(e.target))return true;if(block?.body&&(e.target===block.body||block.body.contains(e.target)))return true;if(e.target===wrapper&&e.type==='childList')return [...e.addedNodes,...e.removedNodes].some(n=>n===target||n===owner||n.nodeType===Node.ELEMENT_NODE&&n.matches(${q(kind)}==='list'?'ul,ol':${q(kind)}==='paragraph'?'p':'pre,svg'));return false;};window.qaActionObserver=new MutationObserver(entries=>{const t=window.qaActionTiming;if(t.trigger===null)return;for(const e of entries){t.mutations.push({target:e.target.tagName||e.target.nodeName,parent:e.target.parentElement?.tagName,added:[...e.addedNodes??[]].map(n=>n.tagName||n.nodeName),removed:[...e.removedNodes??[]].map(n=>n.tagName||n.nodeName),owned:owns(e)});if(e.target===viewer)t.roots++;if(t.mutation===null&&owns(e)&&(e.type==='characterData'||e.type==='childList')&&(e.addedNodes?.length||e.removedNodes?.length||e.type==='characterData')){t.mutation=performance.now();t.mutated=e.target.tagName||e.target.nodeName;requestAnimationFrame(()=>{if(t.raf===null)t.raf=performance.now();});}}});window.qaActionObserver.observe(viewer,{childList:true,characterData:true,subtree:true});document.addEventListener('keydown',e=>{if(e.isTrusted&&e.key.toLowerCase()===${q(keyName.toLowerCase())}){window.qaActionTiming.trigger=performance.now();requestAnimationFrame(()=>{if(window.qaActionTiming.keyRaf===null)window.qaActionTiming.keyRaf=performance.now();});}},{capture:true,signal:window.qaActionListener.signal});})()`);
+async function nativeActionTiming(keyName, operation, selector, kind, expected = 'true') {
+  await page(`(()=>{const target=${selector},owner=${q(kind)}==='list'?target.closest('ul,ol'):${q(kind)}==='list-text'?target.closest('li')??target:target;const wrapper=owner?.parentElement;const block=visualRendered?.blocks.find(b=>b.body===target||b.body.contains(target));window.qaActionTiming={trigger:null,mutation:null,raf:null,keyRaf:null,roots:0,generation:renderGeneration,target:target.tagName,owner:owner?.tagName,wrapper:wrapper?.tagName,block:block?.type,mutations:[]};window.qaActionObserver?.disconnect();window.qaActionListener?.abort();window.qaActionListener=new AbortController();const owns=e=>{if(!target||!owner)return false;if(e.target===target||target.contains(e.target)||e.target===owner||owner.contains(e.target))return true;if(${q(kind)}==='list'&&block?.body&&(e.target===block.body||block.body.contains(e.target)))return true;if(${q(kind)}!=='list-text'&&e.target===wrapper&&e.type==='childList')return [...e.addedNodes,...e.removedNodes].some(n=>n===target||n===owner||n.nodeType===Node.ELEMENT_NODE&&n.matches(${q(kind)}==='list'?'ul,ol':${q(kind)}==='paragraph'?'p':'pre,svg'));return false;};window.qaActionObserver=new MutationObserver(entries=>{const t=window.qaActionTiming;if(t.trigger===null)return;for(const e of entries){t.mutations.push({target:e.target.tagName||e.target.nodeName,parent:e.target.parentElement?.tagName,added:[...e.addedNodes??[]].map(n=>n.tagName||n.nodeName),removed:[...e.removedNodes??[]].map(n=>n.tagName||n.nodeName),owned:owns(e)});if(e.target===viewer)t.roots++;if(t.mutation===null&&owns(e)&&(${expected})&&(e.type==='characterData'||e.type==='childList')&&(e.addedNodes?.length||e.removedNodes?.length||e.type==='characterData')){t.mutation=performance.now();t.mutated=e.target.tagName||e.target.nodeName;requestAnimationFrame(()=>{if(t.raf===null)t.raf=performance.now();});}}});window.qaActionObserver.observe(viewer,{childList:true,characterData:true,subtree:true});document.addEventListener('keydown',e=>{if(e.isTrusted&&e.key.toLowerCase()===${q(keyName.toLowerCase())}){window.qaActionTiming.trigger=performance.now();requestAnimationFrame(()=>{if(window.qaActionTiming.keyRaf===null)window.qaActionTiming.keyRaf=performance.now();});}},{capture:true,signal:window.qaActionListener.signal});})()`);
   await operation(); await ready(); await frames();
   const state = await page('({trigger:window.qaActionTiming.trigger,mutation:window.qaActionTiming.mutation,raf:window.qaActionTiming.raf,keyRaf:window.qaActionTiming.keyRaf,roots:window.qaActionTiming.roots,generation:renderGeneration-window.qaActionTiming.generation,target:window.qaActionTiming.target,owner:window.qaActionTiming.owner,block:window.qaActionTiming.block,mutated:window.qaActionTiming.mutated,mutations:window.qaActionTiming.mutations})');
   assert.ok(Number.isFinite(state.trigger) && Number.isFinite(state.mutation) && Number.isFinite(state.raf), JSON.stringify(state));
@@ -406,6 +407,9 @@ async function nativeActionTiming(keyName, operation, selector, kind) {
     raf: Math.round((state.raf - state.mutation) * 10) / 10,
     keyRaf: Math.round((state.keyRaf - state.trigger) * 10) / 10,
     roots: state.roots, generation: state.generation, target: state.target, owner: state.owner, mutated: state.mutated };
+}
+async function mermaidLabelFit(at, text) {
+  return page(`(()=>{const pre=visualRendered.blocks.find(b=>b.type==='mermaid'&&b.from<=${at}&&${at}<=b.to)?.body,svg=pre?.querySelector('svg'),node=[...svg?.querySelectorAll('g.node')??[]].find(n=>n.id.includes('-n0-')),label=node?.querySelector('.nodeLabel')||node?.querySelector('text'),foreign=label?.closest('foreignObject');if(!label||!foreign)return {found:false};const range=document.createRange();range.selectNodeContents(label);const viewport=foreign.getBoundingClientRect();const rects=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);return {found:true,text:label.textContent,svg:!!svg,viewport:{left:viewport.left,right:viewport.right,width:viewport.width},rects:rects.map(r=>({left:r.left,right:r.right,width:r.width})),fits:rects.length>0&&rects.every(r=>r.left>=viewport.left-1&&r.right<=viewport.right+1),expected:${q(text)}};})()`);
 }
 async function timingCase(name, setup, action) {
   await check(name, async row => {
@@ -670,7 +674,8 @@ async function nativeListLatency(row, variant) {
   if (variant === 'new') {
     await caret(selector, text.length); await key('End');
     const before = await exact();
-    const start = Date.now(); const enterTiming = await nativeActionTiming('Enter', () => key('Enter'), selector, 'list');
+    const start = Date.now(); const enterTiming = await nativeActionTiming('Enter', () => key('Enter'), selector, 'list',
+      `document.activeElement?.closest('li')&&document.activeElement.textContent===''`);
     row.enter = Date.now() - start;
     row.enterEvent = enterTiming.response; row.enterRaf = enterTiming.raf; row.enterRoots = enterTiming.roots;
     const empty = await exact();
@@ -678,7 +683,8 @@ async function nativeListLatency(row, variant) {
     const at = before.indexOf('\n- Bullet 009');
     assert.ok(at >= 0);
     assertSplice(empty, before.slice(0, at) + '\n-' + before.slice(at), 'list Enter');
-    const keyStart = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'), 'document.activeElement', 'list');
+    const keyStart = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'), 'document.activeElement', 'list-text',
+      `document.activeElement?.textContent==='Q'`);
     row.first = Date.now() - keyStart;
     row.firstEvent = firstTiming.response; row.firstRaf = firstTiming.raf; row.firstRoots = firstTiming.roots;
     assertSplice(await exact(), empty.slice(0, at + 2) + ' Q' + empty.slice(at + 2), 'list Q');
@@ -688,12 +694,14 @@ async function nativeListLatency(row, variant) {
   await caret(selector, 1); await key('End', 8); await key('Delete'); await ready();
   const one = await exact();
   assert.ok(one.includes('- B\n'));
-  const start = Date.now(); const lastTiming = await nativeActionTiming('Backspace', () => key('Backspace'), 'document.activeElement', 'list');
+  const start = Date.now(); const lastTiming = await nativeActionTiming('Backspace', () => key('Backspace'), 'document.activeElement', 'list-text',
+    `document.activeElement?.closest('li')&&document.activeElement.textContent===''`);
   row.last = Date.now() - start;
   row.lastEvent = lastTiming.response; row.lastRaf = lastTiming.raf; row.lastRoots = lastTiming.roots;
   const empty = await exact();
   assert.equal(empty, one.replace('- B\n', '- \n'));
-  const keyStart = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'), 'document.activeElement', 'list');
+  const keyStart = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'), 'document.activeElement', 'list-text',
+    `document.activeElement?.textContent==='Q'`);
   row.first = Date.now() - keyStart;
   row.firstEvent = firstTiming.response; row.firstRaf = firstTiming.raf; row.firstRoots = firstTiming.roots;
   assert.equal(await exact(), empty.replace('- \n', '- Q\n'));
@@ -710,14 +718,17 @@ async function nativeParagraphLatency(row, variant) {
   await caret(selector, variant === 'end' ? offset - 1 : offset);
   if (variant === 'end') await key('ArrowRight');
   row.caret = await selection();
-  const enter = Date.now(); const enterTiming = await nativeActionTiming('Enter', () => key('Enter'), selector, 'paragraph');
+  const enter = Date.now(); const enterTiming = await nativeActionTiming('Enter', () => key('Enter'), selector, 'paragraph',
+    variant === 'end' ? `document.activeElement?.textContent===''` :
+      `document.activeElement?.textContent.startsWith('054, checkpoint')`);
   row.enter = Date.now() - enter;
   row.enterEvent = enterTiming.response; row.enterRaf = enterTiming.raf; row.enterRoots = enterTiming.roots;
   const split = await exact();
   row.split = split.slice(start + offset - 15, start + offset + 20);
   const expected = variant === 'end' ? before : before.slice(0, start + offset - 1) + '&#32;\n\n' + before.slice(start + offset);
   assertSplice(split, expected, 'paragraph Enter');
-  const first = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'), 'document.activeElement', 'paragraph');
+  const first = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'), 'document.activeElement', 'paragraph',
+    `document.activeElement?.textContent.startsWith('Q')`);
   row.first = Date.now() - first;
   row.firstEvent = firstTiming.response; row.firstRaf = firstTiming.raf; row.firstRoots = firstTiming.roots;
   const typed = await exact();
@@ -958,9 +969,10 @@ async function emptyHeaderSetup() {
 }
 async function nativeHeaderList(row, popup) {
   const { selector, before } = await emptyHeaderSetup();
-  const center = await page(`(()=>{const e=${selector},r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
+  const center = await page(`(()=>{const e=${selector};e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2),hit:document.elementFromPoint(Math.round(r.left+r.width/2),Math.round(r.top+r.height/2))?.tagName};})()`);
   await clickPoint(center);
   if (popup) {
+    row.toolbar = await page(`(()=>{const b=document.querySelector(${q(control('Table'))});return {disabled:b.disabled,title:b.title,description:b.ariaDescription,active:document.activeElement?.tagName,selection:getSelection().anchorNode?.parentElement?.tagName};})()`);
     await click(control('Table')); await wait('header popup', 'document.querySelector("#tableCellDialog")?.open');
     const grid = `document.querySelector('#tableCellGrid [data-table-cell]')`;
     const p = await page(`(()=>{const e=${grid},r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
@@ -1208,6 +1220,13 @@ async function main() {
     await clickPoint(p, 2); await delay(200);
     row.paddingPopup = await page('!!document.querySelector("#tableCellDialog")?.open');
     assert.equal(row.paddingPopup, false);
+    row.toolbar = await page(`(()=>{const b=document.querySelector(${q(control('Table'))});return {disabled:b.disabled,title:b.title,description:b.ariaDescription,active:document.activeElement?.tagName,selection:getSelection().anchorNode?.parentElement?.tagName};})()`);
+    if (row.toolbar.disabled) {
+      await clickPoint(await point(selector, 3));
+      row.explicitAfterTextClick = true;
+      row.toolbar = await page(`(()=>{const b=document.querySelector(${q(control('Table'))});return {disabled:b.disabled,title:b.title,description:b.ariaDescription,active:document.activeElement?.tagName,selection:getSelection().anchorNode?.parentElement?.tagName};})()`);
+    }
+    assert.equal(row.toolbar.disabled, false);
     await click(control('Table')); await wait('explicit Table popup', 'document.querySelector("#tableCellDialog")?.open');
     row.explicitPopup = true;
     await click('#tableCellCancel');
@@ -1512,16 +1531,8 @@ async function main() {
         await clickPoint(paragraphPoint); await frames();
         row.paragraphCaret.presentation = await page('visualSurface.capturePresentationSelection()');
       }
-      if (!row.paragraphCaret.presentation) {
-        row.primaryParagraphMapping = false;
-        paragraphSelector = paragraph('Passage 055, checkpoint 01');
-        paragraphText = await page(`${paragraphSelector}.textContent`);
-        paragraphAt = after.indexOf(paragraphText);
-        const alternate = await point(paragraphSelector, 8); await frames(); await clickPoint(alternate);
-        paragraphCaret = await selection();
-        row.alternateParagraph = { point: alternate, state: paragraphCaret,
-          presentation: await page('visualSurface.capturePresentationSelection()') };
-      }
+      assert.ok(row.paragraphCaret.presentation, JSON.stringify(row.paragraphCaret));
+      assert.ok(row.paragraphCaret.presentation, JSON.stringify(row.paragraphCaret));
       await page(`window.qaParagraphEvents=[];window.qaParagraphListener?.abort();window.qaParagraphListener=new AbortController();for(const type of ['keydown','beforeinput','input'])document.addEventListener(type,e=>{if(e.key?.toLowerCase()==='q'||type!=='keydown')window.qaParagraphEvents.push({type,key:e.key,data:e.data,input:e.inputType,trusted:e.isTrusted,target:e.target.tagName,focus:document.hasFocus(),composing:visualSurface?.composing,history:editorHistoryComposing(),owner:visualSurface?.owner===fileOpenSequence,hidden:document.querySelector('#wysiwyg-surface').hidden,edit:isEditMode,rendered:visualRendered?.source===window.CustomTabs.snapshotExactEditorContent()});},{capture:true,signal:window.qaParagraphListener.signal});`);
       const paragraphDispatch = Date.now(); await type('Q'); await ready(); await frames();
       const paragraphTyped = Date.now() - paragraphDispatch;
@@ -1835,7 +1846,8 @@ async function main() {
     row.native = await rawCaret(loc);
     const selector = `visualRendered.blocks.find(b=>b.type==='mermaid'&&b.from<=${loc}&&${loc}<=b.to)?.body`;
     assert.equal(await page(`!!${selector}`), true);
-    row.labelDiagnostics = await page(`(()=>{const pre=${selector},svg=pre.querySelector('svg'),nodes=[...svg.querySelectorAll('g.node')].filter(n=>n.id.includes('n0'));return {svg:!!svg,nodes:nodes.map(n=>{const label=n.querySelector('.nodeLabel')||n.querySelector('text'),rect=n.querySelector('rect'),s=label&&getComputedStyle(label),c=document.createElement('canvas').getContext('2d');if(s)c.font=s.font||s.fontSize+' '+s.fontFamily;return {id:n.id,label:label?.textContent,tag:label?.tagName,font:s?.font,labelWidth:label?.getBoundingClientRect().width,nodeWidth:rect?.getBoundingClientRect().width,scale:label?.currentCSSZoom,old:c?.measureText('Intake check 00').width,next:c?.measureText('IntakQe check 00').width};})};})()`);
+    await page(`window.qaMermaidSvg=${selector}.querySelector('svg')`);
+    row.labelDiagnostics = await page(`(()=>{const pre=${selector},svg=pre.querySelector('svg'),nodes=[...svg.querySelectorAll('g.node')].filter(n=>n.id.includes('n0'));return {svg:!!svg,nodes:nodes.map(n=>{const label=n.querySelector('.nodeLabel')||n.querySelector('text'),rect=n.querySelector('rect'),foreign=label?.closest('foreignObject'),s=label&&getComputedStyle(label),c=document.createElement('canvas').getContext('2d');if(s)c.font=s.font||s.fontSize+' '+s.fontFamily;return {id:n.id,label:label?.textContent,tag:label?.tagName,font:s?.font,labelWidth:label?.getBoundingClientRect().width,nodeWidth:rect?.getBoundingClientRect().width,foreignWidth:foreign?.width?.baseVal?.value,rectWidth:rect?.width?.baseVal?.value,scale:label?.currentCSSZoom,old:c?.measureText('Intake check 00').width,next:c?.measureText('IntakQe check 00').width};})};})()`);
     await page(`(()=>{for(const [object,name,fn] of window.qaMermaidWrapped??[])object[name]=fn;window.qaMermaidWrapped=[];window.qaMermaidPhases=[];for(const [object,name,label] of [[window,'patchAdvancedMermaid','patch'],[window,'queueMermaidWork','queue'],[window,'measureMermaidAtDocumentScale','measure'],[window.mermaid,'run','mermaid.run']]){if(!object||typeof object[name]!=='function')continue;const fn=object[name];window.qaMermaidWrapped.push([object,name,fn]);object[name]=function(...args){const start=performance.now();window.qaMermaidPhases.push({name:label,phase:'start',t:start});const result=fn.apply(this,args);if(result&&typeof result.then==='function')return result.finally(()=>window.qaMermaidPhases.push({name:label,phase:'end',t:performance.now()}));window.qaMermaidPhases.push({name:label,phase:'end',t:performance.now()});return result;};}})()`);
     const start = Date.now();
     const timing = await nativeActionTiming('Q', async () => {
@@ -1844,10 +1856,21 @@ async function main() {
     row.ms = Date.now() - start; row.event = timing.response; row.raf = timing.raf; row.keyRaf = timing.keyRaf;
     row.roots = timing.roots; row.generation = timing.generation;
     row.phases = await page('window.qaMermaidPhases');
+    row.mounted = await page(`window.qaMermaidSvg===${selector}.querySelector('svg')`);
+    row.mermaidRuns = row.phases.filter(phase => phase.name === 'mermaid.run' && phase.phase === 'start').length;
+    row.fit = await mermaidLabelFit(loc, 'IntakQe check 00');
     assertSplice(await exact(), source.slice(0, loc) + 'Q' + source.slice(loc), 'Mermaid exact raw edit');
     assert.ok(row.rawInput < 200 && row.raf < 100, JSON.stringify(row));
     row.gate = { rawInput: 200, previewMutation: 600, mutationToRaf: 100, previewPass: row.event <= 600 };
-    if (samples === 1 && !row.gate.previewPass) row.unverified = true;
+    if (!official) {
+      assert.equal(row.mounted, true);
+      assert.equal(row.mermaidRuns, 0);
+      assert.equal(row.fit.text, row.fit.expected);
+      assert.equal(row.fit.fits, true);
+    }
+    if (samples < 5 && !row.gate.previewPass) {
+      row.failure = true; row.error = `Mermaid preview mutation ${row.event}ms exceeds 600ms`;
+    }
     await shot(`advanced-mermaid-inside-event-${zoom}`);
   });
   await check('advanced-mermaid-overflow', async row => {
@@ -1855,6 +1878,7 @@ async function main() {
     const source = await exact(), at = source.indexOf('Intake check 00');
     assert.ok(at >= 0);
     await rawCaret(at);
+    await page(`window.qaMermaidSvg=visualRendered.blocks.find(b=>b.type==='mermaid'&&b.from<=${at}&&${at}<=b.to)?.body.querySelector('svg');window.qaMermaidPhases=[];for(const [object,name,label] of [[window,'patchAdvancedMermaid','patch'],[window,'queueMermaidWork','queue'],[window,'measureMermaidAtDocumentScale','measure'],[window.mermaid,'run','mermaid.run']]){if(!object||typeof object[name]!=='function')continue;const fn=object[name];object[name]=function(...args){window.qaMermaidPhases.push({name:label,phase:'start',t:performance.now()});const result=fn.apply(this,args);if(result&&typeof result.then==='function')return result.finally(()=>window.qaMermaidPhases.push({name:label,phase:'end',t:performance.now()}));window.qaMermaidPhases.push({name:label,phase:'end',t:performance.now()});return result;};}`);
     const replacement = 'Intake check 00 with a deliberately much wider label that cannot fit the mounted node';
     for (let index = 0; index < 'Intake check 00'.length; index++) await key('ArrowRight', 8);
     await type(replacement);
@@ -1863,6 +1887,14 @@ async function main() {
     assertSplice(row.source, source.slice(0, at) + replacement + source.slice(at + 'Intake check 00'.length), 'Mermaid overflow exact source');
     row.rendered = await page(`(()=>{const pre=visualRendered.blocks.find(b=>b.type==='mermaid'&&b.from<=${at}&&${at}<=b.to)?.body;return [...pre.querySelectorAll('.nodeLabel')].some(n=>n.textContent===${q(replacement)});})()`);
     assert.equal(row.rendered, true);
+    row.phases = await page('window.qaMermaidPhases');
+    row.mermaidRuns = row.phases.filter(phase => phase.name === 'mermaid.run' && phase.phase === 'start').length;
+    row.mounted = await page(`window.qaMermaidSvg===visualRendered.blocks.find(b=>b.type==='mermaid'&&b.from<=${at}&&${at}<=b.to)?.body.querySelector('svg')`);
+    row.fit = await mermaidLabelFit(at, replacement);
+    assert.equal(row.mermaidRuns > 0, true);
+    assert.equal(row.mounted, false);
+    assert.equal(row.fit.text, replacement);
+    assert.equal(row.fit.fits, true);
   });
   await check('raw-table-first-usable', async row => {
     const start = Date.now(); await advanced();

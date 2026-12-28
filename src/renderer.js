@@ -7591,6 +7591,12 @@ function patchAdvancedMermaidLabel(pre, svg, before, source, range) {
   const pattern = /^\s*([A-Za-z_][\w-]*)\s*\["([A-Za-z0-9 _.,:;!?()-]+)"\](.*)$/;
   const old = pattern.exec(oldLines[index]), next = pattern.exec(newLines[index]);
   if (!old || !next || old[1] !== next[1] || old[3] !== next[3] || old[2] === next[2]) return false;
+  const declarations = line => [...line.matchAll(/([A-Za-z_][\w-]*)\s*\["([A-Za-z0-9 _.,:;!?()-]+)"\]/g)]
+    .filter(match => match[1] === old[1]);
+  if (declarations(oldLines[index]).length !== 1 || declarations(newLines[index]).length !== 1) return false;
+  const effective = lines => lines.map((line, index) => ({ count: declarations(line).length, index }))
+    .filter(entry => entry.count).at(-1)?.index;
+  if (effective(oldLines) !== index || effective(newLines) !== index) return false;
   const nodes = [...svg.querySelectorAll('g.node')].filter(node =>
     node.id === old[1] || node.id.includes(`-${old[1]}-`));
   if (nodes.length !== 1) return false;
@@ -7607,10 +7613,34 @@ function patchAdvancedMermaidLabel(pre, svg, before, source, range) {
     label.getBoundingClientRect().width / scale;
   const nodeWidth = rect.width?.baseVal?.value || Number(rect.getAttribute?.('width')) ||
     rect.getBoundingClientRect().width / scale;
-  if (!(oldWidth > 0 && newWidth > 0 && labelWidth > 0 && nodeWidth > labelWidth) ||
-      newWidth > labelWidth + (nodeWidth - labelWidth) / 2) return false;
+  if (!(oldWidth > 0 && newWidth > 0 && labelWidth > 0 && nodeWidth > 0)) return false;
+  const expand = foreign && newWidth > labelWidth;
+  // Mermaid clips foreignObject text. Expand only within the node's existing
+  // padding, then prove the painted text fits; otherwise keep full rendering.
+  if (newWidth > labelWidth && (!expand || newWidth + 1 > nodeWidth - 12)) return false;
+  const oldX = foreign?.getAttribute?.('x'), oldViewport = foreign?.getAttribute?.('width');
   beginProjectedViewerMutation();
+  if (expand) {
+    const width = Math.ceil(newWidth + 1);
+    const rectX = rect.x?.baseVal?.value ?? (Number.isFinite(Number(rect.getAttribute?.('x'))) ?
+      Number(rect.getAttribute('x')) : 0);
+    const x = rectX + (nodeWidth - width) / 2;
+    foreign.setAttribute('width', width);
+    foreign.setAttribute('x', x);
+  }
   label.textContent = next[2];
+  if (expand) {
+    const bounds = foreign.getBoundingClientRect(), text = document.createRange();
+    text.selectNodeContents(label);
+    const fits = [...text.getClientRects()].filter(item => item.width > 0 && item.height > 0)
+      .every(item => item.left >= bounds.left - 1 && item.right <= bounds.right + 1);
+    if (!fits) {
+      label.textContent = old[2];
+      if (oldX == null) foreign.removeAttribute('x'); else foreign.setAttribute('x', oldX);
+      if (oldViewport == null) foreign.removeAttribute('width'); else foreign.setAttribute('width', oldViewport);
+      return false;
+    }
+  }
   if (label.getAttribute('aria-label') === old[2]) label.setAttribute('aria-label', next[2]);
   return true;
 }

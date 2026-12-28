@@ -3591,6 +3591,8 @@ export function createSurface(viewer, callbacks) {
       for (const entry of rendered.blocks) {
         const block = blocks.get(entry.from);
         if (!block || block.to !== entry.to) continue;
+        // A list replay can replace prose/code bodies too; leaving their old
+        // hosts detached makes native typing silently return before submission.
         if (entry.type === 'table' && !keyboardTables.has(entry.body)) addKeyboardTable(entry.body);
         if (block.kind === 'Image' && entry.body.tagName === 'P') {
           const images = entry.body.querySelectorAll('img');
