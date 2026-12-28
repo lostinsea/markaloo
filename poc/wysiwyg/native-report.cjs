@@ -151,6 +151,14 @@ async function shot(name) {
   fs.writeFileSync(path.join(out, `${name}.png`), png);
   return png;
 }
+async function shotClip(name, rect) {
+  const x = Math.max(0, rect.left - 20), y = Math.max(0, rect.top - 20);
+  const data = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true,
+    clip: { x, y, width: rect.width + 40, height: rect.height + 40, scale: 6 } });
+  const png = Buffer.from(data.data, 'base64');
+  fs.writeFileSync(path.join(out, `${name}.png`), png);
+  return png;
+}
 function pixels(png) {
   let width, height, type, offset = 8;
   const chunks = [];
@@ -409,7 +417,7 @@ async function nativeActionTiming(keyName, operation, selector, kind, expected =
     roots: state.roots, generation: state.generation, target: state.target, owner: state.owner, mutated: state.mutated };
 }
 async function mermaidLabelFit(at, text) {
-  return page(`(()=>{const pre=visualRendered.blocks.find(b=>b.type==='mermaid'&&b.from<=${at}&&${at}<=b.to)?.body,svg=pre?.querySelector('svg'),node=[...svg?.querySelectorAll('g.node')??[]].find(n=>n.id.includes('-n0-')),label=node?.querySelector('.nodeLabel')||node?.querySelector('text'),foreign=label?.closest('foreignObject');if(!label||!foreign)return {found:false};const range=document.createRange();range.selectNodeContents(label);const viewport=foreign.getBoundingClientRect();const rects=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);return {found:true,text:label.textContent,svg:!!svg,viewport:{left:viewport.left,right:viewport.right,width:viewport.width},rects:rects.map(r=>({left:r.left,right:r.right,width:r.width})),fits:rects.length>0&&rects.every(r=>r.left>=viewport.left-1&&r.right<=viewport.right+1),expected:${q(text)}};})()`);
+  return page(`(()=>{const pre=visualRendered.blocks.find(b=>b.type==='mermaid'&&b.from<=${at}&&${at}<=b.to)?.body,svg=pre?.querySelector('svg'),node=[...svg?.querySelectorAll('g.node')??[]].find(n=>n.id.includes('-n0-')),label=node?.querySelector('.nodeLabel')||node?.querySelector('text'),foreign=label?.closest('foreignObject'),box=node?.querySelector('rect');if(!label||!foreign||!box)return {found:false};const range=document.createRange();range.selectNodeContents(label);const viewport=foreign.getBoundingClientRect(),nodeBounds=box.getBoundingClientRect();const rects=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);return {found:true,text:label.textContent,svg:!!svg,viewport:{left:viewport.left,right:viewport.right,width:viewport.width},node:{left:nodeBounds.left,right:nodeBounds.right,top:nodeBounds.top,bottom:nodeBounds.bottom,width:nodeBounds.width,height:nodeBounds.height},rects:rects.map(r=>({left:r.left,right:r.right,width:r.width})),fits:rects.length>0&&rects.every(r=>r.left>=viewport.left-1&&r.right<=viewport.right+1),nodeFits:rects.length>0&&rects.every(r=>r.left>=nodeBounds.left-1&&r.right<=nodeBounds.right+1),centered:Math.abs((viewport.left+viewport.right)/2-(nodeBounds.left+nodeBounds.right)/2)<=1,expected:${q(text)}};})()`);
 }
 async function timingCase(name, setup, action) {
   await check(name, async row => {
@@ -1867,11 +1875,21 @@ async function main() {
       assert.equal(row.mermaidRuns, 0);
       assert.equal(row.fit.text, row.fit.expected);
       assert.equal(row.fit.fits, true);
+      assert.equal(row.fit.nodeFits, true);
+      assert.equal(row.fit.centered, true);
     }
     if (samples < 5 && !row.gate.previewPass) {
       row.failure = true; row.error = `Mermaid preview mutation ${row.event}ms exceeds 600ms`;
     }
-    await shot(`advanced-mermaid-inside-event-${zoom}`);
+    await page(`(()=>{const pre=${selector},svg=pre.querySelector('svg'),node=[...svg.querySelectorAll('g.node')].find(n=>n.id.includes('-n0-'));node?.scrollIntoView({block:'center',inline:'center',behavior:'instant'});})()`);
+    const screenshot = `advanced-mermaid-inside-event-${zoom}-${row.sample ?? 'single'}`;
+    row.screenshot = `${screenshot}.png`;
+    await shot(screenshot);
+    if (row.fit?.node?.height > 0) {
+      const clip = `${screenshot}-node`;
+      row.nodeScreenshot = `${clip}.png`;
+      await shotClip(clip, row.fit.node);
+    }
   });
   await check('advanced-mermaid-overflow', async row => {
     await advanced();
@@ -1895,6 +1913,8 @@ async function main() {
     assert.equal(row.mounted, false);
     assert.equal(row.fit.text, replacement);
     assert.equal(row.fit.fits, true);
+    assert.equal(row.fit.nodeFits, true);
+    assert.equal(row.fit.centered, true);
   });
   await check('raw-table-first-usable', async row => {
     const start = Date.now(); await advanced();

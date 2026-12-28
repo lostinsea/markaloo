@@ -108,6 +108,8 @@ const mermaidLabelChecks = [
   /^Mermaid label-only edit patches a fitting mounted label$/,
   /^Mermaid label edit refuses overflow and structural changes$/,
   /^Mermaid label edit falls back when a later duplicate declaration is effective$/,
+  /^Mermaid label resize stays centered in a translated label group$/,
+  /^Mermaid label edit falls back when an unquoted declaration overrides it$/,
 ];
 const editor140SourceChecks = [
   /^140 editor source controls remain independently executable$/,
@@ -5505,6 +5507,22 @@ const REVERTS = [
     from: "if (newWidth > labelWidth && (!expand || newWidth + 1 > nodeWidth - 12)) return false;",
     to: "if (false) return false;",
     expect: [mermaidLabelChecks[1]], mustPass: [mermaidLabelChecks[0]],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1890", what: "resize a Mermaid label in node coordinates instead of its translated group",
+    file: RENDERER, suite: MERMAID_LABEL_SUITE,
+    from: "const x = oldForeignX + (labelWidth - width) / 2;",
+    to: "const x = -nodeWidth / 2 + (nodeWidth - width) / 2;",
+    expect: [mermaidLabelChecks[3]], mustPass: [mermaidLabelChecks[0]],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1891", what: "ignore an unquoted Mermaid declaration that overrides an earlier label",
+    file: RENDERER, suite: MERMAID_LABEL_SUITE,
+    from: "const declarations = line => [...line.matchAll(/([A-Za-z_][\\w-]*)\\s*(?=\\[|\\(|\\{|\\>|@\\{)/g)]",
+    to: "const declarations = line => [...line.matchAll(/([A-Za-z_][\\w-]*)\\s*\\[\"([A-Za-z0-9 _.,:;!?()-]+)\"\\]/g)]",
+    expect: [mermaidLabelChecks[4]], mustPass: [mermaidLabelChecks[0]],
     requireMustPassAssertions: true, requireExactFailures: true,
   },
   {

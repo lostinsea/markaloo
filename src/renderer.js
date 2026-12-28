@@ -7591,7 +7591,7 @@ function patchAdvancedMermaidLabel(pre, svg, before, source, range) {
   const pattern = /^\s*([A-Za-z_][\w-]*)\s*\["([A-Za-z0-9 _.,:;!?()-]+)"\](.*)$/;
   const old = pattern.exec(oldLines[index]), next = pattern.exec(newLines[index]);
   if (!old || !next || old[1] !== next[1] || old[3] !== next[3] || old[2] === next[2]) return false;
-  const declarations = line => [...line.matchAll(/([A-Za-z_][\w-]*)\s*\["([A-Za-z0-9 _.,:;!?()-]+)"\]/g)]
+  const declarations = line => [...line.matchAll(/([A-Za-z_][\w-]*)\s*(?=\[|\(|\{|\>|@\{)/g)]
     .filter(match => match[1] === old[1]);
   if (declarations(oldLines[index]).length !== 1 || declarations(newLines[index]).length !== 1) return false;
   const effective = lines => lines.map((line, index) => ({ count: declarations(line).length, index }))
@@ -7622,19 +7622,20 @@ function patchAdvancedMermaidLabel(pre, svg, before, source, range) {
   beginProjectedViewerMutation();
   if (expand) {
     const width = Math.ceil(newWidth + 1);
-    const rectX = rect.x?.baseVal?.value ?? (Number.isFinite(Number(rect.getAttribute?.('x'))) ?
-      Number(rect.getAttribute('x')) : 0);
-    const x = rectX + (nodeWidth - width) / 2;
+    const oldForeignX = Number.isFinite(Number(oldX)) ? Number(oldX) : 0;
+    const x = oldForeignX + (labelWidth - width) / 2;
     foreign.setAttribute('width', width);
     foreign.setAttribute('x', x);
   }
   label.textContent = next[2];
   if (expand) {
-    const bounds = foreign.getBoundingClientRect(), text = document.createRange();
+    const bounds = foreign.getBoundingClientRect(), nodeBounds = rect.getBoundingClientRect(), text = document.createRange();
     text.selectNodeContents(label);
     const fits = [...text.getClientRects()].filter(item => item.width > 0 && item.height > 0)
-      .every(item => item.left >= bounds.left - 1 && item.right <= bounds.right + 1);
-    if (!fits) {
+      .every(item => item.left >= bounds.left - 1 && item.right <= bounds.right + 1 &&
+        item.left >= nodeBounds.left - 1 && item.right <= nodeBounds.right + 1);
+    const centered = Math.abs((bounds.left + bounds.right) / 2 - (nodeBounds.left + nodeBounds.right) / 2) <= 1;
+    if (!fits || !centered) {
       label.textContent = old[2];
       if (oldX == null) foreign.removeAttribute('x'); else foreign.setAttribute('x', oldX);
       if (oldViewport == null) foreign.removeAttribute('width'); else foreign.setAttribute('width', oldViewport);
