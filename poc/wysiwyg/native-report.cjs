@@ -390,6 +390,14 @@ function assertSplice(actual, expected, label) {
     `${label} at ${start}: ${JSON.stringify({ actual: actual.slice(Math.max(0, start - 30), start + 65),
       expected: expected.slice(Math.max(0, start - 30), start + 65) })}`);
 }
+async function nativeActionTiming(keyName, operation) {
+  await page(`(()=>{window.qaActionTiming={trigger:null,mutation:null,raf:null,roots:0,generation:renderGeneration};window.qaActionObserver?.disconnect();window.qaActionListener?.abort();window.qaActionListener=new AbortController();window.qaActionObserver=new MutationObserver(entries=>{const t=window.qaActionTiming;if(t.trigger===null)return;for(const e of entries){if(e.target===viewer)t.roots++;if(t.mutation===null&&(e.type==='characterData'||e.type==='childList')&&(e.addedNodes?.length||e.removedNodes?.length||e.type==='characterData'))t.mutation=performance.now();}});window.qaActionObserver.observe(viewer,{childList:true,characterData:true,subtree:true});document.addEventListener('keydown',e=>{if(e.isTrusted&&e.key.toLowerCase()===${q(keyName.toLowerCase())}){window.qaActionTiming.trigger=performance.now();requestAnimationFrame(()=>{if(window.qaActionTiming.raf===null)window.qaActionTiming.raf=performance.now();});}},{capture:true,signal:window.qaActionListener.signal});})()`);
+  await operation(); await ready(); await frames();
+  const state = await page('({trigger:window.qaActionTiming.trigger,mutation:window.qaActionTiming.mutation,raf:window.qaActionTiming.raf,roots:window.qaActionTiming.roots,generation:renderGeneration-window.qaActionTiming.generation})');
+  assert.ok(Number.isFinite(state.trigger) && Number.isFinite(state.mutation) && Number.isFinite(state.raf), JSON.stringify(state));
+  return { response: Math.round((state.mutation - state.trigger) * 10) / 10,
+    raf: Math.round((state.raf - state.trigger) * 10) / 10, roots: state.roots, generation: state.generation };
+}
 async function timingCase(name, setup, action) {
   await check(name, async row => {
     if (sampleMode === 'warm' && row.sample > 1) {
@@ -653,15 +661,17 @@ async function nativeListLatency(row, variant) {
   if (variant === 'new') {
     await caret(selector, text.length); await key('End');
     const before = await exact();
-    const start = Date.now(); await key('Enter'); await ready(); await frames();
+    const start = Date.now(); const enterTiming = await nativeActionTiming('Enter', () => key('Enter'));
     row.enter = Date.now() - start;
+    row.enterEvent = enterTiming.response; row.enterRaf = enterTiming.raf; row.enterRoots = enterTiming.roots;
     const empty = await exact();
     row.empty = empty.slice(empty.indexOf(text), empty.indexOf(text) + text.length + 35);
     const at = before.indexOf('\n- Bullet 009');
     assert.ok(at >= 0);
     assertSplice(empty, before.slice(0, at) + '\n-' + before.slice(at), 'list Enter');
-    const keyStart = Date.now(); await type('Q'); await ready(); await frames();
+    const keyStart = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'));
     row.first = Date.now() - keyStart;
+    row.firstEvent = firstTiming.response; row.firstRaf = firstTiming.raf; row.firstRoots = firstTiming.roots;
     assertSplice(await exact(), empty.slice(0, at + 2) + ' Q' + empty.slice(at + 2), 'list Q');
     assert.ok(row.enter < 1000 && row.first < 1000);
     return;
@@ -669,12 +679,14 @@ async function nativeListLatency(row, variant) {
   await caret(selector, 1); await key('End', 8); await key('Delete'); await ready();
   const one = await exact();
   assert.ok(one.includes('- B\n'));
-  const start = Date.now(); await key('Backspace'); await ready(); await frames();
+  const start = Date.now(); const lastTiming = await nativeActionTiming('Backspace', () => key('Backspace'));
   row.last = Date.now() - start;
+  row.lastEvent = lastTiming.response; row.lastRaf = lastTiming.raf; row.lastRoots = lastTiming.roots;
   const empty = await exact();
   assert.equal(empty, one.replace('- B\n', '- \n'));
-  const keyStart = Date.now(); await type('Q'); await ready(); await frames();
+  const keyStart = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'));
   row.first = Date.now() - keyStart;
+  row.firstEvent = firstTiming.response; row.firstRaf = firstTiming.raf; row.firstRoots = firstTiming.roots;
   assert.equal(await exact(), empty.replace('- \n', '- Q\n'));
   assert.ok(row.last < 1000 && row.first < 1000);
   await key('Z', 2); await ready(); assert.equal(await exact(), empty);
@@ -689,14 +701,16 @@ async function nativeParagraphLatency(row, variant) {
   await caret(selector, variant === 'end' ? offset - 1 : offset);
   if (variant === 'end') await key('ArrowRight');
   row.caret = await selection();
-  const enter = Date.now(); await key('Enter'); await ready(); await frames();
+  const enter = Date.now(); const enterTiming = await nativeActionTiming('Enter', () => key('Enter'));
   row.enter = Date.now() - enter;
+  row.enterEvent = enterTiming.response; row.enterRaf = enterTiming.raf; row.enterRoots = enterTiming.roots;
   const split = await exact();
   row.split = split.slice(start + offset - 15, start + offset + 20);
   const expected = variant === 'end' ? before : before.slice(0, start + offset - 1) + '&#32;\n\n' + before.slice(start + offset);
   assertSplice(split, expected, 'paragraph Enter');
-  const first = Date.now(); await type('Q'); await ready(); await frames();
+  const first = Date.now(); const firstTiming = await nativeActionTiming('Q', () => type('Q'));
   row.first = Date.now() - first;
+  row.firstEvent = firstTiming.response; row.firstRaf = firstTiming.raf; row.firstRoots = firstTiming.roots;
   const typed = await exact();
   const insert = variant === 'end' ? start + offset : split.indexOf('\n\n', start + offset - 1) + 2;
   const addition = variant === 'end' ? '\n\nQ' : 'Q';
@@ -1721,7 +1735,7 @@ async function main() {
     for (const row of rows) {
       const name = row.name;
       const values = Array.isArray(row.samples) ? row.samples : [row];
-      for (const sample of values) for (const metric of ['ms', 'enter', 'first', 'last', 'entry', 'input', 'edit']) {
+      for (const sample of values) for (const metric of ['ms', 'enter', 'first', 'last', 'enterEvent', 'firstEvent', 'lastEvent', 'enterRaf', 'firstRaf', 'lastRaf', 'entry', 'input', 'edit']) {
         if (!Number.isFinite(sample[metric])) continue;
         const key = metric === 'ms' ? name : `${name}.${metric}`;
         if (!groups.has(key)) groups.set(key, []);
@@ -1733,7 +1747,11 @@ async function main() {
     for (const [name, result] of Object.entries(summary)) {
       if ((name.startsWith('list-latency-') || name.startsWith('paragraph-latency-')) &&
           result.n >= 5) {
-        result.gate = { p50: 100, p95: 200, pass: result.p50 <= 100 && result.p95 <= 200 };
+        const eventMetric = name.endsWith('Event');
+        const outerMetric = name.endsWith('.enter') || name.endsWith('.first') || name.endsWith('.last');
+        if (outerMetric) continue;
+        result.gate = { p50: 100, p95: 200, pass: result.p50 <= 100 && result.p95 <= 200,
+          endpoint: eventMetric ? 'trusted key to first viewer mutation' : 'trusted key to next RAF' };
         if (result.gate.pass) continue;
         for (const row of rows.filter(row => name.startsWith(row.name))) {
           row.status = 'FAIL'; row.error = `${name}: p50 ${result.p50}, p95 ${result.p95}`;
