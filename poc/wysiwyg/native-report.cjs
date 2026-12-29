@@ -1337,7 +1337,8 @@ async function main() {
   fs.writeFileSync(path.join(out, 'originals.json'), JSON.stringify(originals, null, 2));
   for (const [name, kind] of [['human-r11-canonical', 'r11'], ['human-r11-modified', 'r11'], ['human-r12', 'r12']])
     await check(name, row => humanPacing(row, kind));
-  for (const [name, kind] of [['os-r11-modified', 'r11'], ['os-r11-modified-backward', 'r11'], ['os-r12', 'r12']])
+  for (const [name, kind] of [['os-r11-canonical', 'r11'], ['os-r11-modified', 'r11'],
+    ['os-r11-modified-backward', 'r11'], ['os-r12', 'r12']])
     await check(name, row => osHumanPacing(row, kind));
   if (process.env.NATIVE_REPORT_MATRIX === '1') {
     const selected = process.env.NATIVE_REPORT_CASE;

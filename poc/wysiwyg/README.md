@@ -134,6 +134,7 @@ fixture in `C:\qa\user-modified-526386.md`. Run:
 & C:\qa\human-matrix.ps1 -Cases os-r12 -Notes 0 -Dwells 5,30 -RepeatDwells 30 -Out C:\qa\human-away-idle
 & C:\qa\human-matrix.ps1 -Cases human-r11-modified,human-r12 -Dwells 5,30 -RepeatDwells 30 -Repeats 1 -Out C:\qa\human-cdp
 & C:\qa\human-matrix.ps1 -Cases os-r11-modified-backward -Dwells 5 -Out C:\qa\human-backward
+& C:\qa\human-matrix.ps1 -Cases os-r11-canonical -Dwells 5 -Out C:\qa\human-canonical
 $env:NATIVE_REPORT_RAPID='1'
 & C:\qa\human-matrix.ps1 -Cases os-r12 -Dwells 5 -Out C:\qa\human-rapid
 ```
