@@ -26,7 +26,7 @@ test('generic Code Q and Backspace qualify for mounted local text patching witho
   const unsafe = createSession(source);
   const target = unsafe.renderedBlocks().find(entry => entry.type === 'code');
   selectSplitText(unsafe, target, 4);
-  unsafe.submit(insertVisualText(unsafe.state.tr, '`'));
+  unsafe.submit(insertVisualText(unsafe.state.tr, '\n```\n'));
   assert.equal(unsafe.validation, 'whole');
 });
 
@@ -34,9 +34,23 @@ test('generic Code language and unsafe fence edits stay whole', () => {
   for (const source of ['```\nQA OS generic\n```', '```js\nQA OS generic\n```']) {
     const edit = createSession(source), code = edit.renderedBlocks().find(entry => entry.type === 'code');
     selectSplitText(edit, code, 4);
-    edit.submit(insertVisualText(edit.state.tr, source.includes('```js') ? 'Q' : '`'));
+    edit.submit(insertVisualText(edit.state.tr, source.includes('```js') ? 'Q' : '\n```\n'));
     assert.equal(edit.validation, 'whole');
   }
+});
+
+test('generic Code ordinary literal syntax stays local while preprocessor fences stay whole', () => {
+  const source = 'Before\n\n```\nvalue\n```\n\nAfter\n';
+  const edit = createSession(source), code = edit.renderedBlocks().find(entry => entry.type === 'code');
+  selectSplitText(edit, code, 5);
+  const literal = ' = 1; const obj = {"key": [1, 2]};\t# note';
+  assert.equal(edit.submit(insertVisualText(edit.state.tr, literal)).status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.ok(edit.source.includes('value' + literal));
+  const unsafe = createSession(source), target = unsafe.renderedBlocks().find(entry => entry.type === 'code');
+  selectSplitText(unsafe, target, 5);
+  assert.equal(unsafe.submit(insertVisualText(unsafe.state.tr, '\n@@@html\n<div>x</div>\n@@@')).status, 'changed');
+  assert.equal(unsafe.validation, 'whole');
 });
 
 function selectSplitText(session, block, offset, item = null, head = offset) {

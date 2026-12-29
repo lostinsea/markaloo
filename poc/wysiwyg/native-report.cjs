@@ -1067,7 +1067,7 @@ async function nativeTableRecovery(row) {
       const codeText = state.active?.includes('QA OS generic') || state.active?.includes('QA human pacing generic') ?
         await page('document.activeElement.textContent') : null;
       const expectedQ = codeText ? codeText.slice(0, state.anchorOffset) + 'Q' + codeText.slice(state.anchorOffset) : null;
-      await page(`window.qaPaceInput=[];window.qaPaceMut=[];window.qaPaceRoots=[];window.qaPaceRender=[];if(!window.qaPaceRenderFn){window.qaPaceRenderFn=window.renderMarkdown;window.renderMarkdown=function(...args){window.qaPaceRender?.push({source:args[0].length,mode:args[1],t:performance.now()});return window.qaPaceRenderFn(...args);};}window.qaPaceInputListener?.abort();window.qaPaceInputListener=new AbortController();for(const type of ['keydown','beforeinput','input'])document.addEventListener(type,e=>{if(e.key?.toLowerCase()==='q'||e.key==='Backspace'||type!=='keydown')window.qaPaceInput.push({type,key:e.key,input:e.inputType,trusted:e.isTrusted,target:e.target.tagName,t:performance.now()});},{capture:true,signal:window.qaPaceInputListener.signal});window.qaPaceObserver?.disconnect();{const base=${q(codeText)},qtext=${q(expectedQ)};let last='';window.qaPaceObserver=new MutationObserver(entries=>{for(const entry of entries)if(entry.type==='childList'&&entry.target===viewer)window.qaPaceRoots.push({added:entry.addedNodes.length,removed:entry.removedNodes.length,t:performance.now()});const e=document.activeElement,t=e?.textContent;if(base===null||e?.tagName!=='CODE'||last===t)return;last=t;if(t===qtext||t===base){const record={t:performance.now(),text:t,expected:t===qtext?'Q':'base'};window.qaPaceMut.push(record);requestAnimationFrame(()=>window.qaPaceMut.push({t:performance.now(),expected:record.expected,type:'raf'}));}});window.qaPaceObserver.observe(viewer,{subtree:true,childList:true,characterData:true});}`);
+      await page(`window.qaPaceInput=[];window.qaPaceMut=[];window.qaPaceRoots=[];window.qaPaceRender=[];window.qaPaceCode=document.activeElement;window.qaPacePhase=null;if(!window.qaPaceRenderFn){window.qaPaceRenderFn=window.renderMarkdown;window.renderMarkdown=function(...args){window.qaPaceRender?.push({source:args[0].length,mode:args[1],t:performance.now()});return window.qaPaceRenderFn(...args);};}window.qaPaceInputListener?.abort();window.qaPaceInputListener=new AbortController();for(const type of ['keydown','beforeinput','input'])document.addEventListener(type,e=>{if(e.key?.toLowerCase()==='q'||e.key==='Backspace'||type!=='keydown')window.qaPaceInput.push({type,key:e.key,input:e.inputType,trusted:e.isTrusted,target:e.target.tagName,t:performance.now()});if(type==='keydown'&&e.key?.toLowerCase()==='q')window.qaPacePhase='Q';if(type==='keydown'&&e.key==='Backspace')window.qaPacePhase='base';},{capture:true,signal:window.qaPaceInputListener.signal});window.qaPaceObserver?.disconnect();{const base=${q(codeText)},qtext=${q(expectedQ)};let last='';window.qaPaceObserver=new MutationObserver(entries=>{for(const entry of entries)if(entry.type==='childList'&&entry.target===viewer)window.qaPaceRoots.push({added:entry.addedNodes.length,removed:entry.removedNodes.length,t:performance.now()});const e=window.qaPaceCode,t=e?.textContent;if(base===null||e?.tagName!=='CODE'||last===t)return;last=t;const expected=window.qaPacePhase;if(expected!=='Q'&&expected!=='base'||expected==='Q'&&t!==qtext||expected==='base'&&t!==base)return;const own=entries.some(entry=>entry.target===e||entry.target===e.firstChild);if(!own)return;const record={t:performance.now(),text:t,expected,original:e===document.activeElement,key:expected==='Q'?'Q':'Backspace'};window.qaPaceMut.push(record);requestAnimationFrame(()=>window.qaPaceMut.push({t:performance.now(),expected:record.expected,type:'raf',original:record.original,key:record.key}));});window.qaPaceObserver.observe(viewer,{subtree:true,childList:true,characterData:true});}`);
     }
     const start = Date.now(); if (os) await osType('Q'); else await type('Q'); await ready(); await frames();
     const typed = Date.now() - start, after = await exact();
@@ -1092,7 +1092,10 @@ async function nativeTableRecovery(row) {
           for (const [key, expected] of [['Q', 'Q'], ['Backspace', 'base']]) {
             const event = row.inputEvents.find(event => event.type === 'keydown' && event.key === key);
             const mutation = row.mutationEvents.find(event => event.expected === expected && event.type !== 'raf');
-            assert.ok(event && mutation && mutation.t - event.t < 500, JSON.stringify({ key, event, mutation }));
+            const raf = row.mutationEvents.find(event => event.expected === expected && event.type === 'raf');
+            assert.ok(event?.trusted && mutation?.original && mutation.key === key && mutation.t >= event.t &&
+              mutation.t - event.t < 500 && raf?.original && raf.t >= mutation.t && raf.t - event.t < 500,
+              JSON.stringify({ key, event, mutation, raf }));
           }
         }
       }
@@ -1346,9 +1349,10 @@ async function main() {
     assert.equal(binary.exeHash, '61933F60ABA04420182612C7E5379EBAE688AE820FAA7EBC6AB2C754018F68CB');
     assert.equal(binary.asarHash, 'D4D3D494703152DC9824BE47E16C60B1C80EA5A38BFAF3F7D76CE948A762C4DB');
   }
-  if (revision === 'code-text-candidate' && process.env.NATIVE_REPORT_CODE_LOCAL === '1') {
+  if (process.env.NATIVE_REPORT_CODE_LOCAL === '1') {
+    assert.equal(revision, 'code-text-candidate', 'Code local gate requires the exact candidate revision');
     assert.equal(binary.exeHash, '61933F60ABA04420182612C7E5379EBAE688AE820FAA7EBC6AB2C754018F68CB');
-    assert.equal(binary.asarHash, 'AB07D3D679B76E6881E2789E7DADFD051B2E283E5FFA5A59506C5DAB46105959');
+    assert.equal(binary.asarHash, 'DF30AFD9CB2F3B4BA301C654148A3D832DD7B44ABFEEFEADD5520453C3D3ECCA');
   }
   const originals = verify(root);
   fs.writeFileSync(path.join(out, 'originals.json'), JSON.stringify(originals, null, 2));
