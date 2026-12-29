@@ -770,6 +770,24 @@ function validateLocal(current, owner, changed, original, replacement) {
   return rebaseSingleRecord(records, first, replacement.length - original.length, nextType);
 }
 
+function validateLocalCode(current, { from, to, first, count }, changed, original, replacement) {
+  if (count !== 1 || changed.childCount !== 1 || current.records[first]?.type !== 'code' ||
+      changed.firstChild.type !== nodes.code_block || changed.firstChild.attrs.lang ||
+      !blankBounded(current.source, from, to, true)) return null;
+  const fence = raw => /^```(\r\n|\r|\n)([\s\S]*?)(\r\n|\r|\n)```$/.exec(raw);
+  const before = fence(original), after = fence(replacement);
+  if (!before || !after || before[1] !== before[3] || after[1] !== after[3] ||
+      before[1] !== after[1] || /[^A-Za-z0-9 ,.!?:;'()/_\-\r\n]/.test(before[2]) ||
+      /[^A-Za-z0-9 ,.!?:;'()/_\-\r\n]/.test(after[2])) return null;
+  const eol = before[1];
+  if (before[2].split(eol).join('').match(/[\r\n]/) || after[2].split(eol).join('').match(/[\r\n]/)) return null;
+  const local = scan(replacement);
+  if (local?.length !== 1 || local[0].token.type !== 'code' || local[0].from !== 0 ||
+      local[0].to !== replacement.length || (local[0].token.lang ?? '') !== '' ||
+      !block(local[0].token)?.eq(changed.firstChild)) return null;
+  return rebaseSingleRecord(current.records, first, replacement.length - original.length);
+}
+
 function validateLocalParagraphInSection(current, { from, to, first, count }, before, changed, original, replacement) {
   if (count < 2 || before.childCount !== count || changed.childCount !== count) return null;
   let index = -1;
@@ -1314,6 +1332,7 @@ function rewrite(current, owner, before, changed, fullValidation, expandShortcod
   let candidate = source.slice(0, splice.from) + splice.insert + source.slice(splice.to);
   let delta = replacement.length - original.length;
   const local = !fullValidation && (validateLocal(current, owner, changed, original, replacement) ||
+    validateLocalCode(current, owner, changed, original, replacement) ||
     validateLocalParagraphInSection(current, owner, before, changed, original, replacement) ||
     validateLocalHeadingMarks(current, owner, before, changed, original, replacement) ||
     validateLocalList(current, owner, changed, original, replacement) ||

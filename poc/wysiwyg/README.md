@@ -104,7 +104,10 @@ foreignObject viewport clipping. `R1890` pins translated label-group centering,
 and `R1891` pins unquoted declaration overrides.
 `test:visual-code-text` and `R1892`/`R1893` pin local mounted generic Code
 typing, exact caret, and the renderer fallback when the mounted field is not
-safe. The native `os-r12` case with `NATIVE_REPORT_CODE_LOCAL=1` requires
+safe. `test:visual-code-validation` and `R1894` pin real session submission:
+eligible generic fences qualify for local validation; unsafe fences and
+language-tagged blocks remain whole. The native `os-r12` case with
+`NATIVE_REPORT_CODE_LOCAL=1` requires
 trusted Q/Backspace to mounted Code mutation under 500ms, zero viewer-root
 mutations and zero full-render calls after real Notepad focus return.
 `matrix-r7-bullet-off`, `matrix-r7-numbered`, `matrix-r7-enter`, and

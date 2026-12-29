@@ -111,7 +111,9 @@ The concrete restored generic Code typing gap is addressed separately in
 the candidate: mounted generic Code text now patches its existing PRE/code
 text node only when language, parsed source, mounted wrapper and controls
 prove it safe; paragraph and table paths remain unchanged. `R1892` pins
-surface dispatch and `R1893` pins renderer fallback. Native candidate
+surface dispatch, `R1893` pins renderer fallback, and `R1894` pins real
+session local validation without weakening unsafe/language-tagged fences.
+Native candidate
 acceptance is separate from the official 826 baseline and is gated by
 trusted Q/Backspace→mounted mutation below 500ms, no viewer-root mutation,
 and no full-render call. The existing queued physical R11/R12 matrix remains

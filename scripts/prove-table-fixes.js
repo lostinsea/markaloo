@@ -119,6 +119,12 @@ const codeTextChecks = [
   /^generic Code renderer keeps the mounted PRE, code text node and controls$/,
   /^generic Code renderer refuses a changed language or unmounted source$/,
 ];
+const CODE_VALIDATION_TEST = path.join(ROOT, "poc", "wysiwyg", "integration.test.mjs");
+const CODE_VALIDATION_SUITE = "test:visual-code-validation";
+const codeValidationChecks = [
+  /^generic Code Q and Backspace qualify for mounted local text patching without weakening unsafe fences$/,
+  /^generic Code language and unsafe fence edits stay whole$/,
+];
 const editor140SourceChecks = [
   /^140 editor source controls remain independently executable$/,
   /^140 word double-click selects painted text but not table padding$/,
@@ -5547,6 +5553,14 @@ const REVERTS = [
     from: "if (oldTokens.length !== 1 || oldTokens[0].type !== 'code' || (oldTokens[0].lang ?? '') !== '' ||",
     to: "if (true || oldTokens[0].type !== 'code' || (oldTokens[0].lang ?? '') !== '' ||",
     expect: [codeTextChecks[2]], mustPass: [codeTextChecks[3]],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1894", what: "keep eligible generic Code text edits on whole-source validation",
+    file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: CODE_VALIDATION_SUITE,
+    from: "validateLocalCode(current, owner, changed, original, replacement) ||",
+    to: "false ||",
+    expect: [codeValidationChecks[0]], mustPass: [codeValidationChecks[1]],
     requireMustPassAssertions: true, requireExactFailures: true,
   },
   {
@@ -36502,6 +36516,9 @@ function runSuite(suite) {
   }
   if (suite === CODE_TEXT_SUITE) {
     return runNodeFixtureProofs(CODE_TEXT_TEST, codeTextChecks.map(check => check.source).join("|"), codeTextChecks);
+  }
+  if (suite === CODE_VALIDATION_SUITE) {
+    return runNodeFixtureProofs(CODE_VALIDATION_TEST, codeValidationChecks.map(check => check.source).join("|"), codeValidationChecks);
   }
   if (suite === "test:visual-native-input") {
     const result = spawnSync(process.execPath, [path.join(ROOT, "test", "test-visual-native-input.cjs")], {

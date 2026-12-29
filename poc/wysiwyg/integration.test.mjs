@@ -9,6 +9,36 @@ import { applyMermaid, mermaidTarget } from './contextual.mjs';
 import { createOpaqueGuard } from './opaque-guard.mjs';
 import emoji from '../../src/emoji-parser.js';
 
+test('generic Code Q and Backspace qualify for mounted local text patching without weakening unsafe fences', () => {
+  const source = 'Before\n\n```\nQA OS generic\n```\n\nAfter\n';
+  const edit = createSession(source);
+  const code = edit.renderedBlocks().find(entry => entry.type === 'code');
+  assert.ok(code);
+  selectSplitText(edit, code, 4);
+  let result = edit.submit(insertVisualText(edit.state.tr, 'Q'));
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.equal(edit.source, source.replace('QA OS generic', 'QA OQS generic'));
+  result = edit.submit(edit.state.tr.deleteSelection().delete(edit.state.selection.from - 1, edit.state.selection.from));
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.equal(edit.source, source);
+  const unsafe = createSession(source);
+  const target = unsafe.renderedBlocks().find(entry => entry.type === 'code');
+  selectSplitText(unsafe, target, 4);
+  unsafe.submit(insertVisualText(unsafe.state.tr, '`'));
+  assert.equal(unsafe.validation, 'whole');
+});
+
+test('generic Code language and unsafe fence edits stay whole', () => {
+  for (const source of ['```\nQA OS generic\n```', '```js\nQA OS generic\n```']) {
+    const edit = createSession(source), code = edit.renderedBlocks().find(entry => entry.type === 'code');
+    selectSplitText(edit, code, 4);
+    edit.submit(insertVisualText(edit.state.tr, source.includes('```js') ? 'Q' : '`'));
+    assert.equal(edit.validation, 'whole');
+  }
+});
+
 function selectSplitText(session, block, offset, item = null, head = offset) {
   const { position, node } = block;
   let start = position + 1;

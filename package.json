@@ -68,6 +68,7 @@
     "test:visual-history-rebind": "node --test poc/wysiwyg/history-rebind.test.cjs",
     "test:visual-mermaid-label": "node --test poc/wysiwyg/mermaid-label.test.cjs",
     "test:visual-code-text": "node --test poc/wysiwyg/code-text-patch.test.cjs",
+    "test:visual-code-validation": "node --test --test-name-pattern='generic Code' poc/wysiwyg/integration.test.mjs",
     "test:visual-native-input": "node test/test-visual-native-input.cjs",
     "test:visual-native-report": "node poc/wysiwyg/native-report.cjs",
     "test:visual-editor-installed-140": "node poc/wysiwyg/installed-140.cjs",
