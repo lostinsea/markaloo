@@ -1052,7 +1052,8 @@ async function nativeTableRecovery(row) {
       row.paragraphExplicit = { state, presentation };
       assert.ok(presentation, JSON.stringify(row.paragraphExplicit));
     }
-    if (!restoreClick && target === 'paragraph' && !presentation) {
+    if (!restoreClick && target === 'paragraph' && !presentation &&
+        !state.active?.includes('QA human pacing generic') && !state.active?.includes('QA OS generic')) {
       row.probes.push({ label, target, restoreClick, state, presentation, noRestoredCaret: true });
       return;
     }
