@@ -1346,6 +1346,10 @@ async function main() {
     assert.equal(binary.exeHash, '61933F60ABA04420182612C7E5379EBAE688AE820FAA7EBC6AB2C754018F68CB');
     assert.equal(binary.asarHash, 'D4D3D494703152DC9824BE47E16C60B1C80EA5A38BFAF3F7D76CE948A762C4DB');
   }
+  if (revision === 'code-text-candidate' && process.env.NATIVE_REPORT_CODE_LOCAL === '1') {
+    assert.equal(binary.exeHash, '61933F60ABA04420182612C7E5379EBAE688AE820FAA7EBC6AB2C754018F68CB');
+    assert.equal(binary.asarHash, 'AB07D3D679B76E6881E2789E7DADFD051B2E283E5FFA5A59506C5DAB46105959');
+  }
   const originals = verify(root);
   fs.writeFileSync(path.join(out, 'originals.json'), JSON.stringify(originals, null, 2));
   for (const [name, kind] of [['human-r11-canonical', 'r11'], ['human-r11-modified', 'r11'], ['human-r12', 'r12']])
