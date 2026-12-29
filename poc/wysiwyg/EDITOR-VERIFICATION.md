@@ -130,6 +130,13 @@ source; explicit Passage054/table edits remained exact. Reports
 from official 826 baseline. R1892–R1894 exact reverts passed, including real
 session validation for common literal punctuation/tabs and unsafe fences.
 
+Final round-3 safety guards also allow uniform multiline CRLF inside generic
+Code and reject any `@@@` in a later Code block that could close an earlier
+unclosed raw HTML fence. The candidate ASAR was rebound to
+`3371C296BF12702B1A0ADB8F7644F05DB15241DCE8C6FB6FE09E67A67FD42C95`;
+the prior DF30 native pass is retained separately, and final physical
+140/100 reruns are queued against this exact hash.
+
 Focused-idle R12 140 60 trial 1 lost Markaloo foreground (`focus=false`
 after dwell); its subsequent Ctrl+Z did not reach Markaloo and is a harness
 interference failure, not a product history failure. The focused variant
