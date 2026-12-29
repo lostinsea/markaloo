@@ -48,10 +48,11 @@ foreach($zoom in $Zooms) {
     if(Test-Path 'C:\sbx\out\files'){
      $shared=Join-Path 'C:\sbx\out\files' 'human-matrix'
      New-Item -ItemType Directory -Force $shared | Out-Null
+     $prefix=Split-Path $Out -Leaf
      if(Test-Path (Join-Path $dest 'native-report.json')){
-      Copy-Item (Join-Path $dest 'native-report.json') (Join-Path $shared "$id.json") -Force
+      Copy-Item (Join-Path $dest 'native-report.json') (Join-Path $shared "$prefix-$id.json") -Force
      }
-     if(Test-Path "$dest.log"){Copy-Item "$dest.log" (Join-Path $shared "$id.log") -Force}
+     if(Test-Path "$dest.log"){Copy-Item "$dest.log" (Join-Path $shared "$prefix-$id.log") -Force}
     }
     if($code -ne 0){$failed++}
    }
