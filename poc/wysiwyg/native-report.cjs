@@ -975,6 +975,10 @@ async function nativeTableRecovery(row) {
   async function osHistory(name) {
     await osKey('17'); await osKey(name); await osKey(name, 2); await osKey('17', 2);
   }
+  async function osHistoryTiming(name, expected) {
+    await page(`window.qaOsHistoryTiming??=[];const kind=${q(name)},expected=${q(expected.length)};const run={kind,events:[]};window.qaOsHistoryTiming.push(run);const listener=new AbortController();document.addEventListener('keydown',e=>{if(e.key.toLowerCase()===kind.toLowerCase()&&e.ctrlKey)run.events.push({type:'key',t:performance.now(),trusted:e.isTrusted});},{capture:true,signal:listener.signal});const observer=new MutationObserver(()=>{if(run.events.some(e=>e.type==='mutation'))return;run.events.push({type:'mutation',t:performance.now()});requestAnimationFrame(()=>run.events.push({type:'raf',t:performance.now()}));});observer.observe(viewer,{subtree:true,childList:true,characterData:true});const interval=setInterval(()=>{if(window.CustomTabs.snapshotExactEditorContent().length===expected){run.events.push({type:'source',t:performance.now()});clearInterval(interval);observer.disconnect();listener.abort();}},10);`);
+    await osHistory(name); await ready(); await frames();
+  }
   async function osClick(p) { await osMouse(p, 2); await osMouse(p, 4); await frames(); }
   async function osDrag(a, b) {
     await osMouse(a, 0);
@@ -1059,7 +1063,12 @@ async function nativeTableRecovery(row) {
     }
     row.probes.push({ label: `${label}-setup`, target, restoreClick, state, presentation });
     const eventStart = Date.now();
-    if (label === 'returned') await page(`window.qaPaceInput=[];window.qaPaceInputListener?.abort();window.qaPaceInputListener=new AbortController();for(const type of ['keydown','beforeinput','input'])document.addEventListener(type,e=>{if(e.key?.toLowerCase()==='q'||type!=='keydown')window.qaPaceInput.push({type,key:e.key,input:e.inputType,trusted:e.isTrusted,target:e.target.tagName,t:performance.now()});},{capture:true,signal:window.qaPaceInputListener.signal});`);
+    if (label === 'returned') {
+      const codeText = state.active?.includes('QA OS generic') || state.active?.includes('QA human pacing generic') ?
+        await page('document.activeElement.textContent') : null;
+      const expectedQ = codeText ? codeText.slice(0, state.anchorOffset) + 'Q' + codeText.slice(state.anchorOffset) : null;
+      await page(`window.qaPaceInput=[];window.qaPaceMut=[];window.qaPaceInputListener?.abort();window.qaPaceInputListener=new AbortController();for(const type of ['keydown','beforeinput','input'])document.addEventListener(type,e=>{if(e.key?.toLowerCase()==='q'||e.key==='Backspace'||type!=='keydown')window.qaPaceInput.push({type,key:e.key,input:e.inputType,trusted:e.isTrusted,target:e.target.tagName,t:performance.now()});},{capture:true,signal:window.qaPaceInputListener.signal});window.qaPaceObserver?.disconnect();if(${q(codeText)}!==null){const base=${q(codeText)},qtext=${q(expectedQ)};let last='';window.qaPaceObserver=new MutationObserver(()=>{const e=document.activeElement,t=e?.textContent;if(e?.tagName!=='CODE'||last===t)return;last=t;if(t===qtext||t===base){const record={t:performance.now(),text:t,expected:t===qtext?'Q':'base'};window.qaPaceMut.push(record);requestAnimationFrame(()=>window.qaPaceMut.push({t:performance.now(),expected:record.expected,type:'raf'}));}});window.qaPaceObserver.observe(viewer,{subtree:true,childList:true,characterData:true});}`);
+    }
     const start = Date.now(); if (os) await osType('Q'); else await type('Q'); await ready(); await frames();
     const typed = Date.now() - start, after = await exact();
     if (label === 'returned') row.inputEvents = await page('window.qaPaceInput');
@@ -1074,6 +1083,7 @@ async function nativeTableRecovery(row) {
       const del = Date.now(); if (os) { await osKey('Backspace'); await osKey('Backspace', 2); } else await key('Backspace'); await ready(); await frames();
       assertSplice(await exact(), before, `${label} restored caret Backspace`);
       row.probes.push({ label, target, restoreClick, typed, deleted: Date.now() - del, state, restored: true });
+      if (label === 'returned') { row.inputEvents = await page('window.qaPaceInput'); row.mutationEvents = await page('window.qaPaceMut'); }
       return;
     }
     assertSplice(after, before.slice(0, offset) + 'Q' + before.slice(offset), `${label} ${target} Q`);
@@ -1161,11 +1171,11 @@ async function nativeTableRecovery(row) {
       await paceFocus(row, `focused-return-${dwell}`);
     }
     if (kind === 'r12') {
-      const undo = Date.now(); await osHistory('Z'); await ready(); const undoMs = Date.now() - undo;
+      const undo = Date.now(); await osHistoryTiming('Z', codeStates.setupSource); const undoMs = Date.now() - undo;
       assertSplice(await exact(), codeStates.setupSource, 'OS R12 post-focus Undo');
-      const redo = Date.now(); await osHistory('Y'); await ready(); const redoMs = Date.now() - redo;
+      const redo = Date.now(); await osHistoryTiming('Y', codeStates.formatted); const redoMs = Date.now() - redo;
       assertSplice(await exact(), codeStates.formatted, 'OS R12 post-focus Redo');
-      row.historyAfterFocus = { undoMs, redoMs };
+      row.historyAfterFocus = { undoMs, redoMs, events: await page('window.qaOsHistoryTiming') };
       if (process.env.NATIVE_REPORT_RAPID === '1') {
         row.rapidOnly = true;
         const selector = paragraph('Passage 054, checkpoint 01');
