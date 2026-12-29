@@ -118,6 +118,39 @@ final-character deletion, and space/digit/period. The semantic cases prove
 that bullets, numbered lists, links, emoji, escapes and entities still render
 as Markdown instead of being treated as plain-text continuation.
 
+Human pacing and physical Windows input use `human-matrix.ps1` in Windows
+Sandbox, not on the host. Compile the native input helper once in the guest:
+`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:exe /out:C:\qa\human-input.exe C:\qa\human-input.cs`.
+Copy the guest Notepad executable and its matching `en-US\notepad.exe.mui`
+beside `human-pacing.ps1` if Notepad is absent. The matrix defaults to real
+OS R11/R12, 140/100, dwells 1/5/10/20/30/60, and three cold trials for
+30/60 seconds. It expects the official installer in `C:\qa\installed`, the
+patched `96e9c64` ASAR copy in `C:\qa\patched`, and the exact `U526386`
+fixture in `C:\qa\user-modified-526386.md`. Run:
+
+```powershell
+& C:\qa\human-matrix.ps1 -Out C:\qa\human-main
+& C:\qa\human-matrix.ps1 -Cases os-r12 -Mode focused -Dwells 5,30,60 -RepeatDwells 30,60 -Out C:\qa\human-idle
+& C:\qa\human-matrix.ps1 -Cases os-r12 -Notes 0 -Dwells 5,30 -RepeatDwells 30 -Out C:\qa\human-away-idle
+& C:\qa\human-matrix.ps1 -Cases human-r11-modified,human-r12 -Dwells 5,30 -RepeatDwells 30 -Repeats 1 -Out C:\qa\human-cdp
+& C:\qa\human-matrix.ps1 -Cases os-r11-modified-backward -Dwells 5 -Out C:\qa\human-backward
+$env:NATIVE_REPORT_RAPID='1'
+& C:\qa\human-matrix.ps1 -Cases os-r12 -Dwells 5 -Out C:\qa\human-rapid
+```
+
+`os-*` cases use Windows `SendInput` for real mouse movement, held drags,
+clicks and keyboard; `human-*` cases use trusted Electron CDP input and are
+separate controls, not physical-input acceptance. R11 uses exact U plus its
+explicit reconstructed ordered rows; R12 preserves Passage054 and inserts a
+separate generic Code paragraph. The driver records native foreground/blur,
+trusted key/mouse events, caret/selection, exact source, wall-clock response,
+and separate 1-second event-loop deltas. It does not infer compositor paint
+from those values. Reports live under each output directory as
+`native-report.json`; screenshots and notes are trial-owned.
+The optional rapid R12 case batches three real Ctrl+Z and three Ctrl+Y
+presses at 25ms intervals, records event timestamps and history rendering
+state, and marks queued overlap as unverified when it did not occur.
+
 ### Preview package handoff
 
 Build and verify in Windows Sandbox with Git available and a clean checkout

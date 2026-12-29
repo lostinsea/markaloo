@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { spawn } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 
 const q = JSON.stringify;
 const out = process.env.NATIVE_REPORT_OUT;
@@ -29,7 +30,7 @@ const digest = file => crypto.createHash('sha256').update(fs.readFileSync(file))
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const rows = [], pending = new Map(), runtime = [];
 let child, socket, id = 0, trial, trialId = 0, r7SetupFile;
-let binary;
+let binary, rowOsCursor;
 
 function write() {
   fs.writeFileSync(path.join(out, 'native-report.json'), JSON.stringify({ zoom, suite, revision, binary, rows, runtime }, null, 2));
@@ -313,8 +314,8 @@ function caseFilter() {
 async function check(name, operation) {
   if (caseFilter().length && !caseFilter().includes(name)) return;
   const setup = name.startsWith('matrix-r7-') && r7SetupFile ? r7SetupFile :
-    name.startsWith('history-modified') ? process.env.NATIVE_REPORT_MODIFIED : null;
-  if (name.startsWith('history-modified')) {
+    name.startsWith('history-modified') || name.startsWith('human-r11-modified') || name.startsWith('os-r11-modified') ? process.env.NATIVE_REPORT_MODIFIED : null;
+  if (name.startsWith('history-modified') || name.startsWith('human-r11-modified') || name.startsWith('os-r11-modified')) {
     if (!setup) {
       if (caseFilter().includes(name)) {
         rows.push({ name, zoom, status: 'FAIL', error: 'set NATIVE_REPORT_MODIFIED to the exact user-modified fixture' });
@@ -387,6 +388,7 @@ async function check(name, operation) {
   console.log(`${row.status} ${name} ${zoom}${row.error ? '\n' + row.error : ''}`);
   try { await shot(`${name}-${zoom}-after`); } catch {}
   write();
+  if (name.startsWith('human-') || name.startsWith('os-')) try { nativePacing('stop'); } catch {}
   await closeTrial();
 }
 function statistics(values) {
@@ -940,6 +942,312 @@ async function nativeTableRecovery(row) {
   assert.ok(row.cycles.every(cycle => cycle.typedMs < 1000 && cycle.undoMs < 1000 &&
     cycle.redoMs < 1000 && cycle.deletedMs < 1000), JSON.stringify(row.cycles));
 }
+  function nativePacing(mode, args = []) {
+    const compiled = process.env.NATIVE_REPORT_OS_EXE || path.join(__dirname, 'human-input.exe');
+    if (['mouse', 'key', 'window', 'cursor', 'drag', 'burst'].includes(mode) && fs.existsSync(compiled))
+      return execFileSync(compiled, [mode, ...args], { encoding: 'utf8', timeout: 15000 }).trim();
+    const script = process.env.NATIVE_REPORT_PACING || path.join(__dirname, 'human-pacing.ps1');
+    return execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Mode', mode, ...args],
+      { encoding: 'utf8', timeout: 15000 }).trim();
+  }
+  async function osMouse(p, flags) {
+    const rect = JSON.parse(nativePacing('window'));
+    const coords = { x: rect.x + p.x, y: rect.y + p.y, rect };
+    if (flags === 1) {
+      const position = nativePacing('cursor');
+      if (position) rowOsCursor = position;
+    }
+    const state = nativePacing('mouse', ['-X', String(Math.round(coords.x)), '-Y', String(Math.round(coords.y)), '-Flags', String(flags)]);
+    if (state !== '1') throw new Error(`OS mouse SendInput returned ${state}`);
+    if (flags === 1) await delay(30);
+  }
+  async function osDragWindow(a, b) {
+    const state = JSON.parse(nativePacing('window'));
+    return nativePacing('drag', ['-X', String(state.x + a.x), '-Y', String(state.y + a.y), '-File', `${state.x + b.x},${state.y + b.y}`]);
+  }
+  async function osTrustedEvents() {
+    await page(`window.qaOsEvents=[];window.qaOsListener?.abort();window.qaOsListener=new AbortController();for(const type of ['mousedown','mousemove','mouseup','keydown','keyup','beforeinput','input'])document.addEventListener(type,e=>{window.qaOsEvents.push({type,key:e.key,ctrl:e.ctrlKey,shift:e.shiftKey,buttons:e.buttons,trusted:e.isTrusted,x:e.clientX,y:e.clientY,target:e.target.tagName,text:e.target.textContent?.slice(0,65),data:e.data,input:e.inputType,t:performance.now()});},{capture:true,signal:window.qaOsListener.signal});`);
+  }
+  async function osKey(name, flags = 0) {
+    const codes = { Enter: 13, Backspace: 8, Delete: 46, Z: 90, Y: 89, Q: 81, '16': 16, '17': 17 };
+    nativePacing('key', ['-Key', String(codes[name] ?? name.toUpperCase().charCodeAt(0)), '-Flags', String(flags)]);
+  }
+  async function osHistory(name) {
+    await osKey('17'); await osKey(name); await osKey(name, 2); await osKey('17', 2);
+  }
+  async function osClick(p) { await osMouse(p, 2); await osMouse(p, 4); await frames(); }
+  async function osDrag(a, b) {
+    await osMouse(a, 0);
+    await osMouse(a, 2);
+    await delay(150);
+    for (let i = 1; i <= 3; i++) {
+      await osMouse({ x: Math.round(a.x + (b.x - a.x) * i / 3), y: Math.round(a.y + (b.y - a.y) * i / 3) }, 1);
+      await delay(30);
+    }
+    await osMouse(b, 4);
+  }
+  async function osType(text) {
+    for (const char of text) {
+      const shift = /[A-Z]/.test(char);
+      if (shift) await osKey('16');
+      await osKey(char); await osKey(char, 2);
+      if (shift) await osKey('16', 2);
+    }
+  }
+  async function osTextPoint(selector, end = false) {
+    return page(`(()=>{const root=${selector};if(!root)throw Error('missing OS text target');const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode()){if(n.length)break;}if(!n)throw Error('missing OS text node');const at=${end}?n.length-1:0;const r=document.createRange();r.setStart(n,at);r.setEnd(n,at+1);const b=r.getBoundingClientRect();const x=Math.round(${end}?b.right+1:b.left+Math.min(4,b.width/2));const y=Math.round(b.top+b.height/2);const hit=document.elementFromPoint(x,y);const caret=document.caretPositionFromPoint(x,y);return {x,y,hit:hit?.tagName,hitText:hit?.textContent?.slice(0,65),caret:caret?.offsetNode?.parentElement?.tagName,caretOffset:caret?.offset,rect:{left:b.left,right:b.right,top:b.top,bottom:b.bottom},root:root.tagName,rootText:root.textContent,screenX:window.screenX,screenY:window.screenY,outer:window.outerHeight,inner:window.innerHeight};})()`);
+  }
+  async function paceFocus(row, label) {
+    const state = await page('({focus:document.hasFocus(),visibility:document.visibilityState,active:document.activeElement?.tagName,caret:getSelection().anchorOffset})');
+    row.focus.push({ label, ...state, at: Date.now() });
+    return state;
+  }
+  async function paceMonitor(row) {
+    await page(`window.qaPace=[];for(const type of ['focus','blur','visibilitychange']){window.addEventListener(type,()=>window.qaPace.push({type,focus:document.hasFocus(),visibility:document.visibilityState,t:performance.now()}));}window.qaPaceCpu=[];const start=performance.now();let before=start;window.qaPaceTimer=setInterval(()=>{const now=performance.now();window.qaPaceCpu.push({at:now,delta:now-before});before=now;},1000);`);
+    row.focus = []; row.probes = []; row.notes = [];
+    await paceFocus(row, 'initial');
+  }
+  async function paceAway(row, seconds, typeNotes = true) {
+    const note = path.join(out, `notes-${row.name}-${row.sample ?? 'single'}-${seconds}.txt`);
+    fs.writeFileSync(note, 'QA notes\n');
+    const pid = nativePacing('start', ['-File', note]);
+    row.notes.push({ pid, file: note, seconds });
+    await wait('Markaloo blur', 'document.hasFocus()===false');
+    await paceFocus(row, `away-${seconds}`);
+    if (typeNotes) {
+      const text = 'notes from a separate native app.';
+      nativePacing('type', ['-File', note, '-Text', text, '-Delay', '180']);
+      row.notes.at(-1).typed = text;
+    }
+    await delay(seconds * 1000);
+    row.notes.at(-1).stillAway = await paceFocus(row, `dwell-${seconds}`);
+    assert.equal(row.notes.at(-1).stillAway.focus, false);
+    nativePacing('markaloo', ['-File', String(child.pid)]);
+    await wait('Markaloo restored', 'document.hasFocus()===true');
+    await paceFocus(row, `returned-${seconds}`);
+    row.events = await page('window.qaPace');
+    row.cpu = await page('window.qaPaceCpu');
+  }
+  async function paceProbe(row, label, target, restoreClick, os = false) {
+    const selector = target === 'table' ? cell(2, 0) : paragraph('Passage 054, checkpoint 01');
+    const before = await exact();
+    const oldText = await page(`(()=>{const e=${selector};if(!e)return null;return e.textContent;})()`);
+    assert.notEqual(oldText, null, `${label}: intended paragraph is absent`);
+    if (restoreClick) {
+      if (os) { const p = await point(selector, target === 'table' ? 0 : 8); await osClick(p); }
+      else await caret(selector, target === 'table' ? 0 : 8);
+    }
+    if (restoreClick && target === 'paragraph') {
+      await frames();
+      const focused = await page(`(()=>{const s=getSelection(),e=document.activeElement;return !!e&&e.matches('p[contenteditable=true]')&&e.contains(s.anchorNode)&&e.contains(s.focusNode);})()`);
+      if (!focused) {
+        if (os) { const p = await point(selector, 8); await osClick(p); }
+        else await caret(selector, 8);
+        await frames();
+      }
+    }
+    const state = await selection();
+    const presentation = await page('visualSurface.capturePresentationSelection()');
+    if (restoreClick && target === 'paragraph') {
+      row.paragraphExplicit = { state, presentation };
+      assert.ok(presentation, JSON.stringify(row.paragraphExplicit));
+    }
+    if (!restoreClick && target === 'paragraph' && !presentation) {
+      row.probes.push({ label, target, restoreClick, state, presentation, noRestoredCaret: true });
+      return;
+    }
+    row.probes.push({ label: `${label}-setup`, target, restoreClick, state, presentation });
+    const eventStart = Date.now();
+    if (label === 'returned') await page(`window.qaPaceInput=[];window.qaPaceInputListener?.abort();window.qaPaceInputListener=new AbortController();for(const type of ['keydown','beforeinput','input'])document.addEventListener(type,e=>{if(e.key?.toLowerCase()==='q'||type!=='keydown')window.qaPaceInput.push({type,key:e.key,input:e.inputType,trusted:e.isTrusted,target:e.target.tagName,t:performance.now()});},{capture:true,signal:window.qaPaceInputListener.signal});`);
+    const start = Date.now(); if (os) await osType('Q'); else await type('Q'); await ready(); await frames();
+    const typed = Date.now() - start, after = await exact();
+    if (label === 'returned') row.inputEvents = await page('window.qaPaceInput');
+    row.eventStart = eventStart;
+    const offset = target === 'table' ? before.lastIndexOf(oldText) : before.indexOf('Passage 054, checkpoint 01') + 8;
+    if (!restoreClick && (presentation?.anchor != null || state.active?.includes('QA human pacing generic') || state.active?.includes('QA OS generic'))) {
+      const codeText = state.active?.includes('QA human pacing generic') ? 'QA human pacing generic' :
+        state.active?.includes('QA OS generic') ? 'QA OS generic' : null;
+      const sourceOffset = codeText ? before.indexOf(codeText) + state.anchorOffset : presentation.anchor;
+      assert.ok(Number.isInteger(sourceOffset) && sourceOffset >= 0);
+      assertSplice(after, before.slice(0, sourceOffset) + 'Q' + before.slice(sourceOffset), `${label} restored caret Q`);
+      const del = Date.now(); if (os) { await osKey('Backspace'); await osKey('Backspace', 2); } else await key('Backspace'); await ready(); await frames();
+      assertSplice(await exact(), before, `${label} restored caret Backspace`);
+      row.probes.push({ label, target, restoreClick, typed, deleted: Date.now() - del, state, restored: true });
+      return;
+    }
+    assertSplice(after, before.slice(0, offset) + 'Q' + before.slice(offset), `${label} ${target} Q`);
+    const del = Date.now(); if (os) { await osKey('Backspace'); await osKey('Backspace', 2); } else await key('Backspace'); await ready(); await frames();
+    const deleted = Date.now() - del;
+    assertSplice(await exact(), before, `${label} ${target} Backspace`);
+    row.probes.push({ label, target, restoreClick, typed, deleted, state });
+  }
+  async function osHumanPacing(row, kind) {
+    await paceMonitor(row);
+    await osTrustedEvents();
+    let codeStates;
+    if (kind === 'r11') {
+      const a = 'Bullet 006: inspect this entry before moving to the next block.';
+      const ordered = '1. Bindana\n2. rsDfsadf\n3. sdfsdf';
+      await advanced(); const source = await exact(), at = source.indexOf('\n', source.indexOf(a));
+      await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${at},${at})`);
+      for (const char of '\n' + ordered) if (char === '\n') await key('Enter'); else await key(char);
+      await ready(); await visual();
+      const inserted = await exact();
+      assert.ok(inserted.includes(`- ${a}\n${ordered}\n`), 'OS R11 inserted ordered setup');
+      await point(list(a), 0);
+      const actualLeft = await osTextPoint(list(a));
+      const actualRight = await osTextPoint(list('sdfsdf'), true);
+      row.osEndpoints = { left: actualLeft, right: actualRight };
+      row.osWindow = JSON.parse(nativePacing('window'));
+      assert.equal(actualLeft.hit, 'LI', JSON.stringify(row.osEndpoints));
+      assert.equal(actualRight.hit, 'LI', JSON.stringify(row.osEndpoints));
+      const osScreen = await page(`(()=>{const s=window.screen;return {width:s.width,height:s.height,outerWidth:window.outerWidth,outerHeight:window.outerHeight,scale:devicePixelRatio};})()`);
+      row.osScreen = osScreen;
+      const backward = row.name.endsWith('backward');
+      await osDragWindow(...(backward ? [actualRight, actualLeft] : [actualLeft, actualRight]));
+      await frames();
+      row.selection = await selection();
+      row.osEvents = await page('window.qaOsEvents');
+      row.osCursor = rowOsCursor;
+      await shot(`${row.name}-${zoom}-${row.sample ?? 'single'}-drag`);
+      assert.ok(row.osEvents.some(e => e.type === 'mousedown' && e.trusted));
+      assert.ok(row.osEvents.some(e => e.type === 'mousemove' && e.buttons === 1 && e.trusted));
+      assert.ok(row.osEvents.some(e => e.type === 'mousedown' && e.target === 'LI' && e.text === (backward ? 'sdfsdf' : a)), JSON.stringify(row.osEvents.filter(e => e.type === 'mousedown')));
+      assert.match(row.selection.held || row.selection.text, /sdfsdf/);
+      assert.equal((row.selection.held || row.selection.text).split('\n').filter(Boolean).join('\n'), `${a}\nBindana\nrsDfsadf\nsdfsdf`);
+      await osKey('Delete'); await osKey('Delete', 2); await ready();
+      const after = await exact();
+      assertSplice(after, inserted.replace(`- ${a}\n${ordered}\n`, ''), 'OS R11 delete');
+      const afterDelete = await exact();
+      await osHistory('Z'); await ready();
+      assertSplice(await exact(), inserted, 'OS R11 Undo');
+      await osHistory('Y'); await ready();
+      assertSplice(await exact(), afterDelete, 'OS R11 Redo');
+      row.osEvents = await page('window.qaOsEvents');
+      assert.ok(row.osEvents.some(e => e.type === 'keydown' && e.key === 'z' && e.ctrl && e.trusted), JSON.stringify(row.osEvents.filter(e => e.type === 'keydown')));
+    } else {
+      const text = 'QA OS generic';
+      await advanced(); const original = await exact(), at = original.indexOf('Passage 054, checkpoint 01');
+      await rawCaret(at); await command('Input.insertText', { text: text + '\n\n' }); await ready(); await visual();
+      const setupSource = await exact();
+      await caret(paragraph(text), 4);
+      await osClick(await target(control('code')));
+      await wait('Code dialog', 'document.querySelector("#wysiwyg-surface dialog")?.open');
+      await osClick(await target('#wysiwyg-surface dialog button[type=submit]')); await ready();
+      const formatted = await exact();
+      assert.notEqual(formatted, setupSource);
+      codeStates = { setupSource, formatted };
+      await wait('OS toolbar Undo', `!document.querySelector(${q(control('undo'))}).disabled`);
+      await osClick(await target(control('undo'))); await ready();
+      assertSplice(await exact(), setupSource, 'OS R12 toolbar Undo');
+      await wait('OS toolbar Redo', `!document.querySelector(${q(control('redo'))}).disabled`);
+      row.osRedo = await page(`({disabled:document.querySelector(${q(control('redo'))}).disabled,source:window.CustomTabs.snapshotExactEditorContent().length,history:{undo:undoHistory.length,redo:redoHistory.length}})`);
+      const redoPoint = await target(control('redo')); row.osRedo.point = redoPoint;
+      await osClick(redoPoint); await ready();
+      row.osEvents = await page('window.qaOsEvents');
+      row.osRedoAfter = await page(`({disabled:document.querySelector(${q(control('redo'))}).disabled,source:window.CustomTabs.snapshotExactEditorContent().length,history:{undo:undoHistory.length,redo:redoHistory.length}})`);
+      assertSplice(await exact(), formatted, 'OS R12 toolbar Redo');
+      await osHistory('Z'); await ready(); assertSplice(await exact(), setupSource, 'OS R12 key Undo');
+      await osHistory('Y'); await ready(); assertSplice(await exact(), formatted, 'OS R12 key Redo');
+      row.code = { text, at };
+    }
+    const dwell = Number(process.env.NATIVE_REPORT_DWELL || 5);
+    const mode = process.env.NATIVE_REPORT_PACING_MODE || 'away';
+    if (mode === 'away') await paceAway(row, dwell, process.env.NATIVE_REPORT_NOTES !== '0');
+    else {
+      await paceFocus(row, `focused-idle-${dwell}`);
+      await delay(dwell * 1000);
+      await paceFocus(row, `focused-return-${dwell}`);
+    }
+    await paceProbe(row, 'returned', 'paragraph', false, true);
+    await paceProbe(row, 'explicit', 'paragraph', true, true);
+    await paceProbe(row, 'explicit', 'table', true, true);
+    if (kind === 'r11') row.restoredCaret = !row.probes.some(probe => probe.noRestoredCaret);
+    if (kind === 'r12') {
+      assert.ok(!row.probes.some(probe => probe.noRestoredCaret), 'R12 OS restored Code caret');
+      const code = `[...viewer.querySelectorAll('code[contenteditable=true]')].find(n=>n.textContent.includes('QA OS generic'))`;
+      const p = await point(code, 4); await osClick(p);
+      const undo = Date.now(); await osHistory('Z'); await ready(); const undoMs = Date.now() - undo;
+      assertSplice(await exact(), codeStates.setupSource, 'OS R12 post-focus Undo');
+      const redo = Date.now(); await osHistory('Y'); await ready(); const redoMs = Date.now() - redo;
+      assertSplice(await exact(), codeStates.formatted, 'OS R12 post-focus Redo');
+      row.historyAfterFocus = { undoMs, redoMs };
+      if (process.env.NATIVE_REPORT_RAPID === '1') {
+        const selector = paragraph('Passage 054, checkpoint 01');
+        await osClick(await point(selector, 8));
+        await osType('Q'); await ready(); const qSource = await exact();
+        await osType('W'); await ready(); const wSource = await exact();
+        assert.ok(new Set([codeStates.setupSource, codeStates.formatted, qSource, wSource]).size === 4);
+        row.rapid = [];
+        for (const [name, key, expected] of [['undo', 90, codeStates.setupSource], ['redo', 89, wSource]]) {
+          await page(`window.qaOsBurst=[];window.qaOsBurstListener?.abort();window.qaOsBurstListener=new AbortController();document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key.toLowerCase()===${q(name === 'undo' ? 'z' : 'y')})window.qaOsBurst.push({t:performance.now(),trusted:e.isTrusted,exact:window.CustomTabs.snapshotExactEditorContent().length,rendered:visualRendered?.source.length,rendering:undoRedoRendering});},{capture:true,signal:window.qaOsBurstListener.signal});`);
+          nativePacing('burst', ['-Key', String(key), '-Delay', String(Number(process.env.NATIVE_REPORT_RAPID_DELAY || 25))]);
+          const events = await page('window.qaOsBurst');
+          const gaps = events.slice(1).map((event, index) => Math.round((event.t - events[index].t) * 10) / 10);
+          const overlap = events.some(event => event.rendering || event.exact !== event.rendered);
+          row.rapid.push({ name, events, gaps, overlap });
+          assert.equal(events.length, 3, JSON.stringify(events));
+          assert.ok(events.every(event => event.trusted), JSON.stringify(events));
+          if (!overlap) row.unverified = true;
+          await ready(); await frames();
+          assertSplice(await exact(), expected, `OS R12 rapid ${name}`);
+        }
+      }
+    }
+    row.osEvents = await page('window.qaOsEvents');
+    assert.ok(row.osEvents.some(e => e.type === 'keydown' && e.key?.toLowerCase() === 'q' && e.trusted && e.target !== 'TEXTAREA'), JSON.stringify(row.osEvents.filter(e => e.type === 'keydown')));
+    assert.ok(row.osEvents.some(e => e.type === 'keydown' && e.key === 'Backspace' && e.trusted), JSON.stringify(row.osEvents.filter(e => e.type === 'keydown')));
+    nativePacing('stop');
+  }
+  async function humanPacing(row, kind) {
+    await paceMonitor(row);
+    if (kind === 'r11') {
+      const a = 'Bullet 006: inspect this entry before moving to the next block.';
+      const ordered = '1. Bindana\n2. rsDfsadf\n3. sdfsdf';
+      await advanced(); const source = await exact(), at = source.indexOf('\n', source.indexOf(a));
+      await page(`markdownEditor.focus();markdownEditor.setSelectionRange(${at},${at})`);
+      for (const char of '\n' + ordered) if (char === '\n') await key('Enter'); else await key(char);
+      await ready(); await visual();
+      const left = await point(list(a), 0), right = await point(list('sdfsdf'), 6, false);
+      await drag(left, right);
+      assert.match((await selection()).held || (await selection()).text, /sdfsdf/);
+      await key('Delete'); await ready();
+      const after = await exact(); assertSplice(after, source.replace(`- ${a}\n`, ''), 'human R11 delete');
+      await key('Z', 2); await ready(); await key('Y', 2); await ready();
+      assertSplice(await exact(), after, 'human R11 history');
+    } else {
+      const text = 'QA human pacing generic';
+      await advanced(); const original = await exact(), at = original.indexOf('Passage 054, checkpoint 01');
+      await rawCaret(at); await command('Input.insertText', { text: text + '\n\n' }); await ready(); await visual();
+      await caret(paragraph(text), 4);
+      await click(control('code')); await wait('Code dialog', 'document.querySelector("#wysiwyg-surface dialog")?.open');
+      await click('#wysiwyg-surface dialog button[type=submit]'); await ready();
+      const before = await exact();
+      await click(control('undo')); await ready(); await delay(500);
+      await key('Y', 2); await ready(); await delay(800);
+      assertSplice(await exact(), before, 'human R12 toolbar/keyboard');
+      row.code = { text, at };
+    }
+    const dwell = Number(process.env.NATIVE_REPORT_DWELL || 10);
+    const mode = process.env.NATIVE_REPORT_PACING_MODE || 'away';
+    if (mode === 'away') {
+      await paceAway(row, dwell);
+      await paceProbe(row, 'returned', 'paragraph', false);
+      await paceProbe(row, 'explicit', 'paragraph', true);
+      await paceProbe(row, 'explicit', 'table', true);
+      if (kind === 'r11') row.restoredCaret = !row.probes.some(probe => probe.noRestoredCaret);
+    } else {
+      await paceFocus(row, `focused-idle-${dwell}`);
+      await delay(dwell * 1000);
+      await paceFocus(row, `focused-return-${dwell}`);
+      await paceProbe(row, 'focused', 'paragraph', true);
+    }
+    if (kind === 'r12') {
+      await key('Z', 2); await ready();
+      assert.ok((await exact()).includes(row.code.text));
+    }
+    nativePacing('stop');
+  }
 async function nativeImmediateTable(row) {
   const selector = cell(2, 0), original = await page(`${selector}.textContent`);
   await selectText(selector); await click(control('bullet')); await ready();
@@ -1011,8 +1319,16 @@ async function main() {
     assert.equal(binary.exeHash, '61933F60ABA04420182612C7E5379EBAE688AE820FAA7EBC6AB2C754018F68CB');
     assert.equal(binary.asarHash, 'AB46C70989A0FE91532E215A00705D71394D28E9C8CB2AE7599AE657A6201B57');
   }
+  if (revision === '96e9c64f22b00ccdb36f5908008ab13230aa031e' && process.env.NATIVE_REPORT_PATCHED === '1') {
+    assert.equal(binary.exeHash, '61933F60ABA04420182612C7E5379EBAE688AE820FAA7EBC6AB2C754018F68CB');
+    assert.equal(binary.asarHash, 'D4D3D494703152DC9824BE47E16C60B1C80EA5A38BFAF3F7D76CE948A762C4DB');
+  }
   const originals = verify(root);
   fs.writeFileSync(path.join(out, 'originals.json'), JSON.stringify(originals, null, 2));
+  for (const [name, kind] of [['human-r11-canonical', 'r11'], ['human-r11-modified', 'r11'], ['human-r12', 'r12']])
+    await check(name, row => humanPacing(row, kind));
+  for (const [name, kind] of [['os-r11-modified', 'r11'], ['os-r11-modified-backward', 'r11'], ['os-r12', 'r12']])
+    await check(name, row => osHumanPacing(row, kind));
   if (process.env.NATIVE_REPORT_MATRIX === '1') {
     const selected = process.env.NATIVE_REPORT_CASE;
     if (!selected) throw new Error('Set NATIVE_REPORT_CASE to a comma-separated timing case list');
