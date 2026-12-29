@@ -141,6 +141,15 @@ Backspace 34.6/35.1ms. Both had zero viewer-root mutations and zero
 full-render calls; reports `code-final-140-native.json` and
 `code-final-100-native.json`.
 
+The focused 140 60-second retry passed without guest console polling:
+Markaloo focus remained true throughout and post-focus Ctrl+Z/Y reached
+mounted mutation in 23.4/24.3ms. Physical rapid Ctrl+Z/Y at 140/100 used
+trusted 22–29ms gaps in the tightened rerun; exact history snapshots passed
+but no second event observed prior history still pending, so the historical
+queued stall remains UNVERIFIED. Backward R11 selection/history and canonical
+R11 controls passed at 140/100; the historical failed-selection trigger
+remains unverified.
+
 Focused-idle R12 140 60 trial 1 lost Markaloo foreground (`focus=false`
 after dwell); its subsequent Ctrl+Z did not reach Markaloo and is a harness
 interference failure, not a product history failure. The focused variant
