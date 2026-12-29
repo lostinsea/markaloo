@@ -2883,6 +2883,14 @@ export function createSurface(viewer, callbacks) {
         button.append(glyph ?? toolbarIcon(action));
         button.ariaLabel = button.title = label;
         if (cellCommands.has(action) || cellInsertions.has(action)) tableControls.set(action, { element: button, label });
+        if (action === 'undo' || action === 'redo') {
+          const mirror = document.getElementById(editorIcons.get(action));
+          if (mirror) {
+            button.disabled = mirror.disabled;
+            const observer = new MutationObserver(() => { button.disabled = mirror.disabled; });
+            observer.observe(mirror, { attributes: true, attributeFilter: ['disabled'] });
+          }
+        }
         button.addEventListener('mousedown', event => event.preventDefault());
         button.addEventListener('click', () => run(action));
         group.append(button);

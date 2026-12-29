@@ -2418,6 +2418,7 @@ if (process.argv.includes('--extract')) {
   const index = process.argv.indexOf('--repack');
   const overrides = Object.fromEntries(Object.entries({
     'src/renderer.js': process.env.NATIVE_REPORT_RENDERER,
+    'src/inline-formatting.js': process.env.NATIVE_REPORT_INLINE,
     'src/custom-performance.js': process.env.NATIVE_REPORT_PERFORMANCE,
     'src/styles.css': process.env.NATIVE_REPORT_STYLES,
     'poc/wysiwyg/markaloo.mjs': process.env.NATIVE_REPORT_SURFACE,
