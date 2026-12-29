@@ -157,7 +157,7 @@ and separate 1-second event-loop deltas. It does not infer compositor paint
 from those values. Reports live under each output directory as
 `native-report.json`; screenshots and notes are trial-owned.
 The optional rapid R12 case batches three real Ctrl+Z and three Ctrl+Y
-presses at 25ms intervals, records event timestamps and history rendering
+presses with a 10ms helper gap (measured OS event gaps are recorded), records event timestamps and history rendering
 state, and marks queued overlap as unverified when it did not occur.
 
 ### Preview package handoff

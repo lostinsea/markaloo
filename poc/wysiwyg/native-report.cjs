@@ -1202,7 +1202,7 @@ async function nativeTableRecovery(row) {
         row.rapid = [];
         for (const [name, key, expected] of [['undo', 90, codeStates.setupSource], ['redo', 89, wSource]]) {
           await page(`window.qaOsBurst=[];window.qaOsBurstListener?.abort();window.qaOsBurstListener=new AbortController();document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key.toLowerCase()===${q(name === 'undo' ? 'z' : 'y')})window.qaOsBurst.push({t:performance.now(),trusted:e.isTrusted,exact:window.CustomTabs.snapshotExactEditorContent().length,rendered:visualRendered?.source.length,rendering:undoRedoRendering});},{capture:true,signal:window.qaOsBurstListener.signal});`);
-          nativePacing('burst', ['-Key', String(key), '-Delay', String(Number(process.env.NATIVE_REPORT_RAPID_DELAY || 25))]);
+          nativePacing('burst', ['-Key', String(key), '-Delay', String(Number(process.env.NATIVE_REPORT_RAPID_DELAY || 10))]);
           const events = await page('window.qaOsBurst');
           const gaps = events.slice(1).map((event, index) => Math.round((event.t - events[index].t) * 10) / 10);
           const overlap = events.some(event => event.rendering || event.exact !== event.rendered);
@@ -1213,6 +1213,8 @@ async function nativeTableRecovery(row) {
           await ready(); await frames();
           assertSplice(await exact(), expected, `OS R12 rapid ${name}`);
         }
+        await osHistory('Z'); await ready(); await osHistory('Z'); await ready();
+        assertSplice(await exact(), codeStates.formatted, 'OS R12 rapid recovery baseline');
       }
     }
     await paceProbe(row, 'returned', 'paragraph', false, true);
@@ -1352,7 +1354,7 @@ async function main() {
   if (process.env.NATIVE_REPORT_CODE_LOCAL === '1') {
     assert.equal(revision, 'code-text-candidate', 'Code local gate requires the exact candidate revision');
     assert.equal(binary.exeHash, '61933F60ABA04420182612C7E5379EBAE688AE820FAA7EBC6AB2C754018F68CB');
-    assert.equal(binary.asarHash, 'DF30AFD9CB2F3B4BA301C654148A3D832DD7B44ABFEEFEADD5520453C3D3ECCA');
+    assert.equal(binary.asarHash, '3371C296BF12702B1A0ADB8F7644F05DB15241DCE8C6FB6FE09E67A67FD42C95');
   }
   const originals = verify(root);
   fs.writeFileSync(path.join(out, 'originals.json'), JSON.stringify(originals, null, 2));

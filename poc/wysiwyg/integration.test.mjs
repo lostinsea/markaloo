@@ -53,6 +53,28 @@ test('generic Code ordinary literal syntax stays local while preprocessor fences
   assert.equal(unsafe.validation, 'whole');
 });
 
+test('generic Code multiline CRLF stays local and mixed endings remain opaque', () => {
+  const source = 'Before\r\n\r\n```\r\nfirst\r\nsecond\r\n```\r\n\r\nAfter\r\n';
+  const edit = createSession(source), code = edit.renderedBlocks().find(entry => entry.type === 'code');
+  selectSplitText(edit, code, 2);
+  assert.equal(edit.submit(insertVisualText(edit.state.tr, 'Q')).status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.ok(edit.source.includes('fiQrst\r\nsecond'));
+  const mixed = createSession(source.replace('first\r\nsecond', 'first\nsecond'));
+  const target = mixed.renderedBlocks().find(entry => entry.type === 'code');
+  assert.equal(target.node, undefined);
+  assert.equal(target.kind, 'Unsupported code');
+});
+
+test('generic Code cannot close an earlier unclosed raw HTML fence across blocks', () => {
+  const source = '@@@html\n<div>unclosed\n\n```\n@@\n```\n\nAfter\n';
+  const edit = createSession(source), code = edit.renderedBlocks().find(entry => entry.type === 'code');
+  assert.ok(code);
+  selectSplitText(edit, code, 2);
+  assert.equal(edit.submit(insertVisualText(edit.state.tr, '@')).status, 'changed');
+  assert.equal(edit.validation, 'whole');
+});
+
 function selectSplitText(session, block, offset, item = null, head = offset) {
   const { position, node } = block;
   let start = position + 1;

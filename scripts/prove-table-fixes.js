@@ -124,6 +124,9 @@ const CODE_VALIDATION_SUITE = "test:visual-code-validation";
 const codeValidationChecks = [
   /^generic Code Q and Backspace qualify for mounted local text patching without weakening unsafe fences$/,
   /^generic Code language and unsafe fence edits stay whole$/,
+  /^generic Code ordinary literal syntax stays local while preprocessor fences stay whole$/,
+  /^generic Code multiline CRLF stays local and mixed endings remain opaque$/,
+  /^generic Code cannot close an earlier unclosed raw HTML fence across blocks$/,
 ];
 const editor140SourceChecks = [
   /^140 editor source controls remain independently executable$/,
@@ -5560,7 +5563,8 @@ const REVERTS = [
     file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: CODE_VALIDATION_SUITE,
     from: "validateLocalCode(current, owner, changed, original, replacement, expandShortcodes) ||",
     to: "false ||",
-    expect: [codeValidationChecks[0]], mustPass: [codeValidationChecks[1]],
+    expect: [codeValidationChecks[0], codeValidationChecks[2], codeValidationChecks[3]],
+    mustPass: [codeValidationChecks[1], codeValidationChecks[4]],
     requireMustPassAssertions: true, requireExactFailures: true,
   },
   {
