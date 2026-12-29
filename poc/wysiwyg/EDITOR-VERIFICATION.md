@@ -97,3 +97,12 @@ Passage054 Q/Backspace 496/245ms and table 466/278ms. The trusted Q
 measured restored-Code typing gap, not proof of the historical queued
 Undo/Redo stall; later instrumented trials capture mounted mutation/RAF and
 source completion separately.
+
+Instrumented official 826 real-OS R12 at 100, 30-second focus-away
+(`100-os-r12-away-notes1-30-2.json`): trusted Ctrl+Z key→mounted mutation
+22.2ms, RAF 24.5ms, exact source 28.5ms; Ctrl+Y 24.0/26.1/31.2ms
+(outer 486/465ms includes separate OS process calls). Restored Code Q
+key→mounted text 2169.8ms, RAF 2197.4ms; Backspace→mounted baseline
+1858.6ms, RAF 1886.4ms. This is a separate measured Code typing/settlement
+gap, not evidence of a physical-only or queued Undo/Redo stall. Explicit
+Passage054 Q/Backspace 497/247ms and table 496/277ms passed exact source.
