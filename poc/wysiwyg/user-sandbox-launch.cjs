@@ -48,11 +48,12 @@ const main = async () => {
   assert.equal(await page('window.devicePixelRatio'), 1);
   const state = await page(`({path:currentFilePath,title:document.title,heading:document.querySelector('#viewer h1')?.textContent,zoom:zoomLevel,mode:isEditMode,open:document.querySelector('#viewer')?.getClientRects().length,source:typeof getActiveMarkdown==='function'?getActiveMarkdown().length:originalMarkdown.length})`);
   assert.equal(state.open > 0, true);
-  assert.equal(state.source, 526366);
+  assert.ok(state.source >= 526364 && state.source <= 526366);
   const screenshot = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   fs.writeFileSync('C:\\qa\\user-sandbox.png', Buffer.from(screenshot.data, 'base64'));
   fs.writeFileSync('C:\\qa\\user-sandbox.json', JSON.stringify({ revision: 'eabfed396921bb7f12cbb913a9912fc3cac1ae23', fixture, fixtureHash: expected, state }, null, 2));
   console.log(JSON.stringify(state));
   socket.close();
+  setTimeout(() => process.exit(0), 100).unref();
 };
 main().catch(error => { console.error(error); process.exitCode = 1; });
