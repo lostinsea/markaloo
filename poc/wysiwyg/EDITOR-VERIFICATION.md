@@ -71,3 +71,16 @@ accept `Q` and `q` event casing but require trusted input and exact uppercase
 source insertion. The growing real-OS matrix and CDP comparison are separate
 from prior CDP-only evidence; do not report a historical intermittent
 trigger as fixed merely because a bounded run passes.
+
+Patched 96 real-OS R11 at 140 additionally passed Notepad dwells 1, 5, 10,
+20 seconds and three independent trials each at 30 and 60 seconds. Every
+trial selected the exact list with held Windows mouse input, applied Delete
+and Ctrl+Z/Y, then explicitly clicked Passage054 and the table after return:
+paragraph Q 464–497ms and table Q 434–527ms (outer native timing); focus
+was true/false/false/true and restored R11 caret was false in all trials.
+Reports `140-os-r11-modified-away-notes1-*.json` are retained. The early
+140 R12 1/5/10/20 runs incorrectly treated a restored Code host with null
+prose presentation as missing; those four harness failures are superseded
+by the explicit Code-host recognition fix and queued retry, not product
+findings. The human matrix continues separately for 100, focused idle, away
+idle, CDP comparison, backward R11 and queued physical R12 history.
