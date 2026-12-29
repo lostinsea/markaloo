@@ -102,6 +102,11 @@ patch. `R1886` and `R1887` are their exact revert records.
 `R1888` pins effective duplicate Mermaid declarations, and `R1889` pins
 foreignObject viewport clipping. `R1890` pins translated label-group centering,
 and `R1891` pins unquoted declaration overrides.
+`test:visual-code-text` and `R1892`/`R1893` pin local mounted generic Code
+typing, exact caret, and the renderer fallback when the mounted field is not
+safe. The native `os-r12` case with `NATIVE_REPORT_CODE_LOCAL=1` requires
+trusted Q/Backspace to mounted Code mutation under 500ms, zero viewer-root
+mutations and zero full-render calls after real Notepad focus return.
 `matrix-r7-bullet-off`, `matrix-r7-numbered`, `matrix-r7-enter`, and
 `matrix-r7-key` independently persist the same three-item setup before each
 cold process. `matrix-r7-chain` records the primary handoff separately. The

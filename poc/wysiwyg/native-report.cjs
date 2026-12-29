@@ -1067,7 +1067,7 @@ async function nativeTableRecovery(row) {
       const codeText = state.active?.includes('QA OS generic') || state.active?.includes('QA human pacing generic') ?
         await page('document.activeElement.textContent') : null;
       const expectedQ = codeText ? codeText.slice(0, state.anchorOffset) + 'Q' + codeText.slice(state.anchorOffset) : null;
-      await page(`window.qaPaceInput=[];window.qaPaceMut=[];window.qaPaceInputListener?.abort();window.qaPaceInputListener=new AbortController();for(const type of ['keydown','beforeinput','input'])document.addEventListener(type,e=>{if(e.key?.toLowerCase()==='q'||e.key==='Backspace'||type!=='keydown')window.qaPaceInput.push({type,key:e.key,input:e.inputType,trusted:e.isTrusted,target:e.target.tagName,t:performance.now()});},{capture:true,signal:window.qaPaceInputListener.signal});window.qaPaceObserver?.disconnect();if(${q(codeText)}!==null){const base=${q(codeText)},qtext=${q(expectedQ)};let last='';window.qaPaceObserver=new MutationObserver(()=>{const e=document.activeElement,t=e?.textContent;if(e?.tagName!=='CODE'||last===t)return;last=t;if(t===qtext||t===base){const record={t:performance.now(),text:t,expected:t===qtext?'Q':'base'};window.qaPaceMut.push(record);requestAnimationFrame(()=>window.qaPaceMut.push({t:performance.now(),expected:record.expected,type:'raf'}));}});window.qaPaceObserver.observe(viewer,{subtree:true,childList:true,characterData:true});}`);
+      await page(`window.qaPaceInput=[];window.qaPaceMut=[];window.qaPaceRoots=[];window.qaPaceRender=[];if(!window.qaPaceRenderFn){window.qaPaceRenderFn=window.renderMarkdown;window.renderMarkdown=function(...args){window.qaPaceRender?.push({source:args[0].length,mode:args[1],t:performance.now()});return window.qaPaceRenderFn(...args);};}window.qaPaceInputListener?.abort();window.qaPaceInputListener=new AbortController();for(const type of ['keydown','beforeinput','input'])document.addEventListener(type,e=>{if(e.key?.toLowerCase()==='q'||e.key==='Backspace'||type!=='keydown')window.qaPaceInput.push({type,key:e.key,input:e.inputType,trusted:e.isTrusted,target:e.target.tagName,t:performance.now()});},{capture:true,signal:window.qaPaceInputListener.signal});window.qaPaceObserver?.disconnect();{const base=${q(codeText)},qtext=${q(expectedQ)};let last='';window.qaPaceObserver=new MutationObserver(entries=>{for(const entry of entries)if(entry.type==='childList'&&entry.target===viewer)window.qaPaceRoots.push({added:entry.addedNodes.length,removed:entry.removedNodes.length,t:performance.now()});const e=document.activeElement,t=e?.textContent;if(base===null||e?.tagName!=='CODE'||last===t)return;last=t;if(t===qtext||t===base){const record={t:performance.now(),text:t,expected:t===qtext?'Q':'base'};window.qaPaceMut.push(record);requestAnimationFrame(()=>window.qaPaceMut.push({t:performance.now(),expected:record.expected,type:'raf'}));}});window.qaPaceObserver.observe(viewer,{subtree:true,childList:true,characterData:true});}`);
     }
     const start = Date.now(); if (os) await osType('Q'); else await type('Q'); await ready(); await frames();
     const typed = Date.now() - start, after = await exact();
@@ -1083,7 +1083,19 @@ async function nativeTableRecovery(row) {
       const del = Date.now(); if (os) { await osKey('Backspace'); await osKey('Backspace', 2); } else await key('Backspace'); await ready(); await frames();
       assertSplice(await exact(), before, `${label} restored caret Backspace`);
       row.probes.push({ label, target, restoreClick, typed, deleted: Date.now() - del, state, restored: true });
-      if (label === 'returned') { row.inputEvents = await page('window.qaPaceInput'); row.mutationEvents = await page('window.qaPaceMut'); }
+      if (label === 'returned') {
+        row.inputEvents = await page('window.qaPaceInput'); row.mutationEvents = await page('window.qaPaceMut');
+        row.rootMutations = await page('window.qaPaceRoots'); row.renderCalls = await page('window.qaPaceRender');
+        if (process.env.NATIVE_REPORT_CODE_LOCAL === '1') {
+          assert.equal(row.rootMutations.length, 0, JSON.stringify(row.rootMutations));
+          assert.equal(row.renderCalls.length, 0, JSON.stringify(row.renderCalls));
+          for (const [key, expected] of [['Q', 'Q'], ['Backspace', 'base']]) {
+            const event = row.inputEvents.find(event => event.type === 'keydown' && event.key === key);
+            const mutation = row.mutationEvents.find(event => event.expected === expected && event.type !== 'raf');
+            assert.ok(event && mutation && mutation.t - event.t < 500, JSON.stringify({ key, event, mutation }));
+          }
+        }
+      }
       return;
     }
     assertSplice(after, before.slice(0, offset) + 'Q' + before.slice(offset), `${label} ${target} Q`);

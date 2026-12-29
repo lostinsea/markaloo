@@ -6475,6 +6475,7 @@ async function loadVisualSurface() {
     patchMappedListToggle: patchVisualMappedListToggle,
     patchStyle: patchVisualStyle,
     patchCode: patchVisualCode,
+    patchCodeText: patchVisualCodeText,
     patchHistoryCode: patchVisualHistoryCode,
     patchListDeletion: patchVisualListDeletion,
     patchImage: patchVisualImage,
@@ -8530,6 +8531,38 @@ function patchVisualCode(sequence, projection, previous, next, source, relabel) 
   root.replaceWith(stage.firstElementChild);
   visualCanonical.set(body, canonical);
   return { projection: admitVisualProjection(projection, entry, body, 'code', source, !!relabel), body };
+}
+
+function patchVisualCodeText(sequence, projection, code, from, to, text, source) {
+  if (!canPatchVisualProjection(sequence, projection, source) || document.activeElement !== code ||
+      code.tagName !== 'CODE' || code.childNodes.length !== 1 || code.firstChild.nodeType !== Node.TEXT_NODE) return null;
+  const pre = code.parentElement, entry = projection.blocks.find(block => block.body === pre && block.from === from && block.to === to);
+  const produced = readingGeneratedContainers.get(pre);
+  if (entry?.type !== 'code' || entry.node?.attrs.lang || pre.tagName !== 'PRE' || !viewer.contains(pre) || !visualCanonical.has(pre) ||
+      !produced?.wrapper || produced.wrapper !== pre.parentElement || produced.code !== code ||
+      !produced.controls.every(control => control.parentElement === produced.wrapper)) return null;
+  const oldRaw = projection.source.slice(from, to), oldTokens = marked.lexer(oldRaw);
+  const suffix = code.textContent.endsWith('\n') ? '\n' : '';
+  if (oldTokens.length !== 1 || oldTokens[0].type !== 'code' || (oldTokens[0].lang ?? '') !== '' ||
+      code.textContent !== oldTokens[0].text + suffix) return null;
+  const raw = source.slice(from, to + source.length - projection.source.length);
+  if (parseEmojis(raw) !== raw || raw.includes('```mermaid') || new RegExp(RAW_HTML_FENCE).test(raw)) return null;
+  const tokens = marked.lexer(raw);
+  if (tokens.length !== 1 || tokens[0].type !== 'code' || tokens[0].text !== text || (tokens[0].lang ?? '') !== '') return null;
+  const stage = document.createElement('div');
+  stage.innerHTML = sanitizeHtml(marked.parser(tokens));
+  const canonical = stage.firstElementChild, canonicalCode = canonical?.firstElementChild;
+  if (stage.children.length !== 1 || canonical.tagName !== 'PRE' || canonical.children.length !== 1 ||
+      canonicalCode?.tagName !== 'CODE' || canonicalCode.childNodes.length !== 1 ||
+      canonicalCode.firstChild.nodeType !== Node.TEXT_NODE || canonicalCode.textContent !== text + suffix) return null;
+  canonical.dataset.blockHash = _blockHash(canonical.outerHTML);
+  beginProjectedViewerMutation();
+  if (!canPatchVisualProjection(sequence, projection, source) || !viewer.contains(pre) ||
+      code.parentElement !== pre || code.firstChild.nodeType !== Node.TEXT_NODE) return null;
+  code.firstChild.data = text + suffix;
+  pre.dataset.blockHash = canonical.dataset.blockHash;
+  visualCanonical.set(pre, canonical.outerHTML);
+  return admitVisualProjection(projection, entry, pre, 'code', source, true);
 }
 
 function patchVisualHistoryCode(sequence, projection, previous, next, source) {

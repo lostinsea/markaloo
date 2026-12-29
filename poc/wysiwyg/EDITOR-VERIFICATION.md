@@ -106,3 +106,13 @@ key→mounted text 2169.8ms, RAF 2197.4ms; Backspace→mounted baseline
 1858.6ms, RAF 1886.4ms. This is a separate measured Code typing/settlement
 gap, not evidence of a physical-only or queued Undo/Redo stall. Explicit
 Passage054 Q/Backspace 497/247ms and table 496/277ms passed exact source.
+
+The concrete restored generic Code typing gap is addressed separately in
+the candidate: mounted generic Code text now patches its existing PRE/code
+text node only when language, parsed source, mounted wrapper and controls
+prove it safe; paragraph and table paths remain unchanged. `R1892` pins
+surface dispatch and `R1893` pins renderer fallback. Native candidate
+acceptance is separate from the official 826 baseline and is gated by
+trusted Q/Backspace→mounted mutation below 500ms, no viewer-root mutation,
+and no full-render call. The existing queued physical R11/R12 matrix remains
+scheduled and is not replaced by this focused candidate trial.

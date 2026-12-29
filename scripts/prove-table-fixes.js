@@ -97,19 +97,27 @@ const presentationPositionChecks = [
 const EDITOR_140_SOURCE_TEST = path.join(ROOT, "poc", "wysiwyg", "editor-regressions.test.mjs");
 const EDITOR_140_SOURCE_SUITE = "visual:editor-140-source";
 const HISTORY_REBIND_TEST = path.join(ROOT, "poc", "wysiwyg", "history-rebind.test.cjs");
-const HISTORY_REBIND_SUITE = "visual:history-rebind";
+const HISTORY_REBIND_SUITE = "test:visual-history-rebind";
 const historyRebindChecks = [
   /^list history rebinds replaced paragraph, heading and code hosts$/,
   /^list history retains an unchanged mounted projection$/,
 ];
 const MERMAID_LABEL_TEST = path.join(ROOT, "poc", "wysiwyg", "mermaid-label.test.cjs");
-const MERMAID_LABEL_SUITE = "visual:mermaid-label";
+const MERMAID_LABEL_SUITE = "test:visual-mermaid-label";
 const mermaidLabelChecks = [
   /^Mermaid label-only edit patches a fitting mounted label$/,
   /^Mermaid label edit refuses overflow and structural changes$/,
   /^Mermaid label edit falls back when a later duplicate declaration is effective$/,
   /^Mermaid label resize stays centered in a translated label group$/,
   /^Mermaid label edit falls back when an unquoted declaration overrides it$/,
+];
+const CODE_TEXT_TEST = path.join(ROOT, "poc", "wysiwyg", "code-text-patch.test.cjs");
+const CODE_TEXT_SUITE = "test:visual-code-text";
+const codeTextChecks = [
+  /^generic Code text patches its mounted host and preserves the exact caret$/,
+  /^generic Code text refuses a different active host and a changed language$/,
+  /^generic Code renderer keeps the mounted PRE, code text node and controls$/,
+  /^generic Code renderer refuses a changed language or unmounted source$/,
 ];
 const editor140SourceChecks = [
   /^140 editor source controls remain independently executable$/,
@@ -5523,6 +5531,22 @@ const REVERTS = [
     from: "const declarations = line => [...line.matchAll(/([A-Za-z_][\\w-]*)\\s*(?=\\[|\\(|\\{|\\>|@\\{)/g)]",
     to: "const declarations = line => [...line.matchAll(/([A-Za-z_][\\w-]*)\\s*\\[\"([A-Za-z0-9 _.,:;!?()-]+)\"\\]/g)]",
     expect: [mermaidLabelChecks[4]], mustPass: [mermaidLabelChecks[0]],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1892", what: "redraw the whole document when typing in mounted generic Code",
+    file: path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), suite: CODE_TEXT_SUITE,
+    from: "if (host?.block.type === 'code') return patchCodeText(host, splice);",
+    to: "if (false) return patchCodeText(host, splice);",
+    expect: [codeTextChecks[0]], mustPass: [codeTextChecks[1]],
+    requireMustPassAssertions: true, requireExactFailures: true,
+  },
+  {
+    id: "R1893", what: "refuse a mounted generic Code text patch and force a full redraw",
+    file: RENDERER, suite: CODE_TEXT_SUITE,
+    from: "if (oldTokens.length !== 1 || oldTokens[0].type !== 'code' || (oldTokens[0].lang ?? '') !== '' ||",
+    to: "if (true || oldTokens[0].type !== 'code' || (oldTokens[0].lang ?? '') !== '' ||",
+    expect: [codeTextChecks[2]], mustPass: [codeTextChecks[3]],
     requireMustPassAssertions: true, requireExactFailures: true,
   },
   {
@@ -36475,6 +36499,9 @@ function runSuite(suite) {
   }
   if (suite === MERMAID_LABEL_SUITE) {
     return runNodeFixtureProofs(MERMAID_LABEL_TEST, mermaidLabelChecks.map(check => check.source).join("|"), mermaidLabelChecks);
+  }
+  if (suite === CODE_TEXT_SUITE) {
+    return runNodeFixtureProofs(CODE_TEXT_TEST, codeTextChecks.map(check => check.source).join("|"), codeTextChecks);
   }
   if (suite === "test:visual-native-input") {
     const result = spawnSync(process.execPath, [path.join(ROOT, "test", "test-visual-native-input.cjs")], {

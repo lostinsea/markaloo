@@ -1814,6 +1814,7 @@ export function createSurface(viewer, callbacks) {
 
   function patchPlainText(splice) {
     const host = active;
+    if (host?.block.type === 'code') return patchCodeText(host, splice);
     if (!host || !['paragraph', 'heading'].includes(host.block.type) ||
         host.element.childNodes.length !== 1 || host.element.firstChild.nodeType !== Node.TEXT_NODE ||
         host.element.firstChild.data !== host.text || !mapping || mapping.source === session.source) return false;
@@ -1838,6 +1839,33 @@ export function createSurface(viewer, callbacks) {
     document.getSelection().setBaseAndExtent(host.element.firstChild, anchor - start,
       host.element.firstChild, head - start);
     if (projected.permit && callbacks.isViewportPermitCurrent(projected.permit)) revealFocusedHeadingCaret(host.element);
+    return true;
+  }
+
+  function patchCodeText(host, splice) {
+    if (!splice || !mapping || mapping.source === session.source || !host.node?.type.spec.code ||
+        host.node.attrs.lang || host.element !== document.activeElement ||
+        host.element.childNodes.length !== 1 || host.element.firstChild.nodeType !== Node.TEXT_NODE ||
+        host.element.firstChild.data !== host.text) return false;
+    const { from, to } = host.block;
+    if (splice.from < from || splice.to > to) return false;
+    const delta = session.source.length - mapping.source.length;
+    const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
+    const next = blocks.get(from);
+    if (next?.type !== 'code' || next.to !== to + delta || !next.node || next.node.attrs.lang ||
+        next.node.childCount !== 1 || !next.node.firstChild.isText) return false;
+    const { anchor, head } = session.state.selection, start = next.position + 1, end = start + next.node.content.size;
+    if (anchor < start || anchor > end || head < start || head > end) return false;
+    const updates = bindingUpdates(blocks, from, to, delta);
+    if (!updates) return false;
+    const projected = callbacks.patchCodeText(owner, mapping, host.element, from, to, next.node.textContent, session.source);
+    if (!projected) return false;
+    mapping = projected;
+    rebaseBindings(updates);
+    host.node = next.node;
+    host.text = host.element.textContent;
+    document.getSelection().setBaseAndExtent(host.element.firstChild, anchor - start, host.element.firstChild, head - start);
+    revealCaret();
     return true;
   }
 
