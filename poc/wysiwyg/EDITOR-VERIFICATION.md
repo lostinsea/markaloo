@@ -135,7 +135,11 @@ Code and reject any `@@@` in a later Code block that could close an earlier
 unclosed raw HTML fence. The candidate ASAR was rebound to
 `3371C296BF12702B1A0ADB8F7644F05DB15241DCE8C6FB6FE09E67A67FD42C95`;
 the prior DF30 native pass is retained separately, and final physical
-140/100 reruns are queued against this exact hash.
+140/100 reruns passed against this exact hash: 140 trusted Q→original Code
+mutation/RAF 31.9/32.3ms, Backspace 32.0/32.4ms; 100 Q 32.4/33.0ms,
+Backspace 34.6/35.1ms. Both had zero viewer-root mutations and zero
+full-render calls; reports `code-final-140-native.json` and
+`code-final-100-native.json`.
 
 Focused-idle R12 140 60 trial 1 lost Markaloo foreground (`focus=false`
 after dwell); its subsequent Ctrl+Z did not reach Markaloo and is a harness
