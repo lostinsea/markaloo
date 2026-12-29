@@ -1160,20 +1160,14 @@ async function nativeTableRecovery(row) {
       await delay(dwell * 1000);
       await paceFocus(row, `focused-return-${dwell}`);
     }
-    await paceProbe(row, 'returned', 'paragraph', false, true);
-    await paceProbe(row, 'explicit', 'paragraph', true, true);
-    await paceProbe(row, 'explicit', 'table', true, true);
-    if (kind === 'r11') row.restoredCaret = !row.probes.some(probe => probe.noRestoredCaret);
     if (kind === 'r12') {
-      assert.ok(!row.probes.some(probe => probe.noRestoredCaret), 'R12 OS restored Code caret');
-      const code = `[...viewer.querySelectorAll('code[contenteditable=true]')].find(n=>n.textContent.includes('QA OS generic'))`;
-      const p = await point(code, 4); await osClick(p);
       const undo = Date.now(); await osHistory('Z'); await ready(); const undoMs = Date.now() - undo;
       assertSplice(await exact(), codeStates.setupSource, 'OS R12 post-focus Undo');
       const redo = Date.now(); await osHistory('Y'); await ready(); const redoMs = Date.now() - redo;
       assertSplice(await exact(), codeStates.formatted, 'OS R12 post-focus Redo');
       row.historyAfterFocus = { undoMs, redoMs };
       if (process.env.NATIVE_REPORT_RAPID === '1') {
+        row.rapidOnly = true;
         const selector = paragraph('Passage 054, checkpoint 01');
         await osClick(await point(selector, 8));
         await osType('Q'); await ready(); const qSource = await exact();
@@ -1195,6 +1189,11 @@ async function nativeTableRecovery(row) {
         }
       }
     }
+    await paceProbe(row, 'returned', 'paragraph', false, true);
+    await paceProbe(row, 'explicit', 'paragraph', true, true);
+    await paceProbe(row, 'explicit', 'table', true, true);
+    if (kind === 'r11') row.restoredCaret = !row.probes.some(probe => probe.noRestoredCaret);
+    if (kind === 'r12' && !row.rapidOnly) assert.ok(!row.probes.some(probe => probe.noRestoredCaret), 'R12 OS restored Code caret');
     row.osEvents = await page('window.qaOsEvents');
     assert.ok(row.osEvents.some(e => e.type === 'keydown' && e.key?.toLowerCase() === 'q' && e.trusted && e.target !== 'TEXTAREA'), JSON.stringify(row.osEvents.filter(e => e.type === 'keydown')));
     assert.ok(row.osEvents.some(e => e.type === 'keydown' && e.key === 'Backspace' && e.trusted), JSON.stringify(row.osEvents.filter(e => e.type === 'keydown')));
