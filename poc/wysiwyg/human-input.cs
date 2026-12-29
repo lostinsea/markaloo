@@ -38,7 +38,7 @@ public class HumanInput {
     else if(mode=="burst") {
       int key=int.Parse(Arg(args,"-Key")), delay=int.Parse(Arg(args,"-Delay"));
       Key(17,0); Thread.Sleep(delay);
-      for(int i=0;i<3;i++){Key(key,0);Thread.Sleep(delay);Key(key,2);if(i<2)Thread.Sleep(delay);}
+      for(int i=0;i<3;i++){Key(key,0);Thread.Sleep(Math.Min(10,delay));Key(key,2);if(i<2)Thread.Sleep(Math.Max(0,delay-10));}
       Key(17,2);
     }
     else if(mode=="cursor") { POINT p; GetCursorPos(out p); Console.WriteLine(p.x+","+p.y); }
