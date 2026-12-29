@@ -78,7 +78,10 @@ trial selected the exact list with held Windows mouse input, applied Delete
 and Ctrl+Z/Y, then explicitly clicked Passage054 and the table after return:
 paragraph Q 464–497ms and table Q 434–527ms (outer native timing); focus
 was true/false/false/true and restored R11 caret was false in all trials.
-Reports `140-os-r11-modified-away-notes1-*.json` are retained. The early
+Reports `140-os-r11-modified-away-notes1-*.json` are retained. The same
+patched 100 physical R11 matrix passed all dwells 1/5/10/20 and three each
+at 30/60; exact source/history and restored-caret state are separate in
+`100-os-r11-modified-away-notes1-*.json`. The early
 140 R12 1/5/10/20 and 30 runs incorrectly treated a restored Code host with null
 prose presentation as missing; those early harness failures are superseded
 by the explicit Code-host recognition fix and queued retry, not product
