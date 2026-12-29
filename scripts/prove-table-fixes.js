@@ -5558,7 +5558,7 @@ const REVERTS = [
   {
     id: "R1894", what: "keep eligible generic Code text edits on whole-source validation",
     file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: CODE_VALIDATION_SUITE,
-    from: "validateLocalCode(current, owner, changed, original, replacement) ||",
+    from: "validateLocalCode(current, owner, changed, original, replacement, expandShortcodes) ||",
     to: "false ||",
     expect: [codeValidationChecks[0]], mustPass: [codeValidationChecks[1]],
     requireMustPassAssertions: true, requireExactFailures: true,
