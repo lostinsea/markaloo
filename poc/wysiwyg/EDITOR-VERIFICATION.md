@@ -79,8 +79,18 @@ and Ctrl+Z/Y, then explicitly clicked Passage054 and the table after return:
 paragraph Q 464–497ms and table Q 434–527ms (outer native timing); focus
 was true/false/false/true and restored R11 caret was false in all trials.
 Reports `140-os-r11-modified-away-notes1-*.json` are retained. The early
-140 R12 1/5/10/20 runs incorrectly treated a restored Code host with null
-prose presentation as missing; those four harness failures are superseded
+140 R12 1/5/10/20 and 30 runs incorrectly treated a restored Code host with null
+prose presentation as missing; those early harness failures are superseded
 by the explicit Code-host recognition fix and queued retry, not product
 findings. The human matrix continues separately for 100, focused idle, away
 idle, CDP comparison, backward R11 and queued physical R12 history.
+
+Corrected official 826 real-OS R12 at 140, 60-second focus-away: PASS
+(`140-os-r12-away-notes1-60-1.json`). Post-focus generic Code Ctrl+Z/Y
+outer 452/419ms; restored Code Q/Backspace 2342/2023ms outer; explicit
+Passage054 Q/Backspace 496/245ms and table 466/278ms. The trusted Q
+`beforeinput` followed keydown by 1.5ms; the next physical Backspace was
+2294ms later while the driver awaited Visual settlement. This is a separate
+measured restored-Code typing gap, not proof of the historical queued
+Undo/Redo stall; later instrumented trials capture mounted mutation/RAF and
+source completion separately.
