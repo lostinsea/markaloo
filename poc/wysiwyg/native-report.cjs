@@ -1180,7 +1180,8 @@ async function nativeTableRecovery(row) {
     else {
       await paceFocus(row, `focused-idle-${dwell}`);
       await delay(dwell * 1000);
-      await paceFocus(row, `focused-return-${dwell}`);
+      const focused = await paceFocus(row, `focused-return-${dwell}`);
+      assert.equal(focused.focus, true, 'focused idle lost Markaloo foreground; not a product history failure');
     }
     if (kind === 'r12') {
       const undo = Date.now(); await osHistoryTiming('Z', codeStates.setupSource); const undoMs = Date.now() - undo;

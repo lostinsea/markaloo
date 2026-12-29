@@ -116,3 +116,9 @@ acceptance is separate from the official 826 baseline and is gated by
 trusted Q/Backspace→mounted mutation below 500ms, no viewer-root mutation,
 and no full-render call. The existing queued physical R11/R12 matrix remains
 scheduled and is not replaced by this focused candidate trial.
+
+Focused-idle R12 140 60 trial 1 lost Markaloo foreground (`focus=false`
+after dwell); its subsequent Ctrl+Z did not reach Markaloo and is a harness
+interference failure, not a product history failure. The focused variant
+now asserts foreground remains true before history; rerun that trial without
+guest console polling, using shared reports only.
