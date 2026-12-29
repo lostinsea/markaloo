@@ -45,6 +45,14 @@ foreach($zoom in $Zooms) {
     & "$Root\node\node.exe" "$Root\native-report.cjs" 1> "$dest.log" 2>&1
     $code=$LASTEXITCODE
     Add-Content (Join-Path $Out 'matrix-status.log') "$id $code"
+    if(Test-Path 'C:\sbx\out\files'){
+     $shared=Join-Path 'C:\sbx\out\files' 'human-matrix'
+     New-Item -ItemType Directory -Force $shared | Out-Null
+     if(Test-Path (Join-Path $dest 'native-report.json')){
+      Copy-Item (Join-Path $dest 'native-report.json') (Join-Path $shared "$id.json") -Force
+     }
+     if(Test-Path "$dest.log"){Copy-Item "$dest.log" (Join-Path $shared "$id.log") -Force}
+    }
     if($code -ne 0){$failed++}
    }
   }
