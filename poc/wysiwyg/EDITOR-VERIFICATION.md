@@ -119,6 +119,17 @@ trusted Q/Backspace→mounted mutation below 500ms, no viewer-root mutation,
 and no full-render call. The existing queued physical R11/R12 matrix remains
 scheduled and is not replaced by this focused candidate trial.
 
+Candidate overlay `DF30AFD9CB2F3B4BA301C654148A3D832DD7B44ABFEEFEADD5520453C3D3ECCA`
+passed real OS 140 and 100 after a 5-second Notepad focus-away/return:
+140 trusted Q→original mounted Code mutation/RAF 30.1/30.6ms, Backspace
+32.3/32.8ms; 100 Q 30.5/31.0ms, Backspace 32.0/32.5ms. Both had zero
+viewer-root mutations and zero full-render calls; exact source and caret
+passed. Generic Code Ctrl+Z/Y remained 25–33ms to mounted mutation/RAF/exact
+source; explicit Passage054/table edits remained exact. Reports
+`code-target-140-native.json` and `code-target-100-native.json` are separate
+from official 826 baseline. R1892–R1894 exact reverts passed, including real
+session validation for common literal punctuation/tabs and unsafe fences.
+
 Focused-idle R12 140 60 trial 1 lost Markaloo foreground (`focus=false`
 after dwell); its subsequent Ctrl+Z did not reach Markaloo and is a harness
 interference failure, not a product history failure. The focused variant
