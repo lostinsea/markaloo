@@ -11,14 +11,19 @@ const cases = {
   R5: ['markaloo.mjs', 'history-boundaries', 'button.disabled = mirror.disabled;', 'button.disabled = false;'],
   R6: ['markaloo.mjs', 'repeated-enter', 'if (patchGapLines(result.splice, session.source, caret, target)) return;', 'if (false && patchGapLines(result.splice, session.source, caret, target)) return;'],
   R7: ['renderer.js', 'repeated-enter', 'if (gapCaret?.from != null && gapCaret.lineCaret == null', 'if (false && gapCaret?.from != null && gapCaret.lineCaret == null'],
+  R7redo: ['renderer.js', 'contextual-blank-2', 'if (from !== to || insert) {\n      const splice = { from, to, insert };\n      if (/^(?:&#32;|[ \\t\\r\\n])+$/.test(before.slice(from,to)+insert) && /[\\r\\n]/.test(before.slice(from,to)+insert))', 'if (from !== to || insert) {\n      const splice = { from, to, insert };\n      if (/^[\\r\\n]+$/.test(before.slice(from,to)+insert))'],
+  R7image: ['renderer.js', 'contextual-image-first', 'if (visualRendered?.source===reverse.source && canPatchVisualProjection(fileOpenSequence,visualRendered,reverse.source))', 'if (false && visualRendered?.source===reverse.source && canPatchVisualProjection(fileOpenSequence,visualRendered,reverse.source))'],
+  R7mermaid: ['renderer.js', 'contextual-mermaid-duplicate', 'quoted.exec(oldLines[index]) || bare.exec(oldLines[index])', 'quoted.exec(oldLines[index]) || null'],
+  R7list: ['renderer.js', 'contextual-bullet-90', 'if (visualRendered?.source===reverse.source && canPatchVisualProjection(fileOpenSequence,visualRendered,reverse.source))', 'if (false && visualRendered?.source===reverse.source && canPatchVisualProjection(fileOpenSequence,visualRendered,reverse.source))'],
   R8: ['source.mjs', 'numbered-eight', 'const finish = to + (preceding && next ? next.length : ending.length);', 'const finish = to + ending.length;'],
 };
 const id = process.argv[2], spec = cases[id];
 if (!spec) throw new Error(`Unknown revert ${id}; use ${Object.keys(cases).join(',')}`);
 fs.mkdirSync(out, { recursive:true });
-const [name, test, from, to] = spec;
+let [name, test, from, to] = spec;
 const source = path.join(root, name === 'renderer.js' ? 'src' : 'poc', name);
 const original = fs.readFileSync(source, 'utf8');
+if(original.includes('\r\n')) { from=from.replace(/\r?\n/g,'\r\n'); to=to.replace(/\r?\n/g,'\r\n'); }
 if (!original.includes(from)) throw new Error(`Missing revert anchor ${id}`);
 const mutated = path.join(out, `${id}-${name}`);
 fs.writeFileSync(mutated, original.replaceAll(from,to));
@@ -50,6 +55,10 @@ try {
     R5: () => report.initial?.undoDisabled === false && report.initial?.redoDisabled === false,
     R6: () => report.steps?.some(step => step.label === 'enter-3' && step.roots > 0),
     R7: () => report.steps?.some(step => step.label === 'undo-2' && step.roots > 0),
+    R7redo: () => report.steps?.some(step => step.label === 'redo-1' && step.roots > 0),
+    R7image: () => report.steps?.some(step => step.label === 'undo' && step.roots > 0 && step.outer > 1000),
+    R7mermaid: () => report.steps?.some(step => step.label === 'undo' && step.roots > 0 && step.outer > 1000),
+    R7list: () => report.steps?.some(step => step.label === 'undo' && step.outer >= 900),
     R8: () => report.selected && report.delta?.some(delta => delta.before?.includes('Undo.\n\n') && delta.after?.includes('Undo.\n\n\n')),
   }[id]();
   if (failed.status === 0 || !failed.stdout.includes(`FAIL ${test}`) || !assertion || !evidence)

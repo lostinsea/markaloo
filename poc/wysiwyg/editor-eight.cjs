@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const out = process.env.EIGHT_OUT || 'C:\\qa\\eight';
 const exe = process.env.EIGHT_EXE || 'C:\\qa\\installed\\Markaloo Visual Preview.exe';
 const root = process.env.EIGHT_FIXTURE || 'C:\\qa\\canonical';
@@ -68,7 +68,7 @@ const caret = async (target, offset = 0) => {
 };
 const control = name => `#wysiwyg-surface [data-action=${name}]`;
 const history = () => page(`({undo:undoHistory.length,redo:redoHistory.length,undoDisabled:document.querySelector(${q(control('undo'))}).disabled,redoDisabled:document.querySelector(${q(control('redo'))}).disabled})`);
-const mutate = async () => page(`window.qaEight=[];window.qaEightTarget=null;window.qaEightObserver?.disconnect();window.qaEightObserver=new MutationObserver(entries=>{for(const e of entries)if(e.type==='childList'||e.type==='characterData')window.qaEight.push({target:e.target.id||e.target.tagName||e.target.parentElement?.tagName,targetHit:!!window.qaEightTarget&&(e.target===window.qaEightTarget||window.qaEightTarget.contains?.(e.target)),type:e.type,added:e.addedNodes?.length||0,removed:e.removedNodes?.length||0,t:performance.now()});});window.qaEightObserver.observe(viewer,{childList:true,characterData:true,subtree:true});`);
+const mutate = async () => page(`window.qaEight=[];window.qaEightTarget=null;window.qaEightObserver?.disconnect();window.qaEightObserver=new MutationObserver(entries=>{for(const e of entries)if(e.type==='childList'||e.type==='characterData'||e.type==='attributes')window.qaEight.push({target:e.target.id||e.target.tagName||e.target.parentElement?.tagName,targetHit:!!window.qaEightTarget&&(e.target===window.qaEightTarget||window.qaEightTarget.contains?.(e.target)),type:e.type,attribute:e.attributeName,added:e.addedNodes?.length||0,removed:e.removedNodes?.length||0,t:performance.now()});});window.qaEightObserver.observe(viewer,{childList:true,characterData:true,attributes:true,attributeFilter:['title','alt','src'],subtree:true});`);
 const mutations = () => page('window.qaEight');
 const sourceCell = async () => page(`(()=>{const e=${cell(1,2)};return {text:e.textContent,html:e.innerHTML,active:document.activeElement===e,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
 const listState = () => page(`(()=>{const e=document.activeElement,n=e?.closest('li'),s=getSelection();return {tag:e?.tagName,li:n?.tagName,text:n?.textContent,html:n?.outerHTML,selection:s.toString(),anchor:s.anchorOffset,previous:e?.previousElementSibling?.textContent,parent:e?.parentElement?.tagName,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
@@ -81,13 +81,43 @@ const focus = async (target, offset) => {
   await page(`(()=>{const e=${target};(e.closest('td,th')||e).focus({preventScroll:true});const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n,left=${offset};while(n=w.nextNode()){if(left<=n.length)break;left-=n.length;}if(!n){n=e;left=0;}const r=document.createRange();r.setStart(n,left);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r);})()`);
 };
 const state = () => page(`(()=>{const e=document.activeElement,s=getSelection();return {tag:e?.tagName,cls:e?.className,text:e?.textContent?.slice(0,25),offset:s.focusOffset,lines:e?.querySelectorAll('br').length,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
+const os = (mode,args=[]) => execFileSync(process.env.EIGHT_OS_EXE||path.join(__dirname,'human-input.exe'),[mode,...args],{encoding:'utf8',timeout:15000}).trim();
+const osFocus = async () => {
+  const state=JSON.parse(os('window'));
+  if(state.handle!==state.foreground && !await page('document.hasFocus()')) execFileSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'human-pacing.ps1'),'-Mode','markaloo'],{encoding:'utf8',timeout:15000});
+  return JSON.parse(os('window'));
+};
+const selectionWitness = labels => page(`(()=>{const s=getSelection(),h=CSS.highlights.get('markaloo-visual-drag'),r=h?.values().next().value??(s.rangeCount?s.getRangeAt(0):null);const list=[...viewer.querySelectorAll('ol > li')].filter(n=>${q(labels)}.includes(n.textContent.trim()));const item=n=>(n?.nodeType===Node.ELEMENT_NODE?n:n?.parentElement)?.closest('li')?.textContent.trim();return {native:s.toString(),held:h?[...h].map(r=>r.toString()).join(''):'',start:item(r?.startContainer),end:item(r?.endContainer),startOffset:r?.startOffset,endOffset:r?.endOffset,items:list.filter(n=>r?.intersectsNode(n)).map(n=>n.textContent.trim()),focus:document.hasFocus(),active:document.activeElement?.textContent?.slice(0,50),warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
+const osEndpoint = async (label,end=false) => {
+  const target=`[...viewer.querySelectorAll('li[contenteditable=true],li span[contenteditable=true]')].find(n=>n.textContent===${q(label)})`;
+  return page(`(()=>{const e=${target};if(!e)throw Error('missing OS list '+${q(label)});const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode())if(n.length)break;if(!n)throw Error('missing OS text '+${q(label)});const at=${end}?n.length-1:0,r=document.createRange();r.setStart(n,at);r.setEnd(n,at+1);const b=r.getBoundingClientRect(),x=Math.round(${end}?b.right+1:b.left+Math.min(4,b.width/2)),y=Math.round(b.top+b.height/2),hit=document.elementFromPoint(x,y),caret=document.caretPositionFromPoint(x,y);return {x,y,hit:hit?.tagName,hitText:hit?.textContent?.slice(0,50),caret:caret?.offsetNode?.parentElement?.tagName,offset:caret?.offset,rect:{left:b.left,right:b.right,top:b.top,bottom:b.bottom},inner:{width:innerWidth,height:innerHeight}};})()`);
+};
+const osDragLabels = async (labels,row) => {
+  await point(selector(labels[0]),0);
+  const a=await osEndpoint(labels[0]), b=await osEndpoint(labels.at(-1),true), window=await osFocus();
+  row.endpoints={a,b,window};
+  assert.equal(a.hit,'LI'); assert.equal(b.hit,'LI'); assert.equal(await page('document.hasFocus()'),true);
+  await page(`window.qaOsDrag=[];for(const t of ['mousedown','mousemove','mouseup','selectionchange'])document.addEventListener(t,e=>{const s=getSelection();window.qaOsDrag.push({type:t,trusted:e.isTrusted,buttons:e.buttons,x:e.clientX,y:e.clientY,target:e.target?.tagName,text:s.toString(),a:s.anchorOffset,b:s.focusOffset});},true);`);
+  os('mouse',['-X',String(window.x+a.x),'-Y',String(window.y+a.y),'-Flags','0']);
+  await delay(150);
+  os('drag',['-X',String(window.x+a.x),'-Y',String(window.y+a.y),'-File',`${window.x+b.x},${window.y+b.y}`]);
+  await delay(150);
+  row.events=await page('window.qaOsDrag');
+  row.selection=await selectionWitness(labels);
+  assert.ok(row.events.some(e=>e.type==='mousedown'&&e.trusted));
+  assert.ok(row.events.filter(e=>e.type==='mousemove'&&e.buttons===1&&e.trusted).length>=5);
+  assert.ok(row.events.some(e=>e.type==='mouseup'&&e.trusted));
+  assert.deepEqual(row.selection.items,labels,JSON.stringify(row.selection));
+  assert.equal(row.selection.start,labels[0]); assert.equal(row.selection.end,labels.at(-1));
+  for(const label of labels) assert.ok((row.selection.held||row.selection.native).includes(label),`${label} absent: ${JSON.stringify(row.selection)}`);
+};
 const advancedListTarget = (label,offset=label.length) => page(`(()=>{const label=${q(label)},offset=${offset};const rows=[...viewer.querySelectorAll('li')];let row=label.includes('[middle link]')?rows.find(r=>r.querySelector('a')?.textContent==='middle link'):null;if(!row)row=rows.find(r=>[...r.childNodes].some(n=>n.nodeType===Node.TEXT_NODE&&n.data.includes(label)||n.matches?.('[data-wysiwyg-list-host]')&&n.textContent.includes(label)));if(!row)throw Error('missing list target '+label);let node=[...row.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.data.includes(label)||n.matches?.('[data-wysiwyg-list-host]')&&n.textContent.includes(label));if(label.includes('[middle link]')){const a=row.querySelector('a');if(!a?.getAttribute('href'))return null;node=a.nextSibling;} if(!node)throw Error('missing mounted text '+label);const old=node.textContent,at=old.indexOf(label);window.qaListTarget=node;return {expression:'window.qaListTarget',expected:label.includes('[middle link]')?old+'Q':old.slice(0,at+offset)+'Q'+old.slice(at+offset)};})()`);
 async function step(label, action, checks, target) {
   const start = Date.now(), event = await page('performance.now()');
   await mutate();
   if(target) await page(`(()=>{window.qaEightTarget=${target.expression};window.qaEightExpected=${q(target.expected)};})()`);
   await action();
-  const mutation = await page(`new Promise(resolve=>{const o=new MutationObserver(()=>{if(window.qaEight.length){o.disconnect();resolve({t:performance.now(),roots:window.qaEight.filter(e=>e.target==='viewer').length});}});o.observe(viewer,{subtree:true,childList:true,characterData:true});if(window.qaEight.length){o.disconnect();resolve({t:performance.now(),roots:window.qaEight.filter(e=>e.target==='viewer').length});}else setTimeout(()=>{o.disconnect();resolve({t:performance.now(),roots:window.qaEight.filter(e=>e.target==='viewer').length,timeout:true});},1500);})`);
+  const mutation = await page(`new Promise(resolve=>{const o=new MutationObserver(()=>{if(window.qaEight.length){o.disconnect();resolve({t:performance.now(),roots:window.qaEight.filter(e=>e.target==='viewer').length});}});o.observe(viewer,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['title','alt','src']});if(window.qaEight.length){o.disconnect();resolve({t:performance.now(),roots:window.qaEight.filter(e=>e.target==='viewer').length});}else setTimeout(()=>{o.disconnect();resolve({t:performance.now(),roots:window.qaEight.filter(e=>e.target==='viewer').length,timeout:true});},1500);})`);
   const paint = await page('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(performance.now()))))');
   await ready();
   const after = await exact();
@@ -109,12 +139,16 @@ async function step(label, action, checks, target) {
   return result;
 }
 const write = row => fs.writeFileSync(path.join(out, `${row.name}.json`), JSON.stringify(row, null, 2));
+const shot = async name => {
+  const result=await command('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+  fs.writeFileSync(path.join(out,`${name}.png`),Buffer.from(result.data,'base64'));
+};
 async function open(name) {
   const dir = path.join(out, name); fs.mkdirSync(dir, { recursive:true });
   for (const file of ['wysiwyg-stress.md','markaloo-file.png','markaloo-icon.png','markaloo-logo.png'])
-    fs.copyFileSync(path.join(root,file), path.join(dir,file));
-  const file = path.join(dir,'wysiwyg-stress.md');
-  child = spawn(exe, ['--no-sandbox','--force-device-scale-factor=1',`--remote-debugging-port=${port}`,`--user-data-dir=${path.join(dir,'profile')}`,file], { stdio:'ignore' });
+    if(!process.env.EIGHT_ATTACH) fs.copyFileSync(path.join(root,file), path.join(dir,file));
+  const file = process.env.EIGHT_FILE || path.join(dir,'wysiwyg-stress.md');
+  if(!process.env.EIGHT_ATTACH) child = spawn(exe, ['--no-sandbox','--force-device-scale-factor=1',`--remote-debugging-port=${port}`,`--user-data-dir=${path.join(dir,'profile')}`,file], { stdio:'ignore' });
   let target;
   for (let i=0;i<100&&!target;i++) {
     try { target=(await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item=>item.type==='page'); } catch {}
@@ -127,7 +161,7 @@ async function open(name) {
   await command('Page.enable');
   await wait('fixture', `currentFilePath===${q(file)}&&!!document.querySelector('#viewer h1')`);
   await wait('initial surface','!!visualSurface&&!readingRenderCompletion');
-  await click('#toggleEdit'); await delay(800);
+  if(!await page('isEditMode')) await click('#toggleEdit'); await delay(800);
   if(!await page('isEditMode')) await click('#openEditorBtn');
   if(zoom!==100){await click('#menuBtn');await click('#viewBtn');for(let i=0;i<15&&await page('zoomLevel')!==zoom;i++)await click('#zoomIn');await click('#menuBtn');}
   assert.equal(await page('zoomLevel'),zoom);
@@ -135,6 +169,101 @@ async function open(name) {
 }
 async function close() { if(socket){socket.close();socket=null;} if(child){child.kill();child=null;} await delay(600); }
 const cases = new Map();
+const compact = result => ({label:result.label,outer:result.outer,mutation:result.mutation,raf:result.raf,roots:result.roots,timeout:result.mutationTimeout});
+const pointerAt = async (x,y) => {
+  for(const [type,button,buttons] of [['mouseMoved','none',0],['mousePressed','left',1],['mouseReleased','left',0]])
+    await command('Input.dispatchMouseEvent',{type,x,y,button,buttons,clickCount:type==='mouseMoved'?0:1});
+};
+const contextualPoint = async expression => {
+  const p=await page(`(()=>{const e=${expression};if(!e)throw Error('missing contextual target');e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:Math.round(r.left+12),y:Math.round(r.top+r.height/2)};})()`);
+  await pointerAt(p.x,p.y);
+};
+const historyCycle = async (row,before,after,check,zeroRoots=true) => {
+  for(const [label,action,expected] of [['undo',()=>click(control('undo')),before],['redo',()=>click(control('redo')),after]]) {
+    row.historyEntry=await page(`({type:typeof undoHistory.at(-1),poc:window.markaloo?.wysiwygPocEnabled,visual:!!visualSurface,source:visualRendered?.source===window.CustomTabs.snapshotExactEditorContent(),generation:renderGeneration,visualGeneration:visualRendered?.generation,reading:!!readingRenderCompletion})`);
+    const result=await step(label,action); row.steps.push(compact(result));
+    assert.equal(result.source,expected,`${row.name} ${label} exact`);
+    if(check) await check(label);
+    if(zeroRoots) assert.equal(result.roots,0,`${row.name} ${label} roots`);
+    assert.ok(result.outer<1000&&result.raf<1000,`${row.name} ${label} timing`);
+  }
+};
+const paragraphRaw = (source,number) => {
+  const marker=`Passage ${String(number).padStart(3,'0')}, checkpoint 01:`;
+  const at=source.indexOf(marker); assert.ok(at>=0,marker);
+  const end=source.indexOf('\n',at); return {marker,at,text:source.slice(at,end<0?source.length:end)};
+};
+for(const number of [2,90]) {
+  cases.set(`contextual-paragraph-${number}`,async row=>{
+    await page('historyClear()'); const before=await exact(), item=paragraphRaw(before,number);
+    await focus(selector(item.marker),8); const action=await step('type',()=>type('Q')); row.steps=[compact(action)];
+    const after=before.replace(item.marker,item.marker.slice(0,8)+'Q'+item.marker.slice(8));
+    assert.equal(action.source,after); await historyCycle(row,before,after);
+  });
+  cases.set(`contextual-blank-${number}`,async row=>{
+    await page('historyClear();window.qaHistoryTrace=[];window.qaGapPatchTrace={};'); const before=await exact(), item=paragraphRaw(before,number);
+    await focus(selector(item.marker),8); row.steps=[];
+    const split=before.replace(item.marker,`Passage&#32;\n\n${String(number).padStart(3,'0')}, checkpoint 01:`);
+    const states=[before,split,split,split.replace('&#32;\n\n','&#32;\n\n\n\n'),split.replace('&#32;\n\n','&#32;\n\n\n\n\n')];
+    for(let i=1;i<=4;i++){const r=await step(`enter-${i}`,()=>key('Enter'));row.steps.push(compact(r));assert.equal(r.source,states[i]);}
+    for(let i=4;i>=2;i--){const r=await step(`undo-${i}`,()=>key('Z',2));row.steps.push(compact(r));assert.equal(r.source,i===2?before:states[i-1]);assert.equal(r.roots,0);assert.ok(r.outer<1000);}
+    for(let i=1;i<=3;i++){const r=await step(`redo-${i}`,()=>key('Y',2));row.steps.push(compact(r));row.trace=await page('window.qaHistoryTrace.splice(0)');assert.equal(r.source,i===1?states[1]:i===2?states[3]:states[4]);assert.equal(r.roots,0);assert.ok(r.outer<1000);}
+  });
+  cases.set(`contextual-code-${number}`,async row=>{
+    await page('historyClear()'); const before=await exact(), item=paragraphRaw(before,number);
+    await focus(selector(item.marker),8); await click(control('code')); await wait('Code dialog','document.querySelector("#wysiwyg-surface dialog")?.open');
+    const edit=await step('code',()=>click('#wysiwyg-surface dialog button[type=submit]')); row.steps=[compact(edit)];
+    const after=await exact(); assert.equal(after,before.replace(item.text,'```\n'+item.text+'\n```'));
+    await historyCycle(row,before,after,async label=>{
+      const text=await page(`(()=>{const p=[...viewer.querySelectorAll('pre > code')].find(n=>n.textContent.includes(${q(item.marker)}));return p?.textContent;})()`);
+      assert.equal(!!text,label==='redo');
+    });
+  });
+}
+for(const [kind,number] of [['Bullet',8],['Bullet',90],['Step',8],['Step',90]]) {
+  cases.set(`contextual-${kind.toLowerCase()}-${number}`,async row=>{
+    await page('historyClear()'); const before=await exact(), label=`${kind} ${String(number).padStart(3,'0')}:`;
+    const target=selector(label); await focus(target,8); const edit=await step('type',()=>type('Q')); row.steps=[compact(edit)];
+    const at=before.indexOf(label); assert.ok(at>=0); const after=before.slice(0,at+8)+'Q'+before.slice(at+8);
+    assert.equal(edit.source,after); await historyCycle(row,before,after);
+  });
+}
+for(const [name,table,rowIndex,column,label] of [
+  ['duplicate',1,1,2,'Duplicate row 001, field 03, review state pending'],
+  ['intake',2,50,15,'Intake row 050, field 16, review state pending'],
+  ['review',3,85,19,'Review row 085, field 20, review state pending'],
+]) {
+  cases.set(`contextual-table-${name}`,async row=>{
+    await page('historyClear()'); const before=await exact(), target=`viewer.querySelectorAll('table')[${table}].rows[${rowIndex}].cells[${column}]`;
+    await focus(target,0); const edit=await step('type',()=>type('Q')); row.steps=[compact(edit)];
+    const at=name==='duplicate'?before.lastIndexOf(label):before.indexOf(label); assert.ok(at>=0);
+    const after=before.slice(0,at)+'Q'+before.slice(at);
+    assert.equal(edit.source,after); await historyCycle(row,before,after);
+  });
+}
+for(const [name,index,label] of [['duplicate',1,'Reading'],['large',2,'Intake check 00']]) {
+  cases.set(`contextual-mermaid-${name}`,async row=>{
+    await page('historyClear();window.qaContextTrace=[];'); const before=await exact();
+    await contextualPoint(`document.querySelectorAll('.mermaid-container')[${index}]`);
+    await click(control('Mermaid')); await wait('Mermaid dialog','mermaidTemplateOverlay.classList.contains("visible")');
+    const body=await page('mermaidTemplateCode.value'); const at=body.indexOf(label); assert.ok(at>=0);
+    await page(`mermaidTemplateCode.focus();mermaidTemplateCode.setSelectionRange(${at+label.length},${at+label.length})`);
+    await type('Q'); const edit=await step('mermaid',()=>click('#mermaidTemplateInsertBtn')); row.steps=[compact(edit)];
+    const after=await exact(); assert.notEqual(after,before); assert.ok(after.includes(label+'Q'));
+    await historyCycle(row,before,after,null,false);
+  });
+}
+for(const [name,index] of [['first',0],['last',3]]) {
+  cases.set(`contextual-image-${name}`,async row=>{
+    await page('historyClear();window.qaContextTrace=[];'); const before=await exact(), expression=`viewer.querySelectorAll('img')[${index}]`;
+    await page(`(()=>{const e=${expression};e.scrollIntoView({block:'center',behavior:'instant'});e.focus({preventScroll:true});})()`);
+    await key('Enter'); await wait('Image dialog','document.querySelector("#wysiwyg-surface dialog")?.open');
+    await page(`(()=>{const e=document.querySelector('#wysiwyg-surface dialog input[name=title]');e.focus();e.setSelectionRange(e.value.length,e.value.length);})()`);
+    await type('Q'); const edit=await step('image',()=>click('#wysiwyg-surface dialog button[type=submit]')); row.steps=[compact(edit)];
+    const after=await exact(); assert.notEqual(after,before); assert.ok(after.includes('Local logoQ'));
+    await historyCycle(row,before,after,null,false);
+  });
+}
 cases.set('history-boundaries', async row => {
   await page('historyClear()');
   row.initial=await history(); assert.deepEqual(row.initial,{undo:0,redo:0,undoDisabled:true,redoDisabled:true});
@@ -239,6 +368,26 @@ cases.set('rendered-table-mixed', async row => {
   assert.equal(row.secondSource,initial.replace('<li>sdfsfdds</li>','<li>sdfsfddsQ</li>').replace('<li>!<br>','<li>!&#32;cant&#32;type&#32;here<br>'));
   assert.equal(row.second.warning,'');
   assert.equal(row.second.text,'Duplicate row 001, field 03, review state pendingsdfsfddsQ! cant type hereiew state pending');
+});
+cases.set('rendered-table-native-mixed', async row => {
+  const target=cell(1,2), initial=await exact(), old='Duplicate row 001, field 03, review state pending';
+  await caret(target,old.length); await type(' sdfsfdds'); await ready();
+  const p=await point(target,old.length+4);
+  for(const count of [1,2])for(const [type,button,buttons] of [['mousePressed','left',1],['mouseReleased','left',0]])
+    await command('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button,buttons,clickCount:count});
+  row.selection=await page('({text:getSelection().toString(),active:document.activeElement?.tagName})');
+  assert.equal(row.selection.text,'sdfsfdds');
+  await click(control('bullet')); await ready();
+  row.list=await sourceCell(); row.listSource=await exact();
+  assert.ok(row.list.html.includes('<ul>')&&row.list.html.includes('sdfsfdds'),JSON.stringify(row.list));
+  await key('End'); await key('Enter'); await ready();
+  row.empty=await page(`(()=>{const e=${target},s=getSelection();return {html:e.innerHTML,active:document.activeElement===e,li:s.anchorNode?.parentElement?.closest('li')?.outerHTML};})()`);
+  await type('! cant type here'); await ready();
+  row.after=await sourceCell(); row.source=await exact();
+  await shot(row.name);
+  assert.equal(row.after.warning,''); assert.equal(row.after.active,true);
+  assert.ok(row.after.text.includes('sdfsfdds! cant type here'),JSON.stringify(row.after));
+  assert.ok(row.source.includes('sdfsfdds')&&row.source.includes('!&#32;cant&#32;type&#32;here'),row.source.slice(row.source.lastIndexOf(old),row.source.lastIndexOf(old)+200));
 });
 cases.set('advanced-table-cells', async row => {
   await advanced(); const source=await exact(); const table='Intake row 008';
@@ -368,27 +517,35 @@ cases.set('screenshot-paragraph-history', async row => {
   for(let i=1;i<=3;i++){if(i===3){const start=Date.now();await key('Y',2);const current=await state();row.steps.push({label:'redo-3',outer:Date.now()-start,roots:0,noHistory:true,state:current});assert.equal(await exact(),states[3]);assert.equal((await history()).redo,0);assert.equal(current.cls,'wysiwyg-gap');assert.equal(current.lines,3);assert.equal(current.offset,2);continue;}const result=await step(`redo-${i}`,()=>key('Y',2));row.steps.push(result);result.state=await state();assert.equal(result.source,i===1?states[2]:states[3]);assert.equal(result.state.cls,'wysiwyg-gap');assert.equal(result.state.lines,i+1);assert.equal(result.state.offset,i);}
   assert.ok(row.steps.every(s=>s.outer<1000),JSON.stringify(row.steps.map(({label,outer,mutation,raf,roots})=>({label,outer,mutation,raf,roots}))));
 });
-cases.set('numbered-eight', async row => {
-  await advanced(); const source=await exact(), anchor='Passage 038, checkpoint 13:';
-  const at=source.indexOf('Passage 039, checkpoint 01:'); assert.ok(at>0);
-  const lines=Array.from({length:8},(_,i)=>`${i+1}. sdf${i===7?'asdfds':'dsaf'}`);
+async function numberedEight(row,visualEntry=false) {
   const labels=['sdfdsaf','sadfasdf','sdfsadf','dasfasdf','sdfsdaf','sdfsdaf','sdfasdf','sadfasdfds'];
-  lines.forEach((line,i)=>{lines[i]=`${i+1}. ${labels[i]}`;});
-  await raw(at); await command('Input.insertText',{text:lines.join('\n')+'\n\n'}); await ready(); await visual();
+  let source=await exact();
+  const anchor='Passage 038, checkpoint 13:';
+  const at=source.indexOf('Passage 039, checkpoint 01:'); assert.ok(at>0);
+  const lines=labels.map((text,i)=>`${i+1}. ${text}`);
+  if(visualEntry&&process.env.EIGHT_ATTACH&&source.includes(lines.join('\n'))){
+    source=fs.readFileSync(path.join(root,'wysiwyg-stress.md'),'utf8');
+  }else if(visualEntry){
+    const target=selector('Passage 038, checkpoint 01');
+    const length=await page(`(${target}).textContent.length`);
+    await focus(target,length); await key('Enter'); await ready();
+    await type(labels[0]); await ready(); await key('Home',8); await click(control('ordered')); await ready();
+    for(const label of labels.slice(1)){await key('End');await key('Enter');await type(label);await ready();}
+  }else{
+    await advanced(); await raw(at); await command('Input.insertText',{text:lines.join('\n')+'\n\n'}); await ready(); await visual();
+  }
   const text=await exact(); assert.ok(text.includes(lines.join('\n')));
-  await point(selector(labels[0]),0);
-  const a=await page(`(()=>{const e=${selector(labels[0])},r=document.createRange();r.setStart(e.firstChild,0);r.collapse(true);const b=r.getBoundingClientRect();return {x:Math.round(b.left+2),y:Math.round(b.top+b.height/2)};})()`);
-  const b=await page(`(()=>{const e=${selector(labels[7])},r=document.createRange();r.setStart(e.firstChild,e.firstChild.length);r.collapse(true);const b=r.getBoundingClientRect();return {x:Math.round(b.left+1),y:Math.round(b.top+b.height/2)};})()`);
-  await page('window.qaDrag=[];for(const t of ["mousedown","mousemove","mouseup","selectionchange"])document.addEventListener(t,e=>{const s=getSelection();window.qaDrag.push({type:t,target:e.target?.tagName,text:s.toString(),a:s.anchorOffset,b:s.focusOffset});},true);');
-  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:a.x,y:a.y,button:'none',buttons:0});
-  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:a.x,y:a.y,button:'left',buttons:1,clickCount:1});
-  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:b.x,y:b.y,button:'none',buttons:1});
-  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:b.x,y:b.y,button:'left',buttons:0,clickCount:1});
-  row.selected=await page('getSelection().toString()'); row.drag=await page('window.qaDrag'); await key('Backspace'); await ready();
+  await osDragLabels(labels,row);
+  row.selected=row.selection.held||row.selection.native;
+  await shot(`${row.name}-selected`);
+  os('key',['-Key','8','-Flags','0']); os('key',['-Key','8','-Flags','2']); await ready();
   row.after=await exact(); row.warning=await page('document.querySelector("#wysiwyg-surface [role=status]")?.textContent');
+  await shot(`${row.name}-after`);
   row.delta=[]; if(row.after!==source){let at=0;while(at<source.length&&source[at]===row.after[at])at++;let end=0;while(end<source.length-at&&end<row.after.length-at&&source[source.length-1-end]===row.after[row.after.length-1-end])end++;row.delta=[{at,before:source.slice(Math.max(0,at-35),source.length-end+35),after:row.after.slice(Math.max(0,at-35),row.after.length-end+35)}];}
   assert.equal(row.warning,''); assert.equal(row.after,source,JSON.stringify(row.delta));
-});
+}
+cases.set('numbered-eight',row=>numberedEight(row,false));
+cases.set('numbered-eight-visual',row=>numberedEight(row,true));
 cases.set('advanced-unresolved-link', async row => {
   await advanced(); const original=await exact(), anchor='Follow the [middle link][middle].';
   const at=original.indexOf(anchor); assert.ok(at>0);
@@ -405,7 +562,7 @@ async function main(){
   fs.mkdirSync(out,{recursive:true});
   const unknown=names.filter(name=>!cases.has(name)); if(unknown.length) throw new Error(`Unknown EIGHT_CASE: ${unknown.join(',')}`);
   for(const [name,fn] of cases){if(names.length&&!names.includes(name))continue;const row={name,zoom,status:'FAIL'};
-    activeRow=row;try{await open(name);await fn(row);row.status='PASS';}catch(e){row.error=e.stack;try{row.debug=await page('({history:window.qaHistoryTrace,gap:window.qaGapPatchTrace,advanced:window.qaAdvancedTrace,lists:[...viewer.querySelectorAll("li")].filter(n=>n.textContent.includes("Follow")||n.textContent.includes("missing")).map(n=>n.outerHTML)})');}catch{}}finally{write(row);console.log(`${row.status} ${name}${row.error?'\n'+row.error:''}`);await close();}
+    activeRow=row;try{await open(name);await fn(row);row.status='PASS';}catch(e){row.error=e.stack;try{row.debug=await page('({history:window.qaHistoryTrace,gap:window.qaGapPatchTrace,advanced:window.qaAdvancedTrace,context:window.qaContextTrace,lists:[...viewer.querySelectorAll("li")].filter(n=>n.textContent.includes("Follow")||n.textContent.includes("missing")).map(n=>n.outerHTML)})');}catch{}}finally{write(row);console.log(`${row.status} ${name}${row.error?'\n'+row.error:''}`);await close();}
     if(row.status!=='PASS') process.exitCode=1;
   }
 }

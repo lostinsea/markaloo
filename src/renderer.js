@@ -7622,8 +7622,10 @@ function patchAdvancedMermaidLabel(pre, svg, before, source, range) {
   const changed = oldLines.map((line, index) => line === newLines[index] ? -1 : index).filter(index => index >= 0);
   if (changed.length !== 1) return false;
   const index = changed[0];
-  const pattern = /^\s*([A-Za-z_][\w-]*)\s*\["([A-Za-z0-9 _.,:;!?()-]+)"\](.*)$/;
-  const old = pattern.exec(oldLines[index]), next = pattern.exec(newLines[index]);
+  const quoted = /^\s*([A-Za-z_][\w-]*)\s*\["([A-Za-z0-9 _.,:;!?()-]+)"\](.*)$/;
+  const bare = /^\s*([A-Za-z_][\w-]*)\s*\[([A-Za-z0-9 _.,:;!?()-]+)\](.*)$/;
+  const old = quoted.exec(oldLines[index]) || bare.exec(oldLines[index]);
+  const next = quoted.exec(newLines[index]) || bare.exec(newLines[index]);
   if (!old || !next || old[1] !== next[1] || old[3] !== next[3] || old[2] === next[2]) return false;
   const declarations = line => [...line.matchAll(/([A-Za-z_][\w-]*)\s*(?=\[|\(|\{|\>|@\{)/g)]
     .filter(match => match[1] === old[1]);
@@ -7678,6 +7680,65 @@ function patchAdvancedMermaidLabel(pre, svg, before, source, range) {
   }
   if (label.getAttribute('aria-label') === old[2]) label.setAttribute('aria-label', next[2]);
   return true;
+}
+
+function patchVisualContextHistory(before, after, projection) {
+  if(window.qaContextTrace) window.qaContextTrace.push({before:before.length,after:after.length,projection:!!projection});
+  if (!projection || projection.source !== before) return null;
+  let from=0,suffix=0;
+  while(from<before.length&&from<after.length&&before[from]===after[from])from++;
+  while(suffix<before.length-from&&suffix<after.length-from&&before[before.length-suffix-1]===after[after.length-suffix-1])suffix++;
+  const to=before.length-suffix, delta=after.length-before.length;
+  const entry=projection.blocks.find(block=>block.from<=from&&to<=block.to);
+  if(window.qaContextTrace) window.qaContextTrace.push({from,to,entry:entry&&{type:entry.type,from:entry.from,to:entry.to,tag:entry.body.tagName}});
+  if(!entry) return null;
+  const old=entry.body, range={from:entry.from,to:entry.to};
+  if(entry.type==='list') {
+    const edit=advancedListTextEdit(projection,before,after);
+    if(!edit) return null;
+    const canonical=visualCanonical.get(old);
+    if(!canonical) return null;
+    const stage=document.createElement('template'); stage.innerHTML=canonical;
+    const clean=stage.content.firstElementChild, rows=[...old.querySelectorAll('li')], index=rows.indexOf(edit.row);
+    const prior=clean?.querySelectorAll('li')[index];
+    const target=prior&&[...prior.childNodes].find(child=>child.nodeType===Node.TEXT_NODE&&child.data===edit.node.textContent);
+    if(!target) return null;
+    beginProjectedViewerMutation();
+    target.data=edit.text;
+    const host=edit.node.matches?.('[data-wysiwyg-list-host]')?edit.node.firstChild:edit.node;
+    host.data=edit.text;
+    clean.removeAttribute('data-block-hash'); clean.dataset.blockHash=_blockHash(clean.outerHTML);
+    old.dataset.blockHash=clean.dataset.blockHash; visualCanonical.set(old,clean.outerHTML);
+    return {projection:admitVisualProjection(projection,entry,old,entry.type,after,true),from:entry.from,to:entry.to,end:entry.to+delta};
+  }
+  if(entry.type==='mermaid') {
+    const witness=visualSpecialBlockWitness(before,after,{from,to},range);
+    const prepared=witness?.replacement?.body.trim(), svg=old.querySelector('svg');
+    if(window.qaContextTrace) window.qaContextTrace.push({mermaid:!!prepared,svg:!!svg,mounted:viewer.contains(old),label:!!svg&&patchAdvancedMermaidLabel(old,svg,before,after,range)});
+    if(!prepared||!svg||!viewer.contains(old)) return null;
+    if(!window.qaContextTrace?.at(-1)?.label && !patchAdvancedMermaidLabel(old,svg,before,after,range)) return null;
+    const stage=document.createElement('div'); stage.innerHTML=sanitizeHtml(mermaidPreMarkup(prepared));
+    const canonical=stage.firstElementChild, next=canonical?.dataset.mermaidSrc||canonical?.textContent.trim();
+    if(!next) return null;
+    canonical.dataset.blockHash=_blockHash(canonical.outerHTML);
+    old.dataset.mermaidSrc=next; old.dataset.blockHash=canonical.dataset.blockHash;
+    visualCanonical.set(old,canonical.outerHTML); diagramFenceBodies.set(old,canonical.innerHTML);
+    rememberReadingMermaidSvg(old); mermaidSvgCache.set(next,old.innerHTML);
+    applyMermaidBreakout(publishBreakoutBudget(),false,readingDiagramWrappers.get(old));
+    return {projection:admitVisualProjection(projection,entry,old,entry.type,after,true),from:entry.from,to:entry.to,end:entry.to+delta};
+  }
+  const image=old?.tagName==='P'&&old.querySelector('img');
+  if(window.qaContextTrace) window.qaContextTrace.push({image:!!image,mounted:!!image&&viewer.contains(image),raw:after.slice(entry.from,entry.to+delta).slice(0,150)});
+  if(!image||!viewer.contains(image)) return null;
+  const raw=after.slice(entry.from,entry.to+delta), staged=stageVisualImage(raw);
+  if(window.qaContextTrace) window.qaContextTrace.push({staged:!!staged,src:image?.getAttribute('src'),next:staged?.image.getAttribute('src')});
+  if(!staged||image.getAttribute('src')!==staged.image.getAttribute('src')) return null;
+  for(const attr of ['alt','title']) {
+    if(staged.image.hasAttribute(attr)) image.setAttribute(attr,staged.image.getAttribute(attr));
+    else image.removeAttribute(attr);
+  }
+  old.dataset.blockHash=staged.body.dataset.blockHash; visualCanonical.set(old,staged.canonical);
+  return {projection:admitVisualProjection(projection,entry,old,entry.type,after,true),from:entry.from,to:entry.to,end:entry.to+delta};
 }
 
 function patchAdvancedPreview(entry, projection, generation, permit, owner) {
@@ -9058,6 +9119,7 @@ function renderNoteDraft() {
 }
 
 function prepareVisualHistory(entry, reverse, viewport) {
+  if(window.qaContextTrace) window.qaContextTrace.push({prepare:true,type:typeof entry,visual:!!visualSurface,edit:isEditMode,advanced:advancedSequence===fileOpenSequence});
   if (!visualSurface || !isEditMode || advancedSequence === fileOpenSequence) return;
   const listHistory = typeof entry !== 'string' && visualListDeletionHistory.get(entry);
   if (listHistory) {
@@ -9068,7 +9130,18 @@ function prepareVisualHistory(entry, reverse, viewport) {
   }
   viewport.visualEdit = true;
   visualHeadingEdit = null;
-  if (typeof entry === 'string') return;
+  if (typeof entry === 'string') {
+    const before=window.CustomTabs.snapshotExactEditorContent(), after=entry;
+    if(visualRendered?.source===before&&canPatchVisualProjection(fileOpenSequence,visualRendered,before)) {
+      const contextual=patchVisualContextHistory(before,after,visualRendered);
+      if(contextual) return () => {
+        if(window.CustomTabs.snapshotExactEditorContent()!==after&&!window.CustomTabs.adoptExactEditorContent(after)) return false;
+        if(!visualSurface.patchContextHistory(after,contextual.projection,contextual.from,contextual.to,contextual.end)) return false;
+        _lastRenderedContent=after; tocTracking.invalidate(); return true;
+      };
+    }
+    return;
+  }
   const caret = visualSurface.captureHistoryCaret(true);
   if (caret) visualHistoryCarets.set(reverse, caret);
   const identity = visualHistoryHeadings.get(entry);
@@ -9093,7 +9166,7 @@ function prepareVisualHistory(entry, reverse, viewport) {
     const to = before.length - suffix, insert = after.slice(from, after.length - suffix);
     if (from !== to || insert) {
       const splice = { from, to, insert };
-      if (/^[\r\n]+$/.test(before.slice(from, to) + insert)) {
+      if (/^(?:&#32;|[ \t\r\n])+$/.test(before.slice(from,to)+insert) && /[\r\n]/.test(before.slice(from,to)+insert)) {
         return () => visualSurface.patchGapHistory(after, gapCaret, splice) ||
           visualSurface.patchSplitHistory(after, gapCaret, splice);
       }
@@ -9114,6 +9187,16 @@ function prepareVisualHistory(entry, reverse, viewport) {
       return () => visualSurface.patchSplitHistory(after,gapCaret,splice);
     }
   }
+    if(window.qaContextTrace) window.qaContextTrace.push({condition:true,reverse:typeof reverse.source,sourceSame:visualRendered?.source===reverse.source,can:canPatchVisualProjection(fileOpenSequence,visualRendered,reverse.source)});
+    if (visualRendered?.source===reverse.source && canPatchVisualProjection(fileOpenSequence,visualRendered,reverse.source)) {
+      if(window.qaContextTrace) window.qaContextTrace.push({attempt:true});
+      const contextual=patchVisualContextHistory(reverse.source,entry.source,visualRendered);
+      if(window.qaContextTrace) window.qaContextTrace.push({contextual:!!contextual});
+      if(contextual) return () => {
+        if(!visualSurface.patchContextHistory(entry.source,contextual.projection,contextual.from,contextual.to,contextual.end)) return false;
+        _lastRenderedContent=entry.source; tocTracking.invalidate(); return true;
+      };
+    }
   const edge = visualHistoryEdges.get(entry);
   if (!edge || !visualRendered || edge.sequence !== fileOpenSequence || edge.before !== reverse.source ||
       visualRendered.tab !== currentDocumentActionOwner() || !visualRendered.documentKey ||

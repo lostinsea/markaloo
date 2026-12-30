@@ -134,6 +134,34 @@ first-link case verifies the empty caret immediately before the mounted
 link. R3's revert now affects only task rows, and R4's revert requires the
 exact refusal plus unchanged post-Enter source after the toolbar attempt.
 
+## R1/R7/R8 retry
+
+R8's prior green was false: native `getSelection()` contained only
+`sdfdsaf`. The corrected harness uses guest Windows `SendInput` with eight
+held intermediate moves and asserts trusted down/move/up, all eight exact
+labels in the mounted `CSS.highlights` range, and the first/eighth endpoints.
+Both Advanced setup and live Visual Enter/Numbered setup passed with exact
+source restoration and no ambiguity warning. The original screenshot is
+accepted as real evidence; its exact historical warning trigger remains
+unreproduced, not disproved.
+
+R1's native mixed-cell retry starts from the canonical second duplicate
+cell, types a separating space plus `sdfsfdds`, double-clicks that word,
+applies Bullet, presses Enter, then types the exact `! cant type here`.
+The native case asserts the actual list and rendered/source text and passed
+without warning. The original screenshot's intermediate history remains
+unavailable; this is not an exact replay of that warning.
+
+R7 now has a separate contextual matrix: paragraph and blank history at
+Passage002/090, Bullet008/090, Step008/090, duplicate/Intake050/Review085
+tables, generic Code at Passage002/090, Mermaid duplicate/large, and first/
+last images. It records exact source and mounted/RAF timing per Undo/Redo.
+The 100% matrix passed. At 140%, the first matrix exposed 2s full redraws
+for blank Redo, Mermaid Undo and image Undo; those paths now patch mounted
+state and were rerun. The late bullet/numbered history paths also now patch
+their mounted list text. `R7redo`, `R7image`, `R7mermaid` and `R7list`
+require exact native failures when their fixes are reverted.
+
 The human/OS runs use a compiled Windows `SendInput` helper to avoid
 PowerShell process overhead between key presses; foreground/notes use a real
 guest Notepad. Physical R11 drag hit tests and trusted held-button movement

@@ -3666,6 +3666,23 @@ export function createSurface(viewer, callbacks) {
       notify('');
       return true;
     },
+    patchContextHistory(source,projection,from,to,end) {
+      if(!session||!mapping||mapping.source===source) return false;
+      const next=createSession(source,{opaqueRanges:callbacks.opaqueRanges,expandShortcodes:callbacks.expandShortcodes,
+        keepsSpecialBlocks:callbacks.keepsSpecialBlocks});
+      if(!session.restore(next.snapshot())) return false;
+      const blocks=new Map(session.renderedBlocks().map(block=>[block.from,block]));
+      const updates=bindingUpdates(blocks,from,to,source.length-mapping.source.length,false,end);
+      if(!updates) return false;
+      mapping=projection; rebaseBindings(updates);
+      for(const [element,binding] of listTextHosts) {
+        if(!element.isConnected||binding.block.from<from||binding.block.to>end) continue;
+        binding.text=element.textContent;
+        if(binding.original?.nodeType===Node.TEXT_NODE) binding.original.data=element.textContent;
+      }
+      if(pendingCaret) { const caret=pendingCaret; pendingCaret=null; restoreCaret(caret); }
+      notify(''); return true;
+    },
     rebaseListGapDrafts(splice, delta, source) {
       if (!splice || !listGapDrafts.length) return;
       listGapDraftSource = source;
