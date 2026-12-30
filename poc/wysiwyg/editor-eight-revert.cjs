@@ -21,7 +21,7 @@ const source = path.join(root, name === 'renderer.js' ? 'src' : 'poc', name);
 const original = fs.readFileSync(source, 'utf8');
 if (!original.includes(from)) throw new Error(`Missing revert anchor ${id}`);
 const mutated = path.join(out, `${id}-${name}`);
-fs.writeFileSync(mutated, original.replace(from,to));
+fs.writeFileSync(mutated, original.replaceAll(from,to));
 const backup = path.join(out, `${id}-original.asar`);
 fs.copyFileSync(archive,backup);
 const run = (file,args,env={}) => spawnSync(process.execPath,[file,...args],{cwd:root,env:{...process.env,...env},encoding:'utf8'});
