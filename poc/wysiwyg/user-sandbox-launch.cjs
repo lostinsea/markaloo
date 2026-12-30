@@ -51,7 +51,7 @@ const main = async () => {
   assert.ok(state.source >= 526364 && state.source <= 526366);
   const screenshot = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   fs.writeFileSync('C:\\qa\\user-sandbox.png', Buffer.from(screenshot.data, 'base64'));
-  fs.writeFileSync('C:\\qa\\user-sandbox.json', JSON.stringify({ revision: 'eabfed396921bb7f12cbb913a9912fc3cac1ae23', fixture, fixtureHash: expected, state }, null, 2));
+  fs.writeFileSync('C:\\qa\\user-sandbox.json', JSON.stringify({ revision: '161acf4a7d577f6527bb6f07535e62418eca2f01', fixture, fixtureHash: expected, state }, null, 2));
   console.log(JSON.stringify(state));
   socket.close();
   setTimeout(() => process.exit(0), 100).unref();
