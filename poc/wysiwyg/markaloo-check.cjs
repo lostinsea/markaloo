@@ -1642,7 +1642,15 @@ async function runRenderedTableListExit() {
       const plain = authored.replace('<li>' + breakText + '</li></ul>', '</ul>' + breakText);
       const spelling = name === 'markdown' ? 'outsid&#101;' :
         name === 'markdown-combining' ? 'क&#2367;' : name === 'markdown-separate' ? '&#2325;&#2367;' : 'outside';
-      const want = plain.replace(breakText + suffix, breakText + spelling + suffix);
+      const after = name === 'after-break' || name === 'trailing-break';
+      const want = plain.replace(breakText + suffix, after ? breakText + spelling + suffix : spelling + breakText + suffix);
+      if (after) {
+        await page(`(() => { const cell=document.querySelector(${q(cell)}), list=cell.querySelector('ul'), br=list?.nextSibling;
+          if(br?.tagName!=='BR') throw Error('missing exact trailing BR');
+          getSelection().collapse(cell,[...cell.childNodes].indexOf(br)+1);
+        })()`);
+        await frame();
+      }
       if (name === 'markdown-separate') {
         await win.webContents.insertText('क');
         await frame();
