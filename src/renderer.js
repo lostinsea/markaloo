@@ -6481,6 +6481,8 @@ async function loadVisualSurface() {
     patchImage: patchVisualImage,
     patchImageInsert: patchVisualImageInsert,
     patchGapParagraph: patchVisualGapParagraph,
+    patchGapLines: patchVisualGapLines,
+    patchSplitHistory: patchVisualSplitHistory,
     stageMermaidParagraphRemoval: stageVisualMermaidParagraphRemoval,
     restoreImageViewport: restoreVisualImageViewport,
     captureHeadingViewport(sequence, source, from) {
@@ -7412,6 +7414,8 @@ function advancedTableCellEdit(projection, before, source) {
   for (const [row, line] of record.rows.entries()) for (const [column, cell] of line.cells.entries()) {
     const left = entry.from + model.view.offsets[cell.start], right = entry.from + model.view.offsets[cell.end];
     if (left <= from && to <= right) changed.push({ row, column, cell, left, right });
+    else if (right < from && to === from && /^[ \t]*$/.test(before.slice(right, from)) && before[from] === '|' &&
+        /[^\s|]/.test(source.slice(from, nextEnd))) changed.push({ row, column, cell, left, right });
   }
   if (changed.length !== 1) return null;
   const { row, column, cell, left, right } = changed[0];
@@ -7440,8 +7444,8 @@ function advancedListTextEdit(projection, before, source) {
   const entry = projection.blocks.find(block => block.type === 'list' && block.from <= from && to <= block.to);
   if (!entry || !entry.body.matches('ul,ol') || !viewer.contains(entry.body) || /[\r\n]/.test(before.slice(from, to) + source.slice(from, end))) return null;
   const raw = before.slice(entry.from, entry.to), next = source.slice(entry.from, entry.to + source.length - before.length);
-  if (before.slice(entry.to) !== source.slice(entry.to + source.length - before.length) ||
-      raw.length > 20000 || /[`<>\[\]#]/.test(next)) return null;
+  if (window.qaAdvancedTrace) window.qaAdvancedTrace.push({raw:raw.slice(0,150),from,to,end,entry:entry.from});
+  if (before.slice(entry.to) !== source.slice(entry.to + source.length - before.length) || raw.length > 20000) return null;
   const oldLines = [...raw.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)];
   const newLines = [...next.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)];
   const line = oldLines.find(match => entry.from + match.index + match[0].indexOf(match[3]) <= from &&
@@ -7449,20 +7453,39 @@ function advancedListTextEdit(projection, before, source) {
   if (!line || oldLines.length !== newLines.length || oldLines.map(match => match[0]).join('') !== raw ||
       newLines.map(match => match[0]).join('') !== next) return null;
   const index = oldLines.indexOf(line), changed = newLines[index];
+  if (window.qaAdvancedTrace) window.qaAdvancedTrace.push({line:line?.[3],changed:changed?.[3],old:oldLines.length,next:newLines.length,index,rawMatches:oldLines.map(match=>match[0]).join('')===raw,newMatches:newLines.map(match=>match[0]).join('')===next});
   if (line[1] !== changed[1] || line[2] !== changed[2] || line[4] !== changed[4] ||
-      !/^[A-Za-z0-9 ,.!?:;'()/-]+$/.test(line[3]) || !/^[A-Za-z0-9 ,.!?:;'()/-]+$/.test(changed[3]) ||
-  /(?:https?|ftp):\/\/|www\./i.test(changed[3]) || parseEmojis(changed[3]) !== changed[3] ||
       oldLines.some((old, i) => i !== index && old[0] !== newLines[i][0])) return null;
+  const task = /^\[[ xX]\] /.exec(line[3])?.[0] ?? '';
+  const taskNext = /^\[[ xX]\] /.exec(changed[3])?.[0] ?? '';
+  const oldText = line[3].slice(task.length), newText = changed[3].slice(taskNext.length);
+  const literal = /^[A-Za-z0-9 ,.!?:;'()/-]+$/;
+  const lineStart = entry.from + line.index + line[0].indexOf(line[3]), lineEnd = lineStart + line[3].length;
+  const nextEnd = lineStart + changed[3].length;
+  const edge = (from === lineEnd && to === lineEnd || end === nextEnd && to === lineEnd) &&
+    (from === lineEnd ? source.slice(from, end) : before.slice(from, to)).length > 0;
+  const rich = /[`<>\[\]#]/.test(oldText) || /[`<>\[\]#]/.test(newText);
+  const common = line[3].length && changed[3].length && (line[3].startsWith(changed[3]) || changed[3].startsWith(line[3]));
+  const linkEdge = edge && common && /^\[[^\]\r\n]+\]\[[^\]\r\n]+\]/.test(oldText.slice(oldText.indexOf('['))) &&
+    literal.test(from === lineEnd ? source.slice(from, end) : before.slice(from, to));
+  if (window.qaAdvancedTrace) window.qaAdvancedTrace.push({task,taskNext,rich,edge,common,linkEdge,oldText,newText});
+  if (task !== taskNext || task && (!literal.test(oldText) || !literal.test(newText)) && !linkEdge ||
+      !task && rich && !linkEdge || !rich && !literal.test(oldText) && !linkEdge ||
+      !rich && !literal.test(newText) && !linkEdge || /(?:https?|ftp):\/\/|www\./i.test(newText) ||
+      parseEmojis(newText) !== newText) return null;
   const list = entry.body;
   const rows = [...list.querySelectorAll('li')];
   const row = rows[index];
-  if (!row || ![...row.childNodes].some(node =>
-    node.nodeType === Node.TEXT_NODE && node.data === line[3] ||
-    node.matches?.('[data-wysiwyg-list-host]') && node.textContent === line[3])) return null;
+  if (!row) return null;
   if (!row || row.closest('ul,ol') !== list && line[1].length === 0) return null;
-  const node = [...row.childNodes].find(child => child.nodeType === Node.TEXT_NODE && child.data === line[3] ||
-    child.matches?.('[data-wysiwyg-list-host]') && child.textContent === line[3]);
+  if (window.qaAdvancedTrace) window.qaAdvancedTrace.push({dom:[...row.childNodes].map(n=>[n.nodeType,n.nodeName,n.textContent,n.outerHTML?.slice(0,100)])});
+  let node = [...row.childNodes].find(child => child.nodeType === Node.TEXT_NODE && (child.data === oldText || child.data === ' '+oldText) ||
+    child.matches?.('[data-wysiwyg-list-host]') && (child.textContent === oldText || child.textContent === ' '+oldText));
+  if (!node && linkEdge) node = [...row.childNodes].findLast(child => child.nodeType === Node.TEXT_NODE &&
+    (child.data === oldText.slice(oldText.lastIndexOf(']') + 1) || child.data === newText.slice(newText.lastIndexOf(']') + 1)));
   if (!node) return null;
+  const text = linkEdge ? newText.slice(newText.lastIndexOf(']') + 1) :
+    node.textContent === ' '+oldText ? ' '+newText : newText;
   const tokens = marked.lexer(next);
   if (window.visualAdvancedLex) window.visualAdvancedLex.push(next.length);
   if (tokens.length !== 1 || tokens[0].type !== 'list' || tokens[0].items.length !== oldLines.filter(match => !match[1]).length) return null;
@@ -7479,7 +7502,7 @@ function advancedListTextEdit(projection, before, source) {
     (target ? 'text' : token.text) : token.type === 'list' ? [token.type, token.ordered, token.start, token.items.length] : token.type);
   if (oldItems.length !== newItems.length || oldItems.some((item, i) =>
       JSON.stringify(signature(item, i === index)) !== JSON.stringify(signature(newItems[i], i === index)))) return null;
-  return { entry, node, row, text: changed[3], from, to, end };
+  return { entry, node, row, text, from, to, end };
 }
 
 function advancedImageEdit(projection, before, source) {
@@ -7730,15 +7753,18 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
       return true;
     }
     const table = advancedTableCellEdit(projection, projection.source, source);
+    if (window.qaTableTrace) window.qaTableTrace.push({table:!!table,tableEdit:table&&{row:table.row,column:table.column,from:table.from,to:table.to,insert:table.insert}});
     if (!table) return false;
     const { entry: block, target, row, column, candidate, from, to, insert } = table;
     const prepared = prepareVisualTableProjection(projection, projection.source, source, block.from,
       { row, column, cell: target, input: true, links: projection.tableLinks });
+    if (window.qaTableTrace) window.qaTableTrace.push({prepared:!!prepared,children:target?.childNodes.length,pre:!!target?.querySelector('pre'),canonical:!!visualCanonical.get(block.body)});
     if (!prepared || !prepared.mounted() || prepared.next?.tagName !== target.tagName) return false;
     if (target.querySelector('pre') || !candidate || projection.tableLinks == null && /[\[]/.test(candidate)) return false;
     if ([target, prepared.next].some(cell => [...cell.childNodes].some(node => node.nodeType !== Node.TEXT_NODE))) return false;
     const scroll = editorScroll.rebaseTablePreview(projection.source, source, block.body, row, column, from, to, insert,
       block.from, block.to, prepared.previous.innerHTML);
+    if (window.qaTableTrace) window.qaTableTrace.push({scroll:!!scroll,refusal:!scroll&&editorScroll.diagnostics().tablePreviewRefusal});
     const stale = !scroll && !editorScroll.matchesSource(projection.source);
     if (!scroll && !stale) return false;
     beginProjectedViewerMutation();
@@ -8344,6 +8370,76 @@ function patchVisualGapParagraph(sequence, projection, splice, next, source, pre
   visualCanonical.set(body, canonical);
   const entry = { body, from: next.from, to: next.to, type: 'paragraph' };
   return { projection: admitVisualProjectionRange(projection, at, 0, [entry], source, true), body };
+}
+
+function patchVisualGapLines(sequence, projection, splice, source, gap) {
+  const trace = reason => { if (window.qaGapPatchTrace) window.qaGapPatchTrace.renderer = reason; };
+  if (window.qaGapPatchTrace) window.qaGapPatchTrace.renderer = { current:canPatchVisualProjection(sequence,projection,source), connected:gap?.isConnected, matches:gap?.matches('.wysiwyg-gap'), parent:gap?.parentElement===viewer, parentTag:gap?.parentElement?.tagName, splice };
+  if (!canPatchVisualProjection(sequence, projection, source) || !gap?.isConnected ||
+      !gap.matches('.wysiwyg-gap') || !viewer.contains(gap) || !splice) return null;
+  const { from, to, insert } = splice, before = projection.source;
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from ||
+      source !== before.slice(0, from) + insert + before.slice(to) ||
+      !/^[\r\n]+$/.test(before.slice(from, to) + insert)) return null;
+  const index = projection.blocks.findIndex(block => block.from >= to);
+  const at = index < 0 ? projection.blocks.length : index;
+  const left = projection.blocks[at - 1], right = projection.blocks[at];
+  trace({ from,to,insert,left:left&&[left.from,left.to,left.body.tagName,left.body===gap.previousElementSibling],right:right&&[right.from,right.to,right.body.tagName,right.body===gap.nextElementSibling],previous:gap.previousElementSibling?.outerHTML.slice(0,60),next:gap.nextElementSibling?.outerHTML.slice(0,60),raw:before.slice(Math.max(0,from-2),Math.min(before.length,to+2)) });
+  if (left?.to > from || right && right.from < to || right && gap.nextElementSibling !== right.body ||
+      left && gap.previousElementSibling !== left.body) return null;
+  beginProjectedViewerMutation();
+  return admitVisualProjectionRange(projection, at, 0, [], source, true);
+}
+
+function patchVisualSplitHistory(sequence, projection, splice, source, gap) {
+  if(window.qaHistoryTrace) window.qaHistoryTrace.push({renderer:true,current:canPatchVisualProjection(sequence,projection,source),gap:gap?.outerHTML.slice(0,80),splice});
+  if (!canPatchVisualProjection(sequence, projection, source) || !splice) return null;
+  const { from, to, insert } = splice, before = projection.source;
+  const changed = before.slice(from,to)+insert;
+  if (source !== before.slice(0, from) + insert + before.slice(to) || !/^(?:&#32;|[ \t\r\n])+$/.test(changed) ||
+      !/[\r\n]/.test(changed)) return null;
+  const plain = body => body?.tagName === 'P' && body.childNodes.length === 1 &&
+    body.firstChild.nodeType === Node.TEXT_NODE && body.childNodes[0].data;
+  const entry = (old, body, end) => ({ ...old, body, to: end });
+  const delta = source.length - before.length;
+  const decode = raw => raw.replace(/&#32;/g,' ');
+  if (/[\r\n]/.test(before.slice(from,to))) {
+    const at = projection.blocks.findIndex(block => block.from <= from && from <= block.to && block.type === 'paragraph');
+    const left = projection.blocks[at], right = projection.blocks[at + 1];
+    if(window.qaHistoryTrace) window.qaHistoryTrace.push({join:{at,left:left&&[left.from,left.to,left.body.tagName,plain(left.body)],right:right&&[right.from,right.to,right.body.tagName,plain(right.body)],siblings:left?.body.nextElementSibling===gap&&gap?.nextElementSibling===right?.body,raw:before.slice(from,left?.to)}});
+    if (!left || !right || right.from !== to || right.type !== 'paragraph' || !plain(left.body) || !plain(right.body) ||
+        left.body.parentElement !== right.body.parentElement || left.body.nextElementSibling !== gap ||
+        gap?.nextElementSibling !== right.body || !/^(?:&#32;|[ \t\r\n])*$/.test(before.slice(from,left.to))) return null;
+    const text = left.body.firstChild.data + right.body.firstChild.data;
+    if(window.qaHistoryTrace) window.qaHistoryTrace.push({textMatch:source.slice(left.from,right.to+delta)===text,rawHead:source.slice(left.from,left.from+25),textHead:text.slice(0,25),lengths:[source.slice(left.from,right.to+delta).length,text.length]});
+    if (source.slice(left.from, right.to + delta) !== text) return null;
+    const canonical = plainTextCanonical('P', text);
+    beginProjectedViewerMutation();
+    left.body.firstChild.data = text;
+    left.body.dataset.blockHash = canonical.dataset.blockHash;
+    visualCanonical.set(left.body, canonical.outerHTML);
+    right.body.remove();
+    return { projection: admitVisualProjectionRange(projection, at, 2, [entry(left,left.body,right.to+delta)], source, true),
+      oldFrom:left.from, oldTo:right.to, newEnd:right.to+delta, bodies:[left.body], removed:[right.body] };
+  }
+  const at = projection.blocks.findIndex(block => block.type === 'paragraph' && block.from < from && from < block.to);
+  const old = projection.blocks[at];
+  const separator = /(?:\r\n?|\n){2}/.exec(insert)?.[0];
+  if (!old || !plain(old.body) || !separator || !viewer.contains(old.body)) return null;
+  const split = insert.indexOf(separator);
+  const left = before.slice(old.from, from) + insert.slice(0,split), right = before.slice(to,old.to);
+  if (source.slice(old.from,old.to+delta) !== left+separator+right ||
+      old.body.firstChild.data !== decode(before.slice(old.from,old.to))) return null;
+  const first = plainTextCanonical('P',decode(left)), second = plainTextCanonical('P',decode(right));
+  beginProjectedViewerMutation();
+  old.body.firstChild.data = decode(left);
+  old.body.dataset.blockHash = first.dataset.blockHash;
+  visualCanonical.set(old.body,first.outerHTML);
+  old.body.after(second);
+  visualCanonical.set(second,second.outerHTML);
+  return { projection:admitVisualProjectionRange(projection,at,1,[entry(old,old.body,from+split),
+    {body:second,from:from+insert.length,to:old.to+delta,type:'paragraph'}],source,true),
+    oldFrom:old.from,oldTo:old.to,newEnd:old.to+delta,bodies:[old.body,second],removed:[] };
 }
 
 function stageVisualMermaidParagraphRemoval(sequence, projection, splice, block, source, element) {
@@ -8973,6 +9069,39 @@ function prepareVisualHistory(entry, reverse, viewport) {
     visualHistoryHeadings.set(reverse, { from, currentEnd: targetEnd, targetEnd: currentEnd });
   }
   visualSurface.restoreHistoryCaret(entry.source, visualHistoryCarets.get(entry));
+  const gapCaret = visualHistoryCarets.get(entry);
+  if (window.qaHistoryTrace) window.qaHistoryTrace.push({gapCaret,edge:!!visualHistoryEdges.get(entry),before:reverse.source?.length,after:entry.source?.length});
+  if (gapCaret?.lineCaret && gapCaret.gapAt != null && typeof reverse.source === 'string' &&
+      visualRendered?.source === reverse.source) {
+    const before = reverse.source, after = entry.source;
+    let from = 0, suffix = 0;
+    while (from < before.length && from < after.length && before[from] === after[from]) from++;
+    while (suffix < before.length - from && suffix < after.length - from &&
+        before[before.length - suffix - 1] === after[after.length - suffix - 1]) suffix++;
+    const to = before.length - suffix, insert = after.slice(from, after.length - suffix);
+    if (from !== to || insert) {
+      const splice = { from, to, insert };
+      if (/^[\r\n]+$/.test(before.slice(from, to) + insert)) {
+        return () => visualSurface.patchGapHistory(after, gapCaret, splice) ||
+          visualSurface.patchSplitHistory(after, gapCaret, splice);
+      }
+    }
+  }
+  if (gapCaret?.from != null && gapCaret.lineCaret == null && typeof reverse.source === 'string' &&
+      visualRendered?.source === reverse.source) {
+    const before = reverse.source, after = entry.source;
+    let from = 0, suffix = 0;
+    while (from < before.length && from < after.length && before[from] === after[from]) from++;
+    while (suffix < before.length - from && suffix < after.length - from &&
+        before[before.length-suffix-1] === after[after.length-suffix-1]) suffix++;
+    const to=before.length-suffix, insert=after.slice(from,after.length-suffix);
+    if(window.qaHistoryTrace) window.qaHistoryTrace.push({diff:{from,to,old:before.slice(from,to),insert}});
+    if (/^(?:&#32;|[ \t\r\n])+$/.test(before.slice(from,to)+insert) && /[\r\n]/.test(before.slice(from,to)+insert)) {
+      const splice={from,to,insert};
+      if (window.qaHistoryTrace) window.qaHistoryTrace.push({split:splice});
+      return () => visualSurface.patchSplitHistory(after,gapCaret,splice);
+    }
+  }
   const edge = visualHistoryEdges.get(entry);
   if (!edge || !visualRendered || edge.sequence !== fileOpenSequence || edge.before !== reverse.source ||
       visualRendered.tab !== currentDocumentActionOwner() || !visualRendered.documentKey ||

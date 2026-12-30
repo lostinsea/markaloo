@@ -1485,7 +1485,8 @@ export function createSession(source, {
     if (base && current !== base) return rejectStale();
     if (image && update.state.doc.child(first).attrs.label !== 'Image') return reject('This image would be in protected Markdown.');
     if (expected && !image && !update.owners[first]) return reject('This paragraph cannot be edited safely here.');
-    return { ...admit({ ...update, validation: 'whole' }, { from, to, insert }, update.state, undefined, viewportMutation, base),
+    const local = count === 0 && !expected && /^[\r\n]+$/.test(insert);
+    return { ...admit({ ...update, validation: local ? 'local' : 'whole' }, { from, to, insert }, update.state, undefined, viewportMutation, base),
       ...(expected ? image ? { imageStart: record.from } : { paragraphStart: record.from } : {}) };
   }
   function literalListGapBoundary(first, count) {
@@ -1788,13 +1789,17 @@ export function createSession(source, {
       const first = records?.findIndex(record => record.from === at), record = records?.[first];
       const location = record?.listText && listTextLocation(record.listText, run);
       const ambiguous = () => reject('This list change would alter protected Markdown. Use Advanced.');
-      if (!location || location.index !== location.plan.items.length - 1 || location.item.parts.some(part => part.text || part.label) ||
+      if (!location || location.item.parts.some(part => part.text || part.label) ||
           this.renderedBlocks().find(block => block.from === at)?.kind !== 'Unsupported list') return ambiguous();
       const line = location.item.line, ending = line.ending;
       let from = at + line.from, to = at + line.to + ending.length;
       if (!ending && line.from) {
         from -= source.slice(Math.max(0, from - 2), from).endsWith('\r\n') ? 2 : 1;
       }
+      const middle = location.index < location.plan.items.length - 1;
+      const neighbor = location.plan.items[location.index - 1] ?? (middle && location.plan.items[location.index + 1]);
+      const neighborPart = neighbor?.parts.findLast(part => Number.isInteger(part.run));
+      if (middle && !neighborPart) return ambiguous();
       if (!/^ *(?:[-+*]|\d{1,9}[.)]) ?$/.test(source.slice(at + line.from, at + line.to))) return ambiguous();
       const candidate = source.slice(0, from) + source.slice(to), delta = from - to;
       const end = listLineEnd(source, record.to), nextEnd = end + delta;
@@ -1816,9 +1821,11 @@ export function createSession(source, {
         { ...owner, from: owner.from + delta, to: owner.to + delta } : owner);
       const result = admit({ source: candidate, records: nextRecords, owners: nextOwners, validation: 'local' },
         { from, to, insert: '' }, updated, undefined, undefined, base);
-      return { ...result, caret: { from: at, listTextRun: location.plan.items[location.index - 1].parts.at(-1).run,
-        anchor: location.plan.items[location.index - 1].parts.at(-1).text.length,
-        head: location.plan.items[location.index - 1].parts.at(-1).text.length }, gapAfter: from };
+      const caretPart = neighborPart ?? location.plan.items[location.index - 1]?.parts.at(-1);
+      if (!caretPart || !Number.isInteger(caretPart.run)) return ambiguous();
+      const offset = location.index ? caretPart.text.length : 0;
+      return { ...result, caret: { from: at, listTextRun: caretPart.run, anchor: offset, head: offset },
+        ...(!middle && { gapAfter: from }) };
     },
     insertMappedGap(at, text) {
       const base = current, { source, records } = base;
@@ -1850,7 +1857,9 @@ export function createSession(source, {
       const selected = [start, end].sort((a, b) => a.from - b.from);
       if (rows[0][3] !== selected[0].text || rows.at(-1)[3] !== selected.at(-1).text) return reject('Use Advanced to edit across protected Markdown.');
       const ending = /^(?:\r\n?|\n)/.exec(source.slice(to))?.[0] ?? '';
-      const finish = to + ending.length;
+      const next = /^(?:\r\n?|\n){2}/.exec(source.slice(to))?.[0] ?? '';
+      const preceding = /(?:\r\n?|\n){2}$/.exec(source.slice(0, from))?.[0] ?? '';
+      const finish = to + (preceding && next ? next.length : ending.length);
       const candidate = source.slice(0, from) + source.slice(finish);
       const parsed = scan(candidate);
       if (!parsed || !records || !parsed.length && candidate.trim()) return reject('Use Advanced to edit across protected Markdown.');

@@ -1,0 +1,45 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const root = process.env.EIGHT_ROOT || 'C:\\qa';
+const archive = path.join(root, 'installed', 'resources', 'app.asar');
+const out = path.join(root, 'eight-reverts');
+const cases = {
+  R2: ['renderer.js', 'advanced-table-screenshot', 'else if (right < from && to === from', 'else if (false && right < from && to === from'],
+  R3: ['renderer.js', 'advanced-list-sections', 'if (task !== taskNext || task &&', 'if (true || task !== taskNext || task &&'],
+  R4: ['source.mjs', 'empty-bullet', 'if (!location || location.item.parts.some', 'if (!location || location.index !== location.plan.items.length - 1 || location.item.parts.some'],
+  R5: ['markaloo.mjs', 'history-boundaries', 'button.disabled = mirror.disabled;', 'button.disabled = false;'],
+  R6: ['markaloo.mjs', 'repeated-enter', 'if (patchGapLines(result.splice, session.source, caret, target)) return;', 'if (false && patchGapLines(result.splice, session.source, caret, target)) return;'],
+  R7: ['renderer.js', 'repeated-enter', 'if (gapCaret?.from != null && gapCaret.lineCaret == null', 'if (false && gapCaret?.from != null && gapCaret.lineCaret == null'],
+  R8: ['source.mjs', 'numbered-eight', 'const finish = to + (preceding && next ? next.length : ending.length);', 'const finish = to + ending.length;'],
+};
+const id = process.argv[2], spec = cases[id];
+if (!spec) throw new Error(`Unknown revert ${id}; use ${Object.keys(cases).join(',')}`);
+fs.mkdirSync(out, { recursive:true });
+const [name, test, from, to] = spec;
+const source = path.join(root, name === 'renderer.js' ? 'src' : 'poc', name);
+const original = fs.readFileSync(source, 'utf8');
+if (!original.includes(from)) throw new Error(`Missing revert anchor ${id}`);
+const mutated = path.join(out, `${id}-${name}`);
+fs.writeFileSync(mutated, original.replace(from,to));
+const backup = path.join(out, `${id}-original.asar`);
+fs.copyFileSync(archive,backup);
+const run = (file,args,env={}) => spawnSync(process.execPath,[file,...args],{cwd:root,env:{...process.env,...env},encoding:'utf8'});
+const repack = overrides => {
+  const target = path.join(out, `${id}-candidate.asar`);
+  const result = run(path.join(root,'poc','native-report.cjs'),['--repack',backup,target],{
+    NATIVE_REPORT_RENDERER:path.join(root,'src','renderer.js'), NATIVE_REPORT_SURFACE:path.join(root,'poc','markaloo.mjs'),
+    NATIVE_REPORT_SOURCE:path.join(root,'poc','source.mjs'), ...overrides,
+  });
+  if (result.status !== 0) throw new Error(result.stderr || result.stdout);
+  fs.copyFileSync(target,archive);
+};
+try {
+  repack({[name === 'renderer.js' ? 'NATIVE_REPORT_RENDERER' : name === 'source.mjs' ? 'NATIVE_REPORT_SOURCE' : 'NATIVE_REPORT_SURFACE']:mutated});
+  const failed = run(path.join(root,'poc','editor-eight.cjs'),[],{EIGHT_CASE:test,EIGHT_OUT:path.join(out,id)});
+  fs.writeFileSync(path.join(out,`${id}.log`),failed.stdout+'\n'+failed.stderr);
+  if (failed.status === 0 || !failed.stdout.includes(`FAIL ${test}`)) throw new Error(`${id} did not fail: ${failed.stdout}\n${failed.stderr}`);
+  console.log(`${id} expected native failure: ${test}`);
+} finally {
+  fs.copyFileSync(backup,archive);
+}

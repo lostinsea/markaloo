@@ -561,6 +561,28 @@ test('140 mixed list deletion removes only complete selected rows', () => {
   assert.equal(edit.source, '# H\n\n- A\n\n- E\n');
 });
 
+test('140 deleting a whole numbered list between paragraphs keeps one separator', () => {
+  const source = 'Before.\n\n1. A\n2. B\n3. C\n\nAfter.\n';
+  const edit = createSession(source);
+  const first = source.indexOf('1. A'), last = source.indexOf('3. C');
+  const result = edit.deleteListSelection({ from: first, to: first + 4, text: 'A', count: 3 },
+    { from: last, to: last + 4, text: 'C', count: 1 });
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.source, 'Before.\n\nAfter.\n');
+});
+
+test('140 empty mapped root list item between siblings is removed without changing neighbors', () => {
+  const source = '# H\n\n- A\n  - Child\n-\n- B\n\nNext.\n';
+  const edit = createSession(source);
+  const record = edit.renderedBlocks().find(entry => entry.listText);
+  const empty = record.listText.items[1].parts[0];
+  const result = edit.removeMappedEmptyItem(record.from, empty.run);
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.source, '# H\n\n- A\n  - Child\n- B\n\nNext.\n');
+  assert.equal(result.gapAfter, undefined);
+  assert.equal(result.caret.listTextRun, record.listText.items[0].parts[0].run);
+});
+
 test('140 generic code history stages a local paragraph and code reversal', () => {
   const source = '# H\n\nPlain text.\n\nNext.\n';
   const edit = createSession(source);

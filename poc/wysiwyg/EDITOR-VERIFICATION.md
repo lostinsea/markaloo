@@ -60,6 +60,52 @@ or synthetic selection. Single native R5/R6 timings are Node wall-clock,
 including CDP and settlement; prior R7 timings separately record DOM/RAF.
 Compositor paint is unverified.
 
+## Eight screenshot reports (new cycle)
+
+The exact 526366-byte fixture above remains untouched. `editor-eight.cjs`
+uses disposable copies and CDP trusted keys/mouse, not physical Windows
+`SendInput`; prior physical-input evidence is separate. The current guest
+for this cycle is `4181b8ab-ebe9-47f7-9009-50f59e45975e`.
+
+- R1: reconstructed the second duplicate table's row 001 field 03 with
+  `sdfsfdds` and `!` in separate list items, and typed into both items.
+  The exact source and mounted cell passed. The screenshot's original
+  intermediate DOM is not available; this is not an exact replay of that
+  prior edit history.
+- R2: the exact `Intake row 008, field 03` append ` - D` reproduced 212
+  viewer-root mutations and about 1 second. A table-cell edge could be
+  misclassified as separator padding when a leading space matched existing
+  padding. The corrected native case passed with 0 roots (about 608ms outer,
+  477ms mutation, 569ms RAF in the measured run). The full 12-by-16 matrix
+  was exercised; only this exact case was red before the fix.
+- R3: ordinary bullet/numbered/nested samples passed; task-list and reference
+  link labels in the same list reproduced 210 roots and about 1 second.
+  The corrected native section matrix passed with 0 roots, preserving the
+  checkbox/link syntax and mounted text. The observer now includes character
+  data; a 1.5-second observer timeout is not counted as render latency.
+- R4: Enter after `Bullet 008` and `Step 008` creates an actual empty LI
+  after its nested children. Removing that middle empty item previously
+  refused; the corrected native bullet/numbered cases passed and preserve
+  the nested children and neighbors.
+- R5: native initial Undo/Redo independently disabled, after Q only Undo
+  enabled, then Undo/Redo reverse independently. `90cd371` contains the
+  initial mirror fix; the corrected native case passed.
+- R6/R7: subsequent blank Enter and Undo reproduced 209 roots and about
+  2 seconds. Mounted gap and split-history replay now preserve the P and
+  gap; native repeated Enter/Undo passed with 0 roots and 123–193ms outer
+  (including the split Undo). The screenshot-style Passage038 paragraph
+  plus eight numbered items also passed exact history and 0 roots after
+  clearing setup history; no-op Undo/Redo are recorded separately. Other
+  contextual locations remain separate from these exact cases.
+- R8: the screenshot ambiguity banner itself was not reproduced; exact
+  native eight-item selection/deletion exposed an extra blank separator.
+  The corrected native case restores the exact pre-list baseline without
+  normalizing newlines and passes without a warning.
+
+`editor-eight-revert.cjs R2` (or R3/R4/R5/R6/R7/R8) temporarily repacks
+the guest package with the named mutation and requires a native failure;
+the original ASAR is restored in `finally`.
+
 The human/OS runs use a compiled Windows `SendInput` helper to avoid
 PowerShell process overhead between key presses; foreground/notes use a real
 guest Notepad. Physical R11 drag hit tests and trusted held-button movement

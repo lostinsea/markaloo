@@ -2188,10 +2188,39 @@ export function createSurface(viewer, callbacks) {
     const tail = target.lines?.at(-1);
     const added = tail === result.lines[0] ? [target.at + result.splice.insert.length] : result.lines;
     const lines = [...(target.lines ?? []), ...added];
-    presentResult(result, {
-      gapAt: target.at + result.splice.insert.length, reuseGap: target.reuseGap,
-      lineCaret: { lines, stop: stop + 1 },
-    });
+    const caret = { gapAt: target.at + result.splice.insert.length, reuseGap: target.reuseGap,
+      lineCaret: { lines, stop: stop + 1 } };
+    if (patchGapLines(result.splice, session.source, caret, target)) return;
+    presentResult(result, caret);
+  }
+
+  function patchGapLines(splice, source, caret, target = gap) {
+    if (window.qaGapPatchTrace) window.qaGapPatchTrace.surface = { gap:!!target, same:target===gap, mapping:!!mapping, session:!!session, connected:target?.element.isConnected, focus:target?.element===document.activeElement, caret:!!caret?.lineCaret };
+    if (!target || target !== gap || !mapping || !session || !viewer.contains(target.element) ||
+        target.element !== document.activeElement || !caret?.lineCaret) return false;
+    const blocks = new Map(session.renderedBlocks().map(block => [block.from, block]));
+    const delta = source.length - mapping.source.length;
+    const updates = bindingUpdates(blocks, splice.from, splice.to, delta);
+    if (window.qaGapPatchTrace) window.qaGapPatchTrace.updates = !!updates;
+    if (!updates) return false;
+    const projection = callbacks.patchGapLines(owner, mapping, splice, source, target.element);
+    if (window.qaGapPatchTrace) window.qaGapPatchTrace.projection = !!projection;
+    if (!projection) return false;
+    mapping = projection;
+    rebaseBindings(updates);
+    const count = caret.lineCaret.lines?.length ?? 1;
+    while (target.element.childNodes.length < count) target.element.append(document.createElement('br'));
+    while (target.element.childNodes.length > count) target.element.lastChild.remove();
+    target.at = caret.gapAt;
+    target.reuseGap = caret.reuseGap;
+    target.lines = caret.lineCaret.lines;
+    target.stop = caret.lineCaret.stop;
+    target.history = true;
+    gapRevision++;
+    placeGapCaret(target.stop);
+    status.dataset.validation = session.validation;
+    notify('');
+    return true;
   }
 
   function patchGapParagraph(target, projection, edit, sequence, splice, block, blocks, text) {
@@ -2353,10 +2382,11 @@ export function createSurface(viewer, callbacks) {
               openGap(result.gapAfter, null, false, false, slot, null, { mappedGap: result.gapAfter });
             };
             if (patchMappedListSplit(host, result)) {
-              showMappedGap();
+              if (result.gapAfter != null) showMappedGap();
               return;
             }
             presentResult(result, result.caret);
+            if (result.gapAfter == null) return;
             const source = session.source, sequence = owner;
             const waitMappedGap = () => {
               if (owner !== sequence || session.source !== source || shell.hidden) return;
@@ -3597,6 +3627,44 @@ export function createSurface(viewer, callbacks) {
       listGapDraftSource = source;
       splitReceipt = caret?.splitReceipt;
       pendingCaret = caret && { ...caret, owner, source, focus: document.activeElement };
+    },
+    patchGapHistory(source, caret, splice) {
+      if (!gap || gap.interior || !caret?.lineCaret || caret.gapAt == null || !mapping || mapping.source === source) return false;
+      if (!splice || !/^[\r\n]*$/.test(mapping.source.slice(splice.from, splice.to) + splice.insert)) return false;
+      const next = createSession(source, { opaqueRanges: callbacks.opaqueRanges, expandShortcodes: callbacks.expandShortcodes,
+        keepsSpecialBlocks: callbacks.keepsSpecialBlocks });
+      if (!session.restore(next.snapshot())) return false;
+      if (!patchGapLines(splice, source, caret)) return false;
+      pendingCaret = null;
+      return true;
+    },
+    patchSplitHistory(source, caret, splice) {
+      if(window.qaHistoryTrace) window.qaHistoryTrace.push({surface:true,gap:!!gap,caret,splice});
+      if (!mapping || mapping.source === source || !session || !splice ||
+          !/^(?:&#32;|[ \t\r\n])*$/.test(mapping.source.slice(splice.from,splice.to)+splice.insert)) return false;
+      const next = createSession(source, { opaqueRanges: callbacks.opaqueRanges, expandShortcodes: callbacks.expandShortcodes,
+        keepsSpecialBlocks: callbacks.keepsSpecialBlocks });
+      let projected;
+      try { projected = callbacks.patchSplitHistory(owner,mapping,splice,source,gap?.element); }
+      catch(error) { if(window.qaHistoryTrace) window.qaHistoryTrace.push({error:error.stack}); throw error; }
+      if(window.qaHistoryTrace) window.qaHistoryTrace.push({projected:!!projected});
+      if (!projected) return false;
+      if (!session.restore(next.snapshot())) return false;
+      const blocks = new Map(session.renderedBlocks().map(block=>[block.from,block]));
+      const updates = bindingUpdates(blocks,projected.oldFrom,projected.oldTo,source.length-mapping.source.length,true,projected.newEnd);
+      if (!updates) return false;
+      for(const body of projected.removed) hosts.delete(body);
+      if (gap) clearGap();
+      mapping=projected.projection;
+      rebaseBindings(updates);
+      for(const body of projected.bodies) {
+        const entry=mapping.blocks.find(block=>block.body===body), block=entry&&blocks.get(entry.from);
+        if(block?.node) addHost(body,block.position+1,block.node,block);
+      }
+      if(caret) restoreCaret({...caret,owner,source,focus:document.activeElement});
+      pendingCaret=null;
+      notify('');
+      return true;
     },
     rebaseListGapDrafts(splice, delta, source) {
       if (!splice || !listGapDrafts.length) return;
