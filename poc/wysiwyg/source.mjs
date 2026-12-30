@@ -161,14 +161,15 @@ function listTextPlan(token, raw, split = false) {
   return plan && (!split || separated || token.loose) && !nextLine()?.[0] ? plan : null;
 }
 
-export function listTextLocation(plan, run, path = []) {
+export function listTextLocation(plan, run, path = [], route = []) {
   for (const [index, item] of plan.items.entries()) {
     const part = item.parts.find(part => part.run === run);
-    if (part) return { plan, index, item, part, path };
-    const nested = item.nested && listTextLocation(item.nested, run, [...path, index]);
+    if (part) return { plan, index, item, part, path, route };
+    const nested = item.nested && listTextLocation(item.nested, run, [...path, index],
+      [...route, { index }]);
     if (nested) return nested;
-    for (const { list } of item.following ?? []) {
-      const nested = list && listTextLocation(list, run, [...path, index]);
+    for (const [slot, { list }] of (item.following ?? []).entries()) {
+      const nested = list && listTextLocation(list, run, [...path, index], [...route, { index, slot }]);
       if (nested) return nested;
     }
   }
@@ -1799,7 +1800,7 @@ export function createSession(source, {
       }
       const middle = location.index < location.plan.items.length - 1;
       const neighbor = location.plan.items[location.index - 1] ?? (middle && location.plan.items[location.index + 1]);
-      const neighborPart = neighbor?.parts.findLast(part => Number.isInteger(part.run));
+      const neighborPart = neighbor?.parts?.findLast(part => Number.isInteger(part.run));
       if (middle && !neighborPart) return ambiguous();
       if (!/^ *(?:[-+*]|\d{1,9}[.)]) ?$/.test(source.slice(at + line.from, at + line.to))) return ambiguous();
       const edits = [{ from, to, insert: '' }];
@@ -1820,6 +1821,15 @@ export function createSession(source, {
       if (local?.length !== 1 || local[0].from !== 0 || listLineEnd(candidate, at + local[0].to) !== nextEnd ||
           !local[0].listText || JSON.stringify(listTextShape(local[0].listText)) !==
           JSON.stringify(listTextShape(record.listText, row => row === location.item ? [] : null))) return ambiguous();
+      const nextPlan = location.route.reduce((plan,step) => {
+        const item=plan?.items[step.index];
+        return step.slot == null ? item?.nested : item?.following?.[step.slot]?.list;
+      }, local[0].listText);
+      const nextItem = nextPlan?.items[location.index ? location.index - 1 : 0];
+      const caretPart = location.index ? nextItem?.parts.findLast(part => Number.isInteger(part.run)) :
+        nextItem?.parts.find(part => Number.isInteger(part.run));
+      if (!caretPart || !Number.isInteger(caretPart.run)) return ambiguous();
+      const offset = location.index ? caretPart.text.length : 0;
       let position = null, recordOffset = 0;
       state.doc.forEach((node, offset, i) => {
         if (recordOffset === first && node.attrs.label === 'Unsupported list') position = offset;
@@ -1836,12 +1846,6 @@ export function createSession(source, {
       const splice = minimalSplice(from, source.slice(from,editEnd), candidate.slice(from,editEnd+delta));
       const result = admit({ source: candidate, records: nextRecords, owners: nextOwners, validation: 'local' },
         splice, updated, undefined, undefined, base);
-      const nextPlan = location.path.reduce((plan,index) => plan.items[index].nested ??
-        plan.items[index].following?.find(entry=>entry.list)?.list, local[0].listText);
-      const nextItem = nextPlan?.items[location.index ? location.index - 1 : 0];
-      const caretPart = nextItem?.parts.findLast(part => Number.isInteger(part.run));
-      if (!caretPart || !Number.isInteger(caretPart.run)) return ambiguous();
-      const offset = location.index ? caretPart.text.length : 0;
       return { ...result, caret: { from: at, listTextRun: caretPart.run, anchor: offset, head: offset },
         ...(!middle && { gapAfter: from }) };
     },

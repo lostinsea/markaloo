@@ -616,6 +616,47 @@ test('140 first empty mapped item caret resolves the reparsed following root', (
   assert.equal(next.text,'B');
 });
 
+test('140 empty item in a second child list resolves its own reparsed caret before commit', () => {
+  const source='- Parent\n  - First\n\n  Middle prose\n\n  - Second\n  -\n- Next\n';
+  const edit=createSession(source);
+  const record=edit.renderedBlocks().find(entry=>entry.listText);
+  const lists=record.listText.items[0].following.filter(entry=>entry.list);
+  assert.equal(lists.length,2);
+  const empty=lists[1].list.items[1].parts[0];
+  const result=edit.removeMappedEmptyItem(record.from,empty.run);
+  assert.equal(result.status,'changed');
+  assert.equal(edit.source,source.replace('  -\n- Next','- Next'));
+  const next=edit.renderedBlocks().find(entry=>entry.listText).listText.items[0].following.filter(entry=>entry.list);
+  assert.equal(result.caret.listTextRun,next[1].list.items[0].parts[0].run);
+  assert.equal(next[1].list.items[0].parts[0].text,'Second');
+});
+
+test('140 first empty mapped item caret chooses the first run before a following link', () => {
+  const source='-\n- [Link](#x) tail\n- Next\n';
+  const edit=createSession(source);
+  const record=edit.renderedBlocks().find(entry=>entry.listText);
+  const empty=record.listText.items[0].parts[0];
+  const result=edit.removeMappedEmptyItem(record.from,empty.run);
+  assert.equal(result.status,'changed');
+  assert.equal(edit.source,'- [Link](#x) tail\n- Next\n');
+  const next=edit.renderedBlocks().find(entry=>entry.listText).listText.items[0].parts;
+  assert.equal(result.caret.listTextRun,next.find(part=>Number.isInteger(part.run)).run);
+  assert.equal(result.caret.anchor,0);
+  assert.equal(next.find(part=>Number.isInteger(part.run)).text,'');
+});
+
+test('140 a sole empty second child list refuses before committing when no caret survives', () => {
+  const source='- Parent\n  - First\n\n  Middle prose\n\n  -\n- Next\n';
+  const edit=createSession(source);
+  const record=edit.renderedBlocks().find(entry=>entry.listText);
+  const second=record.listText.items[0].following.filter(entry=>entry.list)[1].list;
+  const empty=second.items[0].parts[0];
+  const result=edit.removeMappedEmptyItem(record.from,empty.run);
+  assert.equal(result.status,'rejected');
+  assert.equal(edit.source,source);
+  assert.equal(edit.canUndo,false);
+});
+
 test('140 split history refuses a half that reparses as a list', () => {
   const method=between(renderer,'function patchVisualSplitHistory(','function stageVisualMermaidParagraphRemoval(');
   const before='Intro- item', after='Intro\n\n- item';

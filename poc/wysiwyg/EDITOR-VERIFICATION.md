@@ -124,6 +124,16 @@ inline resolved-link case proves mounted trailing text-node/host patching.
 The revert wrapper now requires case-specific assertion evidence, not any
 failure for the requested case.
 
+The final review also covered two child lists separated by prose: the
+caret route now records the owning `following` slot and resolves it before
+commit. A sole empty second child list without a surviving caret refuses
+without committing. When the first item is removed, the first editable run
+before a following link is selected rather than its suffix. The native
+second-child case verifies the restored gap belongs after `Second`; the
+first-link case verifies the empty caret immediately before the mounted
+link. R3's revert now affects only task rows, and R4's revert requires the
+exact refusal plus unchanged post-Enter source after the toolbar attempt.
+
 The human/OS runs use a compiled Windows `SendInput` helper to avoid
 PowerShell process overhead between key presses; foreground/notes use a real
 guest Notepad. Physical R11 drag hit tests and trusted held-button movement

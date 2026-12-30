@@ -6,7 +6,7 @@ const archive = path.join(root, 'installed', 'resources', 'app.asar');
 const out = path.join(root, 'eight-reverts');
 const cases = {
   R2: ['renderer.js', 'advanced-table-screenshot', 'else if (right < from && to === from', 'else if (false && right < from && to === from'],
-  R3: ['renderer.js', 'advanced-list-sections', 'if (task !== taskNext || task &&', 'if (true || task !== taskNext || task &&'],
+  R3: ['renderer.js', 'advanced-list-sections', 'if (task !== taskNext || task &&', 'if (task !== taskNext || task || task &&'],
   R4: ['source.mjs', 'empty-bullet', 'if (!location || location.item.parts.some', 'if (!location || location.index !== location.plan.items.length - 1 || location.item.parts.some'],
   R5: ['markaloo.mjs', 'history-boundaries', 'button.disabled = mirror.disabled;', 'button.disabled = false;'],
   R6: ['markaloo.mjs', 'repeated-enter', 'if (patchGapLines(result.splice, session.source, caret, target)) return;', 'if (false && patchGapLines(result.splice, session.source, caret, target)) return;'],
@@ -42,8 +42,11 @@ try {
   const assertion = report.error?.includes('AssertionError');
   const evidence = {
     R2: () => report.result?.roots > 0 && report.result?.source?.includes('pending - D'),
-    R3: () => report.items?.some(item => item.roots > 0 && item.exact),
-    R4: () => report.before?.li === 'LI' && report.before?.text === '' && report.sourceBefore?.includes('-\n'),
+    R3: () => report.items?.some(item => item.label === 'Confirm the document opened in Reading.' &&
+      item.roots > 0 && item.exact && item.target === false),
+    R4: () => report.toolbarAttempt && report.before?.li === 'LI' && report.before?.text === '' &&
+      report.sourceBefore?.includes('-\n') && report.after?.warning === 'This list change would alter protected Markdown. Use Advanced.' &&
+      report.afterSource === report.beforeSource && report.afterSource !== report.baseline,
     R5: () => report.initial?.undoDisabled === false && report.initial?.redoDisabled === false,
     R6: () => report.steps?.some(step => step.label === 'enter-3' && step.roots > 0),
     R7: () => report.steps?.some(step => step.label === 'undo-2' && step.roots > 0),
