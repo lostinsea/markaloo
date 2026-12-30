@@ -84,6 +84,25 @@ const focus = async (target, offset) => {
 };
 const state = () => page(`(()=>{const e=document.activeElement,s=getSelection();return {tag:e?.tagName,cls:e?.className,text:e?.textContent?.slice(0,25),offset:s.focusOffset,lines:e?.querySelectorAll('br').length,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
 const os = (mode,args=[]) => execFileSync(process.env.EIGHT_OS_EXE||path.join(__dirname,'human-input.exe'),[mode,...args],{encoding:'utf8',timeout:15000}).trim();
+const osPoint = async (expression, offset=0, end=false) => {
+  return page(`(()=>{const e=${expression};if(!e)throw Error('missing OS R1 target');e.scrollIntoView({block:'center',behavior:'instant'});const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n,left=${offset};while(n=w.nextNode()){if(left<=n.length)break;left-=n.length;}if(!n){n=e;left=0;}const r=document.createRange();r.setStart(n,left);r.collapse(true);const b=r.getBoundingClientRect(),x=Math.round(${end}?b.right:b.left),y=Math.round(b.top+b.height/2),hit=document.elementFromPoint(x,y),caret=document.caretPositionFromPoint(x,y);return {x,y,hit:hit?.tagName,hitText:hit?.textContent?.slice(0,60),caret:caret?.offsetNode?.parentElement?.tagName,offset:caret?.offset};})()`);
+};
+const osMouse = (window,p,flags) => os('mouse',['-X',String(window.x+p.x),'-Y',String(window.y+p.y),'-Flags',String(flags)]);
+const osClickAt = async p => {const window=await osFocus();osMouse(window,p,0);await delay(100);osMouse(window,p,2);await delay(80);osMouse(window,p,4);await delay(100);};
+const osDbl = async p => {
+  const window=await osFocus();osMouse(window,p,0);await delay(100);osMouse(window,p,2);await delay(60);osMouse(window,p,4);await delay(90);osMouse(window,p,2);await delay(60);osMouse(window,p,4);await delay(150);
+};
+const osKey = (name,flags=0) => {
+  const vk={Enter:13,End:35,Home:36,Backspace:8,Delete:46,Shift:16,Ctrl:17,Z:90,Y:89,'!':49,' ':32,ArrowLeft:37,ArrowRight:39}[name]??name.toUpperCase().charCodeAt(0);
+  os('key',['-Key',String(vk),'-Flags',String(flags)]);
+};
+const osType = async text => {
+  for(const c of text){const shifted=/[A-Z!]/.test(c);if(shifted)osKey('Shift');osKey(c);await delay(35);osKey(c,2);if(shifted)osKey('Shift',2);await delay(60);}
+};
+const osHistory = async name => {osKey('Ctrl');osKey(name);await delay(50);osKey(name,2);osKey('Ctrl',2);await delay(100);};
+const physicalState = () => page(`(()=>{const e=${cell(1,2)},s=getSelection(),n=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement;return {html:e.innerHTML,text:e.textContent,active:document.activeElement===e,focus:document.hasFocus(),selection:s.toString(),anchor:n?.outerHTML?.slice(0,140),offset:s.anchorOffset,focusOffset:s.focusOffset,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
+const physicalMonitor = () => page(`window.qaPhysical=[];for(const t of ['keydown','keyup','mousedown','mouseup','selectionchange','beforeinput','input'])document.addEventListener(t,e=>{const s=getSelection();window.qaPhysical.push({type:t,key:e.key,code:e.code,trusted:e.isTrusted,detail:e.detail,buttons:e.buttons,input:e.inputType,data:e.data,target:e.target?.tagName,text:s.toString(),a:s.anchorOffset,b:s.focusOffset,t:performance.now()});},true);`);
+const physicalRecord = async (row,label) => {await delay(100);row.steps.push({label,state:await physicalState(),source:await exact(),events:await page('window.qaPhysical.splice(0)')});};
 const osFocus = async () => {
   const state=JSON.parse(os('window'));
   if(state.handle!==state.foreground && !await page('document.hasFocus()')) execFileSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'human-pacing.ps1'),'-Mode','markaloo'],{encoding:'utf8',timeout:15000});
@@ -391,6 +410,48 @@ cases.set('rendered-table-native-mixed', async row => {
   assert.ok(row.after.text.includes('sdfsfdds! cant type here'),JSON.stringify(row.after));
   assert.ok(row.source.includes('sdfsfdds')&&row.source.includes('!&#32;cant&#32;type&#32;here'),row.source.slice(row.source.lastIndexOf(old),row.source.lastIndexOf(old)+200));
 });
+for(const variant of ['plain','after-bullet','after-undo','screenshot-position']) {
+  cases.set(`physical-r1-${variant}`,async row=>{
+    const target=cell(1,2),old='Duplicate row 001, field 03, review state pending';
+    row.steps=[];row.baseline=await exact();row.fixtureHash=crypto.createHash('sha256').update(row.baseline).digest('hex');
+    assert.equal(row.fixtureHash,'ba45a0489faa969f040e7b33d0699add357f4680438586e255f0a81be2966300');
+    await physicalMonitor();
+    const p=await osPoint(target,old.length); await osClickAt(p); await physicalRecord(row,'cell click');
+    assert.equal(row.steps.at(-1).state.active,true);
+    await osType(' sdfsfdds'); await physicalRecord(row,'type sdfsfdds');
+    assert.ok(row.steps.at(-1).state.text.includes('sdfsfdds'));
+    const word=await osPoint(target,old.length+4); await osDbl(word); await physicalRecord(row,'double click word');
+    assert.equal(row.steps.at(-1).state.selection,'sdfsfdds');
+    const bullet=await page(`(()=>{const e=document.querySelector(${q(control('bullet'))}),r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
+    await osClickAt(bullet); await physicalRecord(row,'Bullet toolbar');
+    assert.ok(row.steps.at(-1).state.html.includes('<ul>')&&row.steps.at(-1).state.html.includes('sdfsfdds'));
+    osKey('End');await delay(80);osKey('End',2);await delay(100);
+    osKey('Enter');await delay(70);osKey('Enter',2);await physicalRecord(row,'Enter empty item');
+    assert.ok(row.steps.at(-1).state.html.includes('<li>'),JSON.stringify(row.steps.at(-1)));
+    if(variant==='after-undo'){
+      await osHistory('Z');await physicalRecord(row,'Undo empty Enter');
+      await osHistory('Y');await physicalRecord(row,'Redo empty Enter');
+    }
+    if(variant==='screenshot-position'){
+      const next=await osPoint(`${target}.querySelectorAll('li')[1]`,0);await osClickAt(next);await physicalRecord(row,'click empty list item');
+    }
+    await osType('! cant type here');await physicalRecord(row,'type exact warning text');
+    assert.ok(row.steps.at(-1).state.text.includes('! cant type here'),JSON.stringify(row.steps.at(-1)));
+    if(variant==='after-bullet'||variant==='after-undo'){
+      await osHistory('Z');await physicalRecord(row,'Undo exact text');
+      await osHistory('Y');await physicalRecord(row,'Redo exact text');
+    }
+    if(variant==='screenshot-position'){
+      const word=await osPoint(`${target}.querySelectorAll('li')[0]`,3);await osDbl(word);await physicalRecord(row,'redouble click word');
+      await osClickAt(await osPoint(`${target}.querySelectorAll('li')[1]`,0));await physicalRecord(row,'click after redouble');
+    }
+    row.warning=row.steps.find(step=>step.state.warning)?.state.warning??'';
+    row.trusted=row.steps.flatMap(step=>step.events).some(event=>event.type==='keydown'&&event.key==='!'&&event.trusted);
+    assert.equal(row.trusted,true);
+    assert.equal(row.warning,'');
+    await shot(row.name);
+  });
+}
 cases.set('advanced-table-cells', async row => {
   await advanced(); const source=await exact(); const table='Intake row 008';
   row.cells=[];

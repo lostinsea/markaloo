@@ -185,6 +185,15 @@ The native fallback reports Mermaid's syntax error and never caches the
 old successful label under the invalid source; quoting `A["DB (x)"]`
 renders normally. Quoted labels retain parentheses.
 
+Physical R1 retries on the exact canonical fixture at 140% used guest
+Windows SendInput for cell click, word double-click, toolbar Bullet,
+Enter, exact `! cant type here` (Shift+1 and real spaces), and Undo/Redo.
+Four variants passed: plain, after Bullet/Undo/Redo, after empty-Enter
+Undo/Redo, and screenshot-position click/redouble. Each reports trusted
+key events, focus, caret/selection, exact source and warning state. The
+original screenshot's exact warning trigger was not reproduced; these
+passes do not establish that historical sequence fixed.
+
 The human/OS runs use a compiled Windows `SendInput` helper to avoid
 PowerShell process overhead between key presses; foreground/notes use a real
 guest Notepad. Physical R11 drag hit tests and trusted held-button movement
