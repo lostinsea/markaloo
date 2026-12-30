@@ -7714,9 +7714,10 @@ function patchVisualContextHistory(before, after, projection) {
   if(entry.type==='mermaid') {
     const witness=visualSpecialBlockWitness(before,after,{from,to},range);
     const prepared=witness?.replacement?.body.trim(), svg=old.querySelector('svg');
-    if(window.qaContextTrace) window.qaContextTrace.push({mermaid:!!prepared,svg:!!svg,mounted:viewer.contains(old),label:!!svg&&patchAdvancedMermaidLabel(old,svg,before,after,range)});
     if(!prepared||!svg||!viewer.contains(old)) return null;
-    if(!window.qaContextTrace?.at(-1)?.label && !patchAdvancedMermaidLabel(old,svg,before,after,range)) return null;
+    const label=patchAdvancedMermaidLabel(old,svg,before,after,range);
+    if(window.qaContextTrace) window.qaContextTrace.push({mermaid:!!prepared,svg:!!svg,mounted:viewer.contains(old),label});
+    if(!label) return null;
     const stage=document.createElement('div'); stage.innerHTML=sanitizeHtml(mermaidPreMarkup(prepared));
     const canonical=stage.firstElementChild, next=canonical?.dataset.mermaidSrc||canonical?.textContent.trim();
     if(!next) return null;
@@ -7730,9 +7731,17 @@ function patchVisualContextHistory(before, after, projection) {
   const image=old?.tagName==='P'&&old.querySelector('img');
   if(window.qaContextTrace) window.qaContextTrace.push({image:!!image,mounted:!!image&&viewer.contains(image),raw:after.slice(entry.from,entry.to+delta).slice(0,150)});
   if(!image||!viewer.contains(image)) return null;
+  if(old.childNodes.length!==1) return null;
+  if(old.firstChild!==image) {
+    const zoom=readingGeneratedContainers.get(image);
+    if(!zoom||old.firstChild!==zoom.wrapper||zoom.wrapper.childNodes.length!==2||
+        zoom.wrapper.firstChild!==image||zoom.wrapper.lastChild!==zoom.control) return null;
+  }
+  if(!stageVisualImage(before.slice(entry.from,entry.to))) return null;
   const raw=after.slice(entry.from,entry.to+delta), staged=stageVisualImage(raw);
   if(window.qaContextTrace) window.qaContextTrace.push({staged:!!staged,src:image?.getAttribute('src'),next:staged?.image.getAttribute('src')});
   if(!staged||image.getAttribute('src')!==staged.image.getAttribute('src')) return null;
+  beginProjectedViewerMutation();
   for(const attr of ['alt','title']) {
     if(staged.image.hasAttribute(attr)) image.setAttribute(attr,staged.image.getAttribute(attr));
     else image.removeAttribute(attr);

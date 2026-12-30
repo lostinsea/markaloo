@@ -162,6 +162,14 @@ state and were rerun. The late bullet/numbered history paths also now patch
 their mounted list text. `R7redo`, `R7image`, `R7mermaid` and `R7list`
 require exact native failures when their fixes are reverted.
 
+The follow-up review tightened R7 image history: in-place alt/title replay
+now requires the old paragraph to be image-only as well as the new one,
+and invalidates viewer mutation before changing mounted attributes. Plain
+list hosts are rebound after history so native typing works after both Undo
+and Redo. Mermaid label replay no longer depends on diagnostic tracing.
+The R8 Visual variant refuses a preseeded list; its fresh native setup
+records canonical baseline and live Enter/Numbered creation before OS drag.
+
 The human/OS runs use a compiled Windows `SendInput` helper to avoid
 PowerShell process overhead between key presses; foreground/notes use a real
 guest Notepad. Physical R11 drag hit tests and trusted held-button movement

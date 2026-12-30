@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 public class HumanInput {
@@ -12,6 +13,11 @@ public class HumanInput {
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder text, int count);
+  public delegate bool EnumWindowsProc(IntPtr h, IntPtr lParam);
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int left, top, right, bottom; }
   [StructLayout(LayoutKind.Explicit, Size=40)] public struct INPUT { [FieldOffset(0)] public uint type; [FieldOffset(8)] public UNION u; }
@@ -49,8 +55,13 @@ public class HumanInput {
       for(int i=1;i<=8;i++) { Mouse(x+(bx-x)*i/8,y+(by-y)*i/8,1); Thread.Sleep(40); }
       Mouse(bx,by,4); Thread.Sleep(150);
     } else if(mode=="window") {
-      Process p=Process.GetProcesses().Where(n=>n.ProcessName.StartsWith("Markaloo",StringComparison.OrdinalIgnoreCase)&&n.MainWindowHandle!=IntPtr.Zero).OrderByDescending(n=>n.StartTime).First();
-      IntPtr h=p.MainWindowHandle; RECT outer,client; POINT origin=new POINT();
+      Process p=Process.GetProcesses().Where(n=>n.ProcessName.StartsWith("Markaloo",StringComparison.OrdinalIgnoreCase)).OrderByDescending(n=>n.StartTime).First(n=>n.MainWindowHandle!=IntPtr.Zero);
+      IntPtr h=IntPtr.Zero; int area=0;
+      EnumWindows((candidate,lParam)=>{ uint pid; GetWindowThreadProcessId(candidate,out pid); if(pid!=(uint)p.Id||!IsWindowVisible(candidate))return true;
+        RECT c; GetClientRect(candidate,out c); int size=c.right*c.bottom; var title=new StringBuilder(256); GetWindowText(candidate,title,title.Capacity);
+        if(size>area && (title.ToString().Contains("Markaloo")||size>500*400)){h=candidate;area=size;} return true; },IntPtr.Zero);
+      if(h==IntPtr.Zero) h=p.MainWindowHandle;
+      RECT outer,client; POINT origin=new POINT();
       GetWindowRect(h,out outer); GetClientRect(h,out client); ClientToScreen(h,ref origin);
       Console.WriteLine("{\"handle\":"+h.ToInt64()+",\"pid\":"+p.Id+",\"x\":"+origin.x+",\"y\":"+origin.y+",\"clientWidth\":"+client.right+",\"clientHeight\":"+client.bottom+",\"outerLeft\":"+outer.left+",\"outerTop\":"+outer.top+",\"outerRight\":"+outer.right+",\"outerBottom\":"+outer.bottom+",\"foreground\":"+GetForegroundWindow().ToInt64()+"}");
     } else return 2;

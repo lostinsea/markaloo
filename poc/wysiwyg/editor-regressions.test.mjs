@@ -668,6 +668,49 @@ test('140 split history refuses a half that reparses as a list', () => {
   assert.equal(context.run(1,projection,{from:5,to:5,insert:'\n\n'},after,null),null);
 });
 
+test('140 image history invalidates viewer mutation before in-place alt/title updates', () => {
+  const method=between(renderer,'function patchVisualContextHistory(','function patchAdvancedPreview(');
+  const before='![A](same "old")', after='![A](same "new")';
+  const attrs=new Map([['src','same'],['title','old']]), writes=[];
+  let invalidations=0, staged=true, nextSrc='same', oldValid=true;
+  const image={getAttribute:name=>attrs.get(name),hasAttribute:name=>attrs.has(name),
+    setAttribute(name,value){writes.push([name,invalidations]);attrs.set(name,value);},
+    removeAttribute(name){writes.push([name,invalidations]);attrs.delete(name);}};
+  const body={tagName:'P',dataset:{},childNodes:[image],firstChild:image,querySelector:()=>image};
+  const projection={source:before,blocks:[{from:0,to:before.length,type:'paragraph',body}]};
+  const context=vm.createContext({window:{},viewer:{contains:()=>true},visualCanonical:new Map(),
+    beginProjectedViewerMutation:()=>invalidations++,
+    stageVisualImage:raw=>raw===before&&!oldValid?null:staged?{image:{getAttribute:name=>name==='src'?nextSrc:'new',hasAttribute:name=>name==='title'},
+      body:{dataset:{blockHash:'hash'}},canonical:'canonical'}:null,
+    admitVisualProjection:(projection,entry,body,type,source)=>({projection,entry,body,type,source})});
+  vm.runInContext(`${method}\nglobalThis.run=patchVisualContextHistory;`,context);
+  assert.equal(context.run(before,after,projection).projection.source,after);
+  assert.deepEqual(writes,[['alt',1],['title',1]]);
+  assert.equal(invalidations,1);
+  oldValid=false; assert.equal(context.run(before,after,projection),null);
+  assert.equal(invalidations,1);
+  oldValid=true; nextSrc='different'; assert.equal(context.run(before,after,projection),null);
+  assert.equal(invalidations,1);
+  nextSrc='same'; staged=false; assert.equal(context.run(before,after,projection),null);
+  assert.equal(invalidations,1);
+});
+
+test('140 image history refuses old paragraphs with adjacent text, another image or a link', () => {
+  const method=between(renderer,'function patchVisualContextHistory(','function patchAdvancedPreview(');
+  for(const before of ['![A](same) hello','hello ![A](same)','![A](same) ![B](other)','[![A](same)](target)']) {
+    const after='![A](same)', image={getAttribute:()=> 'same'};
+    const body={tagName:'P',childNodes:[image],firstChild:image,querySelector:()=>image};
+    let invalidations=0;
+    const context=vm.createContext({window:{},viewer:{contains:()=>true},visualCanonical:new Map(),
+      beginProjectedViewerMutation:()=>invalidations++,
+      stageVisualImage:raw=>raw===after?{image:{getAttribute:()=> 'same'},body:{dataset:{}},canonical:'new'}:null});
+    vm.runInContext(`${method}\nglobalThis.run=patchVisualContextHistory;`,context);
+    const projection={source:before,blocks:[{from:0,to:before.length,type:'paragraph',body}]};
+    assert.equal(context.run(before,after,projection),null,before);
+    assert.equal(invalidations,0,before);
+  }
+});
+
 test('140 generic code history stages a local paragraph and code reversal', () => {
   const source = '# H\n\nPlain text.\n\nNext.\n';
   const edit = createSession(source);

@@ -3675,6 +3675,20 @@ export function createSurface(viewer, callbacks) {
       const updates=bindingUpdates(blocks,from,to,source.length-mapping.source.length,false,end);
       if(!updates) return false;
       mapping=projection; rebaseBindings(updates);
+      for(const [element,binding] of hosts) {
+        if(!element.isConnected||binding.block.from<from||binding.block.to>end) continue;
+        const block=blocks.get(binding.block.from);
+        if(!block?.node) continue;
+        if(binding.item!=null&&block.type==='list') {
+          let offset=0;
+          for(let i=0;i<binding.item;i++) offset+=block.node.child(i).nodeSize;
+          binding.position=block.position+offset+3;
+          binding.node=block.node.child(binding.item).firstChild;
+        } else if(binding.item==null) {
+          binding.position=block.position+1; binding.node=block.node;
+        }
+        binding.text=element.textContent;
+      }
       for(const [element,binding] of listTextHosts) {
         if(!element.isConnected||binding.block.from<from||binding.block.to>end) continue;
         binding.text=element.textContent;

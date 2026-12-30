@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 const out = process.env.EIGHT_OUT || 'C:\\qa\\eight';
 const exe = process.env.EIGHT_EXE || 'C:\\qa\\installed\\Markaloo Visual Preview.exe';
@@ -96,7 +97,7 @@ const osDragLabels = async (labels,row) => {
   await point(selector(labels[0]),0);
   const a=await osEndpoint(labels[0]), b=await osEndpoint(labels.at(-1),true), window=await osFocus();
   row.endpoints={a,b,window};
-  assert.equal(a.hit,'LI'); assert.equal(b.hit,'LI'); assert.equal(await page('document.hasFocus()'),true);
+  assert.equal(a.hit,'LI'); assert.equal(b.hit,'LI'); assert.ok(window.clientWidth>500&&window.clientHeight>400,JSON.stringify(window)); assert.equal(await page('document.hasFocus()'),true);
   await page(`window.qaOsDrag=[];for(const t of ['mousedown','mousemove','mouseup','selectionchange'])document.addEventListener(t,e=>{const s=getSelection();window.qaOsDrag.push({type:t,trusted:e.isTrusted,buttons:e.buttons,x:e.clientX,y:e.clientY,target:e.target?.tagName,text:s.toString(),a:s.anchorOffset,b:s.focusOffset});},true);`);
   os('mouse',['-X',String(window.x+a.x),'-Y',String(window.y+a.y),'-Flags','0']);
   await delay(150);
@@ -523,14 +524,17 @@ async function numberedEight(row,visualEntry=false) {
   const anchor='Passage 038, checkpoint 13:';
   const at=source.indexOf('Passage 039, checkpoint 01:'); assert.ok(at>0);
   const lines=labels.map((text,i)=>`${i+1}. ${text}`);
-  if(visualEntry&&process.env.EIGHT_ATTACH&&source.includes(lines.join('\n'))){
-    source=fs.readFileSync(path.join(root,'wysiwyg-stress.md'),'utf8');
-  }else if(visualEntry){
+  if(visualEntry&&source.includes(lines.join('\n'))) throw new Error('Visual R8 setup is preseeded; start from the canonical source');
+  if(visualEntry){
+    assert.equal(source,fs.readFileSync(path.join(root,'wysiwyg-stress.md'),'utf8'),'Visual R8 must start from canonical');
+    row.setup={mode:'visual',baselineHash:crypto.createHash('sha256').update(source).digest('hex'),
+      actions:['Enter','type first','Shift+Home','Numbered','Enter/type x7']};
     const target=selector('Passage 038, checkpoint 01');
     const length=await page(`(${target}).textContent.length`);
     await focus(target,length); await key('Enter'); await ready();
     await type(labels[0]); await ready(); await key('Home',8); await click(control('ordered')); await ready();
     for(const label of labels.slice(1)){await key('End');await key('Enter');await type(label);await ready();}
+    row.setup.created=true;
   }else{
     await advanced(); await raw(at); await command('Input.insertText',{text:lines.join('\n')+'\n\n'}); await ready(); await visual();
   }
@@ -557,6 +561,19 @@ cases.set('advanced-unresolved-link', async row => {
   row.rendered=await page(`(()=>{const r=[...viewer.querySelectorAll('li')].find(n=>n.textContent.includes('[missing][ref]'));return {text:r?.textContent,links:r?.querySelectorAll('a').length};})()`);
   assert.equal(row.source,source.replace('Follow the [missing][ref].','Follow the [missing][ref].Q'));
   assert.equal(row.rendered.links,0); assert.ok(row.rendered.text.includes('Follow the [missing][ref].Q'));
+});
+cases.set('contextual-plain-list',async row=>{
+  await advanced(); const original=await exact(),at=original.indexOf('Passage 039, checkpoint 01:');
+  const list='- Alpha\n- Beta\n- Gamma\n\n';
+  await raw(at);await command('Input.insertText',{text:list});await ready();await visual();
+  const baseline=await exact();assert.equal(baseline,original.slice(0,at)+list+original.slice(at));await page('historyClear()');
+  await focus(selector('Alpha'),2);await type('Q');await ready();assert.equal(await exact(),baseline.replace('Alpha','AlQpha'));
+  await click(control('undo'));await ready();assert.equal(await exact(),baseline);
+  await type('R');await ready();assert.equal(await exact(),baseline.replace('Alpha','AlRpha'));
+  await click(control('undo'));await ready();assert.equal(await exact(),baseline);
+  await click(control('redo'));await ready();assert.equal(await exact(),baseline.replace('Alpha','AlRpha'));
+  await type('S');await ready();row.source=await exact();assert.equal(row.source,baseline.replace('Alpha','AlRSpha'));
+  row.rendered=await page(`(${selector('AlRSpha')})?.textContent`);assert.equal(row.rendered,'AlRSpha');
 });
 async function main(){
   fs.mkdirSync(out,{recursive:true});
