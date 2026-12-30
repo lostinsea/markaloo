@@ -86,6 +86,24 @@ test('140 whole-cell deletion preserves unselected images, comments and breaks',
   }
 });
 
+test('140 typing at former empty list boundary inserts before its BR and trailing prose', () => {
+  const text=whole;
+  const context=vm.createContext({Node:{TEXT_NODE:3,ELEMENT_NODE:1},isCellList:node=>node?.nodeName==='UL',
+    cellBreak:fragment=>fragment?.tag==='BR',visualFrameSource:fragment=>({from:fragment.from,to:fragment.to})});
+  vm.runInContext(`${text}\nglobalThis.run=planVisualCellInput;`,context);
+  const doc={createTextNode:data=>({nodeType:3,data}),createRange:()=>{const r={collapse(){},setStart(n,o){this.startContainer=n;this.startOffset=o;}};return r;}};
+  const root={ownerDocument:doc,childNodes:[],normalize(){},append(n){this.childNodes.push(n);n.parentNode=this;}};
+  const list={nodeName:'UL'}, br={nodeName:'BR',previousSibling:{nodeName:'UL'},nextSibling:{nodeType:3},parentNode:root};
+  const boundary={copy:br,start:10,end:12,fragment:{tag:'BR',from:8,to:12}};
+  const top={copy:root,children:[boundary]};
+  br.before=node=>{root.childNodes.splice(root.childNodes.indexOf(br),0,node);node.parentNode=root;};
+  root.childNodes=[list,br,{nodeType:3}];
+  const shape={root,top,groups:[]};
+  const result=context.run(shape,10,10,'insertText','!',()=> '!');
+  assert.equal(result.from,8);assert.equal(result.to,8);assert.equal(result.newSource,'!');
+  assert.equal(root.childNodes[1].data,'!');assert.equal(root.childNodes[2],br);
+});
+
 test('140 middle list conversion requests a mounted flat-list projection', () => {
   const block = { type: 'list', from: 10, to: 40 };
   const host = { block, position: 0 };

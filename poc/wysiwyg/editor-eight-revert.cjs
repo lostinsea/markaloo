@@ -19,12 +19,13 @@ const cases = {
   R7src: ['renderer.js', 'contextual-image-path', "if(staged.image.hasAttribute('data-original-src')) image.setAttribute('data-original-src',staged.image.getAttribute('data-original-src'));", "if(false) image.setAttribute('data-original-src',staged.image.getAttribute('data-original-src'));"],
   R7shape: ['renderer.js', 'contextual-mermaid-cylinder', 'const bare = /^\\s*([A-Za-z_][\\w-]*)\\s*\\[([A-Za-z0-9 _.,:;!?-]+)\\](.*)$/;', 'const bare = /^\\s*([A-Za-z_][\\w-]*)\\s*\\[([A-Za-z0-9 _.,:;!?()-]+)\\](.*)$/;'],
   R8: ['source.mjs', 'numbered-eight', 'const finish = to + (preceding && next ? next.length : ending.length);', 'const finish = to + ending.length;'],
+  R1middle: ['inline-formatting.js', 'physical-r1-middle', 'if (listBoundary && start === end', 'if (false && listBoundary && start === end'],
 };
 const id = process.argv[2], spec = cases[id];
 if (!spec) throw new Error(`Unknown revert ${id}; use ${Object.keys(cases).join(',')}`);
 fs.mkdirSync(out, { recursive:true });
 let [name, test, from, to] = spec;
-const source = path.join(root, name === 'renderer.js' ? 'src' : 'poc', name);
+const source = path.join(root, name === 'renderer.js' || name === 'inline-formatting.js' ? 'src' : 'poc', name);
 const original = fs.readFileSync(source, 'utf8');
 const standalone = {R7spacing:['mapped history preserves checkbox spacing','checkbox spacing'],
   R7shape:['Mermaid history refuses cylinder','Mermaid cylinder']}[id];
@@ -40,7 +41,7 @@ const run = (file,args,env={}) => spawnSync(process.execPath,[file,...args],{cwd
 const repack = overrides => {
   const target = path.join(out, `${id}-candidate.asar`);
   const result = run(path.join(root,'poc','native-report.cjs'),['--repack',backup,target],{
-    NATIVE_REPORT_RENDERER:path.join(root,'src','renderer.js'), NATIVE_REPORT_SURFACE:path.join(root,'poc','markaloo.mjs'),
+    NATIVE_REPORT_RENDERER:path.join(root,'src','renderer.js'), NATIVE_REPORT_INLINE:path.join(root,'src','inline-formatting.js'), NATIVE_REPORT_SURFACE:path.join(root,'poc','markaloo.mjs'),
     NATIVE_REPORT_SOURCE:path.join(root,'poc','source.mjs'), ...overrides,
   });
   if (result.status !== 0) throw new Error(result.stderr || result.stdout);
@@ -58,12 +59,14 @@ try {
     console.log(`${id} expected standalone failure: ${standalone[1]}`);
     return;
   }
-  repack({[name === 'renderer.js' ? 'NATIVE_REPORT_RENDERER' : name === 'source.mjs' ? 'NATIVE_REPORT_SOURCE' : 'NATIVE_REPORT_SURFACE']:mutated});
+  repack({[name === 'renderer.js' ? 'NATIVE_REPORT_RENDERER' : name === 'inline-formatting.js' ? 'NATIVE_REPORT_INLINE' : name === 'source.mjs' ? 'NATIVE_REPORT_SOURCE' : 'NATIVE_REPORT_SURFACE']:mutated});
   const failed = run(path.join(root,'poc','editor-eight.cjs'),[],{EIGHT_CASE:test,EIGHT_OUT:path.join(out,id)});
   fs.writeFileSync(path.join(out,`${id}.log`),failed.stdout+'\n'+failed.stderr);
   const report = JSON.parse(fs.readFileSync(path.join(out,id,`${test}.json`),'utf8'));
   const assertion = report.error?.includes('AssertionError');
   const evidence = {
+    R1middle: () => report.warning === 'This edit cannot be applied safely in the rendered table. Use Edit Table or Advanced.' &&
+      report.steps?.some(step=>step.label==='type in empty former bullet'&&step.state.warning),
     R2: () => report.result?.roots > 0 && report.result?.source?.includes('pending - D'),
     R3: () => report.items?.some(item => item.label === 'Confirm the document opened in Reading.' &&
       item.roots > 0 && item.exact && item.target === false),

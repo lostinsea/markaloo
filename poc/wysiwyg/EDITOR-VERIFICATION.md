@@ -194,6 +194,16 @@ key events, focus, caret/selection, exact source and warning state. The
 original screenshot's exact warning trigger was not reproduced; these
 passes do not establish that historical sequence fixed.
 
+The exact middle-selection R1 sequence was subsequently reproduced at
+140% using guest SendInput: select `field` inside the original row, Bullet,
+type `sdfsfdds`, Enter, type `! cant type here`, Enter, Bullet on the empty
+last item, then click the empty former-bullet line above trailing prose.
+The product emitted the exact screenshot warning at TD offset 2, after
+the caret jump to TD offset 0. The fix inserts before the authored BR
+at its source start, retaining the break and trailing prose. The native
+case and focused standalone boundary proof pass; `R1middle` reverts the
+exact fix and reproduces the warning with the same physical sequence.
+
 The human/OS runs use a compiled Windows `SendInput` helper to avoid
 PowerShell process overhead between key presses; foreground/notes use a real
 guest Notepad. Physical R11 drag hit tests and trusted held-button movement

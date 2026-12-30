@@ -1387,6 +1387,10 @@ window.MarkalooInlineFormatting = (() => {
     const boundary = group === top && group.children.find(child =>
       child.copy.nodeName === 'BR' && child.end === start && cellBreak(child.fragment));
     const insertionBreak = boundary || br;
+    const listBoundary = group === top && group.children.find(child =>
+      child.copy.nodeName === 'BR' && child.start === start && child.end === start + 2 &&
+      cellBreak(child.fragment) && child.copy.previousSibling && isCellList(child.copy.previousSibling) &&
+      child.copy.nextSibling?.nodeType === Node.TEXT_NODE);
     if (type === 'insertText' && (!data || !data.isWellFormed() || /[\r\n]/.test(data))) return null;
     let node, from, to, newSource, caretNode, caretOffset;
     if (placeholder && group === item && start === end && (start === br.start || start === br.end) &&
@@ -1403,6 +1407,13 @@ window.MarkalooInlineFormatting = (() => {
       from = to = 0;
       caretNode = root.ownerDocument.createTextNode(data);
       root.append(caretNode);
+      newSource = encode(data, from, to);
+      caretOffset = data.length;
+    } else if (listBoundary && start === end && type === 'insertText') {
+      ({ from, to } = visualFrameSource(listBoundary.fragment));
+      caretNode = root.ownerDocument.createTextNode(data);
+      listBoundary.copy.before(caretNode);
+      from = to = visualFrameSource(listBoundary.fragment).from;
       newSource = encode(data, from, to);
       caretOffset = data.length;
     } else if (insertionBreak && start === end && type === 'insertText' &&
