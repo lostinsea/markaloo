@@ -1642,7 +1642,7 @@ async function runRenderedTableListExit() {
       const plain = authored.replace('<li>' + breakText + '</li></ul>', '</ul>' + breakText);
       const spelling = name === 'markdown' ? 'outsid&#101;' :
         name === 'markdown-combining' ? 'क&#2367;' : name === 'markdown-separate' ? '&#2325;&#2367;' : 'outside';
-      const after = name === 'after-break' || name === 'trailing-break';
+      const after = name === 'after-break' || name === 'trailing-break' || name.startsWith('markdown');
       const want = plain.replace(breakText + suffix, after ? breakText + spelling + suffix : spelling + breakText + suffix);
       if (after) {
         await page(`(() => { const cell=document.querySelector(${q(cell)}), list=cell.querySelector('ul'), br=list?.nextSibling;
