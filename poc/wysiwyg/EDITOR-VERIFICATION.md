@@ -204,6 +204,13 @@ at its source start, retaining the break and trailing prose. The native
 case and focused standalone boundary proof pass; `R1middle` reverts the
 exact fix and reproduces the warning with the same physical sequence.
 
+The tightened oracle types a distinct single `!` in the emptied line.
+It asserts the collapsed TD caret at offset 2 before the BR, exact source
+insertion before `<br>` with trailing prose unchanged, and final text-node
+caret offset 1 before that BR. The list boundary also accepts a cell end,
+formatted follower or next list, and empty-item removal now leaves the
+caret before BR so subsequent typing does not need an extra click.
+
 The human/OS runs use a compiled Windows `SendInput` helper to avoid
 PowerShell process overhead between key presses; foreground/notes use a real
 guest Notepad. Physical R11 drag hit tests and trusted held-button movement

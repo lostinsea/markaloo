@@ -1389,8 +1389,7 @@ window.MarkalooInlineFormatting = (() => {
     const insertionBreak = boundary || br;
     const listBoundary = group === top && group.children.find(child =>
       child.copy.nodeName === 'BR' && child.start === start && child.end === start + 2 &&
-      cellBreak(child.fragment) && child.copy.previousSibling && isCellList(child.copy.previousSibling) &&
-      child.copy.nextSibling?.nodeType === Node.TEXT_NODE);
+      cellBreak(child.fragment) && child.copy.previousSibling && isCellList(child.copy.previousSibling));
     if (type === 'insertText' && (!data || !data.isWellFormed() || /[\r\n]/.test(data))) return null;
     let node, from, to, newSource, caretNode, caretOffset;
     if (placeholder && group === item && start === end && (start === br.start || start === br.end) &&
@@ -1612,10 +1611,10 @@ window.MarkalooInlineFormatting = (() => {
     const translate = (index, point) => {
       const item = items[index];
       const node = unwrap ? starts[index - first] : item.copy;
-      // An empty unwrapped item becomes a break; the following text must stay writable.
+      // An empty unwrapped item becomes a break; keep the caret on its empty line.
       const afterEmpty = unwrap && start === end && node?.nodeName === 'BR' &&
         item.children.length === 1 && item.copy.textContent === '';
-      const base = unwrap ? updated.point(node.parentNode, [...node.parentNode.childNodes].indexOf(node) + Number(afterEmpty)) :
+      const base = unwrap ? updated.point(node.parentNode, [...node.parentNode.childNodes].indexOf(node)) :
         updated.point(node, 0);
       if (afterEmpty) return base;
       return base + Math.max(0, Math.min(point, item.innerEnd) - item.innerStart);

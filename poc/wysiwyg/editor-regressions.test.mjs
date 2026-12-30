@@ -104,6 +104,23 @@ test('140 typing at former empty list boundary inserts before its BR and trailin
   assert.equal(root.childNodes[1].data,'!');assert.equal(root.childNodes[2],br);
 });
 
+test('140 former empty list boundary accepts end and formatted or list followers', () => {
+  const context=vm.createContext({Node:{TEXT_NODE:3,ELEMENT_NODE:1},isCellList:node=>node?.nodeName==='UL',
+    cellBreak:fragment=>fragment?.tag==='BR',visualFrameSource:fragment=>({from:fragment.from,to:fragment.to})});
+  vm.runInContext(`${whole}\nglobalThis.run=planVisualCellInput;`,context);
+  for(const next of [null,{nodeName:'STRONG',nodeType:1},{nodeName:'UL',nodeType:1}]) {
+    const doc={createTextNode:data=>({nodeType:3,data}),createRange:()=>{const r={collapse(){},setStart(n,o){this.startContainer=n;this.startOffset=o;}};return r;}};
+    const root={ownerDocument:doc,childNodes:[],normalize(){}};
+    const list={nodeName:'UL'},br={nodeName:'BR',previousSibling:list,nextSibling:next,parentNode:root};
+    const boundary={copy:br,start:10,end:12,fragment:{tag:'BR',from:8,to:12}};
+    root.childNodes=next?[list,br,next]:[list,br];
+    br.before=node=>{root.childNodes.splice(root.childNodes.indexOf(br),0,node);node.parentNode=root;};
+    const shape={root,top:{copy:root,children:[boundary]},groups:[]};
+    const result=context.run(shape,10,10,'insertText','!',()=> '!');
+    assert.equal(result.from,8);assert.equal(result.to,8);assert.equal(root.childNodes[1].data,'!');
+  }
+});
+
 test('140 middle list conversion requests a mounted flat-list projection', () => {
   const block = { type: 'list', from: 10, to: 40 };
   const host = { block, position: 0 };

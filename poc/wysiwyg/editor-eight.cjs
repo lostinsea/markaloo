@@ -105,6 +105,7 @@ const osType = async text => {
 };
 const osHistory = async name => {osKey('Ctrl');osKey(name);await delay(50);osKey(name,2);osKey('Ctrl',2);await delay(100);};
 const physicalState = () => page(`(()=>{const e=${cell(1,2)},s=getSelection(),n=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement;return {html:e.innerHTML,text:e.textContent,active:document.activeElement===e,focus:document.hasFocus(),selection:s.toString(),anchor:n?.outerHTML?.slice(0,140),offset:s.anchorOffset,focusOffset:s.focusOffset,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
+const physicalCaret = () => page(`(()=>{const e=${cell(1,2)},s=getSelection(),n=s.anchorNode;return {collapsed:s.isCollapsed,anchor:e===n,focus:e===s.focusNode,anchorOffset:s.anchorOffset,focusOffset:s.focusOffset,child:e===n?e.childNodes[s.anchorOffset]?.nodeName:n?.nodeType===Node.TEXT_NODE?n.nextSibling?.nodeName:n?.nextSibling?.nodeName,previous:e===n?e.childNodes[s.anchorOffset-1]?.nodeName:n?.nodeType===Node.TEXT_NODE?n.previousSibling?.nodeName:n?.previousSibling?.nodeName,next:e===n?e.childNodes[s.anchorOffset+1]?.nodeName:n?.nodeType===Node.TEXT_NODE?n.nextSibling?.nodeName:n?.nextSibling?.nodeName,text:n?.nodeType===Node.TEXT_NODE?n.data:null};})()`);
 const physicalMonitor = () => page(`window.qaPhysical=[];for(const t of ['keydown','keyup','mousedown','mouseup','selectionchange','beforeinput','input'])document.addEventListener(t,e=>{const s=getSelection();window.qaPhysical.push({type:t,key:e.key,code:e.code,trusted:e.isTrusted,detail:e.detail,buttons:e.buttons,input:e.inputType,data:e.data,target:e.target?.tagName,text:s.toString(),a:s.anchorOffset,b:s.focusOffset,t:performance.now()});},true);`);
 const physicalRecord = async (row,label) => {await delay(100);row.steps.push({label,state:await physicalState(),source:await exact(),events:await page('window.qaPhysical.splice(0)')});};
 const osFocus = async () => {
@@ -479,15 +480,31 @@ cases.set('physical-r1-middle',async row=>{
       const after=await physicalState();row.afterBullet=after;
       assert.ok(!after.html.includes('<li><br>')&&!after.html.includes('<li></li>'),JSON.stringify(after));
       row.caretJump=await page(`(()=>{const s=getSelection(),e=s.focusNode?.nodeType===Node.ELEMENT_NODE?s.focusNode:s.focusNode?.parentElement;return {tag:e?.tagName,text:e?.textContent,offset:s.focusOffset,html:e?.outerHTML?.slice(0,260)};})()`);
+      assert.equal(row.caretJump.tag,'TD');assert.equal(row.caretJump.offset,2);
+      assert.equal(row.caretJump.tag,'TD');assert.equal(row.caretJump.offset,2);
       const empty=await page(`(()=>{const e=${target},l=e.querySelector('ul'),r=e.getBoundingClientRect(),n=l?.nextSibling,b=n?.nodeType===Node.TEXT_NODE?document.createRange():null;if(b){b.setStart(n,0);b.collapse(true);const q=b.getBoundingClientRect();return {x:Math.round(q.left+3),y:Math.round(q.top+q.height/2),text:n.data,html:e.innerHTML};}const q=l?.getBoundingClientRect();return {x:Math.round(q.left+8),y:Math.round(q.bottom+8),html:e.innerHTML};})()`);
-      row.emptyPoint=empty;await osClickAt(empty);await physicalRecord(row,'click empty line above trailing prose');
-      await osType('! cant type here');await physicalRecord(row,'type in empty former bullet');
+      row.emptyPoint=empty;      await osClickAt(empty);await physicalRecord(row,'click empty line above trailing prose');
+      const clicked=await physicalCaret();row.clickedCaret=clicked;
+      assert.deepEqual(clicked,{collapsed:true,anchor:true,focus:true,anchorOffset:2,focusOffset:2,child:'BR',previous:'UL',next:'#text',text:null});
+      const before=await exact(), prior=await physicalState();
+      const br='</ul><br> 03, review state pending';
+      assert.ok(before.includes(br));assert.ok(prior.html.includes('<br> 03, review state pending'));
+      await osType('!');await physicalRecord(row,'type in empty former bullet');
       row.warning=row.steps.find(step=>step.state.warning)?.state.warning??'';
       row.trusted=row.steps.flatMap(step=>step.events).some(event=>event.type==='keydown'&&event.key==='!'&&event.trusted);
       assert.equal(row.trusted,true);
       await shot(row.name);
+      row.finalCaret=await physicalCaret();
+      row.finalSource=await exact();
+      if(row.warning) {
+        assert.equal(row.warning,'This edit cannot be applied safely in the rendered table. Use Edit Table or Advanced.');
+        assert.equal(row.finalSource,before); assert.equal(row.steps.at(-1).state.html,prior.html);
+      } else {
+        assert.equal(row.finalSource,before.replace(br,'</ul>!<br> 03, review state pending'));
+        assert.equal(row.steps.at(-1).state.html,prior.html.replace('<br> 03, review state pending','!<br> 03, review state pending'));
+        assert.deepEqual(row.finalCaret,{collapsed:true,anchor:false,focus:false,anchorOffset:1,focusOffset:1,child:'BR',previous:'UL',next:'BR',text:'!'});
+      }
       assert.equal(row.warning,'');
-      assert.ok(row.steps.at(-1).state.text.includes('! cant type here'));
 });
 cases.set('advanced-table-cells', async row => {
   await advanced(); const source=await exact(); const table='Intake row 008';
