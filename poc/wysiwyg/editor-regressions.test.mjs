@@ -121,6 +121,12 @@ test('140 former empty list boundary accepts end and formatted or list followers
   }
 });
 
+test('140 sole empty list unwrap places caret after BR when no preceding list remains', () => {
+  const method=between(formatting,'  function changeCellList(','  function escapeCellListLinkClosers(');
+  assert.ok(method.includes('const afterBreak = afterEmpty && !(node.previousSibling && isCellList(node.previousSibling));'));
+  assert.ok(method.includes('indexOf(node) + Number(afterBreak)'));
+});
+
 test('140 middle list conversion requests a mounted flat-list projection', () => {
   const block = { type: 'list', from: 10, to: 40 };
   const host = { block, position: 0 };

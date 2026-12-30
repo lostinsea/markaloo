@@ -20,6 +20,7 @@ const cases = {
   R7shape: ['renderer.js', 'contextual-mermaid-cylinder', 'const bare = /^\\s*([A-Za-z_][\\w-]*)\\s*\\[([A-Za-z0-9 _.,:;!?-]+)\\](.*)$/;', 'const bare = /^\\s*([A-Za-z_][\\w-]*)\\s*\\[([A-Za-z0-9 _.,:;!?()-]+)\\](.*)$/;'],
   R8: ['source.mjs', 'numbered-eight', 'const finish = to + (preceding && next ? next.length : ending.length);', 'const finish = to + ending.length;'],
   R1middle: ['inline-formatting.js', 'physical-r1-middle', 'if (listBoundary && start === end', 'if (false && listBoundary && start === end'],
+  R1sole: ['inline-formatting.js', 'physical-r1-sole', 'const afterBreak = afterEmpty && !(node.previousSibling && isCellList(node.previousSibling));', 'const afterBreak = false;'],
 };
 const id = process.argv[2], spec = cases[id];
 if (!spec) throw new Error(`Unknown revert ${id}; use ${Object.keys(cases).join(',')}`);
@@ -67,6 +68,7 @@ try {
   const evidence = {
     R1middle: () => report.warning === 'This edit cannot be applied safely in the rendered table. Use Edit Table or Advanced.' &&
       report.steps?.some(step=>step.label==='type in empty former bullet'&&step.state.warning),
+    R1sole: () => report.caret?.html === '<br> after' && report.caret?.caret === 0 && report.source?.includes('<br>! after') === false,
     R2: () => report.result?.roots > 0 && report.result?.source?.includes('pending - D'),
     R3: () => report.items?.some(item => item.label === 'Confirm the document opened in Reading.' &&
       item.roots > 0 && item.exact && item.target === false),

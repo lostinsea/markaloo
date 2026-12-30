@@ -506,6 +506,21 @@ cases.set('physical-r1-middle',async row=>{
       }
       assert.equal(row.warning,'');
 });
+cases.set('physical-r1-sole',async row=>{
+  row.steps=[];await physicalMonitor();
+  await advanced();const original=await exact(),at=original.indexOf('Passage 039, checkpoint 01:');
+  const table='| Sole | Keep |\n| --- | --- |\n| <ul><li><br></li></ul> after | Keep |\n\n';
+  await raw(at);await command('Input.insertText',{text:table});await ready();await visual();
+  const target=`[...viewer.querySelectorAll('table')].find(t=>t.rows[0].cells[0].textContent==='Sole').rows[1].cells[0]`;
+  const p=await page(`(()=>{const e=${target}.querySelector('li');e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:Math.round(r.left+3),y:Math.round(r.top+r.height/2)};})()`);await osClickAt(p);await physicalRecord(row,'sole list caret');
+  const bullet=await page(`(()=>{const e=document.querySelector(${q(control('bullet'))}),r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
+  await osClickAt(bullet);await physicalRecord(row,'sole Bullet off');
+  row.warning=await page(`document.querySelector(${q('#wysiwyg-surface [role=status]')})?.textContent`);
+  const state=await page(`(()=>{const e=${target},s=getSelection();return {html:e.innerHTML,caret:s.focusOffset,anchor:e===s.anchorNode,focus:e===s.focusNode};})()`);
+  row.caret=state;assert.equal(state.html,'<br> after');assert.equal(state.caret,0);
+  await osType('!');await physicalRecord(row,'type after sole unwrap');
+  row.source=await exact();assert.ok(row.source.includes('<br>! after'));
+});
 cases.set('advanced-table-cells', async row => {
   await advanced(); const source=await exact(); const table='Intake row 008';
   row.cells=[];

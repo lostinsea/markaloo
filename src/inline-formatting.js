@@ -1614,7 +1614,8 @@ window.MarkalooInlineFormatting = (() => {
       // An empty unwrapped item becomes a break; keep the caret on its empty line.
       const afterEmpty = unwrap && start === end && node?.nodeName === 'BR' &&
         item.children.length === 1 && item.copy.textContent === '';
-      const base = unwrap ? updated.point(node.parentNode, [...node.parentNode.childNodes].indexOf(node)) :
+      const afterBreak = afterEmpty && !(node.previousSibling && isCellList(node.previousSibling));
+      const base = unwrap ? updated.point(node.parentNode, [...node.parentNode.childNodes].indexOf(node) + Number(afterBreak)) :
         updated.point(node, 0);
       if (afterEmpty) return base;
       return base + Math.max(0, Math.min(point, item.innerEnd) - item.innerStart);

@@ -1604,7 +1604,7 @@ async function runRenderedTableListExit() {
   const toggled = source.replace('<li><br></li></ul>', '</ul><br>');
   await win.webContents.insertText('outside');
   await frame();
-  const typed = toggled.replace('<br> after', '<br>outside after');
+  const typed = toggled.replace('<br> after', 'outside<br> after');
   const outside = await exact() === typed && await message() === '' && await page(`(() => {
     const selection = getSelection(), cell = document.querySelector(${q(cell)});
     return document.activeElement === cell && !selection.focusNode.parentElement?.closest('li') &&
@@ -1681,7 +1681,7 @@ async function runRenderedTableListExit() {
       await frame();
       await assertExact('interior formatted break reset after mutation', nested);
     }
-    const chained = continued.replace('<li><br></li></ul>', '</ul><br>').replace('<br> after', '<br>outside after');
+    const chained = continued.replace('<li><br></li></ul>', '</ul><br>').replace('<br> after', 'outside<br> after');
     if (enter) {
       await setup('chained');
       shortcut('Enter');

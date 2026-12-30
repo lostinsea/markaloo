@@ -179,6 +179,10 @@ task checkbox spacing after Advanced roundtrip, and exact image path
 Undo/Redo. `R7shape`, `R7spacing` and `R7src` each require their specific
 expected failure.
 
+Sole/first empty list unwrap places the caret after the authored BR when
+no preceding list remains; that position is writable without inventing a
+new list. The native sole case and focused revert prove this boundary.
+
 The final Mermaid review also excludes every unquoted parenthesis from
 the bare rectangle-label path, including `A[Load(]` and `A[DB (x)]`.
 The native fallback reports Mermaid's syntax error and never caches the
