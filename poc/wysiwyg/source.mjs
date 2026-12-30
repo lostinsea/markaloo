@@ -1419,6 +1419,7 @@ export function createSession(source, {
   fullValidation = false, acceptChange, opaqueRanges, expandShortcodes, keepsSpecialBlocks,
 } = {}) {
   let current = open(source, opaqueRanges);
+  let mappedSplitRenumber = null;
   const undo = [], redo = [];
   const reject = (reason, reasonCode) => reasonCode ? { status: 'rejected', reason, reasonCode } : { status: 'rejected', reason };
   const rejectStale = () => reject('The document changed before this edit could be applied. Try again.', 'stale');
@@ -1801,7 +1802,19 @@ export function createSession(source, {
       const neighborPart = neighbor?.parts.findLast(part => Number.isInteger(part.run));
       if (middle && !neighborPart) return ambiguous();
       if (!/^ *(?:[-+*]|\d{1,9}[.)]) ?$/.test(source.slice(at + line.from, at + line.to))) return ambiguous();
-      const candidate = source.slice(0, from) + source.slice(to), delta = from - to;
+      const edits = [{ from, to, insert: '' }];
+      if (mappedSplitRenumber?.source === source && mappedSplitRenumber.at === at &&
+          mappedSplitRenumber.run === run) {
+        for (const [index, old] of mappedSplitRenumber.markers) {
+          const sibling = location.plan.items[index]?.line;
+          if (!sibling) continue;
+          const start = at + sibling.from + sibling.indent.length;
+          if (source.startsWith(sibling.marker, start)) edits.push({ from: start, to: start + sibling.marker.length, insert: old });
+        }
+      }
+      let candidate = source;
+      for (const edit of edits.sort((a,b) => b.from-a.from)) candidate = candidate.slice(0,edit.from)+edit.insert+candidate.slice(edit.to);
+      const delta = candidate.length-source.length;
       const end = listLineEnd(source, record.to), nextEnd = end + delta;
       const local = scan(candidate.slice(at, nextEnd) + (/^(?:\r\n|[\r\n])/.exec(candidate.slice(nextEnd))?.[0] ?? ''), record.listLinks);
       if (local?.length !== 1 || local[0].from !== 0 || listLineEnd(candidate, at + local[0].to) !== nextEnd ||
@@ -1819,9 +1832,14 @@ export function createSession(source, {
       nextRecords[first] = { ...nextRecords[first], to: at + local[0].to, listText: local[0].listText, listLinks: local[0].listLinks };
       const nextOwners = !delta ? owners : owners.map(owner => owner?.first > first ?
         { ...owner, from: owner.from + delta, to: owner.to + delta } : owner);
+      const editEnd = Math.max(...edits.map(edit => edit.to));
+      const splice = minimalSplice(from, source.slice(from,editEnd), candidate.slice(from,editEnd+delta));
       const result = admit({ source: candidate, records: nextRecords, owners: nextOwners, validation: 'local' },
-        { from, to, insert: '' }, updated, undefined, undefined, base);
-      const caretPart = neighborPart ?? location.plan.items[location.index - 1]?.parts.at(-1);
+        splice, updated, undefined, undefined, base);
+      const nextPlan = location.path.reduce((plan,index) => plan.items[index].nested ??
+        plan.items[index].following?.find(entry=>entry.list)?.list, local[0].listText);
+      const nextItem = nextPlan?.items[location.index ? location.index - 1 : 0];
+      const caretPart = nextItem?.parts.findLast(part => Number.isInteger(part.run));
       if (!caretPart || !Number.isInteger(caretPart.run)) return ambiguous();
       const offset = location.index ? caretPart.text.length : 0;
       return { ...result, caret: { from: at, listTextRun: caretPart.run, anchor: offset, head: offset },
@@ -1856,9 +1874,9 @@ export function createSession(source, {
       }
       const selected = [start, end].sort((a, b) => a.from - b.from);
       if (rows[0][3] !== selected[0].text || rows.at(-1)[3] !== selected.at(-1).text) return reject('Use Advanced to edit across protected Markdown.');
-      const ending = /^(?:\r\n?|\n)/.exec(source.slice(to))?.[0] ?? '';
-      const next = /^(?:\r\n?|\n){2}/.exec(source.slice(to))?.[0] ?? '';
-      const preceding = /(?:\r\n?|\n){2}$/.exec(source.slice(0, from))?.[0] ?? '';
+      const ending = /^(?:\r\n|(?<!\r)\n|\r(?!\n))/.exec(source.slice(to))?.[0] ?? '';
+      const next = /^(?:\r\n|(?<!\r)\n|\r(?!\n)){2}/.exec(source.slice(to))?.[0] ?? '';
+      const preceding = /(?:\r\n|(?<!\r)\n|\r(?!\n)){2}$/.exec(source.slice(0, from))?.[0] ?? '';
       const finish = to + (preceding && next ? next.length : ending.length);
       const candidate = source.slice(0, from) + source.slice(finish);
       const parsed = scan(candidate);
@@ -1992,6 +2010,7 @@ export function createSession(source, {
       // canonical siblings in this list, not children or custom spellings.
       const after = plan.items.slice(index + 1);
       let suffix = '', cursor = at + end.to;
+      const renumber = [];
       for (const [i, sibling] of after.entries()) {
         const old = number + i;
         if (!plan.ordered || sibling.line.marker.slice(0, -1) !== String(old)) continue;
@@ -2002,6 +2021,7 @@ export function createSession(source, {
         const markerAt = at + sibling.line.from + sibling.line.indent.length;
         suffix += source.slice(cursor, markerAt) + String(old + 1);
         cursor = markerAt + String(old).length;
+        renumber.push([index + i + 2, sibling.line.marker]);
       }
       const from = seam, to = cursor;
       const emptyLeft = !left && (task || path.length && line.marker === '-') ? emptyListSpace : '';
@@ -2044,6 +2064,10 @@ export function createSession(source, {
       };
       const next = nextPlan ? nextPlan.items[index + 1].parts[0] : findNext(nextRecord.listText);
       if (next?.run == null) return ambiguous();
+      const remember = result => {
+        if (result.status === 'changed') mappedSplitRenumber = { source: candidate, at, run: next.run, markers: renumber };
+        return result;
+      };
       if (parsed === local) {
         const { state, owners } = base;
         let recordOffset = 0, position = null;
@@ -2059,13 +2083,13 @@ export function createSession(source, {
           listLinks: nextRecord.listLinks };
         const nextOwners = !delta ? owners : owners.map(owner => owner?.first > first ?
           { ...owner, from: owner.from + delta, to: owner.to + delta } : owner);
-        const result = admit({ source: candidate, records: nextRecords, owners: nextOwners, validation: 'local' },
-          { from, to, insert }, updated, undefined, undefined, base);
+        const result = remember(admit({ source: candidate, records: nextRecords, owners: nextOwners, validation: 'local' },
+          { from, to, insert }, updated, undefined, undefined, base));
         return { ...result, caret: { from: at, listTextRun: next.run, anchor: 0, head: 0, reveal: true } };
       }
       const update = open(candidate, opaqueRanges, parsed);
       if (update.state.doc.child(first).attrs.label !== 'Unsupported list') return ambiguous();
-      const result = admit({ ...update, validation: 'whole' }, { from, to, insert }, update.state, undefined, undefined, base);
+      const result = remember(admit({ ...update, validation: 'whole' }, { from, to, insert }, update.state, undefined, undefined, base));
       return { ...result, caret: { from: at, listTextRun: next.run, anchor: 0, head: 0, reveal: true } };
     },
     historyBlock({ from, to }) {

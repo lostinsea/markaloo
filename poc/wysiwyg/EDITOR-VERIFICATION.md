@@ -106,6 +106,24 @@ for this cycle is `4181b8ab-ebe9-47f7-9009-50f59e45975e`.
 the guest package with the named mutation and requires a native failure;
 the original ASAR is restored in `finally`.
 
+Round-two review tightened the evidence without treating a failed setup as
+a product revert. R2 and R3 now assert the original mounted target, exact
+painted text, target mutation, roots through settlement and a 1000ms bound;
+timeouts fail. R1 asserts rendered text after each typed batch. R4 asserts
+the complete source after Enter and exact restoration after toolbar removal;
+ordered markers changed by Enter are reversed only when that exact split
+receipt still owns the source. The first empty mapped item's caret is
+resolved against the reparsed list, not the old run ID. R6/R7 assert
+independent exact source states, gap BR counts/caret offsets and history
+boundaries; no-op history is measured separately. R8's separator check
+treats CRLF as indivisible. Split history also reparses both halves and
+refuses a half that would become a list. A canonical reference that is
+initially literal in the task row may resolve during normal fallback; the
+fallback must preserve the rendered reference and appended text. A separate
+inline resolved-link case proves mounted trailing text-node/host patching.
+The revert wrapper now requires case-specific assertion evidence, not any
+failure for the requested case.
+
 The human/OS runs use a compiled Windows `SendInput` helper to avoid
 PowerShell process overhead between key presses; foreground/notes use a real
 guest Notepad. Physical R11 drag hit tests and trusted held-button movement

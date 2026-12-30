@@ -7466,7 +7466,7 @@ function advancedListTextEdit(projection, before, source) {
     (from === lineEnd ? source.slice(from, end) : before.slice(from, to)).length > 0;
   const rich = /[`<>\[\]#]/.test(oldText) || /[`<>\[\]#]/.test(newText);
   const common = line[3].length && changed[3].length && (line[3].startsWith(changed[3]) || changed[3].startsWith(line[3]));
-  const linkEdge = edge && common && /^\[[^\]\r\n]+\]\[[^\]\r\n]+\]/.test(oldText.slice(oldText.indexOf('['))) &&
+  const linkEdge = edge && common && /^\[[^\]\r\n]+\](?:\[[^\]\r\n]+\]|\([^\s)]+\))/.test(oldText.slice(oldText.indexOf('['))) &&
     literal.test(from === lineEnd ? source.slice(from, end) : before.slice(from, to));
   if (window.qaAdvancedTrace) window.qaAdvancedTrace.push({task,taskNext,rich,edge,common,linkEdge,oldText,newText});
   if (task !== taskNext || task && (!literal.test(oldText) || !literal.test(newText)) && !linkEdge ||
@@ -7481,10 +7481,20 @@ function advancedListTextEdit(projection, before, source) {
   if (window.qaAdvancedTrace) window.qaAdvancedTrace.push({dom:[...row.childNodes].map(n=>[n.nodeType,n.nodeName,n.textContent,n.outerHTML?.slice(0,100)])});
   let node = [...row.childNodes].find(child => child.nodeType === Node.TEXT_NODE && (child.data === oldText || child.data === ' '+oldText) ||
     child.matches?.('[data-wysiwyg-list-host]') && (child.textContent === oldText || child.textContent === ' '+oldText));
-  if (!node && linkEdge) node = [...row.childNodes].findLast(child => child.nodeType === Node.TEXT_NODE &&
-    (child.data === oldText.slice(oldText.lastIndexOf(']') + 1) || child.data === newText.slice(newText.lastIndexOf(']') + 1)));
+  if (linkEdge) {
+    const reference = /\[([^\]\r\n]+)\](?:\[([^\]\r\n]+)\]|\([^\s)]+\))/.exec(oldText);
+    const anchor = reference && [...row.querySelectorAll(':scope > a')].find(link =>
+      link.textContent === reference[1] && !!link.getAttribute('href'));
+    const suffix = oldText.slice(reference?.index + reference?.[0].length);
+    const nextSuffix = newText.slice(newText.lastIndexOf(']') + 1);
+    const sibling = anchor?.nextSibling;
+    const textNode = sibling?.nodeType === Node.TEXT_NODE ? sibling :
+      sibling?.matches?.('[data-wysiwyg-list-host]') && sibling.firstChild?.nodeType === Node.TEXT_NODE ? sibling : null;
+    node = textNode && (textNode.textContent === suffix || textNode.textContent === nextSuffix) ? textNode : null;
+  }
   if (!node) return null;
-  const text = linkEdge ? newText.slice(newText.lastIndexOf(']') + 1) :
+  const nextReference = /\[([^\]\r\n]+)\](?:\[([^\]\r\n]+)\]|\([^\s)]+\))/.exec(newText);
+  const text = linkEdge ? newText.slice(nextReference.index + nextReference[0].length) :
     node.textContent === ' '+oldText ? ' '+newText : newText;
   const tokens = marked.lexer(next);
   if (window.visualAdvancedLex) window.visualAdvancedLex.push(next.length);
@@ -8424,12 +8434,14 @@ function patchVisualSplitHistory(sequence, projection, splice, source, gap) {
   }
   const at = projection.blocks.findIndex(block => block.type === 'paragraph' && block.from < from && from < block.to);
   const old = projection.blocks[at];
-  const separator = /(?:\r\n?|\n){2}/.exec(insert)?.[0];
+  const separator = /(?:\r\n|(?<!\r)\n|\r(?!\n)){2}/.exec(insert)?.[0];
   if (!old || !plain(old.body) || !separator || !viewer.contains(old.body)) return null;
   const split = insert.indexOf(separator);
   const left = before.slice(old.from, from) + insert.slice(0,split), right = before.slice(to,old.to);
   if (source.slice(old.from,old.to+delta) !== left+separator+right ||
       old.body.firstChild.data !== decode(before.slice(old.from,old.to))) return null;
+  const halves = [left,right].map(raw => marked.lexer(raw));
+  if (halves.some(tokens => tokens.length !== 1 || tokens[0].type !== 'paragraph')) return null;
   const first = plainTextCanonical('P',decode(left)), second = plainTextCanonical('P',decode(right));
   beginProjectedViewerMutation();
   old.body.firstChild.data = decode(left);

@@ -10,7 +10,7 @@ const names = (process.env.EIGHT_CASE || '').split(',').filter(Boolean);
 const port = 9255;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const q = JSON.stringify;
-let child, socket, seq = 0;
+let child, socket, seq = 0, activeRow;
 const pending = new Map();
 const command = (method, params = {}) => new Promise((resolve, reject) => {
   const id = ++seq; pending.set(id, { resolve, reject }); socket.send(JSON.stringify({ id, method, params }));
@@ -68,7 +68,7 @@ const caret = async (target, offset = 0) => {
 };
 const control = name => `#wysiwyg-surface [data-action=${name}]`;
 const history = () => page(`({undo:undoHistory.length,redo:redoHistory.length,undoDisabled:document.querySelector(${q(control('undo'))}).disabled,redoDisabled:document.querySelector(${q(control('redo'))}).disabled})`);
-const mutate = async () => page(`window.qaEight=[];window.qaEightObserver?.disconnect();window.qaEightObserver=new MutationObserver(entries=>{for(const e of entries)if(e.type==='childList'||e.type==='characterData')window.qaEight.push({target:e.target.id||e.target.tagName||e.target.parentElement?.tagName,type:e.type,added:e.addedNodes?.length||0,removed:e.removedNodes?.length||0,t:performance.now()});});window.qaEightObserver.observe(viewer,{childList:true,characterData:true,subtree:true});`);
+const mutate = async () => page(`window.qaEight=[];window.qaEightTarget=null;window.qaEightObserver?.disconnect();window.qaEightObserver=new MutationObserver(entries=>{for(const e of entries)if(e.type==='childList'||e.type==='characterData')window.qaEight.push({target:e.target.id||e.target.tagName||e.target.parentElement?.tagName,targetHit:!!window.qaEightTarget&&(e.target===window.qaEightTarget||window.qaEightTarget.contains?.(e.target)),type:e.type,added:e.addedNodes?.length||0,removed:e.removedNodes?.length||0,t:performance.now()});});window.qaEightObserver.observe(viewer,{childList:true,characterData:true,subtree:true});`);
 const mutations = () => page('window.qaEight');
 const sourceCell = async () => page(`(()=>{const e=${cell(1,2)};return {text:e.textContent,html:e.innerHTML,active:document.activeElement===e,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
 const listState = () => page(`(()=>{const e=document.activeElement,n=e?.closest('li'),s=getSelection();return {tag:e?.tagName,li:n?.tagName,text:n?.textContent,html:n?.outerHTML,selection:s.toString(),anchor:s.anchorOffset,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
@@ -80,14 +80,31 @@ const focus = async (target, offset) => {
   if(table) await caret(`${target}.closest('td,th')`,0);
   await page(`(()=>{const e=${target};(e.closest('td,th')||e).focus({preventScroll:true});const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n,left=${offset};while(n=w.nextNode()){if(left<=n.length)break;left-=n.length;}if(!n){n=e;left=0;}const r=document.createRange();r.setStart(n,left);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r);})()`);
 };
-async function step(label, action, checks) {
+const state = () => page(`(()=>{const e=document.activeElement,s=getSelection();return {tag:e?.tagName,cls:e?.className,text:e?.textContent?.slice(0,25),offset:s.focusOffset,lines:e?.querySelectorAll('br').length,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
+const advancedListTarget = label => page(`(()=>{const label=${q(label)};const rows=[...viewer.querySelectorAll('li')];let row=label.includes('[middle link]')?rows.find(r=>r.querySelector('a')?.textContent==='middle link'):null;if(!row)row=rows.find(r=>[...r.childNodes].some(n=>n.nodeType===Node.TEXT_NODE&&n.data.includes(label)||n.matches?.('[data-wysiwyg-list-host]')&&n.textContent.includes(label)));if(!row)throw Error('missing list target '+label);let node=[...row.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.data.includes(label)||n.matches?.('[data-wysiwyg-list-host]')&&n.textContent.includes(label));if(label.includes('[middle link]')){const a=row.querySelector('a');if(!a?.getAttribute('href'))return null;node=a.nextSibling;} if(!node)throw Error('missing mounted text '+label);const old=node.textContent,at=old.indexOf(label);window.qaListTarget=node;return {expression:'window.qaListTarget',expected:label.includes('[middle link]')?old+'Q':old.slice(0,at+label.length)+'Q'+old.slice(at+label.length)};})()`);
+async function step(label, action, checks, target) {
   const start = Date.now(), event = await page('performance.now()');
-  await mutate(); await action();
+  await mutate();
+  if(target) await page(`(()=>{window.qaEightTarget=${target.expression};window.qaEightExpected=${q(target.expected)};})()`);
+  await action();
   const mutation = await page(`new Promise(resolve=>{const o=new MutationObserver(()=>{if(window.qaEight.length){o.disconnect();resolve({t:performance.now(),roots:window.qaEight.filter(e=>e.target==='viewer').length});}});o.observe(viewer,{subtree:true,childList:true,characterData:true});if(window.qaEight.length){o.disconnect();resolve({t:performance.now(),roots:window.qaEight.filter(e=>e.target==='viewer').length});}else setTimeout(()=>{o.disconnect();resolve({t:performance.now(),roots:window.qaEight.filter(e=>e.target==='viewer').length,timeout:true});},1500);})`);
   const paint = await page('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(performance.now()))))');
   await ready();
   const after = await exact();
-  const result = {label,outer:Date.now()-start,mutation:Math.round(mutation.t-event),raf:Math.round(paint-event),roots:mutation.roots,mutationTimeout:!!mutation.timeout,source:after};
+  const final = await page(`({roots:window.qaEight.filter(e=>e.target==='viewer').length,target:window.qaEightTarget?.isConnected,hit:window.qaEight.some(e=>e.targetHit),text:window.qaEightTarget?.textContent})`);
+  const result = {label,outer:Date.now()-start,mutation:Math.round(mutation.t-event),raf:Math.round(paint-event),roots:final.roots,mutationTimeout:!!mutation.timeout,source:after, ...(target&&{target:final.target,hit:final.hit,text:final.text})};
+  if(target) {
+    if(activeRow?.name==='advanced-table-screenshot') activeRow.result=result;
+    if(activeRow?.name==='advanced-list-sections') {
+      activeRow.items??=[]; activeRow.items.push({label,roots:final.roots,exact:after.includes('Q'),target:final.target,hit:final.hit});
+    }
+    assert.notEqual(mutation.timeout,true,`${label}: mutation timeout`);
+    assert.equal(final.target,true,`${label}: mounted target`);
+    assert.equal(final.hit,true,`${label}: target mutation`);
+    assert.equal(final.text,target.expected,`${label}: mounted text`);
+    assert.equal(final.roots,0,`${label}: viewer root mutation`);
+    assert.ok(result.outer<1000 && result.raf<1000,`${label}: timing ${result.outer}/${result.raf}`);
+  }
   if(checks) await checks(result);
   return result;
 }
@@ -131,24 +148,32 @@ cases.set('history-boundaries', async row => {
   await click(control('redo')); await ready(); row.redo=await history(); assert.equal(row.redo.undoDisabled,false); assert.equal(row.redo.redoDisabled,true);
 });
 cases.set('empty-bullet', async row => {
+  const baseline=await exact();
   await caret(selector('Bullet 008: inspect'),1); await key('End'); await key('Enter'); await ready();
   row.before=await listState(); assert.equal(row.before.li,'LI'); assert.equal(row.before.text,'');
   const before=await exact(); row.sourceBefore=before.slice(before.indexOf('- Bullet 008'),before.indexOf('- Bullet 009')+65);
-  assert.ok(/(?:^|\n)- ?\n/.test(row.sourceBefore),row.sourceBefore);
+  const seam='    - Deeper observation\n- Bullet 009';
+  assert.equal(before,baseline.replace(seam,'    - Deeper observation\n-\n- Bullet 009'));
   await click(control('bullet')); await ready(); row.after=await page('({text:document.activeElement?.textContent,html:document.activeElement?.outerHTML,warning:document.querySelector("#wysiwyg-surface [role=status]")?.textContent})');
   assert.equal(row.after.warning,''); assert.notEqual(row.after.html?.slice(0,3),'<li');
   row.sourceAfter=(await exact()).slice((await exact()).indexOf('- Bullet 008'),(await exact()).indexOf('- Bullet 009')+65);
-  assert.ok(!/(?:^|\n)- ?\n/.test(row.sourceAfter),row.sourceAfter);
+  assert.equal(await exact(),baseline);
+  assert.equal(row.after.text,'Bullet 008: inspect this entry before moving to the next block.');
 });
 cases.set('empty-numbered', async row => {
+  const baseline=await exact();
   await caret(selector('Step 008: record'),1); await key('End'); await key('Enter'); await ready();
   row.before=await listState(); assert.equal(row.before.li,'LI'); assert.equal(row.before.text,'');
   const before=await exact(); const a=before.indexOf('Step 008'), b=before.indexOf('Step 009',a); row.sourceBefore=before.slice(a,b+60);
-  assert.ok(/(?:^|\n)(?: *\d+[.)] ?\n| *[-+] ?\n)/.test(row.sourceBefore),row.sourceBefore);
+  const seam='     2. Compare the second result\n9. Step 009';
+  const expected=baseline.replace(seam,'     2. Compare the second result\n9.\n9. Step 009')
+    .replace(/^(\d+)\. Step /gm,(all,n)=>Number(n)>=9?`${Number(n)+1}. Step `:all);
+  assert.equal(before,expected);
   await click(control('ordered')); await ready(); row.after=await page('({text:document.activeElement?.textContent,html:document.activeElement?.outerHTML,warning:document.querySelector("#wysiwyg-surface [role=status]")?.textContent})');
   assert.equal(row.after.warning,''); assert.notEqual(row.after.html?.slice(0,3),'<li');
   const after=await exact(), c=after.indexOf('Step 008'), d=after.indexOf('Step 009',c); row.sourceAfter=after.slice(c,d+60);
-  assert.ok(!/(?:^|\n)(?: *\d+[.)] ?\n| *[-+] ?\n)/.test(row.sourceAfter),row.sourceAfter);
+  assert.equal(after,baseline);
+  assert.equal(row.after.text,'Step 008: record the editing result and check Undo.');
 });
 cases.set('rendered-table', async row => {
   const target=cell(1,2), initial=await exact(); await caret(target,0);
@@ -162,10 +187,12 @@ cases.set('rendered-table-screenshot', async row => {
   const before=await exact(); row.afterFirst=before; row.firstCell=await sourceCell();
   const anchor='Duplicate row 001, field 03,';
   assert.equal(before,replaceSecond(initial,anchor,'sdfsfdds'+anchor)); assert.equal(row.firstCell.active,true);
+  assert.equal(row.firstCell.text,'sdfsfddsDuplicate row 001, field 03, review state pending');
   await caret(target,8); await type('! cant type here'); await ready();
   row.after=await exact(); row.secondCell=await sourceCell(); row.warning=row.secondCell.warning;
   assert.equal(row.warning,''); assert.equal(row.after,replaceSecond(initial,anchor,'sdfsfdds!&#32;cant&#32;type&#32;here'+anchor));
   assert.equal(row.secondCell.active,true);
+  assert.equal(row.secondCell.text,'sdfsfdds! cant type hereDuplicate row 001, field 03, review state pending');
 });
 cases.set('rendered-table-mixed', async row => {
   await advanced(); const original=await exact(), anchor='Duplicate row 001, field 03, review state pending';
@@ -179,10 +206,12 @@ cases.set('rendered-table-mixed', async row => {
   row.setup=await page(`(()=>{const e=${target},s=getSelection();return {active:document.activeElement?.outerHTML.slice(0,100),td:document.activeElement===e,anchor:s.anchorNode?.parentElement?.outerHTML.slice(0,100),offset:s.anchorOffset};})()`);
   await type('Q'); await ready(); row.first=await sourceCell(); row.firstSource=await exact();
   assert.equal(row.firstSource,initial.replace('<li>sdfsfdds</li>','<li>sdfsfddsQ</li>')); assert.equal(row.first.warning,'');
+  assert.equal(row.first.text,'Duplicate row 001, field 03, review state pendingsdfsfddsQ!iew state pending');
   await focus(`${target}.querySelectorAll('li')[1]`,1);
   await type(' cant type here'); await ready(); row.second=await sourceCell(); row.secondSource=await exact();
   assert.equal(row.secondSource,initial.replace('<li>sdfsfdds</li>','<li>sdfsfddsQ</li>').replace('<li>!<br>','<li>!&#32;cant&#32;type&#32;here<br>'));
   assert.equal(row.second.warning,'');
+  assert.equal(row.second.text,'Duplicate row 001, field 03, review state pendingsdfsfddsQ! cant type hereiew state pending');
 });
 cases.set('advanced-table-cells', async row => {
   await advanced(); const source=await exact(); const table='Intake row 008';
@@ -190,7 +219,7 @@ cases.set('advanced-table-cells', async row => {
   for(let column=1;column<=16;column++){
     const field=String(column).padStart(2,'0'), text=`${table}, field ${field}, review state pending`;
     const at=source.indexOf(text)+text.length-8; assert.ok(at>=0);
-    await raw(at); const result=await step(`cell-${column}`,()=>type('Q'));
+    await raw(at); const result=await step(`cell-${column}`,()=>type('Q'),null,{expression:`viewer.querySelectorAll('table')[2].rows[8].cells[${column-1}]`,expected:text.slice(0,-8)+'Q'+text.slice(-8)});
     const after=result.source; row.cells.push({column,ms:result.outer,mutation:result.mutation,raf:result.raf,roots:result.roots,exact:after.includes(text.slice(0,-8)+'Q'+text.slice(-8))});
     await key('Z',2); await ready();
   }
@@ -201,7 +230,7 @@ cases.set('advanced-table-rows', async row => {
   for(const rowNumber of [1,3,5,8,10,12]){
     const text=`Intake row ${String(rowNumber).padStart(3,'0')}, field 03, review state pending`;
     const at=source.indexOf(text)+text.length-8; assert.ok(at>=0);
-    await raw(at); const result=await step(`row-${rowNumber}`,()=>type('Q'));
+    await raw(at); const result=await step(`row-${rowNumber}`,()=>type('Q'),null,{expression:`viewer.querySelectorAll('table')[2].rows[${rowNumber}].cells[2]`,expected:text.slice(0,-8)+'Q'+text.slice(-8)});
     const after=result.source; row.rows.push({row:rowNumber,ms:result.outer,mutation:result.mutation,raf:result.raf,roots:result.roots,exact:after.includes(text.slice(0,-8)+'Q'+text.slice(-8))});
     await key('Z',2); await ready();
   }
@@ -212,7 +241,7 @@ cases.set('advanced-table-all', async row => {
   for(let r=1;r<=12;r++)for(let c=1;c<=16;c++){
     const text=`Intake row ${String(r).padStart(3,'0')}, field ${String(c).padStart(2,'0')}, review state pending`;
     const at=source.indexOf(text)+text.length; assert.ok(at>=text.length);
-    await raw(at); const result=await step(`${r}-${c}`,()=>type(r===8&&c===3?' - D':'Q'));
+    await raw(at); const result=await step(`${r}-${c}`,()=>type(r===8&&c===3?' - D':'Q'),null,{expression:`viewer.querySelectorAll('table')[2].rows[${r}].cells[${c-1}]`,expected:text+(r===8&&c===3?' - D':'Q')});
     const addition=r===8&&c===3?' - D':'Q';
     const exactSource=result.source; row.cells.push({row:r,column:c,outer:result.outer,mutation:result.mutation,raf:result.raf,roots:result.roots,exact:exactSource===source.replace(text,text+addition)});
     await key('Z',2); await ready();
@@ -223,14 +252,14 @@ cases.set('advanced-table-screenshot', async row => {
   await advanced(); await page('window.qaTableTrace=[]'); const source=await exact();
   const text='Intake row 008, field 03, review state pending';
   const at=source.indexOf(text)+text.length; await raw(at);
-  const result=await step('screenshot',()=>type(' - D')); row.result=result; row.trace=await page('window.qaTableTrace');
+  const result=await step('screenshot',()=>type(' - D'),null,{expression:`viewer.querySelectorAll('table')[2].rows[8].cells[2]`,expected:text+' - D'}); row.result=result; row.trace=await page('window.qaTableTrace');
   assert.equal(result.source,source.replace(text,text+' - D')); assert.equal(result.roots,0);
 });
 cases.set('advanced-lists', async row => {
   await advanced(); const source=await exact(); row.items=[];
   for(const text of ['Bullet 008: inspect this entry before moving to the next block.','Step 008: record the editing result and check Undo.','Nested observation']){
     const at=source.indexOf(text)+8; assert.ok(at>=8);
-    await raw(at); const result=await step(text,()=>type('Q'));
+    await raw(at); const target=await advancedListTarget(text); const result=await step(text,()=>type('Q'),null,target);
     const after=result.source; row.items.push({text,ms:result.outer,mutation:result.mutation,raf:result.raf,roots:result.roots,exact:after.includes(text.slice(0,8)+'Q'+text.slice(8))});
     await key('Z',2); await ready();
   }
@@ -241,18 +270,47 @@ cases.set('advanced-list-sections', async row => {
   const labels=['Bullet 001','Bullet 008','Bullet 016','Bullet 050','Bullet 100','Step 001','Step 008','Step 050','Step 100','Nested observation','Deeper observation','Nested check','Compare the second result','Confirm the document opened in Reading.','Edit a nested list item and undo the change.','Follow the [middle link][middle].'];
   for(const label of labels){
     const at=source.indexOf(label); assert.ok(at>=0,label);
-    await raw(at+label.length); const result=await step(label,()=>type('Q'));
-    row.items.push({label,outer:result.outer,mutation:result.mutation,raf:result.raf,roots:result.roots,exact:result.source===source.slice(0,at+label.length)+'Q'+source.slice(at+label.length),trace:await page('window.qaAdvancedTrace.splice(0)')});
+    await raw(at+label.length); const target=await advancedListTarget(label); const result=await step(label,()=>type('Q'),null,target);
+    const fallback=label==='Follow the [middle link][middle].'&&!target;
+    if(fallback) await wait('fallback list text',`[...viewer.querySelectorAll('li')].some(n=>n.textContent.includes('Follow the middle link.Q'))`);
+    const painted=await page(`(()=>{const row=[...viewer.querySelectorAll('li')].find(n=>n.textContent.includes(${q(fallback?'Follow the middle link':label)}));return row?.textContent;})()`);
+    if(fallback) assert.ok(painted?.includes('Follow the middle link.Q'),`${label}: fallback text`);
+    const item={label,outer:result.outer,mutation:result.mutation,raf:result.raf,roots:result.roots,exact:result.source===source.slice(0,at+label.length)+'Q'+source.slice(at+label.length),fallback,painted,trace:await page('window.qaAdvancedTrace.splice(0)')};
+    const prior=row.items.find(entry=>entry.label===label); if(prior)Object.assign(prior,item);else row.items.push(item);
     await key('Z',2); await ready();
   }
-  assert.ok(row.items.every(c=>c.exact&&c.roots===0),JSON.stringify(row.items.filter(c=>!c.exact||c.roots)));
+  assert.ok(row.items.every(c=>c.exact&&(c.fallback||c.roots===0)),JSON.stringify(row.items.filter(c=>!c.exact||!c.fallback&&c.roots)));
+});
+cases.set('advanced-resolved-link', async row => {
+  await advanced(); await page('window.qaAdvancedTrace=[]'); const original=await exact(), anchor='Follow the [middle link][middle].';
+  const at=original.indexOf(anchor); assert.ok(at>0); await raw(at); await page(`markdownEditor.setSelectionRange(${at},${at+anchor.length})`);
+  await command('Input.insertText',{text:'Follow the [middle link](#middle-checkpoint).'}); await ready();
+  const source=await exact(), label='Follow the [middle link](#middle-checkpoint).', end=source.indexOf(label)+label.length;
+  await raw(end); const target=await advancedListTarget('Follow the [middle link][middle].');
+  assert.ok(target); const result=await step('resolved link',()=>type('Q'),null,target);
+  assert.equal(result.source,source.replace(label,label+'Q'));
+  assert.equal(result.roots,0);
 });
 cases.set('repeated-enter', async row => {
-  await page('window.qaGapPatchTrace={};window.qaHistoryTrace=[];');
+  await page('historyClear();window.qaGapPatchTrace={};window.qaHistoryTrace=[];');
   await focus(selector('Passage 054, checkpoint 01'),8);
-  row.steps=[]; const source=await exact(), states=[source];
-  for(let i=1;i<=4;i++){const result=await step(`enter-${i}`,()=>key('Enter'));row.steps.push(result);const state=await page(`(()=>{const e=document.activeElement,s=getSelection();return {tag:e?.tagName,cls:e?.className,html:e?.outerHTML?.slice(0,200),selection:s.toString(),offset:s.focusOffset,lines:e?.querySelectorAll('br').length,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);result.state=state;result.trace=await page('window.qaGapPatchTrace');const prior=states.at(-1);if(result.source===prior&&i>1)assert.ok(state.cls==='wysiwyg-gap'&&state.lines>=1,`Enter ${i}: ${JSON.stringify(state)}`);else assert.notEqual(result.source,prior,`Enter ${i}: ${JSON.stringify(state)}`);states.push(result.source);}
-  for(let i=4;i>=1;i--){if(i===1){const start=Date.now();await key('Z',2);row.steps.push({label:'undo-1',outer:Date.now()-start,roots:0,noHistory:true});continue;}const result=await step(`undo-${i}`,()=>key('Z',2));row.steps.push(result);result.trace=await page('window.qaHistoryTrace.splice(0)');assert.equal(result.source,i===2?states[0]:states[i-1],`Undo ${i}`);}
+  row.steps=[]; const source=await exact(), anchor='Passage 054, checkpoint 01';
+  const split=source.replace(anchor,'Passage&#32;\n\n054, checkpoint 01');
+  const states=[source,split,split,split.replace('&#32;\n\n054','&#32;\n\n\n\n054'),split.replace('&#32;\n\n054','&#32;\n\n\n\n\n054')];
+  for(let i=1;i<=4;i++){
+    const result=await step(`enter-${i}`,()=>key('Enter'));row.steps.push(result);result.state=await state();result.trace=await page('window.qaGapPatchTrace');
+    assert.equal(result.source,states[i],`Enter ${i} source`);
+    assert.equal(result.state.cls,i===1?'':'wysiwyg-gap'); assert.equal(result.state.offset,i===1?0:i-2);
+    assert.equal(result.state.lines,i===1?0:i-1);
+    assert.equal((await history()).undo,i===1||i===2?1:i-1);
+  }
+  for(let i=4;i>=1;i--){
+    if(i===1){const start=Date.now();await key('Z',2);row.steps.push({label:'undo-1',outer:Date.now()-start,roots:0,noHistory:true});assert.equal(await exact(),source);assert.equal((await history()).undo,0);continue;}
+    const result=await step(`undo-${i}`,()=>key('Z',2));row.steps.push(result);result.trace=await page('window.qaHistoryTrace.splice(0)');result.state=await state();
+    assert.equal(result.source,i===2?states[0]:states[i-1],`Undo ${i}`);
+    if(i===2){assert.equal(result.state.cls,'');assert.equal(result.state.offset,8);}
+    else {assert.equal(result.state.cls,'wysiwyg-gap');assert.equal(result.state.lines,i===4?2:1);assert.equal(result.state.offset,i===4?1:0);}
+  }
   assert.equal(await exact(),source);
   assert.ok(row.steps.filter(s=>['enter-3','enter-4','undo-4','undo-3','undo-2'].includes(s.label)).every(s=>s.roots===0&&s.outer<1000),JSON.stringify(row.steps.map(({label,outer,roots})=>({label,outer,roots}))));
 });
@@ -275,10 +333,12 @@ cases.set('screenshot-paragraph-history', async row => {
   const baseline=await exact(); assert.ok(baseline.includes(lines.join('\n'))); await page('historyClear()');
   const target=selector('Passage 038, checkpoint 01');
   const length=await page(`(${target}).textContent.length`);
-  await focus(target,length); row.steps=[]; const states=[baseline];
-  for(let i=1;i<=3;i++){const result=await step(`enter-${i}`,()=>key('Enter'));row.steps.push(result);states.push(result.source);}
-  for(let i=3;i>=1;i--){if(i===1){const start=Date.now();await key('Z',2);row.steps.push({label:'undo-1',outer:Date.now()-start,roots:0,noHistory:true});continue;}const result=await step(`undo-${i}`,()=>key('Z',2));row.steps.push(result);assert.equal(result.source,states[i-1]);}
-  for(let i=1;i<=3;i++){if(i===3){const start=Date.now();await key('Y',2);row.steps.push({label:'redo-3',outer:Date.now()-start,roots:0,noHistory:true});continue;}const result=await step(`redo-${i}`,()=>key('Y',2));row.steps.push(result);assert.equal(result.source,i===1?states[2]:states[3]);}
+  await focus(target,length); row.steps=[];
+  const listAt=baseline.indexOf('1. sdfdsaf');
+  const states=[baseline,baseline,baseline.slice(0,listAt)+'\n\n'+baseline.slice(listAt),baseline.slice(0,listAt)+'\n\n\n'+baseline.slice(listAt)];
+  for(let i=1;i<=3;i++){const result=await step(`enter-${i}`,()=>key('Enter'));row.steps.push(result);result.state=await state();assert.equal(result.source,states[i]);assert.equal(result.state.cls,'wysiwyg-gap');assert.equal(result.state.lines,i);assert.equal(result.state.offset,i-1);}
+  for(let i=3;i>=1;i--){if(i===1){const start=Date.now();await key('Z',2);row.steps.push({label:'undo-1',outer:Date.now()-start,roots:0,noHistory:true});assert.equal(await exact(),baseline);assert.equal((await history()).undo,0);continue;}const result=await step(`undo-${i}`,()=>key('Z',2));row.steps.push(result);assert.equal(result.source,states[i-1]);}
+  for(let i=1;i<=3;i++){if(i===3){const start=Date.now();await key('Y',2);row.steps.push({label:'redo-3',outer:Date.now()-start,roots:0,noHistory:true});assert.equal(await exact(),states[3]);assert.equal((await history()).redo,0);continue;}const result=await step(`redo-${i}`,()=>key('Y',2));row.steps.push(result);assert.equal(result.source,i===1?states[2]:states[3]);}
   assert.ok(row.steps.every(s=>s.outer<1000),JSON.stringify(row.steps.map(({label,outer,mutation,raf,roots})=>({label,outer,mutation,raf,roots}))));
 });
 cases.set('numbered-eight', async row => {
@@ -302,11 +362,23 @@ cases.set('numbered-eight', async row => {
   row.delta=[]; if(row.after!==source){let at=0;while(at<source.length&&source[at]===row.after[at])at++;let end=0;while(end<source.length-at&&end<row.after.length-at&&source[source.length-1-end]===row.after[row.after.length-1-end])end++;row.delta=[{at,before:source.slice(Math.max(0,at-35),source.length-end+35),after:row.after.slice(Math.max(0,at-35),row.after.length-end+35)}];}
   assert.equal(row.warning,''); assert.equal(row.after,source,JSON.stringify(row.delta));
 });
+cases.set('advanced-unresolved-link', async row => {
+  await advanced(); const original=await exact(), anchor='Follow the [middle link][middle].';
+  const at=original.indexOf(anchor); assert.ok(at>0);
+  await raw(at); await page(`markdownEditor.setSelectionRange(${at},${at+anchor.length})`);
+  await command('Input.insertText',{text:'Follow the [missing][ref].'}); await ready();
+  const source=await exact(); assert.equal(source,original.replace(anchor,'Follow the [missing][ref].'));
+  const end=source.indexOf('Follow the [missing][ref].')+'Follow the [missing][ref].'.length;
+  await raw(end); await type('Q'); await ready(); row.source=await exact();
+  row.rendered=await page(`(()=>{const r=[...viewer.querySelectorAll('li')].find(n=>n.textContent.includes('[missing][ref]'));return {text:r?.textContent,links:r?.querySelectorAll('a').length};})()`);
+  assert.equal(row.source,source.replace('Follow the [missing][ref].','Follow the [missing][ref].Q'));
+  assert.equal(row.rendered.links,0); assert.ok(row.rendered.text.includes('Follow the [missing][ref].Q'));
+});
 async function main(){
   fs.mkdirSync(out,{recursive:true});
   const unknown=names.filter(name=>!cases.has(name)); if(unknown.length) throw new Error(`Unknown EIGHT_CASE: ${unknown.join(',')}`);
   for(const [name,fn] of cases){if(names.length&&!names.includes(name))continue;const row={name,zoom,status:'FAIL'};
-    try{await open(name);await fn(row);row.status='PASS';}catch(e){row.error=e.stack;try{row.debug=await page('({history:window.qaHistoryTrace,gap:window.qaGapPatchTrace})');}catch{}}finally{write(row);console.log(`${row.status} ${name}${row.error?'\n'+row.error:''}`);await close();}
+    activeRow=row;try{await open(name);await fn(row);row.status='PASS';}catch(e){row.error=e.stack;try{row.debug=await page('({history:window.qaHistoryTrace,gap:window.qaGapPatchTrace,advanced:window.qaAdvancedTrace,lists:[...viewer.querySelectorAll("li")].filter(n=>n.textContent.includes("Follow")||n.textContent.includes("missing")).map(n=>n.outerHTML)})');}catch{}}finally{write(row);console.log(`${row.status} ${name}${row.error?'\n'+row.error:''}`);await close();}
     if(row.status!=='PASS') process.exitCode=1;
   }
 }

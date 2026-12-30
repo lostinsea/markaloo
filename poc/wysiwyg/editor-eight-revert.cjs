@@ -38,7 +38,19 @@ try {
   repack({[name === 'renderer.js' ? 'NATIVE_REPORT_RENDERER' : name === 'source.mjs' ? 'NATIVE_REPORT_SOURCE' : 'NATIVE_REPORT_SURFACE']:mutated});
   const failed = run(path.join(root,'poc','editor-eight.cjs'),[],{EIGHT_CASE:test,EIGHT_OUT:path.join(out,id)});
   fs.writeFileSync(path.join(out,`${id}.log`),failed.stdout+'\n'+failed.stderr);
-  if (failed.status === 0 || !failed.stdout.includes(`FAIL ${test}`)) throw new Error(`${id} did not fail: ${failed.stdout}\n${failed.stderr}`);
+  const report = JSON.parse(fs.readFileSync(path.join(out,id,`${test}.json`),'utf8'));
+  const assertion = report.error?.includes('AssertionError');
+  const evidence = {
+    R2: () => report.result?.roots > 0 && report.result?.source?.includes('pending - D'),
+    R3: () => report.items?.some(item => item.roots > 0 && item.exact),
+    R4: () => report.before?.li === 'LI' && report.before?.text === '' && report.sourceBefore?.includes('-\n'),
+    R5: () => report.initial?.undoDisabled === false && report.initial?.redoDisabled === false,
+    R6: () => report.steps?.some(step => step.label === 'enter-3' && step.roots > 0),
+    R7: () => report.steps?.some(step => step.label === 'undo-2' && step.roots > 0),
+    R8: () => report.selected && report.delta?.some(delta => delta.before?.includes('Undo.\n\n') && delta.after?.includes('Undo.\n\n\n')),
+  }[id]();
+  if (failed.status === 0 || !failed.stdout.includes(`FAIL ${test}`) || !assertion || !evidence)
+    throw new Error(`${id} did not fail its product oracle: ${failed.stdout}\n${failed.stderr}`);
   console.log(`${id} expected native failure: ${test}`);
 } finally {
   fs.copyFileSync(backup,archive);

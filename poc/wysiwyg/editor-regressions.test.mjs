@@ -571,6 +571,26 @@ test('140 deleting a whole numbered list between paragraphs keeps one separator'
   assert.equal(edit.source, 'Before.\n\nAfter.\n');
 });
 
+test('140 CRLF list deletion keeps a single CRLF between neighboring rows', () => {
+  const source = '- A\r\n- B\r\n- C\r\n\r\nAfter.\r\n';
+  const edit = createSession(source);
+  const first = source.indexOf('- B'), last = source.indexOf('- C');
+  const result = edit.deleteListSelection({ from:first,to:first+3,text:'B',count:2 },
+    { from:last,to:last+3,text:'C',count:1 });
+  assert.equal(result.status,'changed');
+  assert.equal(edit.source,'- A\r\n\r\nAfter.\r\n');
+});
+
+test('140 CRLF whole list deletion keeps the preceding blank separator', () => {
+  const source = 'Before.\r\n\r\n1. A\r\n2. B\r\n\r\nAfter.\r\n';
+  const edit = createSession(source);
+  const first = source.indexOf('1. A'), last = source.indexOf('2. B');
+  const result = edit.deleteListSelection({from:first,to:first+4,text:'A',count:2},
+    {from:last,to:last+4,text:'B',count:1});
+  assert.equal(result.status,'changed');
+  assert.equal(edit.source,'Before.\r\n\r\nAfter.\r\n');
+});
+
 test('140 empty mapped root list item between siblings is removed without changing neighbors', () => {
   const source = '# H\n\n- A\n  - Child\n-\n- B\n\nNext.\n';
   const edit = createSession(source);
@@ -581,6 +601,30 @@ test('140 empty mapped root list item between siblings is removed without changi
   assert.equal(edit.source, '# H\n\n- A\n  - Child\n- B\n\nNext.\n');
   assert.equal(result.gapAfter, undefined);
   assert.equal(result.caret.listTextRun, record.listText.items[0].parts[0].run);
+});
+
+test('140 first empty mapped item caret resolves the reparsed following root', () => {
+  const source = '# H\n\n-\n- B\n  - Child\n\nNext.\n';
+  const edit = createSession(source);
+  const record = edit.renderedBlocks().find(entry => entry.listText);
+  const empty = record.listText.items[0].parts[0];
+  const result = edit.removeMappedEmptyItem(record.from,empty.run);
+  assert.equal(result.status,'changed');
+  assert.equal(edit.source,'# H\n\n- B\n  - Child\n\nNext.\n');
+  const next=edit.renderedBlocks().find(entry=>entry.listText).listText.items[0].parts[0];
+  assert.equal(result.caret.listTextRun,next.run);
+  assert.equal(next.text,'B');
+});
+
+test('140 split history refuses a half that reparses as a list', () => {
+  const method=between(renderer,'function patchVisualSplitHistory(','function stageVisualMermaidParagraphRemoval(');
+  const before='Intro- item', after='Intro\n\n- item';
+  const body={tagName:'P',childNodes:[{nodeType:3,data:before}],firstChild:{nodeType:3,data:before}};
+  const context=vm.createContext({window:{},canPatchVisualProjection:()=>true,viewer:{contains:()=>true},
+    Node:{TEXT_NODE:3},marked:{lexer:raw=>raw==='- item'?[{type:'list'}]:[{type:'paragraph'}]}});
+  vm.runInContext(`${method}\nglobalThis.run=patchVisualSplitHistory;`,context);
+  const projection={source:before,blocks:[{from:0,to:before.length,type:'paragraph',body}]};
+  assert.equal(context.run(1,projection,{from:5,to:5,insert:'\n\n'},after,null),null);
 });
 
 test('140 generic code history stages a local paragraph and code reversal', () => {
