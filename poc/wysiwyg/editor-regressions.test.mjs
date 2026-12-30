@@ -711,6 +711,47 @@ test('140 image history refuses old paragraphs with adjacent text, another image
   }
 });
 
+test('140 image history synchronizes authored relative src when resolved paths match', () => {
+  const method=between(renderer,'function patchVisualContextHistory(','function patchAdvancedPreview(');
+  const before='![A](pic.png)',after='![A](./pic.png)';
+  const attrs=new Map([['src','resolved'],['data-original-src','pic.png']]);
+  const image={getAttribute:name=>attrs.get(name),hasAttribute:name=>attrs.has(name),
+    setAttribute:(name,value)=>attrs.set(name,value),removeAttribute:name=>attrs.delete(name)};
+  const body={tagName:'P',dataset:{},childNodes:[image],firstChild:image,querySelector:()=>image};
+  const context=vm.createContext({window:{},viewer:{contains:()=>true},visualCanonical:new Map(),
+    beginProjectedViewerMutation:()=>{},
+    stageVisualImage:raw=>({image:{getAttribute:name=>name==='src'?'resolved':name==='data-original-src'?raw.includes('./')?'./pic.png':'pic.png':null,
+      hasAttribute:name=>name==='data-original-src'},body:{dataset:{}},canonical:'canonical'}),
+    admitVisualProjection:(projection,entry,body,type,source)=>({projection,entry,body,type,source})});
+  vm.runInContext(`${method}\nglobalThis.run=patchVisualContextHistory;`,context);
+  const projection={source:before,blocks:[{from:0,to:before.length,type:'paragraph',body}]};
+  assert.equal(context.run(before,after,projection).projection.source,after);
+  assert.equal(attrs.get('data-original-src'),'./pic.png');
+});
+
+test('140 Mermaid history refuses cylinder syntax masquerading as a bare rectangle label', () => {
+  const method=between(renderer,'function patchAdvancedMermaidLabel(','function patchVisualContextHistory(');
+  const context=vm.createContext({window:{}});
+  vm.runInContext(`${method}\nglobalThis.run=patchAdvancedMermaidLabel;`,context);
+  const svg={querySelectorAll:()=>{throw new Error('shape syntax must be refused before SVG lookup');}};
+  for(const [before,after] of [['A[(DB)]','A[Database replica]'],['A[(DB)]','A[(DBQ)]']]) {
+    assert.equal(context.run(null,svg,before,after,{from:0,to:before.length}),false);
+  }
+});
+
+test('140 mapped history preserves checkbox spacing and leaves unchanged saved text alone', () => {
+  const method=between(surface,'  function refreshHistoryListText(','  function patchMountedListText(');
+  const context=vm.createContext({Node:{TEXT_NODE:3}});
+  vm.runInContext(`${method}\nglobalThis.run=refreshHistoryListText;`,context);
+  const binding={text:'Confirm',painted:' Confirm',original:{nodeType:3,data:' Confirm'},spacing:{data:' '}};
+  context.run(binding,{textContent:'ConfirmQ'});
+  assert.equal(binding.original.data,' ConfirmQ');
+  assert.equal(binding.painted,' ConfirmQ');
+  binding.original.data=' preserved';
+  context.run(binding,{textContent:'ConfirmQ'});
+  assert.equal(binding.original.data,' preserved');
+});
+
 test('140 generic code history stages a local paragraph and code reversal', () => {
   const source = '# H\n\nPlain text.\n\nNext.\n';
   const edit = createSession(source);

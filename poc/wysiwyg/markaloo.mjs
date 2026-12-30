@@ -1773,6 +1773,14 @@ export function createSurface(viewer, callbacks) {
     }
   }
 
+  function refreshHistoryListText(binding,element) {
+    if(binding.text===element.textContent) return;
+    const prefix=binding.spacing?.data??(binding.original?.data===' '+binding.text?' ':'');
+    binding.text=element.textContent;
+    binding.painted=prefix+element.textContent;
+    if(binding.original?.nodeType===Node.TEXT_NODE) binding.original.data=prefix+element.textContent;
+  }
+
   function patchMountedListText(host, splice, caret) {
     const { element, block: { from, to }, original, root, path, emptyPath, emptyIndex, emptyTag, spacing } = host;
     const text = element.firstChild;
@@ -3691,8 +3699,7 @@ export function createSurface(viewer, callbacks) {
       }
       for(const [element,binding] of listTextHosts) {
         if(!element.isConnected||binding.block.from<from||binding.block.to>end) continue;
-        binding.text=element.textContent;
-        if(binding.original?.nodeType===Node.TEXT_NODE) binding.original.data=element.textContent;
+        refreshHistoryListText(binding,element);
       }
       if(pendingCaret) { const caret=pendingCaret; pendingCaret=null; restoreCaret(caret); }
       notify(''); return true;

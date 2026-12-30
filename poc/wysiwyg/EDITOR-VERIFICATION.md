@@ -170,6 +170,15 @@ and Redo. Mermaid label replay no longer depends on diagnostic tracing.
 The R8 Visual variant refuses a preseeded list; its fresh native setup
 records canonical baseline and live Enter/Numbered creation before OS drag.
 
+Round-two R7 correctness adds cylinder-shape refusal for bare Mermaid
+labels, checkbox spacing preservation on unchanged mapped hosts, and
+authored image `data-original-src` synchronization for equivalent paths.
+Standalone checks cover cylinder syntax, adjacent text/image/link refusal,
+and `pic.png` versus `./pic.png`; native cases cover cylinder history,
+task checkbox spacing after Advanced roundtrip, and exact image path
+Undo/Redo. `R7shape`, `R7spacing` and `R7src` each require their specific
+expected failure.
+
 The human/OS runs use a compiled Windows `SendInput` helper to avoid
 PowerShell process overhead between key presses; foreground/notes use a real
 guest Notepad. Physical R11 drag hit tests and trusted held-button movement

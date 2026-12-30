@@ -35,7 +35,7 @@ const click = async selector => {
 };
 const key = async (value, modifiers = 0) => {
   const special = { End:35, Home:36, ArrowLeft:37, ArrowUp:38, ArrowRight:39, ArrowDown:40, Enter:13, Backspace:8, Delete:46, Z:90, Y:89 };
-  const punctuation = { '!': [49, 'Digit1', 8], ' ': [32, 'Space', 0], '-': [189, 'Minus', 0] };
+  const punctuation = { '!': [49, 'Digit1', 8], ' ': [32, 'Space', 0], '-': [189, 'Minus', 0], '.': [190, 'Period', 0], '/': [191, 'Slash', 0] };
   const [punctuationCode, punctuationName, punctuationModifier] = punctuation[value] || [];
   const code = special[value] ?? punctuationCode ?? (value.length === 1 ? value.toUpperCase().charCodeAt(0) : 0);
   if (!code) throw new Error(`Unknown key ${value}`);
@@ -574,6 +574,49 @@ cases.set('contextual-plain-list',async row=>{
   await click(control('redo'));await ready();assert.equal(await exact(),baseline.replace('Alpha','AlRpha'));
   await type('S');await ready();row.source=await exact();assert.equal(row.source,baseline.replace('Alpha','AlRSpha'));
   row.rendered=await page(`(${selector('AlRSpha')})?.textContent`);assert.equal(row.rendered,'AlRSpha');
+});
+cases.set('contextual-task-history',async row=>{
+  await page('historyClear()');const before=await exact(),label='Confirm the document opened in Reading.';
+  const at=before.indexOf(label);assert.ok(at>=0);
+  await focus(selector(label),label.length);await type('Q');await ready();
+  assert.equal(await exact(),before.slice(0,at+label.length)+'Q'+before.slice(at+label.length));
+  await click(control('undo'));await ready();assert.equal(await exact(),before);
+  await click(control('redo'));await ready();assert.equal(await exact(),before.slice(0,at+label.length)+'Q'+before.slice(at+label.length));
+  await advanced();await visual();
+  const state=await page(`(()=>{const row=[...viewer.querySelectorAll('li')].find(n=>n.textContent.includes(${q(label)}));return {box:row?.querySelector('input[type=checkbox]')?.tagName,spacing:row?.childNodes[1]?.data,text:row?.textContent};})()`);
+  row.state=state;assert.equal(state.box,'INPUT');assert.equal(state.spacing,' ');assert.ok(state.text.includes(label+'Q'));
+  await focus(selector(label),label.length+1);await type('R');await ready();
+  assert.equal(await exact(),before.slice(0,at+label.length)+'QR'+before.slice(at+label.length));
+});
+cases.set('contextual-image-path',async row=>{
+  await page('historyClear()');const before=await exact(),expression=`viewer.querySelectorAll('img')[0]`;
+  await page(`(()=>{const e=${expression};e.scrollIntoView({block:'center',behavior:'instant'});e.focus({preventScroll:true});})()`);
+  await key('Enter');await wait('Image dialog','document.querySelector("#wysiwyg-surface dialog")?.open');
+  await page(`(()=>{const e=document.querySelector('#wysiwyg-surface dialog input[name=path]');e.focus();e.setSelectionRange(0,0);})()`);
+  await type('./');await click('#wysiwyg-surface dialog button[type=submit]');await ready();
+  const after=await exact();row.source=after;const expected=before.replace('markaloo-logo.png','<./markaloo-logo.png>');
+  if(after!==expected){let at=0;while(at<after.length&&at<expected.length&&after[at]===expected[at])at++;row.delta={at,actual:after.slice(at-30,at+80),expected:expected.slice(at-30,at+80)};}
+  assert.equal(after,expected,JSON.stringify(row.delta));
+  row.after=await page(`(${expression}).getAttribute('data-original-src')`);assert.equal(row.after,'./markaloo-logo.png');
+  await click(control('undo'));await ready();assert.equal(await exact(),before);
+  row.undo=await page(`(${expression}).getAttribute('data-original-src')`);assert.equal(row.undo,'markaloo-logo.png');
+  await click(control('redo'));await ready();assert.equal(await exact(),after);
+  row.redo=await page(`(${expression}).getAttribute('data-original-src')`);assert.equal(row.redo,'./markaloo-logo.png');
+});
+cases.set('contextual-mermaid-cylinder',async row=>{
+  await advanced();const original=await exact(),at=original.indexOf('A[Reading]'),second=original.indexOf('A[Reading]',at+1);
+  assert.ok(second>at);await raw(second);await page(`markdownEditor.setSelectionRange(${second},${second+'A[Reading]'.length})`);
+  await command('Input.insertText',{text:'A[(Reading)]'});await ready();await visual();
+  const before=await exact();assert.equal(before,original.slice(0,second)+'A[(Reading)]'+original.slice(second+'A[Reading]'.length));
+  await page('historyClear()');await contextualPoint(`document.querySelectorAll('.mermaid-container')[1]`);
+  await click(control('Mermaid'));await wait('Mermaid dialog','mermaidTemplateOverlay.classList.contains("visible")');
+  const body=await page('mermaidTemplateCode.value'),start=body.indexOf('Reading');await page(`mermaidTemplateCode.focus();mermaidTemplateCode.setSelectionRange(${start},${start+7})`);
+  await type('Database replica');await click('#mermaidTemplateInsertBtn');await ready();
+  const after=await exact();assert.equal(after,before.replace('A[(Reading)]','A[(Database replica)]'));
+  await click(control('undo'));await ready();assert.equal(await exact(),before);
+  await click(control('redo'));await ready();assert.equal(await exact(),after);
+  row.rendered=await page(`(()=>{const p=document.querySelectorAll('.mermaid-container')[1];return {text:p?.textContent,svg:!!p?.querySelector('svg')};})()`);
+  assert.equal(row.rendered.svg,true);assert.ok(row.rendered.text.includes('Database replica'));
 });
 async function main(){
   fs.mkdirSync(out,{recursive:true});
