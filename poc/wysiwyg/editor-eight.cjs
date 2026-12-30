@@ -35,7 +35,8 @@ const click = async selector => {
 };
 const key = async (value, modifiers = 0) => {
   const special = { End:35, Home:36, ArrowLeft:37, ArrowUp:38, ArrowRight:39, ArrowDown:40, Enter:13, Backspace:8, Delete:46, Z:90, Y:89 };
-  const punctuation = { '!': [49, 'Digit1', 8], ' ': [32, 'Space', 0], '-': [189, 'Minus', 0], '.': [190, 'Period', 0], '/': [191, 'Slash', 0] };
+  const punctuation = { '!': [49, 'Digit1', 8], ' ': [32, 'Space', 0], '-': [189, 'Minus', 0], '.': [190, 'Period', 0], '/': [191, 'Slash', 0],
+    '(': [57, 'Digit9', 8], ')': [48, 'Digit0', 8], '"': [222, 'Quote', 8] };
   const [punctuationCode, punctuationName, punctuationModifier] = punctuation[value] || [];
   const code = special[value] ?? punctuationCode ?? (value.length === 1 ? value.toUpperCase().charCodeAt(0) : 0);
   if (!code) throw new Error(`Unknown key ${value}`);
@@ -617,6 +618,24 @@ cases.set('contextual-mermaid-cylinder',async row=>{
   await click(control('redo'));await ready();assert.equal(await exact(),after);
   row.rendered=await page(`(()=>{const p=document.querySelectorAll('.mermaid-container')[1];return {text:p?.textContent,svg:!!p?.querySelector('svg')};})()`);
   assert.equal(row.rendered.svg,true);assert.ok(row.rendered.text.includes('Database replica'));
+});
+cases.set('contextual-mermaid-parentheses',async row=>{
+  await advanced();const original=await exact(),at=original.indexOf('A[Reading]'),second=original.indexOf('A[Reading]',at+1);
+  assert.ok(second>at);await raw(second);await page(`markdownEditor.setSelectionRange(${second},${second+'A[Reading]'.length})`);
+  await command('Input.insertText',{text:'A[Database replica]'});await ready();
+  const baseline=await exact(),invalid='A[DB (x)]',start=baseline.indexOf('A[Database replica]')+'A['.length;
+  await raw(start);await page(`markdownEditor.setSelectionRange(${start},${start+'Database replica'.length})`);
+  await type('DB (x)');await ready();
+  const source=await exact();assert.equal(source,baseline.replace('A[Database replica]',invalid));
+  await wait('Mermaid syntax error',`(()=>{const p=document.querySelectorAll('.mermaid-container')[1],s=p?.querySelector('svg');return s?.getAttribute('aria-roledescription')==='error'||p?.querySelector('.mermaid-error')||p?.textContent.includes('Syntax error');})()`);
+  row.rendered=await page(`(()=>{const p=document.querySelectorAll('.mermaid-container')[1],s=p?.querySelector('svg'),key=p?.querySelector('pre')?.dataset.mermaidSrc;const cache=key&&mermaidSvgCache.get(key);return {text:p?.textContent,role:s?.getAttribute('aria-roledescription'),key,cache:cache??null};})()`);
+  assert.ok(row.rendered.role==='error'||row.rendered.text.includes('Syntax error'),JSON.stringify(row.rendered));
+  assert.ok(!row.rendered.cache||!row.rendered.cache.includes('Database replica'),JSON.stringify(row.rendered));
+  assert.ok(!row.rendered.cache||row.rendered.cache.includes('error')||row.rendered.cache.includes('Syntax'),JSON.stringify(row.rendered));
+  await raw(start);await key('"');await raw(start+7);await key('"');await ready();
+  await wait('quoted Mermaid label',`(()=>{const p=document.querySelectorAll('.mermaid-container')[1],s=p?.querySelector('svg');return s?.getAttribute('aria-roledescription')!=='error'&&p?.textContent.includes('DB (x)');})()`);
+  row.quoted=await page(`(()=>{const p=document.querySelectorAll('.mermaid-container')[1],s=p?.querySelector('svg');return {role:s?.getAttribute('aria-roledescription'),text:p?.textContent};})()`);
+  assert.notEqual(row.quoted.role,'error');assert.ok(row.quoted.text.includes('DB (x)'));
 });
 async function main(){
   fs.mkdirSync(out,{recursive:true});

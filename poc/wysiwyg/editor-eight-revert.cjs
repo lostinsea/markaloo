@@ -17,7 +17,7 @@ const cases = {
   R7list: ['renderer.js', 'contextual-bullet-90', 'if (visualRendered?.source===reverse.source && canPatchVisualProjection(fileOpenSequence,visualRendered,reverse.source))', 'if (false && visualRendered?.source===reverse.source && canPatchVisualProjection(fileOpenSequence,visualRendered,reverse.source))'],
   R7spacing: ['markaloo.mjs', 'contextual-task-history', 'binding.original.data=prefix+element.textContent;', 'binding.original.data=element.textContent;'],
   R7src: ['renderer.js', 'contextual-image-path', "if(staged.image.hasAttribute('data-original-src')) image.setAttribute('data-original-src',staged.image.getAttribute('data-original-src'));", "if(false) image.setAttribute('data-original-src',staged.image.getAttribute('data-original-src'));"],
-  R7shape: ['renderer.js', 'contextual-mermaid-cylinder', "if ((!quoted.test(oldLines[index]) && old[2].startsWith('(')", "if (false && (!quoted.test(oldLines[index]) && old[2].startsWith('(')"],
+  R7shape: ['renderer.js', 'contextual-mermaid-cylinder', 'const bare = /^\\s*([A-Za-z_][\\w-]*)\\s*\\[([A-Za-z0-9 _.,:;!?-]+)\\](.*)$/;', 'const bare = /^\\s*([A-Za-z_][\\w-]*)\\s*\\[([A-Za-z0-9 _.,:;!?()-]+)\\](.*)$/;'],
   R8: ['source.mjs', 'numbered-eight', 'const finish = to + (preceding && next ? next.length : ending.length);', 'const finish = to + ending.length;'],
 };
 const id = process.argv[2], spec = cases[id];

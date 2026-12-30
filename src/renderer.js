@@ -7623,12 +7623,10 @@ function patchAdvancedMermaidLabel(pre, svg, before, source, range) {
   if (changed.length !== 1) return false;
   const index = changed[0];
   const quoted = /^\s*([A-Za-z_][\w-]*)\s*\["([A-Za-z0-9 _.,:;!?()-]+)"\](.*)$/;
-  const bare = /^\s*([A-Za-z_][\w-]*)\s*\[([A-Za-z0-9 _.,:;!?()-]+)\](.*)$/;
+  const bare = /^\s*([A-Za-z_][\w-]*)\s*\[([A-Za-z0-9 _.,:;!?-]+)\](.*)$/;
   const old = quoted.exec(oldLines[index]) || bare.exec(oldLines[index]);
   const next = quoted.exec(newLines[index]) || bare.exec(newLines[index]);
   if (!old || !next || old[1] !== next[1] || old[3] !== next[3] || old[2] === next[2]) return false;
-  if ((!quoted.test(oldLines[index]) && old[2].startsWith('(') && old[2].endsWith(')')) ||
-      (!quoted.test(newLines[index]) && next[2].startsWith('(') && next[2].endsWith(')'))) return false;
   const declarations = line => [...line.matchAll(/([A-Za-z_][\w-]*)\s*(?=\[|\(|\{|\>|@\{)/g)]
     .filter(match => match[1] === old[1]);
   if (declarations(oldLines[index]).length !== 1 || declarations(newLines[index]).length !== 1) return false;

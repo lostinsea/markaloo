@@ -729,14 +729,17 @@ test('140 image history synchronizes authored relative src when resolved paths m
   assert.equal(attrs.get('data-original-src'),'./pic.png');
 });
 
-test('140 Mermaid history refuses cylinder syntax masquerading as a bare rectangle label', () => {
+test('140 Mermaid history refuses cylinder syntax and embedded unquoted parentheses', () => {
   const method=between(renderer,'function patchAdvancedMermaidLabel(','function patchVisualContextHistory(');
   const context=vm.createContext({window:{}});
   vm.runInContext(`${method}\nglobalThis.run=patchAdvancedMermaidLabel;`,context);
   const svg={querySelectorAll:()=>{throw new Error('shape syntax must be refused before SVG lookup');}};
-  for(const [before,after] of [['A[(DB)]','A[Database replica]'],['A[(DB)]','A[(DBQ)]']]) {
+  for(const [before,after] of [['A[(DB)]','A[Database replica]'],['A[(DB)]','A[(DBQ)]'],
+    ['A[Load]','A[Load(]'],['A[Load]','A[Load (x)]'],['A[Database replica]','A[DB (x)]']]) {
     assert.equal(context.run(null,svg,before,after,{from:0,to:before.length}),false);
   }
+  const quoted={querySelectorAll:()=>{throw new Error('quoted SVG lookup reached');}};
+  assert.throws(()=>context.run(null,quoted,'A["Load"]','A["Load (x)"]',{from:0,to:'A["Load"]'.length}),/quoted SVG lookup reached/);
 });
 
 test('140 mapped history preserves checkbox spacing and leaves unchanged saved text alone', () => {

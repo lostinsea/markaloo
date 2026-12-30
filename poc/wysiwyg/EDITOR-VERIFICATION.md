@@ -179,6 +179,12 @@ task checkbox spacing after Advanced roundtrip, and exact image path
 Undo/Redo. `R7shape`, `R7spacing` and `R7src` each require their specific
 expected failure.
 
+The final Mermaid review also excludes every unquoted parenthesis from
+the bare rectangle-label path, including `A[Load(]` and `A[DB (x)]`.
+The native fallback reports Mermaid's syntax error and never caches the
+old successful label under the invalid source; quoting `A["DB (x)"]`
+renders normally. Quoted labels retain parentheses.
+
 The human/OS runs use a compiled Windows `SendInput` helper to avoid
 PowerShell process overhead between key presses; foreground/notes use a real
 guest Notepad. Physical R11 drag hit tests and trusted held-button movement
