@@ -427,8 +427,11 @@ function updateStatus(report) {
 
 function refresh(report, out) {
   updateStatus(report);
-  fs.writeFileSync(path.join(out, 'matrix.json'), JSON.stringify(report, null, 2) + '\n');
-  fs.writeFileSync(path.join(out, 'matrix.md'), markdown(report));
+  for (const [name, contents] of [['matrix.json', JSON.stringify(report, null, 2) + '\n'], ['matrix.md', markdown(report)]]) {
+    const destination = path.join(out, name), temporary = path.join(out, `.${name}.${process.pid}.tmp`);
+    fs.writeFileSync(temporary, contents);
+    fs.renameSync(temporary, destination);
+  }
 }
 
 function environmentMode(platform, env, username) {

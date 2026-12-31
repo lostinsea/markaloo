@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const vm = require('node:vm');
 const { EventEmitter, once } = require('node:events');
 const { PassThrough } = require('node:stream');
@@ -15,6 +16,21 @@ const scenario = registry.scenarios.find(item => item.name === 'new-table-start'
 const sample = { label: 'start', outer: 10, mutation: 3, anyMutation: 2, targetMutation: 4,
   targetMounted: true, target: true, hit: true, raf: 8, roots: 0, mutationTimeout: false };
 const passing = () => ({ name: scenario.name, status: 'PASS', steps: [sample] });
+
+test('matrix artifacts replace atomically and remain parseable across refreshes', () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'markaloo-matrix-'));
+  try {
+    const report = { version: 1, config: { zooms: [140], repeats: 1 }, entries: [] };
+    matrix.refresh(report, out);
+    report.status = 'BLOCKED';
+    matrix.refresh(report, out);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'matrix.json'), 'utf8')).status, 'PASS');
+    assert.match(fs.readFileSync(path.join(out, 'matrix.md'), 'utf8'), /Native editor matrix/);
+    assert.deepEqual(fs.readdirSync(out).sort(), ['matrix.json', 'matrix.md']);
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
 
 test('registry and filters reject missing and contradictory selections', () => {
   matrix.validateRegistry();

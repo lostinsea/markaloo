@@ -7116,8 +7116,8 @@ const REVERTS = [
     to: "const splice = false && insertion ? visualContextInsertionSplice(session.exact, candidate,",
     also: [{
       file: path.join(ROOT, "src", "renderer.js"),
-      from: "const splice = mode === 'insert' ? visualContextInsertionSplice(visual.exact, candidate,",
-      to: "const splice = false && mode === 'insert' ? visualContextInsertionSplice(visual.exact, candidate,",
+      from: "const splice = mode === 'insert' ? visualContextInsertionSplice(visual.exact, edited,",
+      to: "const splice = false && mode === 'insert' ? visualContextInsertionSplice(visual.exact, edited,",
     }],
     expect: [/^ordinary Table Apply Undo Redo Delete restores the exact NO_BULLET marker$/,
       /^ordinary Mermaid Apply Undo Redo Delete restores the exact NO_BULLET marker$/,
