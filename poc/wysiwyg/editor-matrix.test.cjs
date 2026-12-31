@@ -106,6 +106,37 @@ test('first duplicate table R1 is a permanent native matrix case', () => {
   assert.doesNotMatch(source, /start:performance\.now\(\)/);
 });
 
+test('R1 calibrates trusted glyph endpoints without relaxing exact selection', () => {
+  const file=path.join(__dirname,'editor-eight.cjs'),original=fs.readFileSync(file,'utf8');
+  const from=original.indexOf('const page = async expression => {'),end=original.indexOf('\n};',from)+3;
+  assert.ok(from>=0&&end>from);
+  const code=(original.slice(0,from)+'const page = expression => globalThis.fakePage(expression);'+original.slice(end))
+    .replace('main().catch(e=>{console.error(e);process.exitCode=1;});','globalThis.probe=r1DragPoint;');
+  let expression;
+  const context={require,__dirname,process,console,setTimeout,clearTimeout,Buffer,fakePage:async value=>{expression=value;return 'probe';}};
+  vm.runInNewContext(code,context,{filename:file});
+  const run=async (end=false, affinity=false)=>{
+    await context.probe('cell',end?24:19,end);
+    const text={nodeType:3,data:'Duplicate row 001, field 03, review state pending',length:49};
+    const cell={contains:target=>target===cell,scrollIntoView(){}};
+    const range=()=>{let from=0,to=0;return {setStart(n,o){from=o;},setEnd(n,o){to=o;},collapse(){to=from;},
+      getBoundingClientRect(){return from===to?{left:800,right:800,top:100,bottom:120,height:20}:{left:800,right:812,top:100,bottom:120,height:20};}};};
+    const document={createTreeWalker:()=>{let done=false;return {nextNode:()=>done?null:(done=true,text)};},createRange:range,
+      elementFromPoint:()=>cell,caretPositionFromPoint:(x)=>({offsetNode:text,offset:affinity&&x===798?20:affinity&&x===799?19:affinity&&x===812?25:end?(x===810?24:25):(x===798?19:20)})};
+    const native={cell,document,NodeFilter:{SHOW_TEXT:4},Node:{TEXT_NODE:3},Math};
+    return vm.runInNewContext(expression,native);
+  };
+  return (async()=>{
+    const a=await run(),b=await run(true);
+    assert.equal(a.chosen.offset,19);assert.equal(b.chosen.offset,24);
+    assert.equal(a.chosen.delta,-2);assert.equal(b.chosen.delta,-2);
+    const hostedStart=await run(false,true),hostedEnd=await run(true,true);
+    assert.equal(hostedStart.chosen.offset,19);assert.equal(hostedEnd.chosen.offset,24);
+    assert.ok(hostedStart.chosen.delta>=-2);assert.ok(hostedEnd.chosen.delta<=0);
+    assert.match(original,/assert\.equal\(row\.selection\.selection,'field'/);
+  })();
+});
+
 test('R1 gates every trusted key and retains its aggregate as diagnostic only', () => {
   const item = registry.scenarios.find(entry => entry.name === 'table-middle-empty-r1');
   const second = registry.scenarios.find(entry => entry.name === 'table-middle-empty-r1-second');

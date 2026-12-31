@@ -105,6 +105,10 @@ the 18-key aggregate wall/RAF timing and viewer-root count in the row and
 matrix JSON/Markdown; it is not a gated single interaction, because it spans
 18 separate key events and includes sequential driver overhead. The aggregate
 must still prove its mounted target and zero roots.
+R1 calibrates each trusted drag endpoint against the actual glyph and caret
+offset: Chromium can round a boundary to a neighboring character on a hosted
+viewport. It retains the chosen points and probe candidates but still requires
+the exact native selection `field`, not a trimmed or fuzzy match.
 
 ## Growing the matrix
 

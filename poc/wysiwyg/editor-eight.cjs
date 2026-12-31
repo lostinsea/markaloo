@@ -114,6 +114,7 @@ const os = (mode,args=[]) => execFileSync(process.env.EIGHT_OS_EXE||path.join(__
 const osPoint = async (expression, offset=0, end=false) => {
   return page(`(()=>{const e=${expression};if(!e)throw Error('missing OS R1 target');e.scrollIntoView({block:'center',behavior:'instant'});const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n,left=${offset};while(n=w.nextNode()){if(left<=n.length)break;left-=n.length;}if(!n){n=e;left=0;}const r=document.createRange();r.setStart(n,left);r.collapse(true);const b=r.getBoundingClientRect(),x=Math.round(${end}?b.right:b.left),y=Math.round(b.top+b.height/2),hit=document.elementFromPoint(x,y),caret=document.caretPositionFromPoint(x,y);return {x,y,hit:hit?.tagName,hitText:hit?.textContent?.slice(0,60),caret:caret?.offsetNode?.parentElement?.tagName,offset:caret?.offset,node:n.nodeType===Node.TEXT_NODE?n.data:null,nodeOffset:left};})()`);
 };
+const r1DragPoint = (expression,offset,end=false) => page(`(()=>{const e=${expression};if(!e)throw Error('missing R1 glyph target');e.scrollIntoView({block:'center',behavior:'instant'});const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n,left=${offset};while(n=w.nextNode()){if(left<=n.length)break;left-=n.length;}if(!n||n.nodeType!==Node.TEXT_NODE)throw Error('missing R1 glyph text');const boundary=document.createRange();boundary.setStart(n,left);boundary.collapse(true);const b=boundary.getBoundingClientRect(),glyph=document.createRange();const at=${end}?left-1:left;if(at<0||at>=n.length)throw Error('missing R1 glyph');glyph.setStart(n,at);glyph.setEnd(n,at+1);const g=glyph.getBoundingClientRect(),y=Math.round(b.top+b.height/2),origin=${end}?g.right:g.left,steps=${end}?[-2,-1,0,-3,1,2]:[-2,-1,0,1,2,3];const probes=steps.map(delta=>{const x=Math.round(origin+delta),h=document.elementFromPoint(x,y),c=document.caretPositionFromPoint(x,y);return {delta,x,y,hit:h?.tagName,caret:c?.offsetNode?.parentElement?.tagName,offset:c?.offset,node:c?.offsetNode===n,inside:e.contains(h),glyph:{left:g.left,right:g.right,top:g.top,bottom:g.bottom},boundary:{left:b.left,right:b.right,top:b.top,bottom:b.bottom}};});const chosen=probes.find(p=>p.inside&&p.node&&p.offset===left);return {chosen,probes,node:n.data,nodeOffset:left,expected:left};})()`);
 const osMouse = (window,p,flags) => os('mouse',['-X',String(window.x+p.x),'-Y',String(window.y+p.y),'-Flags',String(flags)]);
 const osClickAt = async p => {const window=await osFocus();osMouse(window,p,0);await delay(100);osMouse(window,p,2);await delay(80);osMouse(window,p,4);await delay(100);};
 const osDbl = async p => {
@@ -951,7 +952,11 @@ for(const index of [0,1]) cases.set(index===0?'table-middle-empty-r1':'table-mid
   const cellState=()=>page(`(()=>{const e=${target},s=getSelection(),n=s.focusNode?.nodeType===Node.ELEMENT_NODE?s.focusNode:s.focusNode?.parentElement;return {html:e.innerHTML,text:e.textContent,selection:s.toString(),caret:s.focusOffset,tag:n?.tagName,active:document.activeElement===e,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
   const clickAt=async p=>{for(const [type,button,buttons] of [['mouseMoved','none',0],['mousePressed','left',1],['mouseReleased','left',0]])await command('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button,buttons,clickCount:type==='mouseMoved'?0:1});};
   const start=old.indexOf('field'),end=start+5;
-  const a=await osPoint(target,start),b=await osPoint(target,end,true);
+  const startGlyph=await r1DragPoint(target,start),endGlyph=await r1DragPoint(target,end,true);
+  row.glyphs={start:startGlyph,end:endGlyph};
+  const a=startGlyph.chosen,b=endGlyph.chosen;
+  assert.ok(a&&b,JSON.stringify(row.glyphs));
+  assert.equal(a.offset,start);assert.equal(b.offset,end);
   assert.ok(a.hit==='TD'||a.hit==='LI'||a.hit==='SPAN');assert.ok(b.hit==='TD'||b.hit==='LI'||b.hit==='SPAN');
   await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:a.x,y:a.y,button:'none',buttons:0});
   await command('Input.dispatchMouseEvent',{type:'mousePressed',x:a.x,y:a.y,button:'left',buttons:1,clickCount:1});
