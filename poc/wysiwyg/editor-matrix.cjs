@@ -721,6 +721,7 @@ async function run(config, selected) {
           Object.assign(env, { EIGHT_OUT: runDir, EIGHT_FIXTURE: root, EIGHT_EXE: exe, EIGHT_OS_EXE: human,
             EIGHT_PORT: String(port), EIGHT_ZOOM: String(entry.zoom), EIGHT_CASE: entry.name });
           if (phase === 'warm') env.EIGHT_WARM = '1';
+          if (process.env.EIGHT_VIEWPORT) env.EIGHT_VIEWPORT = process.env.EIGHT_VIEWPORT;
           if (!report.helper.sha256) env.EIGHT_NO_OS = '1';
           if (app) {
             env.EIGHT_APP = app;

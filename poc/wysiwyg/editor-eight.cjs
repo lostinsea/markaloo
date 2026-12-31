@@ -276,6 +276,16 @@ async function open(name, reuse = false) {
   if(zoom!==100){await click('#menuBtn');await click('#viewBtn');for(let i=0;i<15&&await page('zoomLevel')!==zoom;i++)await click('#zoomIn');await click('#menuBtn');}
   assert.equal(await page('zoomLevel'),zoom);
   await wait('initial visual', '!!visualSurface&&!!document.querySelector("#wysiwyg-surface")?.getClientRects().length');
+  if(process.env.EIGHT_VIEWPORT) {
+    const match=/^(\d+)x(\d+)$/.exec(process.env.EIGHT_VIEWPORT);
+    if(!match)throw Error('EIGHT_VIEWPORT must be WIDTHxHEIGHT');
+    const width=Number(match[1]),height=Number(match[2]);
+    if(width<900||height<600)throw Error('EIGHT_VIEWPORT is below the native matrix minimum');
+    await command('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    const measured=await page('({width:innerWidth,height:innerHeight,screenWidth:screen.availWidth,screenHeight:screen.availHeight})');
+    if(activeRow)activeRow.viewport=measured;
+    assert.equal(measured.width,width);assert.equal(measured.height,height);
+  }
 }
 async function close() { if(socket){socket.close();socket=null;} if(child){child.kill();child=null;} await delay(600); }
 const cases = new Map();
@@ -720,6 +730,22 @@ async function captureEmptyListTarget() {
   const found=await page(`(()=>{const s=getSelection(),n=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement;window.qaEmptyOriginal=n?.closest('li');return {tag:window.qaEmptyOriginal?.tagName,text:window.qaEmptyOriginal?.textContent.trim(),mounted:!!window.qaEmptyOriginal?.isConnected&&viewer.contains(window.qaEmptyOriginal)};})()`);
   assert.deepEqual(found,{tag:'LI',text:'',mounted:true});
 }
+async function emptyListEndpoint(row,label) {
+  const target=exactSelector(label),e=await page(`(()=>{const e=${target};return e?{tag:e.tagName,text:e.textContent,editable:e.isContentEditable}:null;})()`);
+  assert.deepEqual(e,{tag:'SPAN',text:label,editable:true},JSON.stringify(e));
+  await caret(target,1);await key('End');
+  const witness=()=>page(`(()=>{const e=${target},s=getSelection(),n=s.focusNode,r=document.createRange();if(!e?.contains(n))return {inside:false,tag:n?.nodeName,offset:s.focusOffset};r.selectNodeContents(e);r.setEnd(n,s.focusOffset);return {inside:true,tag:n?.nodeName,offset:s.focusOffset,logical:r.toString().length,expected:e.textContent.length,collapsed:s.isCollapsed,active:document.activeElement===e,rects:[...r.getClientRects()].map(b=>({left:b.left,right:b.right,top:b.top,bottom:b.bottom}))};})()`);
+  row.endpoint={end:await witness()};
+  if(!row.endpoint.end.inside||row.endpoint.end.logical!==label.length||!row.endpoint.end.collapsed) {
+    // End follows a visual wrapped line in narrow hosted viewports; setup must
+    // reach the authored end before Enter, not split before the trailing word.
+    await focus(target,label.length);
+    row.endpoint.corrected=await witness();
+  }
+  const point=row.endpoint.corrected||row.endpoint.end;
+  assert.equal(point.inside,true,JSON.stringify(row.endpoint));assert.equal(point.logical,label.length,JSON.stringify(row.endpoint));
+  assert.equal(point.collapsed,true,JSON.stringify(row.endpoint));assert.equal(point.active,true,JSON.stringify(row.endpoint));
+}
 async function emptyListWitness(row,sample,expectedSource,neighborText) {
   const proof=await page(`(()=>{const active=document.activeElement,s=getSelection(),neighbor=${row.name==='empty-second-child'?"active?.previousElementSibling":row.name==='empty-first-link'?"active?.nextSibling":"active"};return {kind:'empty-list-toolbar',caseName:${q(row.name)},originalTag:window.qaEightTarget?.tagName??null,originalDetached:!window.qaEightTarget?.isConnected,distinct:!!neighbor&&neighbor!==window.qaEightTarget,neighborTag:neighbor?.nodeType===Node.ELEMENT_NODE?neighbor.tagName:null,neighborText:neighbor?.textContent?.trim()??null,neighborMounted:!!neighbor?.isConnected&&viewer.contains(neighbor),activeMounted:!!active?.isConnected&&viewer.contains(active),caretCollapsed:s.isCollapsed,caretInActive:!!active&&(s.anchorNode===active||active.contains(s.anchorNode))};})()`);
   proof.sourceExact=await exact()===expectedSource;
@@ -734,7 +760,7 @@ async function emptyListWitness(row,sample,expectedSource,neighborText) {
 cases.set('empty-bullet', async row => {
   const baseline=await exact();
   row.baseline=baseline;
-  await caret(selector('Bullet 008: inspect'),1); await key('End'); await key('Enter'); await ready();
+  await emptyListEndpoint(row,'Bullet 008: inspect this entry before moving to the next block.'); await key('Enter'); await ready();
   row.before=await listState(); assert.equal(row.before.li,'LI'); assert.equal(row.before.text,'');
   const before=await exact(); row.beforeSource=before; row.sourceBefore=before.slice(before.indexOf('- Bullet 008'),before.indexOf('- Bullet 009')+65);
   const seam='    - Deeper observation\n- Bullet 009';
@@ -749,7 +775,7 @@ cases.set('empty-bullet', async row => {
 cases.set('empty-numbered', async row => {
   const baseline=await exact();
   row.baseline=baseline;
-  await caret(selector('Step 008: record'),1); await key('End'); await key('Enter'); await ready();
+  await emptyListEndpoint(row,'Step 008: record the editing result and check Undo.'); await key('Enter'); await ready();
   row.before=await listState(); assert.equal(row.before.li,'LI'); assert.equal(row.before.text,'');
   const before=await exact(); row.beforeSource=before; const a=before.indexOf('Step 008'), b=before.indexOf('Step 009',a); row.sourceBefore=before.slice(a,b+60);
   const seam='     2. Compare the second result\n9. Step 009';

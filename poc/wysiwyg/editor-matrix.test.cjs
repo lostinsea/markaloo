@@ -82,6 +82,9 @@ test('native harness verifies visible click hits, Visual host readiness and list
   assert.match(source, /b\.y<b\.inner\.height/);
   assert.match(source, /if\(!await page\('isEditMode'\)\) await click\('#openEditorBtn'\)/);
   assert.doesNotMatch(source, /await click\('#toggleEdit'\)/);
+  assert.match(source, /row\.endpoint\.corrected=await witness\(\)/);
+  assert.match(source, /point\.logical,label\.length/);
+  assert.match(source, /Emulation\.setDeviceMetricsOverride/);
 });
 
 test('first duplicate table R1 is a permanent native matrix case', () => {

@@ -109,6 +109,13 @@ R1 calibrates each trusted drag endpoint against the actual glyph and caret
 offset: Chromium can round a boundary to a neighboring character on a hosted
 viewport. It retains the chosen points and probe candidates but still requires
 the exact native selection `field`, not a trimmed or fuzzy match.
+The empty bullet/numbered cases prove the exact mounted text endpoint before
+trusted Enter. Hosted narrow viewports can wrap the label so End reaches a
+visual line end; setup then restores the authored end explicitly and records
+both endpoints. The empty insertion and toolbar behavior remain exact.
+Set `EIGHT_VIEWPORT=1008x681` to reproduce a hosted narrow viewport in
+Sandbox without reducing the minimum native geometry; it is recorded in the
+case row. The default remains the normal guest viewport.
 
 ## Growing the matrix
 
