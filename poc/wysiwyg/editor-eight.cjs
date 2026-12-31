@@ -263,8 +263,8 @@ async function open(name, reuse = false) {
   assert.ok(measured.width>=900&&measured.height>=600,`Native viewport too small: ${JSON.stringify(measured)}`);
   await wait('fixture', `currentFilePath===${q(file)}&&!!document.querySelector('#viewer h1')`);
   await wait('initial surface','!!visualSurface&&!readingRenderCompletion');
-  if(!await page('isEditMode')) await click('#toggleEdit'); await delay(800);
   if(!await page('isEditMode')) await click('#openEditorBtn');
+  await wait('editor open','isEditMode===true');
   if(zoom!==100){await click('#menuBtn');await click('#viewBtn');for(let i=0;i<15&&await page('zoomLevel')!==zoom;i++)await click('#zoomIn');await click('#menuBtn');}
   assert.equal(await page('zoomLevel'),zoom);
   await wait('initial visual', '!!visualSurface&&!!document.querySelector("#wysiwyg-surface")?.getClientRects().length');

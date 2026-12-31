@@ -80,6 +80,8 @@ test('native harness verifies visible click hits, Visual host readiness and list
   assert.match(source, /viewer\.querySelector\("\[contenteditable=true\]"\)/);
   assert.match(source, /s\.currentCSSZoom\|\|1/);
   assert.match(source, /b\.y<b\.inner\.height/);
+  assert.match(source, /if\(!await page\('isEditMode'\)\) await click\('#openEditorBtn'\)/);
+  assert.doesNotMatch(source, /await click\('#toggleEdit'\)/);
 });
 
 test('first duplicate table R1 is a permanent native matrix case', () => {
