@@ -85,6 +85,40 @@ test('native harness verifies visible click hits, Visual host readiness and list
   assert.match(source, /row\.endpoint\.corrected=await witness\(\)/);
   assert.match(source, /point\.logical,label\.length/);
   assert.match(source, /Emulation\.setDeviceMetricsOverride/);
+  assert.match(source, /assert\.equal\(wrappedEmptyListEnd\(row\.endpoint\.end,label\),true/);
+});
+
+test('empty list End correction requires mounted, collapsed, wrapped glyph geometry', () => {
+  const file=path.join(__dirname,'editor-eight.cjs'),original=fs.readFileSync(file,'utf8');
+  const code=original.replace('main().catch(e=>{console.error(e);process.exitCode=1;});','globalThis.probe=wrappedEmptyListEnd;');
+  const context={require,__dirname,process,console,setTimeout,clearTimeout,Buffer};
+  vm.runInNewContext(code,context,{filename:file});
+  const point={inside:true,active:true,collapsed:true,logical:52,previous:{top:100,height:20},next:{top:120,height:20},caret:{top:100,height:20}};
+  const label='x'.repeat(63);
+  assert.equal(context.probe(point,label),true);
+  for(const change of [{inside:false},{active:false},{collapsed:false},{logical:1},{logical:63},
+    {previous:null},{next:{top:100,height:20}},{caret:{top:120,height:20}},{caret:{top:100,height:0}}]) {
+    assert.equal(!!context.probe({...point,...change},label),false,JSON.stringify(change));
+  }
+});
+
+test('matrix reports requested viewport and each native trial viewport', () => {
+  const previous=process.env.EIGHT_VIEWPORT;
+  try {
+    delete process.env.EIGHT_VIEWPORT;
+    assert.equal(matrix.options([]).viewport,null);
+    process.env.EIGHT_VIEWPORT='1008x681';
+    assert.equal(matrix.options([]).viewport,'1008x681');
+    process.env.EIGHT_VIEWPORT='899x681';
+    assert.throws(()=>matrix.options([]),/EIGHT_VIEWPORT/);
+  } finally {
+    if(previous===undefined)delete process.env.EIGHT_VIEWPORT;else process.env.EIGHT_VIEWPORT=previous;
+  }
+  const report={status:'PASS',config:{zooms:[140],repeats:1,viewport:'1008x681'},entries:[]};
+  assert.match(matrix.markdown(report),/Viewport override: 1008x681/);
+  assert.match(matrix.markdown({...report,config:{...report.config,viewport:null}}),/Viewport override: default guest\/host viewport/);
+  const source=fs.readFileSync(path.join(__dirname,'editor-matrix.cjs'),'utf8');
+  assert.match(source,/if \(row\.viewport\) record\.viewport = row\.viewport/);
 });
 
 test('first duplicate table R1 is a permanent native matrix case', () => {

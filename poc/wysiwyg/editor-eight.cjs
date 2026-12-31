@@ -286,6 +286,7 @@ async function open(name, reuse = false) {
     if(activeRow)activeRow.viewport=measured;
     assert.equal(measured.width,width);assert.equal(measured.height,height);
   }
+  if(activeRow)activeRow.viewport=await page('({width:innerWidth,height:innerHeight,screenWidth:screen.availWidth,screenHeight:screen.availHeight})');
 }
 async function close() { if(socket){socket.close();socket=null;} if(child){child.kill();child=null;} await delay(600); }
 const cases = new Map();
@@ -730,15 +731,20 @@ async function captureEmptyListTarget() {
   const found=await page(`(()=>{const s=getSelection(),n=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement;window.qaEmptyOriginal=n?.closest('li');return {tag:window.qaEmptyOriginal?.tagName,text:window.qaEmptyOriginal?.textContent.trim(),mounted:!!window.qaEmptyOriginal?.isConnected&&viewer.contains(window.qaEmptyOriginal)};})()`);
   assert.deepEqual(found,{tag:'LI',text:'',mounted:true});
 }
+const wrappedEmptyListEnd = (point,label) => point.inside&&point.active&&point.collapsed&&point.logical>1&&point.logical<label.length&&
+  point.previous?.height>0&&point.next?.height>0&&point.caret?.height>0&&
+  point.next.top-point.previous.top>=Math.min(point.previous.height,point.next.height)*0.5&&
+  Math.abs(point.caret.top-point.previous.top)<=Math.max(2,point.previous.height/4);
 async function emptyListEndpoint(row,label) {
   const target=exactSelector(label),e=await page(`(()=>{const e=${target};return e?{tag:e.tagName,text:e.textContent,editable:e.isContentEditable}:null;})()`);
   assert.deepEqual(e,{tag:'SPAN',text:label,editable:true},JSON.stringify(e));
   await caret(target,1);await key('End');
-  const witness=()=>page(`(()=>{const e=${target},s=getSelection(),n=s.focusNode,r=document.createRange();if(!e?.contains(n))return {inside:false,tag:n?.nodeName,offset:s.focusOffset};r.selectNodeContents(e);r.setEnd(n,s.focusOffset);return {inside:true,tag:n?.nodeName,offset:s.focusOffset,logical:r.toString().length,expected:e.textContent.length,collapsed:s.isCollapsed,active:document.activeElement===e,rects:[...r.getClientRects()].map(b=>({left:b.left,right:b.right,top:b.top,bottom:b.bottom}))};})()`);
+  const witness=()=>page(`(()=>{const e=${target},s=getSelection(),n=s.focusNode,r=document.createRange();if(!e?.contains(n))return {inside:false,tag:n?.nodeName,offset:s.focusOffset};r.selectNodeContents(e);r.setEnd(n,s.focusOffset);const logical=r.toString().length,text=e.firstChild,rect=(a,b)=>{const g=document.createRange();g.setStart(text,a);if(b===a)g.collapse(true);else g.setEnd(text,b);const bounds=[...g.getClientRects()].find(q=>q.height>0)||g.getBoundingClientRect();return {left:bounds.left,right:bounds.right,top:bounds.top,bottom:bounds.bottom,height:bounds.height};};let previous=logical-1,next=logical;if(text?.nodeType===Node.TEXT_NODE){while(previous>0&&/\\s/.test(text.data[previous]))previous--;while(next<text.length-1&&/\\s/.test(text.data[next]))next++;}const geometry=text?.nodeType===Node.TEXT_NODE?{previous:previous>=0?rect(previous,previous+1):null,next:next<text.length?rect(next,next+1):null,caret:rect(logical,logical)}:{};return {inside:true,tag:n?.nodeName,offset:s.focusOffset,logical,expected:e.textContent.length,collapsed:s.isCollapsed,active:document.activeElement===e,...geometry};})()`);
   row.endpoint={end:await witness()};
-  if(!row.endpoint.end.inside||row.endpoint.end.logical!==label.length||!row.endpoint.end.collapsed) {
+  if(row.endpoint.end.inside&&row.endpoint.end.active&&row.endpoint.end.collapsed&&row.endpoint.end.logical!==label.length) {
     // End follows a visual wrapped line in narrow hosted viewports; setup must
     // reach the authored end before Enter, not split before the trailing word.
+    assert.equal(wrappedEmptyListEnd(row.endpoint.end,label),true,JSON.stringify(row.endpoint));
     await focus(target,label.length);
     row.endpoint.corrected=await witness();
   }

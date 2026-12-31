@@ -17,7 +17,12 @@ const inside = (parent, child) => {
 function options(args) {
   const ci = process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true';
   const localId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-  const result = { mode: 'run', zooms: registry.zooms, repeats: 3,
+  const viewport = process.env.EIGHT_VIEWPORT || null;
+  if (viewport) {
+    const match = /^(\d+)x(\d+)$/.exec(viewport);
+    if (!match || Number(match[1]) < 900 || Number(match[2]) < 600) throw Error('EIGHT_VIEWPORT must be WIDTHxHEIGHT (at least 900x600)');
+  }
+  const result = { mode: 'run', zooms: registry.zooms, repeats: 3, viewport,
     out: ci ? path.join('ci-test-results', 'editor-matrix') : path.join('tmp', 'editor-matrix', localId) };
   const seen = new Set();
   for (const arg of args) {
@@ -407,6 +412,7 @@ function markdown(report) {
     '# Native editor matrix', '',
     `Status: **${report.status}**. Fixture SHA-256: \`${registry.fixture.sha256}\`.`,
     `Zooms: ${report.config.zooms.join(', ')}. Repeats per phase: ${report.config.repeats}.`,
+    `Viewport override: ${report.config.viewport || 'default guest/host viewport'}.`,
     'Cold trials use independent app processes and profiles. Warm trials prime and verify an edit/undo in that same process and profile before measurement. OS cache state is not controlled. Percentiles use nearest rank and are descriptive for small sample sizes.',
     'Outer is wall-clock including harness readiness/source reads. Observer timing, first observed mutation and first observed target mutation are separate; null means not observed. RAF is the double-RAF boundary, not a visual-content proof. Root counts are separate. All samples, including outliers, remain in JSON.',
     'Functional PASS means the existing case assertions passed, not that unlisted behavior or screenshot content was verified.', '',
@@ -748,6 +754,7 @@ async function run(config, selected) {
             }
             if (row) {
               record.measurements = extract(row).measurements;
+              if (row.viewport) record.viewport = row.viewport;
               if (row.inputTiming) record.inputTiming = row.inputTiming;
               if (row.diagnostics) record.diagnostics = row.diagnostics;
               if (row.inputMethod) record.inputMethod = row.inputMethod;
