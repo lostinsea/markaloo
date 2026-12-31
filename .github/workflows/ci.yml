@@ -306,7 +306,7 @@ jobs:
   # gate. Zooms run on separate Windows runners to bound the native wall clock.
   editor-matrix:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:

@@ -4162,6 +4162,7 @@ async function main() {
       /runs-on: windows-latest/.test(matrixJob) && /zoom: \[140, 100\]/.test(matrixJob) &&
         /run: npm run test:visual-editor-matrix -- --zoom=\$\{\{ matrix\.zoom \}\}/.test(matrixJob) &&
         /run: npm ci && npm ci --prefix poc\/wysiwyg/.test(matrixJob) &&
+        /timeout-minutes: 120/.test(matrixJob) &&
         /fail-fast: false/.test(matrixJob) && /if: always\(\)/.test(matrixJob) &&
         !/^    if:/m.test(matrixJob) && /branches: \['\*\*'\]/.test(read(".github/workflows/ci.yml")) &&
         /pull_request:/.test(read(".github/workflows/ci.yml")) &&
