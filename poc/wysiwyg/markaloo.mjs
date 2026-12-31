@@ -44,6 +44,7 @@ function toolbarIcon(action) {
     'stroke-linejoin': 'round', 'aria-hidden': 'true' })) {
     svg.setAttribute(name, value);
   }
+
   const path = document.createElementNS(ns, 'path');
   path.setAttribute('d', iconPaths.get(action));
   svg.append(path);
@@ -874,6 +875,10 @@ export function createSurface(viewer, callbacks) {
       const block = blocks.get(entry.from);
       if (!block || block.to !== entry.to) continue;
       const root = entry.body;
+      if (block.listText && block.type === 'list' && block.node?.childCount === 1 && !block.node.textContent) {
+        bindListText(root, block);
+        continue;
+      }
       if (entry.type === 'table') addKeyboardTable(root);
       if (block.kind === 'Image' && root.tagName === 'P') {
         const images = root.querySelectorAll('img');
@@ -1221,7 +1226,7 @@ export function createSurface(viewer, callbacks) {
     }
     if (host.item == null || host.block.type !== 'list' || offset !== 0 && offset !== text.length) return null;
     const raw = session.source.slice(host.block.from, host.block.to);
-    const lines = [...raw.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)];
+    const lines = [...raw.matchAll(/^( *)([-+*]|\d{1,9}[.)])(?: +(.*?))?(\r\n?|\n|$)/gm)];
     const match = lines[host.item];
     if (!match || match[3] !== text) return null;
     return exact(host.block.from + match.index);
@@ -1240,7 +1245,7 @@ export function createSurface(viewer, callbacks) {
     const [left, right] = a.from < b.from ? [a, b] : [b, a];
     if (left.offset !== 0 || right.offset !== right.text.length) return false;
     const rows = session.source.slice(left.from, right.to).split(/\r\n?|\n/);
-    if (rows.some(row => row && !/^ *(?:[-+*]|\d{1,9}[.)]) +[^`<>\[\]#]+$/.test(row))) return false;
+    if (rows.some(row => row && !/^ *(?:[-+*]|\d{1,9}[.)])(?: +[^`<>\[\]#]+|[ \t]*)$/.test(row))) return false;
     left.count = rows.filter(Boolean).length;
     if (preview) return true;
     const result = session.deleteListSelection(left, right);
@@ -1820,6 +1825,18 @@ export function createSurface(viewer, callbacks) {
     return true;
   }
 
+  function patchParagraphRemoval(host, splice) {
+    if (!mapping || mapping.source === session.source || !splice) return false;
+    const {from,to}=host.block,blocks=session.renderedBlocks();
+    const updates=bindingUpdates(new Map(blocks.map(block=>[block.from,block])),from,to,session.source.length-mapping.source.length,true);
+    if(!updates)return false;
+    const projected=callbacks.patchParagraphRemoval(owner,mapping,from,to,splice,session.source);
+    if(!projected)return false;
+    mapping=projected;hosts.delete(host.element);rebaseBindings(updates);active=null;
+    openGap(from,null,true,true);
+    return true;
+  }
+
   function patchPlainText(splice) {
     const host = active;
     if (host?.block.type === 'code') return patchCodeText(host, splice);
@@ -1963,6 +1980,17 @@ export function createSurface(viewer, callbacks) {
     }
     if (!place(host, anchor, head)) return false;
     revealCaret();
+    return true;
+  }
+
+  function patchEmptyListConversion(splice, range) {
+    if(!mapping||!splice||mapping.source===session.source)return false;
+    const patched=callbacks.patchContextHistory(mapping.source,session.source,mapping);
+    if(!patched||!surface.patchContextHistory(session.source,patched.projection,patched.from,patched.to,patched.end))return false;
+    const target=patched.projection.blocks.find(block=>block.type==='list'&&block.body.tagName==='OL'&&!block.body.textContent.trim());
+    const element=target?.body.querySelector('[data-wysiwyg-list-host]')??target?.body.querySelector('li');
+    if(!element)return false;
+    element.focus({preventScroll:true});document.getSelection().collapse(element.firstChild??element,0);
     return true;
   }
 
@@ -2126,7 +2154,8 @@ export function createSurface(viewer, callbacks) {
         const { previous, viewport } = codeApply;
         if (!patchCode(result.splice, previous, caret, viewport)) redraw({ ...caret, reveal: true }, viewport);
       } else if (proseRange) {
-        const patched = proseRange.headingHost ?
+        const patched = proseRange.listConversion && proseRange.emptyList ?
+          patchEmptyListConversion(result.splice, proseRange) : proseRange.headingHost ?
           session.validation === 'local' && patchHeadingMarks(result.splice, proseRange.headingHost) :
           (!proseRange.flatList || session.validation === 'local' || proseRange.listConversion) &&
           patchProseRange(result.splice, proseRange);
@@ -2586,7 +2615,9 @@ export function createSurface(viewer, callbacks) {
       host.element === document.activeElement && (host.block.type === 'paragraph' || host.block.type === 'list');
     const proseRange = headingMarks ? { headingHost: host } :
       !gap && host.block.type === 'paragraph' && (projectsProse(action) || trustedSplit) ? host.block :
-      !gap && action === 'enter' && host.block.type === 'list' ? { ...host.block, flatList: true } : null;
+      !gap && action === 'enter' && host.block.type === 'list' ? { ...host.block, flatList: true } :
+      !gap && action === 'ordered' && host.block.type === 'list' && !host.node.textContent ?
+        { ...host.block, listConversion: true, emptyList: true } : null;
     if (!commands.get(action)?.(state, tr => retainStyleAnchor ? submitStyle(tr, host, style, stylePicker) :
       submit(tr, undefined, proseRange, cellCommand, trustedSplit))) {
       if (multilineConversionRefused(action, state)) notify('Use Advanced to convert multiline code without losing line breaks.');
@@ -3089,7 +3120,11 @@ export function createSurface(viewer, callbacks) {
       return;
     }
     if ((type === 'deleteContentBackward' || type === 'deleteContentForward') && deleteSelectedLists()) return;
-    const listHost = listTextHosts.get(event.target);
+    let listHost = listTextHosts.get(event.target);
+    if (!listHost && event.target.matches?.('li')) {
+      listHost=[...listTextHosts.values()].find(host=>host.element.parentElement===event.target&&!host.text);
+      if(listHost){listHost.element.focus({preventScroll:true});document.getSelection().collapse(listHost.element.firstChild??listHost.element,0);}
+    }
     if (listHost) {
       if (type === 'insertParagraph') splitMappedListText(listHost);
       else if (type === 'insertText' && event.data || type === 'deleteContentBackward' || type === 'deleteContentForward') {
@@ -3161,7 +3196,10 @@ export function createSurface(viewer, callbacks) {
           return;
         }
         const result = session.removeParagraphs(host.block.from);
-        if (result.status === 'changed' && /^[A-Za-z]$/.test(host.text) && reopenMermaidGap(result.splice, host)) {
+        if (result.status === 'changed' && /^[A-Za-z]$/.test(host.text) && patchParagraphRemoval(host, result.splice)) {
+          status.dataset.validation = session.validation;
+          notify('');
+        } else if (result.status === 'changed' && /^[A-Za-z]$/.test(host.text) && reopenMermaidGap(result.splice, host)) {
           status.dataset.validation = session.validation;
           notify('');
         } else presentResult(result, { gapAt: host.block.from, reuseGap: true });
@@ -3507,7 +3545,7 @@ export function createSurface(viewer, callbacks) {
     openGap(next?.from ?? session.source.length);
   }, true);
 
-  return {
+  const surface = {
     notify,
     captureHistoryBlock(splice) {
       const block = session.historyBlock(splice);
@@ -3680,9 +3718,21 @@ export function createSurface(viewer, callbacks) {
         keepsSpecialBlocks:callbacks.keepsSpecialBlocks});
       if(!session.restore(next.snapshot())) return false;
       const blocks=new Map(session.renderedBlocks().map(block=>[block.from,block]));
-      const updates=bindingUpdates(blocks,from,to,source.length-mapping.source.length,false,end);
+      const replaced=mapping.blocks.some(block=>block.from>=from&&block.to<=to&&!projection.blocks.some(next=>next.body===block.body));
+      const updates=bindingUpdates(blocks,from,to,source.length-mapping.source.length,replaced,end);
       if(!updates) return false;
+      const old=new Set(mapping.blocks.map(block=>block.body));
       mapping=projection; rebaseBindings(updates);
+      if(replaced)for(const bindings of [hosts,listTextHosts])for(const [element] of bindings)if(!element.isConnected)bindings.delete(element);
+      for(const entry of mapping.blocks) {
+        if(old.has(entry.body))continue;
+        const block=blocks.get(entry.from);
+        if(!block||block.to!==entry.to)continue;
+        if(block.type==='list'&&block.listText)bindListText(entry.body,block);
+        else if(block.type==='list'&&block.node)block.node.forEach((item,offset,index)=>
+          addHost(entry.body.children[index],block.position+offset+3,item.firstChild,block,'',index));
+        else if(block.type==='paragraph'&&block.node)addHost(entry.body,block.position+1,block.node,block);
+      }
       for(const [element,binding] of hosts) {
         if(!element.isConnected||binding.block.from<from||binding.block.to>end) continue;
         const block=blocks.get(binding.block.from);
@@ -3885,4 +3935,5 @@ export function createSurface(viewer, callbacks) {
       checkRecoveryFocus = false;
     },
   };
+  return surface;
 }

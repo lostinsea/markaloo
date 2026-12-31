@@ -195,6 +195,84 @@ async function open(name) {
 }
 async function close() { if(socket){socket.close();socket=null;} if(child){child.kill();child=null;} await delay(600); }
 const cases = new Map();
+const newState = () => page(`(()=>{const s=getSelection(),e=document.activeElement;return {active:e?.tagName,text:e?.textContent?.slice(0,60),offset:s.anchorOffset,focusOffset:s.focusOffset,selection:s.toString(),warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
+const newRecord = async (row,label) => {await delay(100);row.steps.push({label,state:await newState(),source:await exact()});};
+const newGap = async (row,kind) => {
+  const source=await exact(), marker='Passage 065, checkpoint 01:';
+  const at=source.indexOf(marker);assert.ok(at>0);
+  await advanced();await raw(at);await command('Input.insertText',{text:'- This is a test\n- This is a tes\n- tere\n\n'});await ready();await visual();
+  const target=selector('This is a test'), len=await page(`(()=>{const e=${target};return e?.textContent.length??0;})()`);
+  await focus(target,len);await key('Enter');await ready();
+  if(kind==='bullet'){await click(control('bullet'));await ready();if(process.env.EIGHT_GAP_Q) {await type('Q');await ready();}}
+  await newRecord(row,'gap setup');
+  row.gapDom=await page(`(()=>{const e=${target};return {html:e?.outerHTML,li:e?.closest('li')?.outerHTML,all:[...viewer.querySelectorAll('li')].filter(n=>n.textContent.includes('This is a test')||n.textContent==='tere').map(n=>n.outerHTML)};})()`);
+};
+for(const kind of ['bullet','plain']) cases.set(`new-gap-${kind}`,async row=>{
+  row.steps=[];await newGap(row,kind);const before=await exact();await page('window.qaListDelete=[]');
+  const a=`[...viewer.querySelectorAll('li')].find(n=>n.textContent==='This is a test')`,b=`[...viewer.querySelectorAll('li')].find(n=>n.textContent==='tere')`;
+  await page(`(${a}).scrollIntoView({block:'center',behavior:'instant'})`);
+  const ap=await page(`(()=>{const e=${a};e.scrollIntoView({block:'center',behavior:'instant'});const r=document.createRange();r.setStart(e.firstChild,0);r.collapse(true);const b=r.getBoundingClientRect();return {x:Math.round(b.left+3),y:Math.round(b.top+b.height/2)};})()`),bp=await page(`(()=>{const e=${b},r=document.createRange();r.setStart(e.firstChild,3);r.setEnd(e.firstChild,4);const b=r.getBoundingClientRect();return {x:Math.round(b.right+1),y:Math.round(b.top+b.height/2)};})()`);await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:ap.x,y:ap.y,button:'none',buttons:0});await command('Input.dispatchMouseEvent',{type:'mousePressed',x:ap.x,y:ap.y,button:'left',buttons:1,clickCount:1});
+  await delay(100);
+  for(let i=1;i<=8;i++){await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:ap.x+(bp.x-ap.x)*i/8,y:ap.y+(bp.y-ap.y)*i/8,button:'none',buttons:1});await delay(50);}
+  await delay(100);await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:bp.x,y:bp.y,button:'left',buttons:0,clickCount:1});
+  await newRecord(row,'selection');
+  row.selected=await page(`(()=>{const s=getSelection(),h=CSS.highlights.get('markaloo-visual-drag');return h?[...h].map(r=>r.toString()).join(''):s.toString();})()`);
+  assert.ok(row.selected.includes('This is a test')&&row.selected.includes('This is a tes')&&row.selected.includes('tere'),JSON.stringify(row.selected));
+  const deletion=await step('Backspace',()=>key('Backspace'));row.steps.push(deletion);await ready();await newRecord(row,'Backspace');
+  row.drag=await page(`(()=>{const s=getSelection(),h=CSS.highlights.get('markaloo-visual-drag');return {text:s.toString(),anchor:s.anchorNode?.parentElement?.outerHTML,focus:s.focusNode?.parentElement?.outerHTML,held:h?[...h].map(r=>r.toString()):[]};})()`);
+  row.warning=row.steps.at(-1).state.warning;row.trace=await page('window.qaListDelete');row.after=await exact();assert.equal(row.warning,'');assert.notEqual(row.after,before);assert.equal(deletion.roots,0);
+});
+cases.set('new-advanced-enter',async row=>{
+  await advanced();await page('window.qaAdvancedTrace=[]');const source=await exact(),label='Bullet 008: inspect this entry before moving to the next block.';
+  const at=source.indexOf(label)+label.length;assert.ok(at>label.length);await raw(at);
+  const result=await step('enter',()=>key('Enter'));row.steps=[result];row.after=await exact();row.roots=result.roots;row.trace=await page('window.qaAdvancedTrace');
+  assert.equal(row.after,source.slice(0,at)+'\n'+source.slice(at));assert.equal(row.roots,0);
+});
+cases.set('new-advanced-table-end',async row=>{
+  await advanced();const source=await exact(),text='Intake row 008, field 03, review state pending';
+  const at=source.indexOf(text)+text.length;await raw(at);const result=await step('end',()=>type('Q'));
+  row.steps=[result];row.after=await exact();assert.equal(row.after,source.replace(text,text+'Q'));assert.equal(result.roots,0);
+});
+for(const kind of ['bullet','numbered','task']) cases.set(`new-advanced-roundtrip-${kind}`,async row=>{
+  await advanced();let source=await exact();const label=kind==='bullet'?'Bullet 008: inspect this entry before moving to the next block.':kind==='numbered'?'Step 008: record the editing result and check Undo.':'Task 008';
+  const text=source.includes(label)?label:kind==='numbered'?'Step 008':kind==='task'?'Task 008':'Bullet 008';
+  const start=source.indexOf(text);assert.ok(start>=0,text);const at=source.indexOf('\n',start);assert.ok(at>start);
+  await raw(at);const enter=await step('enter',()=>key('Enter'));row.steps=[enter];assert.equal(await exact(),source.slice(0,at)+'\n'+source.slice(at));assert.equal(enter.roots,0);
+  await visual();await ready();const target=selector(text),len=await page(`(()=>{const e=${target};return e?.textContent.length??0;})()`);assert.ok(len);
+  await focus(target,len);await page(`window.qaListDelete=[];window.qaNewEvents=[];for(const t of ['beforeinput','input','keydown','keypress'])document.addEventListener(t,e=>window.qaNewEvents.push({t,key:e.key,data:e.data,input:e.inputType,trusted:e.isTrusted,target:e.target?.outerHTML?.slice(0,150)}),true);`);
+  row.visual=await page(`({surface:document.querySelector('#wysiwyg-surface')?.hidden,advanced:advancedSequence===fileOpenSequence,edit:isEditMode,reading:!!readingRenderCompletion,focus:document.activeElement?.outerHTML?.slice(0,120)})`);
+  const old=await exact();const edit=await step('visual',()=>type('Q'));row.steps.push(edit);row.events=await page('window.qaNewEvents');row.trace=await page('window.qaListDelete');
+  assert.ok((await exact()).includes(text+'Q'),JSON.stringify({text,state:await newState(),old:old.indexOf(text),now:(await exact()).indexOf(text),events:row.events}));assert.equal(edit.roots,0);
+});
+for(const location of ['start','middle','end','padding','replacement']) cases.set(`new-table-${location}`,async row=>{
+  await advanced();await page('window.qaTableTrace=[]');const source=await exact(),text='Intake row 008, field 03, review state pending',at=source.indexOf(text);
+  const position=location==='start'?at:location==='middle'?at+13:location==='padding'?at+text.length+1:at+text.length;
+  await raw(position);if(location==='replacement')await page(`markdownEditor.setSelectionRange(${position-7},${position})`);
+  const result=await step(location,()=>type(location==='replacement'?'changed':'Q'));row.steps=[result];row.trace=await page('window.qaTableTrace');
+  assert.equal(await exact(),location==='replacement'?source.slice(0,position-7)+'changed'+source.slice(position):source.slice(0,position)+'Q'+source.slice(position));
+  assert.equal(result.roots,0);
+});
+for(const kind of ['paragraph','bullet','numbered']) cases.set(`new-first-${kind}`,async row=>{
+  row.steps=[];await newGap(row,'plain');await page('window.qaListDelete=[];window.qaContextTrace=[];window.qaAdvancedTrace=[]');
+  const target=selector('This is a tes');
+  const len=await page(`(()=>{const e=${target};return e?.textContent.length??0;})()`);await focus(target,len);
+  if(kind==='paragraph'){const enter=await step('enter',()=>key('Enter'));row.steps.push(enter);const first=await step('first',()=>type('Q'));row.steps.push(first);}
+  else {await key('Enter');await ready();const toolbar=await step('toolbar',()=>click(control(kind==='bullet'?'bullet':'ordered')));row.steps.push(toolbar);await ready();if(kind==='numbered')await wait('numbered DOM',`[...viewer.querySelectorAll('ol')].some(root=>root.children.length===1&&!root.textContent.trim()&&root.previousElementSibling?.textContent.includes('This is a test')&&root.nextElementSibling?.textContent.includes('This is a tes'))`);row.before=await newState();row.preSource=await exact();row.dom=await page(`document.activeElement?.parentElement?.tagName+':'+document.activeElement?.outerHTML.slice(0,150)`);const first=await step('first',()=>type('Q'));row.steps.push(first);}
+  const source=await exact();row.trace=await page('window.qaListDelete');assert.ok(source.includes('Q'));assert.equal(row.steps.at(-1).roots,0);
+  if(kind==='paragraph'){const last=await step('last',()=>key('Backspace'));row.steps.push(last);assert.equal(await exact(),source.replace('- Q','-'));assert.equal(last.roots,0);}
+  const before=await exact();const undo=await step('undo',()=>click(control('undo')));row.steps.push(undo);await ready();const redo=await step('redo',()=>click(control('redo')));row.steps.push(redo);await ready();row.context=await page('window.qaContextTrace');row.advanced=await page('window.qaAdvancedTrace');assert.equal(await exact(),before);assert.ok(undo.roots<=4);assert.ok(redo.roots<=4);
+});
+cases.set('new-plain-gap',async row=>{
+  row.steps=[];await page('window.qaContextTrace=[]');await advanced();const source=await exact(),marker='Passage 065, checkpoint 01:',at=source.indexOf(marker);assert.ok(at>0);
+  await raw(at);await command('Input.insertText',{text:'This is a test\n\nThis is a tes\n\ntere\n\n'});await ready();await visual();await ready();
+  const target=selector('This is a tes'),len=await page(`(()=>{const e=${target};return e?.textContent.length??0;})()`);assert.ok(len);
+  await focus(target,len);const enter=await step('enter',()=>key('Enter'));row.steps.push(enter);
+  const first=await step('first',()=>type('Q'));row.steps.push(first);const typed=await exact();assert.ok(typed.includes('Q'));
+  const last=await step('last',()=>key('Backspace'));row.steps.push(last);assert.equal(await exact(),typed.replace('Q',''));
+  const before=await exact(),undo=await step('undo',()=>click(control('undo')));row.steps.push(undo);await ready();
+  const redo=await step('redo',()=>click(control('redo')));row.steps.push(redo);await ready();row.context=await page('window.qaContextTrace');assert.equal(await exact(),before);
+  for(const item of row.steps)assert.equal(item.roots,0,item.label);
+});
 const compact = result => ({label:result.label,outer:result.outer,mutation:result.mutation,raf:result.raf,roots:result.roots,timeout:result.mutationTimeout});
 const pointerAt = async (x,y) => {
   for(const [type,button,buttons] of [['mouseMoved','none',0],['mousePressed','left',1],['mouseReleased','left',0]])

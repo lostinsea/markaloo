@@ -63,7 +63,8 @@ function listTextPlan(token, raw, split = false) {
   if (token.type !== 'list' ||
       !split && !token.items.some(item => item.task || item.tokens.some(t => t.type === 'list' ||
         t.type === 'text' && t.tokens?.some(child => child.type === 'link'))) &&
-      !token.items.some(item => /^(?: {1,3}\S|(?:[+*]|\d{1,9}\))(?: |$))/.test(item.raw))) return null;
+      !token.items.some(item => /^(?: {1,3}\S|(?:[+*]|\d{1,9}\))(?: |$))/.test(item.raw)) &&
+      !(token.items.length===1 && /^\d{1,9}\.[ \t]*(?:[A-Za-z0-9 ,.!?:;'()-]*)$/.test(token.items[0].raw.trimEnd()))) return null;
   const lines = raw.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g);
   let run = 0, separated = false;
   function nextLine() {
@@ -732,6 +733,12 @@ function blankBounded(source, from, to, allowTerminalEol = false) {
   return (from === bom || blankBefore.test(source.slice(Math.max(bom, from - 4), from))) &&
     (to === source.length || blankAfter.test(source.slice(to, to + 4)) ||
       allowTerminalEol && source.length - to <= 2 && /^(?:\r\n|[\r\n])$/.test(source.slice(to)));
+}
+
+function listTextOnly(plan) {
+  return !!plan && plan.items.every(item => !item.following?.some(entry => entry.prose != null) &&
+    (!item.nested || listTextOnly(item.nested)) &&
+    (!item.following || item.following.every(entry => !entry.list || listTextOnly(entry.list))));
 }
 
 function rebaseSingleRecord(records, first, delta, type = records[first].type) {
@@ -1869,11 +1876,11 @@ export function createSession(source, {
       const { from, to } = start.from <= end.from ? { from: start.from, to: end.to } : { from: end.from, to: start.to };
       const rows = [];
       const raw = source.slice(from, to);
-      for (const match of raw.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)) {
-        if (match[0] && match[3] && !/[`<>\[\]#]/.test(match[3])) rows.push(match);
+      for (const match of raw.matchAll(/^( *)([-+*]|\d{1,9}[.)])(?: +(.*?))?(\r\n?|\n|$)/gm)) {
+        if (match[0] && !/[`<>\[\]#]/.test(match[3] ?? '')) rows.push(match);
       }
       if (from < 0 || to > source.length || !rows.length || rows.length !== start.count ||
-          raw.split(/\r\n?|\n/).some(row => row && !/^ *(?:[-+*]|\d{1,9}[.)]) +[^`<>\[\]#]+$/.test(row))) {
+          raw.split(/\r\n?|\n/).some(row => row && !/^ *(?:[-+*]|\d{1,9}[.)])(?: +[^`<>\[\]#]+|[ \t]*)$/.test(row))) {
         return reject('Use Advanced to edit across protected Markdown.');
       }
       const selected = [start, end].sort((a, b) => a.from - b.from);
@@ -1885,7 +1892,7 @@ export function createSession(source, {
       const candidate = source.slice(0, from) + source.slice(finish);
       const parsed = scan(candidate);
       if (!parsed || !records || !parsed.length && candidate.trim()) return reject('Use Advanced to edit across protected Markdown.');
-      const inventory = text => [...text.matchAll(/^ *(?:[-+*]|\d{1,9}[.)]) +(.*?)(?:\r\n?|\n|$)/gm)].map(match => match[1]);
+      const inventory = text => [...text.matchAll(/^ *(?:[-+*]|\d{1,9}[.)])(?: +(.*?))?(?:\r\n?|\n|$)/gm)].map(match => match[1] ?? '');
       const before = inventory(source.slice(0, from) + source.slice(finish)), after = inventory(candidate);
       if (after.length !== before.length || after.some((text, i) => text !== before[i])) {
         return reject('Use Advanced to edit across protected Markdown.');
@@ -1901,7 +1908,10 @@ export function createSession(source, {
       const location = record?.listText && listTextLocation(record.listText, run);
       const part = location?.part;
       const ambiguous = () => reject('This list edit would change protected Markdown. Use Advanced.');
-      if (!part || this.renderedBlocks().find(block => block.from === at)?.kind !== 'Unsupported list' ||
+      const rendered = this.renderedBlocks().find(block => block.from === at);
+      const ordinary = rendered?.type === 'list' && rendered.node?.type === nodes.ordered_list &&
+        rendered.node.childCount === 1 && record.listText?.items.length === 1;
+      if (!part || !rendered || rendered.kind !== 'Unsupported list' && !ordinary ||
           !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || end > part.text.length ||
           !source.startsWith(listTextSpelling(part), at + part.from) ||
           /[\r\n]/.test(insert) || invalidText.test(insert)) return ambiguous();
@@ -1943,7 +1953,8 @@ export function createSession(source, {
       // Only syntax that can open protected constructs or change run boundaries
       // needs the whole-source path; ordinary printable punctuation is literal.
       const plainRun = value => /^[\x20-\x7e]*$/.test(value) && !/[<>&[\]\\`*_~@|]/.test(value);
-      if (!fullValidation && !record.listText.split && !part.beforeLink && plainRun(part.text) && plainRun(text) &&
+      if (!fullValidation && (!record.listText.split || listTextOnly(record.listText)) &&
+          !part.beforeLink && plainRun(part.text) && plainRun(text) &&
           blankBounded(source, at, last, true) && record.listLinks) {
         // Keep the real line ending so the isolated lexer trims terminal
         // spaces the same way it does before the next document block.
@@ -1960,14 +1971,17 @@ export function createSession(source, {
           // The isolated list retains its opaque section. Replace its exact
           // excerpt and shift later source spans without reopening other blocks.
           const { state, owners } = base;
-          let recordOffset = 0, position = null;
+          let recordOffset = 0, position = null, ordinarySection = null;
           state.doc.forEach((node, offset, i) => {
             if (recordOffset === first && node.attrs.label === 'Unsupported list') position = offset;
+            if (recordOffset === first && ordinary && node.type === nodes.section) {position=offset;ordinarySection=node;}
             recordOffset += owners[i]?.count ?? 1;
           });
           if (position != null) {
-            const replacement = opaque('Unsupported list', candidate.slice(at, end));
-            const updated = state.apply(state.tr.setNodeMarkup(position, undefined, replacement.attrs));
+            const replacement = ordinarySection ? nodes.section.create(ordinarySection.attrs,block(next.token)) :
+              opaque('Unsupported list', candidate.slice(at, end));
+            const updated = state.apply(ordinarySection ? state.tr.replaceWith(position,position+ordinarySection.nodeSize,replacement) :
+              state.tr.setNodeMarkup(position, undefined, replacement.attrs));
             const nextRecords = rebaseSingleRecord(records, first, delta).slice();
             nextRecords[first] = { ...nextRecords[first], to: end, listText: next.listText };
             const nextOwners = !delta ? owners : owners.map(owner => owner?.first > first ?

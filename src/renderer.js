@@ -6481,6 +6481,8 @@ async function loadVisualSurface() {
     patchImage: patchVisualImage,
     patchImageInsert: patchVisualImageInsert,
     patchGapParagraph: patchVisualGapParagraph,
+    patchParagraphRemoval: patchVisualParagraphRemoval,
+    patchContextHistory: patchVisualContextHistory,
     patchGapLines: patchVisualGapLines,
     patchSplitHistory: patchVisualSplitHistory,
     stageMermaidParagraphRemoval: stageVisualMermaidParagraphRemoval,
@@ -7420,7 +7422,9 @@ function advancedTableCellEdit(projection, before, source) {
   if (changed.length !== 1) return null;
   const { row, column, cell, left, right } = changed[0];
   if (!entry.body.rows[row] || entry.body.rows[row].cells.length !== record.rows[row].cells.length) return null;
-  const target = entry.body.rows[row].cells[column], value = source.slice(left, right + source.length - before.length);
+  const target = entry.body.rows[row].cells[column];
+  const valueEnd = Math.max(right, from) + source.length - before.length;
+  const value = source.slice(left, valueEnd);
   if (!target || target !== entry.body.rows[row]?.cells[column]) return null;
   let checked;
   try {
@@ -7430,7 +7434,9 @@ function advancedTableCellEdit(projection, before, source) {
     if (!error.message?.startsWith('tableCells.')) throw error;
     return null;
   }
-  if (checked !== candidate) return null;
+  const padding = from > right && to === from && before[from] === '|' ? before.slice(right, from) : '';
+  if (checked !== candidate && (!padding || checked !== candidate.slice(0, nextEnd - entry.from) +
+      padding + candidate.slice(nextEnd - entry.from))) return null;
   return { entry, target, row, column, candidate, from, to, insert: source.slice(from, nextEnd) };
 }
 
@@ -7446,10 +7452,12 @@ function advancedListTextEdit(projection, before, source) {
   const raw = before.slice(entry.from, entry.to), next = source.slice(entry.from, entry.to + source.length - before.length);
   if (window.qaAdvancedTrace) window.qaAdvancedTrace.push({raw:raw.slice(0,150),from,to,end,entry:entry.from});
   if (before.slice(entry.to) !== source.slice(entry.to + source.length - before.length) || raw.length > 20000) return null;
-  const oldLines = [...raw.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)];
-  const newLines = [...next.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)];
-  const line = oldLines.find(match => entry.from + match.index + match[0].indexOf(match[3]) <= from &&
-    to <= entry.from + match.index + match[0].indexOf(match[3]) + match[3].length);
+  const lines = text => [...text.matchAll(/^( *)([-+*]|\d{1,9}[.)])(?: +(.*?))?(\r\n?|\n|$)/gm)].map(match=>{match[3]??='';return match;});
+  const content = match => match[3] ? match[0].indexOf(match[3]) : match[0].length-match[4].length;
+  const oldLines = lines(raw), newLines = lines(next);
+  const line = oldLines.find(match => (entry.from + match.index + content(match) <= from ||
+    entry.from + match.index + content(match) === from + 1 && before[from] === ' ') &&
+    to <= entry.from + match.index + content(match) + match[3].length);
   if (!line || oldLines.length !== newLines.length || oldLines.map(match => match[0]).join('') !== raw ||
       newLines.map(match => match[0]).join('') !== next) return null;
   const index = oldLines.indexOf(line), changed = newLines[index];
@@ -7459,8 +7467,8 @@ function advancedListTextEdit(projection, before, source) {
   const task = /^\[[ xX]\] /.exec(line[3])?.[0] ?? '';
   const taskNext = /^\[[ xX]\] /.exec(changed[3])?.[0] ?? '';
   const oldText = line[3].slice(task.length), newText = changed[3].slice(taskNext.length);
-  const literal = /^[A-Za-z0-9 ,.!?:;'()/-]+$/;
-  const lineStart = entry.from + line.index + line[0].indexOf(line[3]), lineEnd = lineStart + line[3].length;
+  const literal = /^[A-Za-z0-9 ,.!?:;'()/-]*$/;
+  const lineStart = entry.from + line.index + content(line), lineEnd = lineStart + line[3].length;
   const nextEnd = lineStart + changed[3].length;
   const edge = (from === lineEnd && to === lineEnd || end === nextEnd && to === lineEnd) &&
     (from === lineEnd ? source.slice(from, end) : before.slice(from, to)).length > 0;
@@ -7508,11 +7516,37 @@ function advancedListTextEdit(projection, before, source) {
     return out;
   };
   const oldItems = flatten(oldTokens[0]), newItems = flatten(tokens[0]);
-  const signature = (item, target) => item.tokens.map(token => token.type === 'text' ?
-    (target ? 'text' : token.text) : token.type === 'list' ? [token.type, token.ordered, token.start, token.items.length] : token.type);
+  const signature = (item, target) => {
+    const tokens=item.tokens.map(token => token.type === 'text' ?
+      (target ? 'text' : token.text) : token.type === 'list' ? [token.type, token.ordered, token.start, token.items.length] : token.type);
+    return target&&!tokens.length?['text']:tokens;
+  };
   if (oldItems.length !== newItems.length || oldItems.some((item, i) =>
       JSON.stringify(signature(item, i === index)) !== JSON.stringify(signature(newItems[i], i === index)))) return null;
   return { entry, node, row, text, from, to, end };
+}
+
+function advancedListEnter(projection,before,source) {
+  if(before===source) return null;
+  let from=0,suffix=0;
+  while(from<before.length&&from<source.length&&before[from]===source[from])from++;
+  while(suffix<before.length-from&&suffix<source.length-from&&before[before.length-suffix-1]===source[source.length-suffix-1])suffix++;
+  const to=before.length-suffix,insert=source.slice(from,source.length-suffix);
+  if(from!==to||!/^(?:\r\n|(?<!\r)\n|\r(?!\n))$/.test(insert)) return null;
+  const entry=projection.blocks.find(block=>block.type==='list'&&block.from<=from&&from<=block.to);
+  if(!entry||!entry.body.matches('ul,ol')||!viewer.contains(entry.body)) return null;
+  const raw=before.slice(entry.from,entry.to),next=source.slice(entry.from,entry.to+insert.length);
+  if(raw.trim().length>20000) return null;
+  const oldLines=[...raw.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)];
+  const line=oldLines.find(match=>entry.from+match.index+match[0].indexOf(match[3])+match[3].length===from ||
+    entry.from+match.index+match[0].indexOf(match[3])+match[3].length+1===from && before[from-1]==='\n');
+  if(!line||!line[3]||line[3].includes('[')||line[3].includes('`')) return null;
+  const tokens=marked.lexer(next);
+  if(tokens.length!==1||tokens[0].type!=='list'||tokens[0].items.length!==oldLines.filter(match=>!match[1]).length) return null;
+  const rows=[...entry.body.querySelectorAll('li')],index=oldLines.indexOf(line),row=rows[index];
+  if(!row) return null;
+  const marker=line[2];
+  return {entry,row,marker,index,from,to,insert};
 }
 
 function advancedImageEdit(projection, before, source) {
@@ -7689,6 +7723,52 @@ function patchVisualContextHistory(before, after, projection) {
   while(from<before.length&&from<after.length&&before[from]===after[from])from++;
   while(suffix<before.length-from&&suffix<after.length-from&&before[before.length-suffix-1]===after[after.length-suffix-1])suffix++;
   const to=before.length-suffix, delta=after.length-before.length;
+  const oldText=before.slice(from,to),newText=after.slice(from,after.length-suffix);
+  if(/^[A-Za-z]$/.test(oldText)&&!newText) {
+    const removed=patchVisualParagraphRemoval(fileOpenSequence,projection,from,to,{from,to,insert:''},after,true);
+    if(removed)return {projection:removed,from,to,end:from};
+  } else if(!oldText&&/^[A-Za-z]$/.test(newText)) {
+    const index=projection.blocks.findIndex(block=>block.from>=from),previous=projection.blocks[index-1],following=projection.blocks[index];
+    if(previous?.type==='paragraph'&&following?.type==='paragraph'&&previous.body.nextElementSibling===following.body&&
+        /^\n{2,}$/.test(normaliseReloadSnapshot(before.slice(previous.to,from)))&&
+        /^\n{2,}$/.test(normaliseReloadSnapshot(before.slice(from,following.from)))) {
+      const body=plainTextCanonical('p',newText),gap=viewer.querySelector('.wysiwyg-gap');
+      beginProjectedViewerMutation();following.body.before(body);gap?.remove();visualCanonical.set(body,body.outerHTML);
+      return {projection:admitVisualProjectionRange(projection,index,0,[{body,from,to:from+1,type:'paragraph'}],after,true),from,to,end:from+1};
+    }
+  }
+  if (/[\r\n]/.test(before.slice(from,to)+after.slice(from,after.length-suffix))) {
+    const eligible = block => block?.type==='list' || block?.type==='paragraph' &&
+      /^[A-Za-z]$/.test(before.slice(block.from,block.to));
+    const hit=projection.blocks.map((block,i)=>eligible(block)&&block.from<=to&&from<=block.to?i:-1).filter(i=>i>=0);
+    if(hit.length) {
+      let first=hit[0],last=hit.at(-1);
+      const gap=(a,b)=>/^[\r\n\t ]*$/.test(before.slice(a.to,b.from));
+      while(first>0&&eligible(projection.blocks[first-1])&&gap(projection.blocks[first-1],projection.blocks[first]))first--;
+      while(last+1<projection.blocks.length&&eligible(projection.blocks[last+1])&&gap(projection.blocks[last],projection.blocks[last+1]))last++;
+      const old=projection.blocks.slice(first,last+1);
+      if(old.some(block=>block.type==='list')&&old.some(block=>block.type==='paragraph'||after.slice(from,after.length-suffix).includes('\n'))) {
+        const start=old[0].from,end=old.at(-1).to,raw=after.slice(start,end+delta);
+        const tokens=marked.lexer(raw),stage=document.createElement('template');
+        stage.innerHTML=sanitizeHtml(marked.parse(raw));
+        const bodies=[...stage.content.children];
+        if(tokens.filter(token=>token.type!=='space').length===bodies.length&&bodies.every((body,i)=> {
+          const token=tokens.filter(token=>token.type!=='space')[i];
+          return token.type==='list'&&['UL','OL'].includes(body.tagName)||token.type==='paragraph'&&body.tagName==='P'&&
+            /^[A-Za-z]$/.test(body.textContent);
+        })&&old.every(block=>viewer.contains(block.body)&&block.body.parentElement===old[0].body.parentElement)) {
+          const replacement=[];let at=start;
+          for(const token of tokens) {
+            if(token.type!=='space'){const body=bodies[replacement.length];body.dataset.blockHash=_blockHash(body.outerHTML);
+              visualCanonical.set(body,body.outerHTML);replacement.push({body,type:token.type,from:at,to:at+token.raw.trimEnd().length});}
+            at+=token.raw.length;
+          }
+          beginProjectedViewerMutation();old[0].body.before(...bodies);for(const block of old)block.body.remove();
+          return {projection:admitVisualProjectionRange(projection,first,old.length,replacement,after,true),from:start,to:end,end:end+delta};
+        }
+      }
+    }
+  }
   const entry=projection.blocks.find(block=>block.from<=from&&to<=block.to);
   if(window.qaContextTrace) window.qaContextTrace.push({from,to,entry:entry&&{type:entry.type,from:entry.from,to:entry.to,tag:entry.body.tagName}});
   if(!entry) return null;
@@ -7701,7 +7781,8 @@ function patchVisualContextHistory(before, after, projection) {
     const stage=document.createElement('template'); stage.innerHTML=canonical;
     const clean=stage.content.firstElementChild, rows=[...old.querySelectorAll('li')], index=rows.indexOf(edit.row);
     const prior=clean?.querySelectorAll('li')[index];
-    const target=prior&&[...prior.childNodes].find(child=>child.nodeType===Node.TEXT_NODE&&child.data===edit.node.textContent);
+    const target=prior&&([...prior.childNodes].find(child=>child.nodeType===Node.TEXT_NODE&&child.data===edit.node.textContent)||
+      !edit.node.textContent&&prior.appendChild(document.createTextNode('')));
     if(!target) return null;
     beginProjectedViewerMutation();
     target.data=edit.text;
@@ -7808,6 +7889,28 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
       }
     }
     const list = advancedListTextEdit(projection, projection.source, source);
+    if(!list) {
+      const enter=advancedListEnter(projection,projection.source,source);
+      if(enter) {
+        const {entry:block,row,marker,index}=enter;
+        const canonical=visualCanonical.get(block.body);
+        if(!canonical) return false;
+        const template=document.createElement('template');template.innerHTML=canonical;
+        const clone=template.content.firstElementChild;
+        const cleanRow=clone?.querySelectorAll('li')[index];
+        if(!cleanRow||clone.outerHTML!==canonical)return false;
+        beginProjectedViewerMutation();
+        if(generation!==renderGeneration||projection!==visualRendered||!ownsAdvancedPreview(entry,owner)) return true;
+        // An authored blank line has no list marker: it is whitespace, not a new item.
+        // A mounted text node records the edit without inventing a row that Visual would reject.
+        row.after(document.createTextNode('\n'));
+        cleanRow.after(document.createTextNode('\n'));
+        clone.removeAttribute('data-block-hash');clone.dataset.blockHash=_blockHash(clone.outerHTML);
+        block.body.dataset.blockHash=clone.dataset.blockHash;visualCanonical.set(block.body,clone.outerHTML);
+        visualRendered={...admitVisualProjection(projection,block,block.body,block.type,source,true),generation};
+        _lastRenderedContent=source;tocTracking.invalidate();resyncSearchAfterRender(permit);return true;
+      }
+    }
     if (list) {
       const { entry: block, node, text } = list;
       const canonical = visualCanonical.get(block.body);
@@ -8471,6 +8574,24 @@ function patchVisualGapLines(sequence, projection, splice, source, gap) {
       left && gap.previousElementSibling !== left.body) return null;
   beginProjectedViewerMutation();
   return admitVisualProjectionRange(projection, at, 0, [], source, true);
+}
+
+function patchVisualParagraphRemoval(sequence, projection, from, to, splice, source, history = false) {
+  if (!canPatchVisualProjection(sequence, projection, history ? projection.source : source) || !splice || splice.from !== from ||
+      splice.to !== to || splice.insert !== '' || from >= to) return null;
+  const index = projection.blocks.findIndex(block => block.from === from && block.to === to && block.type === 'paragraph');
+  const entry = projection.blocks[index], body = entry?.body;
+  if (!body || body.tagName !== 'P' || !viewer.contains(body) || !isCanonicalPlainText(body) ||
+      !/^[A-Za-z]$/.test(body.textContent) || projection.source.slice(from,to) !== body.textContent ||
+      source !== projection.source.slice(0,from)+projection.source.slice(to)) return null;
+  const previous = projection.blocks[index-1], next = projection.blocks[index+1];
+  if (previous?.body.nextElementSibling !== body || next?.body.previousElementSibling !== body ||
+      !/^\n{2,}$/.test(normaliseReloadSnapshot(projection.source.slice(previous.to,from))) ||
+      !/^\n{2,}$/.test(normaliseReloadSnapshot(projection.source.slice(to,next.from)))) return null;
+  beginProjectedViewerMutation();
+  if (!canPatchVisualProjection(sequence, projection, history ? projection.source : source) || !viewer.contains(body)) return null;
+  body.remove();
+  return admitVisualProjectionRange(projection,index,1,[],source,true);
 }
 
 function patchVisualSplitHistory(sequence, projection, splice, source, gap) {

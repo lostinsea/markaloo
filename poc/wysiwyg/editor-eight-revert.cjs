@@ -21,12 +21,18 @@ const cases = {
   R8: ['source.mjs', 'numbered-eight', 'const finish = to + (preceding && next ? next.length : ending.length);', 'const finish = to + ending.length;'],
   R1middle: ['inline-formatting.js', 'physical-r1-middle', 'if (listBoundary && start === end', 'if (false && listBoundary && start === end'],
   R1sole: ['inline-formatting.js', 'physical-r1-sole', 'const afterBreak = afterEmpty && !(node.previousSibling && isCellList(node.previousSibling));', 'const afterBreak = false;'],
+  N1: ['renderer.js','new-table-padding','const valueEnd = Math.max(right, from) + source.length - before.length;','const valueEnd = right + source.length - before.length;'],
+  N2: ['renderer.js','new-advanced-enter','if(enter) {','if(false && enter) {'],
+  N4: ['markaloo.mjs','new-gap-bullet','(?: +[^`<>\\[\\]#]+|[ \\t]*)$/.test(row)',' +[^`<>\\[\\]#]+$/.test(row)'],
+  N5: ['markaloo.mjs','new-first-numbered','listConversion: true, emptyList: true','listConversion: true, emptyList: false'],
+  N6: ['renderer.js','new-plain-gap','patchParagraphRemoval: patchVisualParagraphRemoval,','patchParagraphRemoval: () => null,'],
 };
 const id = process.argv[2], spec = cases[id];
 if (!spec) throw new Error(`Unknown revert ${id}; use ${Object.keys(cases).join(',')}`);
 fs.mkdirSync(out, { recursive:true });
 let [name, test, from, to] = spec;
-const source = path.join(root, name === 'renderer.js' || name === 'inline-formatting.js' ? 'src' : 'poc', name);
+const poc = fs.existsSync(path.join(root,'poc','wysiwyg')) ? path.join(root,'poc','wysiwyg') : path.join(root,'poc');
+const source = path.join(name === 'renderer.js' || name === 'inline-formatting.js' ? path.join(root,'src') : poc, name);
 const original = fs.readFileSync(source, 'utf8');
 const standalone = {R7spacing:['mapped history preserves checkbox spacing','checkbox spacing'],
   R7shape:['Mermaid history refuses cylinder','Mermaid cylinder']}[id];
@@ -41,9 +47,9 @@ fs.copyFileSync(archive,backup);
 const run = (file,args,env={}) => spawnSync(process.execPath,[file,...args],{cwd:root,env:{...process.env,...env},encoding:'utf8'});
 const repack = overrides => {
   const target = path.join(out, `${id}-candidate.asar`);
-  const result = run(path.join(root,'poc','native-report.cjs'),['--repack',backup,target],{
-    NATIVE_REPORT_RENDERER:path.join(root,'src','renderer.js'), NATIVE_REPORT_INLINE:path.join(root,'src','inline-formatting.js'), NATIVE_REPORT_SURFACE:path.join(root,'poc','markaloo.mjs'),
-    NATIVE_REPORT_SOURCE:path.join(root,'poc','source.mjs'), ...overrides,
+  const result = run(path.join(poc,'native-report.cjs'),['--repack',backup,target],{
+    NATIVE_REPORT_RENDERER:path.join(root,'src','renderer.js'), NATIVE_REPORT_INLINE:path.join(root,'src','inline-formatting.js'), NATIVE_REPORT_SURFACE:path.join(poc,'markaloo.mjs'),
+    NATIVE_REPORT_SOURCE:path.join(poc,'source.mjs'), ...overrides,
   });
   if (result.status !== 0) throw new Error(result.stderr || result.stdout);
   fs.copyFileSync(target,archive);
@@ -61,7 +67,7 @@ try {
     return;
   }
   repack({[name === 'renderer.js' ? 'NATIVE_REPORT_RENDERER' : name === 'inline-formatting.js' ? 'NATIVE_REPORT_INLINE' : name === 'source.mjs' ? 'NATIVE_REPORT_SOURCE' : 'NATIVE_REPORT_SURFACE']:mutated});
-  const failed = run(path.join(root,'poc','editor-eight.cjs'),[],{EIGHT_CASE:test,EIGHT_OUT:path.join(out,id)});
+  const failed = run(path.join(poc,'editor-eight.cjs'),[],{EIGHT_CASE:test,EIGHT_OUT:path.join(out,id)});
   fs.writeFileSync(path.join(out,`${id}.log`),failed.stdout+'\n'+failed.stderr);
   const report = JSON.parse(fs.readFileSync(path.join(out,id,`${test}.json`),'utf8'));
   const assertion = report.error?.includes('AssertionError');
@@ -86,6 +92,11 @@ try {
     R7src: () => report.after === './markaloo-logo.png' &&
       (report.undo !== 'markaloo-logo.png' || report.redo !== './markaloo-logo.png'),
     R8: () => report.selected && report.delta?.some(delta => delta.before?.includes('Undo.\n\n') && delta.after?.includes('Undo.\n\n\n')),
+    N1: () => report.steps?.some(step=>step.roots>0),
+    N2: () => report.steps?.some(step=>step.roots>0),
+    N4: () => report.warning==='This Markdown change is ambiguous. Use Advanced in Markaloo.',
+    N5: () => report.steps?.some(step=>step.label==='toolbar'&&step.roots>0),
+    N6: () => report.steps?.some(step=>step.label==='last'&&step.roots>0),
   }[id]();
   if (failed.status === 0 || !failed.stdout.includes(`FAIL ${test}`) || !assertion || !evidence)
     throw new Error(`${id} did not fail its product oracle: ${failed.stdout}\n${failed.stderr}`);
