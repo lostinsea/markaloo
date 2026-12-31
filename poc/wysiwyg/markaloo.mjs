@@ -875,7 +875,8 @@ export function createSurface(viewer, callbacks) {
       const block = blocks.get(entry.from);
       if (!block || block.to !== entry.to) continue;
       const root = entry.body;
-      if (block.listText && block.type === 'list' && block.node?.childCount === 1 && !block.node.textContent) {
+      if (block.listText && block.type === 'list' && block.node?.type.name === 'ordered_list' &&
+          block.node.childCount === 1 && !block.node.textContent && /^\d{1,9}\.$/.test(session.source.slice(block.from,block.to))) {
         bindListText(root, block);
         continue;
       }
@@ -1086,7 +1087,25 @@ export function createSurface(viewer, callbacks) {
     if (caret.reveal) revealCaret(element);
   }
 
+  function unwrapOrdinaryList(host) {
+    const element=host.element,parent=element.parentElement,block=host.block;
+    if(!block.node||parent?.tagName!=='LI')return null;
+    const item=block.node.child(0);
+    if(!item?.firstChild)return null;
+    const text=element.firstChild;
+    listTextHosts.delete(element);
+    if(text?.nodeType===Node.TEXT_NODE)element.replaceWith(text);
+    else element.remove();
+    const ordinary=addHost(parent,block.position+3,item.firstChild,block,'',0);
+    if(ordinary)active=ordinary;
+    return ordinary;
+  }
+
   function splitMappedListText(host) {
+    if(host.block.node) {
+      const ordinary=unwrapOrdinaryList(host);
+      if(ordinary) {run('enter',ordinary,null,true);return;}
+    }
     const caret = listTextCaret(host);
     if (!caret || host.element !== document.activeElement || caret.anchor !== caret.head ||
         caret.head !== host.text.length && graphemes.segment(host.text).containing(caret.head)?.index !== caret.head) {
@@ -1212,7 +1231,7 @@ export function createSurface(viewer, callbacks) {
     const exact = approximate => {
       for (const start of [approximate, approximate + 1, approximate - 1]) {
         if (start < 0 || start && session.source[start - 1] !== '\n') continue;
-        const marker = /^ *(?:[-+*]|\d{1,9}[.)]) +/.exec(session.source.slice(start, start + 32))?.[0];
+        const marker = /^ *(?:[-+*]|\d{1,9}[.)])(?: +|(?=\r|\n|$))/.exec(session.source.slice(start, start + 32))?.[0];
         if (marker && session.source.startsWith(text, start + marker.length)) {
           return { from: start, to: start + marker.length + text.length, text, offset, count: 1 };
         }
@@ -1228,7 +1247,7 @@ export function createSurface(viewer, callbacks) {
     const raw = session.source.slice(host.block.from, host.block.to);
     const lines = [...raw.matchAll(/^( *)([-+*]|\d{1,9}[.)])(?: +(.*?))?(\r\n?|\n|$)/gm)];
     const match = lines[host.item];
-    if (!match || match[3] !== text) return null;
+    if (!match || (match[3] ?? '') !== text) return null;
     return exact(host.block.from + match.index);
   }
 
@@ -1809,6 +1828,10 @@ export function createSurface(viewer, callbacks) {
     if (original) original.data = painted;
     host.painted = painted;
     host.text = after.text;
+    if(next.node && after.text && host.element.parentElement?.tagName==='LI') {
+      const ordinary=unwrapOrdinaryList(host);
+      if(ordinary) {document.getSelection().collapse(ordinary.element.firstChild,caret.head);return true;}
+    }
     if (!painted && path) {
       host.original = null;
       host.path = null;
@@ -1987,7 +2010,8 @@ export function createSurface(viewer, callbacks) {
     if(!mapping||!splice||mapping.source===session.source)return false;
     const patched=callbacks.patchContextHistory(mapping.source,session.source,mapping);
     if(!patched||!surface.patchContextHistory(session.source,patched.projection,patched.from,patched.to,patched.end))return false;
-    const target=patched.projection.blocks.find(block=>block.type==='list'&&block.body.tagName==='OL'&&!block.body.textContent.trim());
+    const target=patched.projection.blocks.find(block=>block.type==='list'&&block.body.tagName==='OL'&&!block.body.textContent.trim()&&
+      block.from>=splice.from&&block.from<=splice.from+splice.insert.length);
     const element=target?.body.querySelector('[data-wysiwyg-list-host]')??target?.body.querySelector('li');
     if(!element)return false;
     element.focus({preventScroll:true});document.getSelection().collapse(element.firstChild??element,0);
@@ -2157,7 +2181,8 @@ export function createSurface(viewer, callbacks) {
         const patched = proseRange.listConversion && proseRange.emptyList ?
           patchEmptyListConversion(result.splice, proseRange) : proseRange.headingHost ?
           session.validation === 'local' && patchHeadingMarks(result.splice, proseRange.headingHost) :
-          (!proseRange.flatList || session.validation === 'local' || proseRange.listConversion) &&
+          (!proseRange.flatList || session.validation === 'local' || proseRange.listConversion ||
+            proseRange.trustedListSplit || proseRange.trustedListText) &&
           patchProseRange(result.splice, proseRange);
         if (!patched) redraw(caret);
       } else if (caret || session.validation !== 'local' || !result.splice || !patchPlainText(result.splice)) redraw(caret);
@@ -2615,7 +2640,7 @@ export function createSurface(viewer, callbacks) {
       host.element === document.activeElement && (host.block.type === 'paragraph' || host.block.type === 'list');
     const proseRange = headingMarks ? { headingHost: host } :
       !gap && host.block.type === 'paragraph' && (projectsProse(action) || trustedSplit) ? host.block :
-      !gap && action === 'enter' && host.block.type === 'list' ? { ...host.block, flatList: true } :
+      !gap && action === 'enter' && host.block.type === 'list' ? { ...host.block, flatList: true, trustedListSplit: trustedSplit } :
       !gap && action === 'ordered' && host.block.type === 'list' && !host.node.textContent ?
         { ...host.block, listConversion: true, emptyList: true } : null;
     if (!commands.get(action)?.(state, tr => retainStyleAnchor ? submitStyle(tr, host, style, stylePicker) :
@@ -3126,6 +3151,23 @@ export function createSurface(viewer, callbacks) {
       if(listHost){listHost.element.focus({preventScroll:true});document.getSelection().collapse(listHost.element.firstChild??listHost.element,0);}
     }
     if (listHost) {
+      if(listHost.block.node && type==='insertText' && event.data) {
+        const {from,to}=listHost.block,source=session.source;
+        const bounded=(from===0||/\n\n$/.test(source.slice(Math.max(0,from-4),from)))&&
+          (to===source.length||/^\n\n/.test(source.slice(to,to+4)));
+        if(!bounded) {
+          const offset=document.getSelection().anchorOffset;
+          const ordinary=unwrapOrdinaryList(listHost);
+          if(ordinary) {
+            ordinary.element.focus({preventScroll:true});
+            const point=pointAt(ordinary.element,offset??0);
+            if(point)document.getSelection().collapse(...point);
+            const points=selectionPoints();readSelection(ordinary,points);
+            submit(insertVisualText(session.state.tr,event.data),undefined,{...ordinary.block,flatList:true});
+            return;
+          }
+        }
+      }
       if (type === 'insertParagraph') splitMappedListText(listHost);
       else if (type === 'insertText' && event.data || type === 'deleteContentBackward' || type === 'deleteContentForward') {
         submitListText(listHost, type, event.data);
@@ -3154,7 +3196,8 @@ export function createSurface(viewer, callbacks) {
     const host = readSelection(hostFor(event.target), points);
     if (!host) return;
     const { state } = session;
-    const range = host.block.type === 'list' ? { ...host.block, flatList: true } : null;
+    const range = host.block.type === 'list' ? { ...host.block, flatList: true,
+      trustedListText: !host.node.textContent && /^[A-Za-z]$/.test(event.data ?? '') } : null;
     if (type === 'insertText' && event.data) {
       submit(insertVisualText(state.tr, event.data), undefined, range);
     } else if (type === 'insertParagraph' || type === 'insertLineBreak') {
@@ -3728,9 +3771,11 @@ export function createSurface(viewer, callbacks) {
         if(old.has(entry.body))continue;
         const block=blocks.get(entry.from);
         if(!block||block.to!==entry.to)continue;
-        if(block.type==='list'&&block.listText)bindListText(entry.body,block);
+        if(block.type==='list'&&block.listText&&block.node?.type.name==='ordered_list'&&block.node.childCount===1&&
+          !block.node.textContent&&/^\d{1,9}\.$/.test(source.slice(block.from,block.to)))bindListText(entry.body,block);
         else if(block.type==='list'&&block.node)block.node.forEach((item,offset,index)=>
           addHost(entry.body.children[index],block.position+offset+3,item.firstChild,block,'',index));
+        else if(block.type==='list'&&block.listText)bindListText(entry.body,block);
         else if(block.type==='paragraph'&&block.node)addHost(entry.body,block.position+1,block.node,block);
       }
       for(const [element,binding] of hosts) {

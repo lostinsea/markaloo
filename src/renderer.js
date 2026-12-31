@@ -7543,6 +7543,10 @@ function advancedListEnter(projection,before,source) {
   if(!line||!line[3]||line[3].includes('[')||line[3].includes('`')) return null;
   const tokens=marked.lexer(next);
   if(tokens.length!==1||tokens[0].type!=='list'||tokens[0].items.length!==oldLines.filter(match=>!match[1]).length) return null;
+  const structure = token => token.type==='list' ? [token.type,token.ordered,token.items.map(item=>item.tokens.filter(t=>t.type!=='space').map(structure))] :
+    token.type==='paragraph'?'text':token.type;
+  const previous=marked.lexer(raw);
+  if(previous.length!==1||JSON.stringify(structure(previous[0]))!==JSON.stringify(structure(tokens[0])))return null;
   const rows=[...entry.body.querySelectorAll('li')],index=oldLines.indexOf(line),row=rows[index];
   if(!row) return null;
   const marker=line[2];
@@ -7749,19 +7753,23 @@ function patchVisualContextHistory(before, after, projection) {
       const old=projection.blocks.slice(first,last+1);
       if(old.some(block=>block.type==='list')&&old.some(block=>block.type==='paragraph'||after.slice(from,after.length-suffix).includes('\n'))) {
         const start=old[0].from,end=old.at(-1).to,raw=after.slice(start,end+delta);
-        const tokens=marked.lexer(raw),stage=document.createElement('template');
-        stage.innerHTML=sanitizeHtml(marked.parse(raw));
+        const normalized=normaliseReloadSnapshot(raw),lexer=new marked.Lexer(marked.defaults);
+        Object.assign(lexer.tokens.links,marked.lexer(normaliseReloadSnapshot(before)).links);
+        const tokens=lexer.lex(normalized),stage=document.createElement('template');
+        stage.innerHTML=sanitizeHtml(marked.parser(tokens));
         const bodies=[...stage.content.children];
         if(tokens.filter(token=>token.type!=='space').length===bodies.length&&bodies.every((body,i)=> {
           const token=tokens.filter(token=>token.type!=='space')[i];
           return token.type==='list'&&['UL','OL'].includes(body.tagName)||token.type==='paragraph'&&body.tagName==='P'&&
             /^[A-Za-z]$/.test(body.textContent);
         })&&old.every(block=>viewer.contains(block.body)&&block.body.parentElement===old[0].body.parentElement)) {
-          const replacement=[];let at=start;
+          const offset = n => {let at=0;for(let i=0;i<n;i++){if(raw[at]==='\r'&&raw[at+1]==='\n')at++;at++;}return at;};
+          const replacement=[];let cursor=0;
           for(const token of tokens) {
             if(token.type!=='space'){const body=bodies[replacement.length];body.dataset.blockHash=_blockHash(body.outerHTML);
-              visualCanonical.set(body,body.outerHTML);replacement.push({body,type:token.type,from:at,to:at+token.raw.trimEnd().length});}
-            at+=token.raw.length;
+              visualCanonical.set(body,body.outerHTML);replacement.push({body,type:token.type,from:start+offset(cursor),
+                to:start+offset(cursor+token.raw.trimEnd().length)});}
+            cursor+=token.raw.length;
           }
           beginProjectedViewerMutation();old[0].body.before(...bodies);for(const block of old)block.body.remove();
           return {projection:admitVisualProjectionRange(projection,first,old.length,replacement,after,true),from:start,to:end,end:end+delta};
