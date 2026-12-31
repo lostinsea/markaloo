@@ -935,6 +935,47 @@ cases.set('physical-r1-middle',async row=>{
       }
       assert.equal(row.warning,'');
 });
+for(const index of [0,1]) cases.set(index===0?'table-middle-empty-r1':'table-middle-empty-r1-second',async row=>{
+  const target=`viewer.querySelectorAll("table")[${index}].rows[1].cells[2]`;
+  const old='Duplicate row 001, field 03, review state pending';
+  const baseline=await exact();
+  assert.ok(baseline.indexOf(old)>=0&&baseline.indexOf(old,baseline.indexOf(old)+old.length)>baseline.indexOf(old));
+  const at=index===0?baseline.indexOf(old):baseline.indexOf(old,baseline.indexOf(old)+old.length);
+  const cellState=()=>page(`(()=>{const e=${target},s=getSelection(),n=s.focusNode?.nodeType===Node.ELEMENT_NODE?s.focusNode:s.focusNode?.parentElement;return {html:e.innerHTML,text:e.textContent,selection:s.toString(),caret:s.focusOffset,tag:n?.tagName,active:document.activeElement===e,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
+  const clickAt=async p=>{for(const [type,button,buttons] of [['mouseMoved','none',0],['mousePressed','left',1],['mouseReleased','left',0]])await command('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button,buttons,clickCount:type==='mouseMoved'?0:1});};
+  const start=old.indexOf('field'),end=start+5;
+  const a=await osPoint(target,start),b=await osPoint(target,end,true);
+  assert.ok(a.hit==='TD'||a.hit==='LI'||a.hit==='SPAN');assert.ok(b.hit==='TD'||b.hit==='LI'||b.hit==='SPAN');
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:a.x,y:a.y,button:'none',buttons:0});
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:a.x,y:a.y,button:'left',buttons:1,clickCount:1});
+  for(let i=1;i<=8;i++){await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:a.x+(b.x-a.x)*i/8,y:a.y+(b.y-a.y)*i/8,button:'none',buttons:1});await delay(35);}
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:b.x,y:b.y,button:'left',buttons:0,clickCount:1});
+  row.selection=await cellState();assert.equal(row.selection.selection,'field');
+  await click(control('bullet'));await ready();
+  row.list=await cellState();assert.ok(row.list.html.includes('<ul>')&&row.list.html.includes('Duplicate row 001,')&&row.list.html.includes('03, review state pending'),JSON.stringify(row.list));
+  await type('sdfsfdds');await ready();await key('Enter');await ready();
+  await type('! cant type here');await ready();await key('Enter');await ready();
+  row.empty=await cellState();assert.ok(row.empty.html.includes('<li><br>')||row.empty.html.includes('<li></li>'),JSON.stringify(row.empty));
+  await click(control('bullet'));await ready();
+  row.afterBullet=await cellState();assert.equal(row.afterBullet.warning,'');assert.ok(!row.afterBullet.html.includes('<li><br>')&&!row.afterBullet.html.includes('<li></li>'),JSON.stringify(row.afterBullet));
+  const empty=await page(`(()=>{const e=${target},l=e.querySelector('ul'),n=l?.nextSibling;if(n?.nodeName!=='BR')throw Error('missing authored break after list');const r=document.createRange();r.setStartBefore(n);r.collapse(true);const b=r.getBoundingClientRect();return {x:Math.round(b.left+3),y:Math.round(b.top+b.height/2),html:e.innerHTML};})()`);
+  row.emptyPoint=empty;await clickAt(empty);
+  row.clicked=await cellState();assert.equal(row.clicked.tag,'TD');assert.equal(row.clicked.caret,2);
+  const before=await exact(),anchor='</ul><br> 03, review state pending';
+  const first=before.indexOf(old),second=before.indexOf(old,first+old.length);
+  assert.ok(before.includes(anchor));assert.equal(before.indexOf(anchor),before.lastIndexOf(anchor));
+  const occurrence=before.indexOf(anchor);
+  assert.ok(index===0?occurrence<second:occurrence>second,JSON.stringify({index,occurrence,first,second}));
+  const action=await timed(row,'type',()=>type('Trying to type here'));
+  await ready();row.final=await cellState();row.source=await exact();
+  assert.equal(row.final.warning,'');assert.equal(row.final.tag,'TD');
+  assert.equal(row.source,before.replace(anchor,'</ul>Trying to type here<br> 03, review state pending'));
+  assert.equal(row.source.slice(0,at),before.slice(0,at));
+  const neighbor=index===0?second:first;
+  assert.ok(row.source.includes(old,neighbor+(index===0?'Trying to type here'.length:0)));
+  assert.equal(row.final.html.includes('Trying to type here'),true);
+  assert.equal(action.roots,0);
+});
 cases.set('physical-r1-sole',async row=>{
   row.steps=[];await physicalMonitor();
   await advanced();const original=await exact(),at=original.indexOf('Passage 039, checkpoint 01:');

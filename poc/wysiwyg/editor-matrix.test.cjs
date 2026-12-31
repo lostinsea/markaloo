@@ -82,6 +82,19 @@ test('native harness verifies visible click hits, Visual host readiness and list
   assert.match(source, /b\.y<b\.inner\.height/);
 });
 
+test('first duplicate table R1 is a permanent native matrix case', () => {
+  const item = registry.scenarios.find(entry => entry.name === 'table-middle-empty-r1');
+  assert.equal(item.family, 'table-visual');
+  assert.equal(item.maxRoots, 0);
+  assert.deepEqual(registry.scenarioOperations[item.name], ['type']);
+  assert.deepEqual(registry.scenarioOperations['table-middle-empty-r1-second'], ['type']);
+  const source = fs.readFileSync(path.join(__dirname, 'editor-eight.cjs'), 'utf8');
+  assert.match(source, /table-middle-empty-r1/);
+  assert.match(source, /for\(const index of \[0,1\]\)/);
+  assert.match(source, /querySelectorAll\("table"\)\[\$\{index\}\]\.rows\[1\]\.cells\[2\]/);
+  assert.match(source, /Trying to type here/);
+});
+
 test('explicit target waits past unrelated mutation', async () => {
   const file = path.join(__dirname, 'editor-eight.cjs');
   let code = fs.readFileSync(file, 'utf8');
