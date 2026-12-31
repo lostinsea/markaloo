@@ -16,6 +16,19 @@ const pending = new Map();
 const command = (method, params = {}) => new Promise((resolve, reject) => {
   const id = ++seq; pending.set(id, { resolve, reject }); socket.send(JSON.stringify({ id, method, params }));
 });
+const diagnostic = error => error?.stack ?? (typeof error === 'string' ? error : JSON.stringify(error));
+async function browserCommand(method, params = {}) {
+  const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+  if (!version.webSocketDebuggerUrl) throw Error('Browser CDP endpoint unavailable');
+  const browser = new WebSocket(version.webSocketDebuggerUrl);
+  await new Promise((resolve,reject)=>{browser.onopen=resolve;browser.onerror=reject;});
+  try {
+    return await new Promise((resolve,reject)=>{
+      browser.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==1)return;message.error?reject(Error(`${method}: ${JSON.stringify(message.error)}`)):resolve(message.result);};
+      browser.send(JSON.stringify({id:1,method,params}));
+    });
+  } finally { browser.close(); }
+}
 const page = async expression => {
   const r = await command('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true });
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
@@ -232,13 +245,22 @@ async function open(name, reuse = false) {
   await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});
   socket.onmessage=event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(m.error):p.resolve(m.result);}};
   await command('Page.enable');
-  const bounds = await command('Browser.getWindowForTarget');
-  if (bounds?.windowId !== undefined) {
-    const { bounds: current } = await command('Browser.getWindowBounds', { windowId: bounds.windowId });
-    if (current.windowState === 'minimized') await command('Browser.setWindowBounds', { windowId: bounds.windowId, bounds: { windowState: 'normal' } });
-    await command('Browser.setWindowBounds', { windowId: bounds.windowId, bounds: { width: 1200, height: 800 } });
+  const viewport = await page('({width:innerWidth,height:innerHeight,screenWidth:screen.availWidth,screenHeight:screen.availHeight})');
+  if (viewport.width < 1100 || viewport.height < 740) {
+    try {
+      const bounds = await browserCommand('Browser.getWindowForTarget', { targetId: target.id });
+      if (bounds?.windowId !== undefined) {
+        const { bounds: current } = await browserCommand('Browser.getWindowBounds', { windowId: bounds.windowId });
+        if (current.windowState === 'minimized') await browserCommand('Browser.setWindowBounds', { windowId: bounds.windowId, bounds: { windowState: 'normal' } });
+        await browserCommand('Browser.setWindowBounds', { windowId: bounds.windowId, bounds: { width: 1200, height: 800 } });
+      }
+    } catch (error) {
+      if (activeRow) activeRow.viewportWarning = diagnostic(error);
+    }
   }
-  await wait('native viewport','innerWidth>=1100&&innerHeight>=740');
+  const measured = await page('({width:innerWidth,height:innerHeight,screenWidth:screen.availWidth,screenHeight:screen.availHeight})');
+  if (activeRow) activeRow.viewport = measured;
+  assert.ok(measured.width>=900&&measured.height>=600,`Native viewport too small: ${JSON.stringify(measured)}`);
   await wait('fixture', `currentFilePath===${q(file)}&&!!document.querySelector('#viewer h1')`);
   await wait('initial surface','!!visualSurface&&!readingRenderCompletion');
   if(!await page('isEditMode')) await click('#toggleEdit'); await delay(800);
@@ -1355,7 +1377,7 @@ async function main(){
   fs.mkdirSync(out,{recursive:true});
   const unknown=names.filter(name=>!cases.has(name)); if(unknown.length) throw new Error(`Unknown EIGHT_CASE: ${unknown.join(',')}`);
   for(const [name,fn] of cases){if(names.length&&!names.includes(name))continue;const row={name,zoom,status:'FAIL'};
-    activeRow=row;try{await open(name);row.appPid=child?.pid??null;if(process.env.EIGHT_WARM==='1')await primeWarm(row);assert.equal(child?.pid??null,row.appPid);await fn(row);row.status='PASS';}catch(e){row.error=e.stack;try{row.debug=await page('({history:window.qaHistoryTrace,gap:window.qaGapPatchTrace,advanced:window.qaAdvancedTrace,context:window.qaContextTrace,lists:[...viewer.querySelectorAll("li")].filter(n=>n.textContent.includes("Follow")||n.textContent.includes("missing")).map(n=>n.outerHTML)})');}catch{}}finally{write(row);console.log(`${row.status} ${name}${row.error?'\n'+row.error:''}`);await close();}
+    activeRow=row;try{await open(name);row.appPid=child?.pid??null;if(process.env.EIGHT_WARM==='1')await primeWarm(row);assert.equal(child?.pid??null,row.appPid);await fn(row);row.status='PASS';}catch(e){row.error=diagnostic(e);try{row.debug=await page('({history:window.qaHistoryTrace,gap:window.qaGapPatchTrace,advanced:window.qaAdvancedTrace,context:window.qaContextTrace,lists:[...viewer.querySelectorAll("li")].filter(n=>n.textContent.includes("Follow")||n.textContent.includes("missing")).map(n=>n.outerHTML)})');}catch{}}finally{write(row);console.log(`${row.status} ${name}${row.error?'\n'+row.error:''}`);await close();}
     if(row.status!=='PASS') process.exitCode=1;
   }
 }

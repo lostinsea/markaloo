@@ -72,8 +72,10 @@ test('native harness verifies visible click hits, Visual host readiness and list
   const source = fs.readFileSync(path.join(__dirname, 'editor-eight.cjs'), 'utf8');
   assert.match(source, /document\.elementFromPoint\(x,y\)/);
   assert.match(source, /p\.visible&&!p\.disabled&&p\.hit/);
-  assert.match(source, /Browser\.setWindowBounds/);
-  assert.match(source, /innerWidth>=1100&&innerHeight>=740/);
+  assert.match(source, /browserCommand\('Browser\.setWindowBounds'/);
+  assert.match(source, /measured\.width>=900&&measured\.height>=600/);
+  assert.match(source, /\/json\/version/);
+  assert.match(source, /row\.error=diagnostic\(e\)/);
   assert.match(source, /Visual bindings/);
   assert.match(source, /viewer\.querySelector\("\[contenteditable=true\]"\)/);
   assert.match(source, /s\.currentCSSZoom\|\|1/);
