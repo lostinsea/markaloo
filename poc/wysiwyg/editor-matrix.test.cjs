@@ -68,6 +68,18 @@ test('registry cases and timing helpers resolve at harness top level', () => {
   }
 });
 
+test('native harness verifies visible click hits, Visual host readiness and list endpoint geometry', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'editor-eight.cjs'), 'utf8');
+  assert.match(source, /document\.elementFromPoint\(x,y\)/);
+  assert.match(source, /p\.visible&&!p\.disabled&&p\.hit/);
+  assert.match(source, /Browser\.setWindowBounds/);
+  assert.match(source, /innerWidth>=1100&&innerHeight>=740/);
+  assert.match(source, /Visual bindings/);
+  assert.match(source, /viewer\.querySelector\("\[contenteditable=true\]"\)/);
+  assert.match(source, /s\.currentCSSZoom\|\|1/);
+  assert.match(source, /b\.y<b\.inner\.height/);
+});
+
 test('explicit target waits past unrelated mutation', async () => {
   const file = path.join(__dirname, 'editor-eight.cjs');
   let code = fs.readFileSync(file, 'utf8');

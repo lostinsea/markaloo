@@ -29,7 +29,8 @@ const wait = async (name, expression) => {
   throw new Error(`Timed out: ${name}`);
 };
 const click = async selector => {
-  const p = await page(`(()=>{const e=document.querySelector(${q(selector)}),r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+  const p = await page(`(()=>{const e=document.querySelector(${q(selector)});if(!e)throw Error('missing click target '+${q(selector)});e.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,h=document.elementFromPoint(x,y);return {x,y,hit:!!h&&(h===e||e.contains(h)),visible:!!e.getClientRects().length&&r.width>0&&r.height>0,disabled:e.disabled===true,rect:{left:r.left,right:r.right,top:r.top,bottom:r.bottom},inner:{width:innerWidth,height:innerHeight},tag:h?.tagName,id:h?.id,className:h?.className};})()`);
+  assert.ok(p.visible&&!p.disabled&&p.hit&&p.x>=0&&p.x<p.inner.width&&p.y>=0&&p.y<p.inner.height,`click target ${selector}: ${JSON.stringify(p)}`);
   for (const [type, button, buttons] of [['mouseMoved','none',0],['mousePressed','left',1],['mouseReleased','left',0]])
     await command('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button, buttons, clickCount: type === 'mouseMoved' ? 0 : 1 });
 };
@@ -63,7 +64,11 @@ const raw = async at => {
   await ready();
 };
 const advanced = async () => { if(await page('advancedSequence===fileOpenSequence'))return; await click(control('advanced')); await wait('Advanced','advancedSequence===fileOpenSequence&&editorPanel.getClientRects().length'); };
-const visual = async () => { if(await page('advancedSequence!==fileOpenSequence'))return; await click('#exitEditBtn'); await ready(); };
+const visual = async () => {
+  if(await page('advancedSequence!==fileOpenSequence'))return;
+  await click('#exitEditBtn'); await ready();
+  await wait('Visual bindings','window.markaloo?.wysiwygPocEnabled===true&&advancedSequence!==fileOpenSequence&&!!visualSurface&&!document.querySelector("#wysiwyg-surface")?.hidden&&!!viewer.querySelector("[contenteditable=true]")');
+};
 const point = async (target, offset = 0) => page(`(()=>{const e=${target};e.scrollIntoView({block:'center',behavior:'instant'});const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n,left=${offset};while(n=w.nextNode()){if(left<=n.length)break;left-=n.length;}if(!n){n=e;left=0;}const r=document.createRange();r.setStart(n,left);r.collapse(true);const b=r.getBoundingClientRect();return {x:Math.round(b.left),y:Math.round(b.top+b.height/2)};})()`);
 const caret = async (target, offset = 0) => {
   const p = await point(target, offset);
@@ -122,11 +127,13 @@ const osEndpoint = async (label,end=false) => {
 };
 const osDragLabels = async (labels,row) => {
   await point(selector(labels[0]),0);
+  const visible = await page(`(()=>{const first=${selector(labels[0])},last=${selector(labels.at(-1))},s=getViewerScroller(),box=s.getBoundingClientRect();if(!first||!last)throw Error('missing list drag endpoints');const a=first.getBoundingClientRect(),b=last.getBoundingClientRect(),top=box.top+20,bottom=Math.min(box.bottom,innerHeight)-20;if(b.bottom>bottom||a.top<top){s.scrollTop+=(b.bottom>bottom?b.bottom-bottom:a.top-top)/(s.currentCSSZoom||1);}const ar=first.getBoundingClientRect(),br=last.getBoundingClientRect();return {a:{top:ar.top,bottom:ar.bottom},b:{top:br.top,bottom:br.bottom},top,bottom,scroll:s.scrollTop};})()`);
   const cdp=process.env.EIGHT_NO_OS==='1';
   const a=await osEndpoint(labels[0]), b=await osEndpoint(labels.at(-1),true), window=cdp?null:await osFocus();
   row.inputMethod=cdp?'CDP trusted pointer (not physical OS input)':'physical OS input';
-  row.endpoints={a,b,window};
+  row.endpoints={a,b,window,visible};
   assert.equal(a.hit,'LI'); assert.equal(b.hit,'LI');
+  assert.ok(a.y>=0&&a.y<a.inner.height&&b.y>=0&&b.y<b.inner.height,JSON.stringify(row.endpoints));
   if(cdp) assert.ok(a.inner.width>500&&a.inner.height>400,JSON.stringify(a.inner));
   else assert.ok(window.clientWidth>500&&window.clientHeight>400,JSON.stringify(window));
   assert.equal(await page('document.hasFocus()'),true);
@@ -225,6 +232,13 @@ async function open(name, reuse = false) {
   await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});
   socket.onmessage=event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(m.error):p.resolve(m.result);}};
   await command('Page.enable');
+  const bounds = await command('Browser.getWindowForTarget');
+  if (bounds?.windowId !== undefined) {
+    const { bounds: current } = await command('Browser.getWindowBounds', { windowId: bounds.windowId });
+    if (current.windowState === 'minimized') await command('Browser.setWindowBounds', { windowId: bounds.windowId, bounds: { windowState: 'normal' } });
+    await command('Browser.setWindowBounds', { windowId: bounds.windowId, bounds: { width: 1200, height: 800 } });
+  }
+  await wait('native viewport','innerWidth>=1100&&innerHeight>=740');
   await wait('fixture', `currentFilePath===${q(file)}&&!!document.querySelector('#viewer h1')`);
   await wait('initial surface','!!visualSurface&&!readingRenderCompletion');
   if(!await page('isEditMode')) await click('#toggleEdit'); await delay(800);
@@ -331,7 +345,10 @@ for(const kind of ['bullet','numbered','task']) cases.set(`new-advanced-roundtri
     assert.equal(enter.replacement.caretExact,true,JSON.stringify(enter.replacement));
     if(!enter.target)assert.ok(enter.replacement.distinct&&enter.replacement.originalDetached,JSON.stringify(enter.replacement));
   }
-  await visual();await ready();const target=selector(text),len=await page(`(()=>{const e=${target};return e?.textContent.length??0;})()`);assert.ok(len);
+  await visual();await ready();
+  const target=selector(text);
+  await wait('Visual list host',`!!(${target})`);
+  const len=await page(`(()=>{const e=${target};return e?.textContent.length??0;})()`);assert.ok(len);
   await focus(target,len);await page(`window.qaListDelete=[];window.qaNewEvents=[];for(const t of ['beforeinput','input','keydown','keypress'])document.addEventListener(t,e=>window.qaNewEvents.push({t,key:e.key,data:e.data,input:e.inputType,trusted:e.isTrusted,target:e.target?.outerHTML?.slice(0,150)}),true);`);
   row.visual=await page(`({surface:document.querySelector('#wysiwyg-surface')?.hidden,advanced:advancedSequence===fileOpenSequence,edit:isEditMode,reading:!!readingRenderCompletion,focus:document.activeElement?.outerHTML?.slice(0,120)})`);
   const old=await exact();const edit=await step('visual',()=>type('Q'),null,kind==='task'?{expression:target,observationOnly:true}:null);row.steps.push(edit);row.events=await page('window.qaNewEvents');row.trace=await page('window.qaListDelete');
@@ -1120,8 +1137,8 @@ cases.set('contextual-task-history',async row=>{
   await click(control('undo'));await ready();assert.equal(await exact(),before);
   await click(control('redo'));await ready();assert.equal(await exact(),before.slice(0,at+label.length)+'Q'+before.slice(at+label.length));
   await advanced();await visual();
-  const state=await page(`(()=>{const row=[...viewer.querySelectorAll('li')].find(n=>n.textContent.includes(${q(label)}));return {box:row?.querySelector('input[type=checkbox]')?.tagName,spacing:row?.childNodes[1]?.data,text:row?.textContent};})()`);
-  row.state=state;assert.equal(state.box,'INPUT');assert.equal(state.spacing,' ');assert.ok(state.text.includes(label+'Q'));
+  const state=await page(`(()=>{const row=[...viewer.querySelectorAll('li')].find(n=>n.textContent.includes(${q(label)})),box=row?.querySelector('input[type=checkbox]'),spacing=box?.nextSibling,host=[...(row?.children||[])].find(n=>n.matches('[data-wysiwyg-list-host]'));return {box:box?.tagName,spacing:spacing?.nodeType===Node.TEXT_NODE?spacing.data:null,host:host?.textContent??null,text:row?.textContent};})()`);
+  row.state=state;assert.equal(state.box,'INPUT');assert.ok(state.spacing===' '||state.host===label+'Q',JSON.stringify(state));assert.ok(state.text.includes(label+'Q'));
   await focus(selector(label),label.length+1);await type('R');await ready();
   assert.equal(await exact(),before.slice(0,at+label.length)+'QR'+before.slice(at+label.length));
 });
