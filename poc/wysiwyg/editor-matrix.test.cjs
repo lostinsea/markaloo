@@ -102,6 +102,8 @@ test('first duplicate table R1 is a permanent native matrix case', () => {
   assert.match(source, /row\.diagnostics=\[compact\(rest\)\]/);
   assert.match(source, /requestAnimationFrame\(\(\)=>requestAnimationFrame\(\(\)=>item\.raf=performance\.now\(\)\)\)/);
   assert.match(source, /type==='beforeinput'&&!e\.defaultPrevented/);
+  assert.match(source, /start:e\.timeStamp/);
+  assert.doesNotMatch(source, /start:performance\.now\(\)/);
 });
 
 test('R1 gates every trusted key and retains its aggregate as diagnostic only', () => {

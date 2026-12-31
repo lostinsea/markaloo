@@ -97,7 +97,9 @@ subsequent trusted input from `keydown` to the handled `beforeinput` (or an
 emitted `input`) and to a double RAF. The Visual editor deliberately prevents
 the native `beforeinput` and applies the edit itself, so Chromium does not emit
 `input` for this path; the document-bubble `beforeinput` is recorded after
-the viewer handler and must confirm `defaultPrevented`. All
+the viewer handler and must confirm `defaultPrevented`. The key start uses
+the trusted event timestamp, not listener execution time, so queued delay
+before dispatch is included. All
 individual inputs retain the 1000 ms gate. The `remaining` diagnostic retains
 the 18-key aggregate wall/RAF timing and viewer-root count in the row and
 matrix JSON/Markdown; it is not a gated single interaction, because it spans
