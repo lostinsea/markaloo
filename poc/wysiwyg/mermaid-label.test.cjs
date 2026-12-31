@@ -89,3 +89,85 @@ test('Mermaid label edit falls back when an unquoted declaration overrides it', 
   const edited = after + '\nn0[Ready]';
   assert.equal(f.context.patch({}, f.svg, duplicate, edited, { from: 0, to: duplicate.length }), false);
 });
+
+test('Mermaid label preflight proves fit without mutating the mounted label', () => {
+  const f = fixture(120, 90, true);
+  const longer = before.replace('Intake check 00', 'Intake check 00000000');
+  assert.equal(f.context.patch({}, f.svg, before, longer, range, false), true);
+  assert.equal(f.label.textContent, 'Intake check 00');
+  assert.equal(f.foreign.getAttribute('width'), '90');
+  assert.equal(f.foreign.getAttribute('x'), '0');
+  assert.equal(f.context.patch({}, f.svg, before, longer, range), true);
+  assert.equal(f.label.textContent, 'Intake check 00000000');
+});
+
+test('Visual Mermaid stages a fitting label without a second drawing and validates with parse', () => {
+  const stage = source.slice(source.indexOf('async function stageVisualMermaid('), source.indexOf('function visualMermaidLabelEdit('));
+  assert.match(stage, /patchAdvancedMermaidLabel\(pre, originalSvg, exact, candidate, range, false\)/);
+  assert.ok(stage.indexOf('if (label) return') < stage.indexOf('await queueMermaidWork'));
+  assert.match(source, /if \(labelEdit\) validated = await mermaid\.parse\(code, \{ suppressErrors: false \}\) !== false/);
+});
+
+test('Advanced Mermaid keeps an exact syntax-error SVG mounted instead of forcing whole-viewer fallback', async () => {
+  const patch = source.slice(source.indexOf('async function patchAdvancedMermaid('), source.indexOf('function patchAdvancedMermaidLabel('));
+  const before = 'flowchart LR\nA[Database replica]', after = 'flowchart LR\nA[DB (x)]';
+  const svg = { localName: 'svg', getAttribute: name => name === 'aria-roledescription' ? 'error' : null };
+  const original = {};
+  const pre = { firstElementChild: original, dataset: {}, parentElement: {}, innerHTML: 'error SVG',
+    get children() { return [this.firstElementChild]; }, replaceChildren(value) { this.firstElementChild = value; } };
+  const wrapper = { parentElement: {}, childNodes: [pre, {}], querySelector: () => ({}),
+    cloneNode() { return { childNodes: [], append(...nodes) { this.childNodes.push(...nodes); for (const node of nodes) node.parentElement = this; } }; },
+    replaceWith(replacement) { this.replacement = replacement; } };
+  pre.parentElement = wrapper;
+  const projection = { source: before, sequence: 1, blocks: [{ type: 'mermaid', from: 0, to: before.length, body: pre }] };
+  const canonical = { dataset: { mermaidSrc: after }, innerHTML: 'canonical', outerHTML: 'canonical' };
+  const context = vm.createContext({
+    visualRendered: projection, renderGeneration: 2, ownsAdvancedPreview: () => true,
+    visualSpecialBlockWitness: () => ({ replacement: { body: after } }),
+    readingDiagramWrappers: new Map([[pre, wrapper]]), renderedBookmarkSvgs: new Map([[pre, original]]),
+    viewer: { contains: () => true }, document: { createElement: () => ({ set innerHTML(value) { this.firstElementChild = canonical; } }) },
+    sanitizeHtml: value => value, mermaidPreMarkup: value => value, _blockHash: () => 'hash',
+    mermaidDocumentMeasurement: () => ({}), viewerMermaidColumnWidth: () => 100,
+    patchAdvancedMermaidLabel: () => false, queueMermaidWork: fn => fn(),
+    measureMermaidAtDocumentScale: async (entries, options) => {
+      assert.equal(options.suppressErrors, true); return [{ clone: { children: [svg], firstElementChild: svg } }];
+    },
+    beginProjectedViewerMutation() {}, visualCanonical: new Map(), diagramFenceBodies: new Map([[pre, 'old']]),
+    rememberReadingMermaidSvg() {}, mermaidSvgCache: new Map(), applyMermaidBreakout() {}, publishBreakoutBudget: () => ({}),
+    admitVisualProjection: () => ({}), tocTracking: { invalidate() {} },
+  });
+  vm.runInContext(`${patch}\nglobalThis.patch=patchAdvancedMermaid;`, context);
+  assert.equal(await context.patch({ source: after, sequence: 1 }, projection, 2, {}, after), true);
+  assert.equal(pre.firstElementChild, svg);
+  assert.equal(context.mermaidSvgCache.get(after), 'error SVG');
+  assert.equal(pre.parentElement, wrapper.replacement);
+});
+
+test('Advanced Mermaid keeps an already rejected wrapper across later invalid keys', async () => {
+  const patch = source.slice(source.indexOf('async function patchAdvancedMermaid('), source.indexOf('function patchAdvancedMermaidLabel('));
+  const before = 'flowchart LR\nA[DB (]', after = 'flowchart LR\nA[DB (x)]';
+  const svg = { localName: 'svg', getAttribute: name => name === 'aria-roledescription' ? 'error' : null };
+  const pre = { firstElementChild: svg, dataset: {}, parentElement: {}, innerHTML: 'error SVG',
+    get children() { return [this.firstElementChild]; }, replaceChildren(value) { this.firstElementChild = value; } };
+  const wrapper = { parentElement: {}, querySelector: () => ({}), cloneNode() { assert.fail('must not replace an already rejected wrapper'); } };
+  pre.parentElement = wrapper;
+  const projection = { source: before, sequence: 1, blocks: [{ type: 'mermaid', from: 0, to: before.length, body: pre }] };
+  const canonical = { dataset: { mermaidSrc: after }, innerHTML: 'canonical', outerHTML: 'canonical' };
+  const context = vm.createContext({
+    visualRendered: projection, renderGeneration: 2, ownsAdvancedPreview: () => true,
+    visualSpecialBlockWitness: () => ({ replacement: { body: after } }),
+    readingDiagramWrappers: new Map([[pre, wrapper]]), renderedBookmarkSvgs: new Map(),
+    viewer: { contains: () => true }, document: { createElement: () => ({ set innerHTML(value) { this.firstElementChild = canonical; } }) },
+    sanitizeHtml: value => value, mermaidPreMarkup: value => value, _blockHash: () => 'hash',
+    mermaidDocumentMeasurement: () => ({}), viewerMermaidColumnWidth: () => 100,
+    patchAdvancedMermaidLabel: () => false, queueMermaidWork: fn => fn(),
+    measureMermaidAtDocumentScale: async () => [{ clone: { children: [{}, svg], querySelector: () => svg } }],
+    beginProjectedViewerMutation() {}, visualCanonical: new Map(), diagramFenceBodies: new Map([[pre, 'old']]),
+    rememberReadingMermaidSvg() {}, mermaidSvgCache: new Map(), applyMermaidBreakout() {}, publishBreakoutBudget: () => ({}),
+    admitVisualProjection: () => ({}), tocTracking: { invalidate() {} },
+  });
+  vm.runInContext(`${patch}\nglobalThis.patch=patchAdvancedMermaid;`, context);
+  assert.equal(await context.patch({ source: after, sequence: 1 }, projection, 2, {}, after), true);
+  assert.equal(pre.parentElement, wrapper);
+  assert.equal(pre.firstElementChild, svg);
+});

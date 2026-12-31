@@ -7491,6 +7491,16 @@ function advancedListTextEdit(projection, before, source) {
   const common = line[3].length && changed[3].length && (line[3].startsWith(changed[3]) || changed[3].startsWith(line[3]));
   const linkEdge = edge && common && /^\[[^\]\r\n]+\](?:\[[^\]\r\n]+\]|\([^\s)]+\))/.test(oldText.slice(oldText.indexOf('['))) &&
     literal.test(from === lineEnd ? source.slice(from, end) : before.slice(from, to));
+  const reference = linkEdge && /\[([^\]\r\n]+)\](?:\[([^\]\r\n]+)\]|\([^\s)]+\))/.exec(oldText);
+  const links = linkEdge && reference?.[2] ? projection.tableLinks ??
+    marked.lexer(normaliseReloadSnapshot(before)).links : null;
+  const definition = reference?.[2] && links?.[reference[2].toLowerCase()];
+  const lex = raw => {
+    if (!links) return marked.lexer(raw);
+    const lexer = new marked.Lexer(marked.defaults);
+    Object.assign(lexer.tokens.links, links);
+    return lexer.lex(raw);
+  };
   if (window.qaAdvancedTrace) window.qaAdvancedTrace.push({task,taskNext,rich,edge,common,linkEdge,oldText,newText});
   if (task !== taskNext || task && (!literal.test(oldText) || !literal.test(newText)) && !linkEdge ||
       !task && rich && !linkEdge || !rich && !literal.test(oldText) && !linkEdge ||
@@ -7504,25 +7514,28 @@ function advancedListTextEdit(projection, before, source) {
   if (window.qaAdvancedTrace) window.qaAdvancedTrace.push({dom:[...row.childNodes].map(n=>[n.nodeType,n.nodeName,n.textContent,n.outerHTML?.slice(0,100)])});
   let node = [...row.childNodes].find(child => child.nodeType === Node.TEXT_NODE && (child.data === oldText || child.data === ' '+oldText) ||
     child.matches?.('[data-wysiwyg-list-host]') && (child.textContent === oldText || child.textContent === ' '+oldText));
+  let unresolved = false;
   if (linkEdge) {
-    const reference = /\[([^\]\r\n]+)\](?:\[([^\]\r\n]+)\]|\([^\s)]+\))/.exec(oldText);
-    const anchor = reference && [...row.querySelectorAll(':scope > a')].find(link =>
-      link.textContent === reference[1] && !!link.getAttribute('href'));
+    const anchor = reference && [...row.querySelectorAll('a')].find(link =>
+      link.closest('li') === row && link.textContent === reference[1]);
     const suffix = oldText.slice(reference?.index + reference?.[0].length);
     const nextSuffix = newText.slice(newText.lastIndexOf(']') + 1);
     const sibling = anchor?.nextSibling;
     const textNode = sibling?.nodeType === Node.TEXT_NODE ? sibling :
       sibling?.matches?.('[data-wysiwyg-list-host]') && sibling.firstChild?.nodeType === Node.TEXT_NODE ? sibling : null;
-    node = textNode && (textNode.textContent === suffix || textNode.textContent === nextSuffix) ? textNode : null;
+    if (anchor?.getAttribute('href') && textNode &&
+        (textNode.textContent === suffix || textNode.textContent === nextSuffix)) node = textNode;
+    else if (definition && (node || textNode)) { node = textNode ?? node; unresolved = true; }
+    else node = null;
   }
   if (!node) return null;
   const nextReference = /\[([^\]\r\n]+)\](?:\[([^\]\r\n]+)\]|\([^\s)]+\))/.exec(newText);
-  const text = linkEdge ? newText.slice(nextReference.index + nextReference[0].length) :
+  const text = linkEdge && !unresolved ? newText.slice(nextReference.index + nextReference[0].length) :
     node.textContent === ' '+oldText ? ' '+newText : newText;
-  const tokens = marked.lexer(next);
+  const tokens = lex(next);
   if (window.visualAdvancedLex) window.visualAdvancedLex.push(next.length);
   if (tokens.length !== 1 || tokens[0].type !== 'list' || tokens[0].items.length !== oldLines.filter(match => !match[1]).length) return null;
-  const oldTokens = marked.lexer(raw);
+  const oldTokens = lex(raw);
   const flatten = (list, out = []) => {
     for (const item of list.items) {
       out.push(item);
@@ -7538,7 +7551,7 @@ function advancedListTextEdit(projection, before, source) {
   };
   if (oldItems.length !== newItems.length || oldItems.some((item, i) =>
       JSON.stringify(signature(item, i === index)) !== JSON.stringify(signature(newItems[i], i === index)))) return null;
-  return { entry, node, row, text, from, to, end };
+  return { entry, node, row, text, from, to, end, ...(unresolved && { unresolved, tokens }) };
 }
 
 function advancedListEnter(projection,before,source) {
@@ -7562,22 +7575,40 @@ function advancedListEnter(projection,before,source) {
   if(!content||content.includes('[')||content.includes('`')) return null;
   const tokens=marked.lexer(next);
   if(tokens.length!==1||tokens[0].type!=='list'||tokens[0].items.length!==oldLines.filter(match=>!match[1]).length) return null;
+  const previous=marked.lexer(raw);
+  if(previous.length!==1||previous[0].type!=='list')return null;
+  const rootIndex=oldLines.filter(match=>!match[1]).indexOf(line);
+  const oldItem=previous[0].items[rootIndex],newItem=tokens[0].items[rootIndex];
+  const thematic=token=>token?.type==='heading'&&token.depth===2&&
+    /^[^\r\n]+\r?\n {0,3}-{3,}[ \t]*$/.test(token.raw.trimEnd());
+  const oldHeading=oldItem?.tokens[0],newTokens=newItem?.tokens.filter(token=>token.type!=='space');
+  const setext=rootIndex>=0&&thematic(oldHeading)&&oldHeading.text===line[3]&&newTokens?.length===2&&
+    newTokens[0].type==='paragraph'&&newTokens[0].text===oldHeading.text&&newTokens[1].type==='hr'&&
+    oldHeading.raw.trimEnd().split('\n').at(-1).trim()===newTokens[1].raw.trim();
   // A blank line wraps task items in paragraphs; their checkbox and text still
-  // have the same structure as the tight list. Only that wrapper may change.
+  // have the same structure as the tight list. The exact inserted blank can
+  // also separate a Setext heading from its dash-only thematic break.
   const structure = token => token.type==='list' ? [token.type,token.ordered,token.items.map(item=>
     item.tokens.filter(t=>t.type!=='space').flatMap(t=>t.type==='paragraph'&&t.tokens[0]?.type==='checkbox'?
-      t.tokens.map(structure):[structure(t)]))] :
+      t.tokens.map(structure):thematic(t)?['text','hr']:[structure(t)]))] :
     token.type==='paragraph'?'text':token.type;
-  const previous=marked.lexer(raw);
-  if(previous.length!==1||JSON.stringify(structure(previous[0]))!==JSON.stringify(structure(tokens[0])))return null;
-  const shape = (token, unwrap = false) => {
+  if(JSON.stringify(structure(previous[0]))!==JSON.stringify(structure(tokens[0])))return null;
+  const shape = (token, unwrap = false, separate = false) => {
     const template=document.createElement('template');template.innerHTML=sanitizeHtml(marked.parser([token]));
-    const walk=node=>[node.tagName,...[...node.children].flatMap(child=>unwrap&&child.tagName==='P'&&node.tagName==='LI'?
-      [...child.children].map(walk):[walk(child)])];
+    let item=0;
+    const walk=(node,rootItem=false)=>{
+      const index=rootItem?item++:-1;
+      return [node.tagName,...[...node.children].flatMap(child=>{
+        const next=child=>walk(child,node===template.content.firstElementChild&&child.tagName==='LI');
+        if(unwrap&&node.tagName==='LI'&&child.tagName==='P')return [...child.children].map(next);
+        if(separate&&index===rootIndex&&child.tagName==='H2')return [...[...child.children].map(child=>walk(child)),['HR']];
+        return [next(child)];
+      })];
+    };
     return walk(template.content.firstElementChild);
   };
   const replacement=JSON.stringify(shape(previous[0]))!==JSON.stringify(shape(tokens[0]));
-  if(replacement&&JSON.stringify(shape(previous[0],true))!==JSON.stringify(shape(tokens[0],true)))return null;
+  if(replacement&&JSON.stringify(shape(previous[0],true,setext))!==JSON.stringify(shape(tokens[0],true)))return null;
   const rows=[...entry.body.querySelectorAll('li')],index=oldLines.indexOf(line),row=rows[index];
   if(!row) return null;
   const marker=line[2];
@@ -7647,7 +7678,12 @@ async function patchAdvancedMermaid(entry, projection, generation, owner, source
   const range = { from: block.from, to: block.to };
   const witness = visualSpecialBlockWitness(before, source, { from, to }, range);
   const prepared = witness?.replacement?.body.trim();
-  const pre = block.body, wrapper = readingDiagramWrappers.get(pre), original = renderedBookmarkSvgs.get(pre);
+  const pre = block.body;
+  let wrapper = readingDiagramWrappers.get(pre);
+  const mountedError = pre.firstElementChild?.localName === 'svg' &&
+    pre.firstElementChild.getAttribute('aria-roledescription') === 'error' &&
+    pre.children.length === 1 && diagramFenceBodies.has(pre);
+  const original = renderedBookmarkSvgs.get(pre) ?? (mountedError ? pre.firstElementChild : null);
   if (!prepared || !wrapper || !original || pre.firstElementChild !== original || !viewer.contains(pre) ||
       !wrapper.querySelector(':scope > button.mermaid-maximize-btn')) return false;
   const stage = document.createElement('div');
@@ -7675,12 +7711,24 @@ async function patchAdvancedMermaid(entry, projection, generation, owner, source
     return true;
   }
   const [measured] = await queueMermaidWork(() =>
-    measureMermaidAtDocumentScale([geometry], { suppressErrors: false }, current));
-  if (!measured || !current() || measured.clone.children.length !== 1) return false;
-  const svg = measured.clone.firstElementChild;
-  if (svg?.localName !== 'svg' || svg.getAttribute('aria-roledescription') === 'error') return false;
+    measureMermaidAtDocumentScale([geometry], { suppressErrors: true }, current));
+  if (!measured || !current()) return false;
+  const svg = measured.clone.children.length === 1 && measured.clone.firstElementChild?.localName === 'svg'
+    ? measured.clone.firstElementChild : measured.clone.querySelector?.('svg[aria-roledescription="error"]');
+  if (svg?.localName !== 'svg') return false;
+  // A rejected fence still owns exactly this mounted diagram. Keep Mermaid's
+  // error SVG here instead of flattening and rebuilding the entire viewer.
+  // Replace the old valid wrapper once so its prior media witness retires;
+  // subsequent invalid keys keep that replacement and never lose ownership.
   beginProjectedViewerMutation();
   if (!current()) return false;
+  if (svg.getAttribute('aria-roledescription') === 'error' && !mountedError) {
+    const replacement = wrapper.cloneNode(false);
+    replacement.append(...wrapper.childNodes);
+    wrapper.replaceWith(replacement);
+    wrapper = replacement;
+    readingDiagramWrappers.set(pre, wrapper);
+  }
   pre.dataset.mermaidSrc = next;
   pre.dataset.blockHash = canonical.dataset.blockHash;
   pre.replaceChildren(svg);
@@ -7695,7 +7743,7 @@ async function patchAdvancedMermaid(entry, projection, generation, owner, source
   return true;
 }
 
-function patchAdvancedMermaidLabel(pre, svg, before, source, range) {
+function patchAdvancedMermaidLabel(pre, svg, before, source, range, apply = true) {
   const delta = source.length - before.length;
   const oldLines = before.slice(range.from, range.to).split('\n');
   const newLines = source.slice(range.from, range.to + delta).split('\n');
@@ -7735,6 +7783,7 @@ function patchAdvancedMermaidLabel(pre, svg, before, source, range) {
   // Mermaid clips foreignObject text. Expand only within the node's existing
   // padding, then prove the painted text fits; otherwise keep full rendering.
   if (newWidth > labelWidth && (!expand || newWidth + 1 > nodeWidth - 12)) return false;
+  if (!apply) return true;
   const oldX = foreign?.getAttribute?.('x'), oldViewport = foreign?.getAttribute?.('width');
   beginProjectedViewerMutation();
   if (expand) {
@@ -7980,6 +8029,23 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
       const { entry: block, node, text } = list;
       const canonical = visualCanonical.get(block.body);
       if (!canonical) return false;
+      if (list.unresolved) {
+        if (block.body.querySelector('pre, .mermaid-container, img, table')) return false;
+        const stage = document.createElement('template'); stage.innerHTML = sanitizeHtml(marked.parser(list.tokens));
+        const body = stage.content.firstElementChild;
+        if (stage.content.children.length !== 1 || !['UL', 'OL'].includes(body?.tagName) ||
+            !body.querySelector('a[href]')) return false;
+        body.dataset.blockHash = _blockHash(body.outerHTML);
+        beginProjectedViewerMutation();
+        if (generation !== renderGeneration || projection !== visualRendered || !ownsAdvancedPreview(entry, owner)) return true;
+        block.body.replaceWith(body);
+        visualCanonical.set(body, body.outerHTML);
+        visualRendered = { ...admitVisualProjection(projection, block, body, block.type, source, true), generation };
+        _lastRenderedContent = source;
+        tocTracking.invalidate();
+        resyncSearchAfterRender(permit);
+        return true;
+      }
       const stage = document.createElement('template'); stage.innerHTML = canonical;
       const clean = stage.content.firstElementChild;
       if (!clean || clean.outerHTML !== canonical) return false;
@@ -8838,7 +8904,12 @@ function stageVisualProseRange(sequence, projection, from, to, next, source, inl
   // Don't project a span that could change where such a title or definition ends.
   // A proved flat list starts each line with a marker, not a title delimiter.
   const referenceSyntax = flatList ? /[\[\]\\]/ : /[\[\]"'()\\]/;
-  const referenceSafe = !referenceSyntax.test(previous) && !referenceSyntax.test(raw) &&
+  const bareOrdered = text => /^\d{1,9}\.$/.test(text);
+  const escapedOrdered = text => /^\d{1,9}\. (?:\\[-+>#]|&#32;)$/.test(text);
+  const emptyOrderedEscape = (bareOrdered(previous) && escapedOrdered(raw) && previous === raw.slice(0, raw.indexOf(' '))) ||
+    (escapedOrdered(previous) && bareOrdered(raw) && raw === previous.slice(0, previous.indexOf(' ')));
+  const referenceSafe = (!referenceSyntax.test(previous) || emptyOrderedEscape) &&
+    (!referenceSyntax.test(raw) || emptyOrderedEscape) &&
     (from === bom || prefix.endsWith('\n\n')) &&
     (atEnd || suffix.startsWith('\n\n'));
   if (!referenceSafe && (projection.source.includes(']:') || source.includes(']:'))) return null;
@@ -9282,6 +9353,23 @@ async function stageVisualMermaid(visual, candidate, isDialogCurrent) {
   };
   const isCurrent = () => isDialogCurrent() && canPatchVisualProjection(sequence, projection, exact) &&
     sameDrawingContext();
+  const label = patchAdvancedMermaidLabel(pre, originalSvg, exact, candidate, range, false);
+  if (label) return {
+    range, guard,
+    apply() {
+      if (!canPatchVisualProjection(sequence, projection, candidate) || !sameDrawingContext() ||
+          !patchAdvancedMermaidLabel(pre, originalSvg, exact, candidate, range)) return null;
+      pre.dataset.mermaidSrc = next;
+      pre.dataset.blockHash = hash;
+      visualCanonical.set(pre, canonical.outerHTML);
+      diagramFenceBodies.set(pre, canonical.innerHTML);
+      rememberReadingMermaidSvg(pre);
+      mermaidSvgCache.set(next, pre.innerHTML);
+      applyMermaidBreakout(publishBreakoutBudget(), false, wrapper);
+      return admitVisualProjection(projection, entry, pre, entry.type, candidate);
+    },
+    layout() { applyMermaidBreakout(publishBreakoutBudget(), false, wrapper); },
+  };
   const [measured] = await queueMermaidWork(() =>
     measureMermaidAtDocumentScale([geometry], { suppressErrors: false }, isCurrent));
   if (!measured || !isCurrent() || measured.clone.children.length !== 1) return null;
@@ -9309,6 +9397,17 @@ async function stageVisualMermaid(visual, candidate, isDialogCurrent) {
       applyMermaidBreakout(publishBreakoutBudget(), false, wrapper);
     },
   };
+}
+
+function visualMermaidLabelEdit(visual, candidate) {
+  if (!visual || !candidate || candidate === visual.exact || !visual.isCurrent()) return false;
+  const projection = visualRendered;
+  if (!canPatchVisualProjection(visual.sequence, projection, visual.exact)) return false;
+  const entry = projection.blocks.find(block => block.from === visual.range.from && block.to === visual.range.to &&
+    block.type === 'mermaid');
+  const svg = entry && renderedBookmarkSvgs.get(entry.body);
+  return !!svg && entry.body.firstElementChild === svg &&
+    patchAdvancedMermaidLabel(entry.body, svg, visual.exact, candidate, visual.range, false);
 }
 
 function renderNoteDraft() {
@@ -21720,13 +21819,18 @@ async function insertMermaidFromDialog() {
   const mode = mermaidDialogMode;
   const editTarget = editingMermaidContainer;
   const editGeneration = editingMermaidGeneration;
+  const candidate = visual && mode === 'edit' ? visualMermaid.applyMermaid(visual.exact, visual.range, code) : null;
+  const labelEdit = candidate && visualMermaidLabelEdit(visual, candidate);
 
   // Validate before inserting — show error in dialog if invalid
   let validated = false;
   try {
     await ensureMermaid();
-    await renderMermaidDialogDraft('mermaid-validate-' + session, code);
-    validated = true;
+    if (labelEdit) validated = await mermaid.parse(code, { suppressErrors: false }) !== false;
+    else {
+      await renderMermaidDialogDraft('mermaid-validate-' + session, code);
+      validated = true;
+    }
   } catch (err) {
     if (session === mermaidDialogSession && mermaidTemplateCode.value === draft && mermaidTemplatePreviewEl) {
       const fallback = 'Invalid diagram syntax \u2014 fix errors before inserting';
@@ -21764,18 +21868,18 @@ async function insertMermaidFromDialog() {
       renderVisualListGap(insertion);
       return;
     }
-    const candidate = visualMermaid.applyMermaid(visual.exact, visual.range, code);
-    if (candidate === null) {
+    const edited = mode === 'edit' ? candidate : visualMermaid.applyMermaid(visual.exact, visual.range, code);
+    if (edited === null) {
       showNotification('Could not apply the diagram without changing neighboring Markdown.', 4000);
       return;
     }
     let stage = null;
     const isDialogCurrent = () => session === mermaidDialogSession && mermaidTemplateCode.value === draft &&
       visual.isCurrent();
-    if (mode === 'edit' && candidate !== visual.exact) {
+    if (mode === 'edit' && edited !== visual.exact) {
       mermaidDialogSubmitting = true;
       try {
-        stage = await stageVisualMermaid(visual, candidate, isDialogCurrent);
+        stage = await stageVisualMermaid(visual, edited, isDialogCurrent);
       } catch (error) {
         console.error('Could not stage the projected Visual Mermaid update:', error);
       } finally {
@@ -21783,23 +21887,23 @@ async function insertMermaidFromDialog() {
       }
     }
     if (!isDialogCurrent() || !mayMutateRendererDocument('mermaid-dialog-commit-after-await')) return;
-    const editing = mode === 'edit' && candidate !== visual.exact;
+    const editing = mode === 'edit' && edited !== visual.exact;
     const restoreFocus = editing && mermaidTemplateOverlay.contains(document.activeElement) && mermaidTemplateOverlay;
     const anchor = editing && captureVisualContextViewport(visual.sequence, visual.exact,
-      candidate, visual.range.from, 'pre.mermaid');
+      edited, visual.range.from, 'pre.mermaid');
     const viewportMutation = anchor && { before: readingViewport.capturePermit(), after: null };
     const local = viewportMutation?.before && stage && visualSurface.replaceContextualBlock(visual.sequence, visual.exact,
-      candidate, stage.range, stage.apply, stage.guard, viewportMutation);
-    const splice = mode === 'insert' ? visualContextInsertionSplice(visual.exact, candidate,
+      edited, stage.range, stage.apply, stage.guard, viewportMutation);
+    const splice = mode === 'insert' ? visualContextInsertionSplice(visual.exact, edited,
       visual.range.kind === 'gap' ? visual.range.at : visual.range.to) : undefined;
     if (local ? local.status !== 'changed' :
-        !commitVisualSource(visual.sequence, visual.exact, candidate, undefined, splice, viewportMutation)) {
+        !commitVisualSource(visual.sequence, visual.exact, edited, undefined, splice, viewportMutation)) {
       showNotification('Could not apply the diagram without changing neighboring Markdown.', 4000);
       return;
     }
     closeMermaidTemplateDialog();
-    if (candidate !== visual.exact) {
-      finishVisualContextUpdate('Mermaid', visual.sequence, candidate, anchor, viewportMutation, restoreFocus, local, stage);
+    if (edited !== visual.exact) {
+      finishVisualContextUpdate('Mermaid', visual.sequence, edited, anchor, viewportMutation, restoreFocus, local, stage);
     }
     return;
   }

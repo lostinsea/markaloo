@@ -20,6 +20,20 @@ const doubleClick = between(surface, 'function tableWordDoubleClick(', 'function
 const whole = between(formatting, '  function planVisualCellInput(', '  function visualFrameSource(');
 const submit = between(surface, '  function submitRange(', '  const projectsProse');
 const advanced = between(renderer, 'function renderAdvancedPlacement(', 'function startAdvancedPlacement(');
+const listTemplate = () => {
+  const template = { content: { children: [] } };
+  Object.defineProperty(template, 'innerHTML', { set(html) {
+    const stack = [template.content];
+    for (const match of html.matchAll(/<(\/?)([a-z][\w-]*)\b[^>]*>/gi)) {
+      if (match[1]) { stack.pop(); continue; }
+      const node = { tagName: match[2].toUpperCase(), children: [] };
+      stack.at(-1).children.push(node);
+      if (node.tagName !== 'INPUT' && node.tagName !== 'HR') stack.push(node);
+    }
+    template.content.firstElementChild = template.content.children[0];
+  } });
+  return template;
+};
 
 test('140 editor source controls remain independently executable', () => {
   assert.equal(typeof doubleClick, 'string');
@@ -986,21 +1000,7 @@ test('140 Advanced task Enter admits a loose mounted list and still refuses rich
     querySelector: () => null };
   const projection = { blocks: [{ type: 'list', from: 0, to: raw.length, body }],
     tableLinks: { middle: { href: '#middle-checkpoint', title: null } } };
-  const element = tagName => ({ tagName, children: [] });
-  const document = { createElement: () => {
-    const template = { content: { children: [] } };
-    Object.defineProperty(template, 'innerHTML', { set(html) {
-      const stack = [template.content];
-      for (const match of html.matchAll(/<(\/?)([a-z][\w-]*)\b[^>]*>/gi)) {
-        if (match[1]) { stack.pop(); continue; }
-        const node = element(match[2].toUpperCase());
-        stack.at(-1).children.push(node);
-        if (node.tagName !== 'INPUT') stack.push(node);
-      }
-      template.content.firstElementChild = template.content.children[0];
-    } });
-    return template;
-  } };
+  const document = { createElement: listTemplate };
   const lexes = [];
   const marked = { lexer: text => { lexes.push(text); return Lexer.lex(text, { gfm: true }); }, parser: tokens => Parser.parse(tokens),
     Lexer, defaults };
@@ -1021,6 +1021,65 @@ test('140 Advanced task Enter admits a loose mounted list and still refuses rich
   const richProjection = { blocks: [{ type: 'list', from: 0, to: rich.length, body }] };
   const richAt = rich.indexOf('\n');
   assert.equal(context.run(richProjection, richSource, richSource.slice(0, richAt) + '\n' + richSource.slice(richAt)), null);
+});
+
+test('140 Advanced Enter separates a list Setext heading from its exact thematic break', () => {
+  const method = between(renderer, 'function advancedListEnter(', 'function advancedImageEdit(');
+  const raw = '- alpha\n  ---\n- beta', at = raw.indexOf('\n'), rows = [{}, {}];
+  const body = { matches: () => true, querySelectorAll: () => rows, querySelector: () => null };
+  const projection = { blocks: [{ type: 'list', from: 0, to: raw.length, body }] };
+  const marked = { lexer: text => Lexer.lex(text, { gfm: true }), parser: tokens => Parser.parse(tokens), Lexer, defaults };
+  const context = vm.createContext({ marked, document: { createElement: listTemplate }, viewer: { contains: () => true },
+    sanitizeHtml: html => html, normaliseReloadSnapshot: text => text.replace(/\r\n?/g, '\n'), parseEmojis: text => text });
+  vm.runInContext(`${method}\nglobalThis.run=advancedListEnter;`, context);
+  const result = context.run(projection, raw, raw.slice(0, at) + '\n' + raw.slice(at));
+  assert.equal(result.replacement, true);
+  assert.equal(result.row, rows[0]);
+  assert.equal(result.end, raw.length + 1);
+  assert.equal(Parser.parse(result.tokens).includes('<hr>'), true);
+  const beta = raw.lastIndexOf('- beta') + '- beta'.length;
+  assert.equal(context.run(projection, raw, raw.slice(0, beta) + '\n' + raw.slice(beta)).replacement, false);
+});
+
+test('140 Advanced reference-link edge repairs an unresolved mounted list only when its definition exists', () => {
+  const method = between(renderer, 'function advancedListTextEdit(', 'function advancedListEnter(');
+  const raw = '- [ ] Follow the [middle link][middle].', source = raw + '\n\n[middle]: #middle-checkpoint';
+  const at = raw.length, oldText = 'Follow the [middle link][middle].';
+  const text = data => ({ nodeType: 3, data, textContent: data });
+  const row = { childNodes: [text(' ' + oldText)], closest: () => body, querySelectorAll: () => [] };
+  const body = { matches: () => true, querySelectorAll: () => [row] };
+  const projection = { blocks: [{ type: 'list', from: 0, to: raw.length, body }],
+    tableLinks: { middle: { href: '#middle-checkpoint', title: null } } };
+  const marked = { lexer: value => Lexer.lex(value, { gfm: true }), Lexer, defaults };
+  const context = vm.createContext({ marked, window: {}, viewer: { contains: () => true },
+    Node: { TEXT_NODE: 3 }, parseEmojis: value => value, normaliseReloadSnapshot: value => value.replace(/\r\n?/g, '\n') });
+  vm.runInContext(`${method}\nglobalThis.run=advancedListTextEdit;`, context);
+  const edit = context.run(projection, source, source.slice(0, at) + 'Q' + source.slice(at));
+  assert.equal(edit.unresolved, true);
+  assert.ok(JSON.stringify(edit.tokens.links).includes('middle-checkpoint'));
+  assert.ok(Parser.parse(edit.tokens).includes('href="#middle-checkpoint"'));
+  const suffix = text('.'), anchor = { textContent: 'middle link', closest: () => row,
+    getAttribute: () => '#middle-checkpoint', nextSibling: suffix };
+  row.querySelectorAll = () => [anchor];
+  row.childNodes = [text(' Follow the '), anchor, suffix];
+  const resolved = context.run(projection, source, source.slice(0, at) + 'Q' + source.slice(at));
+  assert.equal(resolved.unresolved, undefined);
+  assert.equal(resolved.node, suffix);
+  assert.equal(resolved.text, '.Q');
+});
+
+test('140 an escaped sole numbered item can be staged beside reference definitions', () => {
+  const method = between(renderer, 'function stageVisualProseRange(', 'function patchVisualCode(');
+  assert.match(method, /!referenceSyntax\.test\(previous\) \|\| emptyOrderedEscape/);
+  assert.match(method, /!referenceSyntax\.test\(raw\) \|\| emptyOrderedEscape/);
+  const proof = between(renderer, '  const bareOrdered =', '  const referenceSafe =');
+  const context = vm.createContext({});
+  vm.runInContext(`globalThis.run=(previous,raw)=>{${proof};return emptyOrderedEscape;};`, context);
+  assert.equal(context.run('1.', '1. \\-'), true);
+  assert.equal(context.run('1. \\-', '1.'), true);
+  assert.equal(context.run('1.', '1. &#32;'), true);
+  assert.equal(context.run('1.', '2. \\-'), false);
+  assert.equal(context.run('1. A', '1. \\-'), false);
 });
 
 test('140 Advanced seam refuses nested list text and prose-before-image absorption', () => {

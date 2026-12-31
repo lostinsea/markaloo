@@ -108,6 +108,22 @@ test('Unicode prose remains local at early and late isolated paragraphs', () => 
   }
 });
 
+test('an empty sole numbered item locally owns escaped openers and painted spaces', () => {
+  const source = 'Before\n\n1.\n\nPassage 065, checkpoint 01: ordinary text.\n\n[ref]: #ok';
+  for (const [text, raw] of [['-', '\\-'], [' ', '&#32;']]) {
+    const edit = createSession(source), entry = edit.renderedBlocks().find(block => block.type === 'list');
+    select(edit, entry.position + 3);
+    assert.equal(edit.submit(edit.state.tr.insertText(text)).status, 'changed');
+    assert.equal(edit.validation, 'local');
+    assert.equal(edit.source, source.replace('1.', '1. ' + raw));
+    assert.equal(edit.state.selection.$from.parent.textContent, text);
+    assert.equal(edit.history('undo'), true);
+    assert.equal(edit.source, source);
+    assert.equal(edit.history('redo'), true);
+    assert.equal(edit.source, source.replace('1.', '1. ' + raw));
+  }
+});
+
 test('loose nested EOF Enter validates only its literal list and preserves the exact split and history', () => {
   const prefix = 'Intro\n\n' + 'Middle paragraph\n\n'.repeat(120);
   const source = prefix + '- Outer\n\n  - Child\n\n  - Sibling';

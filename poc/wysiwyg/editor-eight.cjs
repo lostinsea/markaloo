@@ -51,6 +51,7 @@ const type = async text => { for (const c of text) await key(c); };
 const exact = () => page('window.CustomTabs.snapshotExactEditorContent()');
 const ready = () => wait('ready', 'visualRendered?.source===window.CustomTabs.snapshotExactEditorContent()&&!readingRenderCompletion');
 const selector = text => `[...viewer.querySelectorAll('p[contenteditable=true],li[contenteditable=true],li span[contenteditable=true]')].find(n=>n.textContent.startsWith(${q(text)}))`;
+const exactSelector = text => `[...viewer.querySelectorAll('p[contenteditable=true],li[contenteditable=true],li span[contenteditable=true]')].find(n=>n.textContent===${q(text)})`;
 const cell = (row,column) => `viewer.querySelectorAll('table')[1].rows[${row}].cells[${column}]`;
 const replaceSecond = (source, anchor, replacement) => {
   const at=source.indexOf(anchor,source.indexOf(anchor)+anchor.length);
@@ -247,6 +248,26 @@ const newGap = async (row,kind) => {
   await newRecord(row,'gap setup');
   row.gapDom=await page(`(()=>{const e=${target};return {html:e?.outerHTML,li:e?.closest('li')?.outerHTML,all:[...viewer.querySelectorAll('li')].filter(n=>n.textContent.includes('This is a test')||n.textContent==='tere').map(n=>n.outerHTML)};})()`);
 };
+const listMatches = (marker,mode='exact') => `[...viewer.querySelectorAll('li')].filter(e=>${mode==='prefix'?`e.textContent.trimStart().startsWith(${q(marker)})`:`e.textContent.trim()===${q(marker)}`})`;
+const listRoot = (marker,mode='exact') => `(()=>{const rows=${listMatches(marker,mode)};return rows.length===1?rows[0].parentElement:null;})()`;
+async function listReplacement(row,result,expectedSource,marker,tag,options={}) {
+  assert.equal(await exact(),expectedSource);
+  const proof=await page(`(()=>{const rows=${listMatches(marker,options.mode||'exact')},li=rows[0],root=li?.parentElement,s=getSelection(),anchor=s.anchorNode;let caretOffset=null;if(li?.contains(anchor)){const r=document.createRange();r.selectNodeContents(li);r.setEnd(anchor,s.anchorOffset);caretOffset=r.toString().length;}return {kind:'anchored-list-edit',caseName:${q(row.name)},operation:${q(result.label)},marker:${q(marker)},mode:${q(options.mode||'exact')},count:rows.length,originalTag:window.qaEightTarget?.tagName??null,originalDetached:!window.qaEightTarget?.isConnected,replacementTag:root?.tagName??null,mounted:!!root?.isConnected&&viewer.contains(root),distinct:!!root&&root!==window.qaEightTarget,itemText:li?.textContent.trim()??null,previousText:li?.previousElementSibling?.textContent.trim()??null,nextText:li?.nextElementSibling?.textContent.trim()??null,followingText:li?.nextElementSibling?.nextElementSibling?.textContent.trim()??null,childCount:root?.children.length??0,link:root?.querySelector('a')?.getAttribute('href')??null,emoji:!!root?.textContent.includes('🎉'),caretCollapsed:s.isCollapsed,caretOffset,rawCaretExact:${options.rawCaret===undefined?'null':`markdownEditor.selectionStart===${options.rawCaret}&&markdownEditor.selectionEnd===${options.rawCaret}`}};})()`);
+  proof.sourceExact=result.source===expectedSource;
+  assert.equal(proof.count,1,JSON.stringify(proof));
+  assert.equal(proof.originalTag,tag,JSON.stringify(proof));
+  assert.equal(proof.replacementTag,tag,JSON.stringify(proof));
+  assert.equal(proof.mounted,true,JSON.stringify(proof));
+  assert.equal(proof.sourceExact,true,JSON.stringify(proof));
+  if(options.rawCaret!==undefined)assert.equal(proof.rawCaretExact,true,JSON.stringify(proof));
+  if(options.next!==undefined)assert.equal(proof.nextText,options.next,JSON.stringify(proof));
+  if(options.previous!==undefined)assert.equal(proof.previousText,options.previous,JSON.stringify(proof));
+  if(options.following!==undefined)assert.equal(proof.followingText,options.following,JSON.stringify(proof));
+  if(options.caret!==undefined){assert.equal(proof.caretCollapsed,true,JSON.stringify(proof));assert.equal(proof.caretOffset,options.caret,JSON.stringify(proof));}
+  if(options.children!==undefined)assert.equal(proof.childCount,options.children,JSON.stringify(proof));
+  if(options.rich){assert.equal(proof.link,'/path',JSON.stringify(proof));assert.equal(proof.emoji,true,JSON.stringify(proof));}
+  (result.receipt||result).replacement=proof;
+}
 for(const kind of ['bullet','plain']) cases.set(`new-gap-${kind}`,async row=>{
   row.steps=[];await newGap(row,kind);const before=await exact();await page('window.qaListDelete=[]');
   const a=`[...viewer.querySelectorAll('li')].find(n=>n.textContent==='This is a test')`,b=`[...viewer.querySelectorAll('li')].find(n=>n.textContent==='tere')`;
@@ -278,8 +299,10 @@ for(const kind of ['bullet','plain']) cases.set(`new-gap-${kind}`,async row=>{
 cases.set('new-advanced-enter',async row=>{
   await advanced();await page('window.qaAdvancedTrace=[]');const source=await exact(),label='Bullet 008: inspect this entry before moving to the next block.';
   const at=source.indexOf(label)+label.length;assert.ok(at>label.length);await raw(at);
-  const result=await step('enter',()=>key('Enter'));row.steps=[result];row.after=await exact();row.roots=result.roots;row.trace=await page('window.qaAdvancedTrace');
-  assert.equal(row.after,source.slice(0,at)+'\n'+source.slice(at));assert.ok(row.roots<=2);
+  const result=await step('enter',()=>key('Enter'),null,{expression:listRoot(label,'prefix'),observationOnly:true});row.steps=[result];row.after=await exact();row.roots=result.roots;row.trace=await page('window.qaAdvancedTrace');
+  const expected=source.slice(0,at)+'\n'+source.slice(at),rawCaret=source.slice(0,at).replace(/\r\n?/g,'\n').length+1;
+  assert.equal(row.after,expected);
+  await listReplacement(row,result,expected,label,'UL',{mode:'prefix',rawCaret});assert.ok(row.roots<=2);
 });
 cases.set('new-advanced-table-end',async row=>{
   await advanced();const source=await exact(),text='Intake row 008, field 03, review state pending';
@@ -292,9 +315,10 @@ for(const kind of ['bullet','numbered','task']) cases.set(`new-advanced-roundtri
   const start=source.indexOf(text);assert.ok(start>=0,text);const at=source.indexOf('\n',start);assert.ok(at>start);
   const taskMatches=`[...viewer.querySelectorAll('li')].filter(e=>e.textContent.trim()===${q(text)})`;
   if(kind==='task')assert.equal(await page(`${taskMatches}.length`),1,'canonical task target must be unique');
-  await raw(at);const enter=await step('enter',()=>key('Enter'),null,kind==='task'?{expression:`${taskMatches}[0]`,observationOnly:true}:null);row.steps=[enter];row.advanced=await page('window.qaAdvancedTrace');assert.equal(await exact(),source.slice(0,at)+'\n'+source.slice(at));
+  await raw(at);const enter=await step('enter',()=>key('Enter'),null,{expression:kind==='task'?`${taskMatches}[0]`:listRoot(text,'prefix'),observationOnly:true});row.steps=[enter];row.advanced=await page('window.qaAdvancedTrace');assert.equal(await exact(),source.slice(0,at)+'\n'+source.slice(at));
   const rawCaret=source.slice(0,at).replace(/\r\n?/g,'\n').length+1;
   assert.deepEqual(await page('({start:markdownEditor.selectionStart,end:markdownEditor.selectionEnd})'),{start:rawCaret,end:rawCaret});
+  if(kind!=='task')await listReplacement(row,enter,source.slice(0,at)+'\n'+source.slice(at),text,kind==='bullet'?'UL':'OL',{mode:'prefix',rawCaret});
   if(kind==='task') {
     enter.replacement=await page(`(()=>{const matches=${taskMatches},e=matches[0],box=e?.querySelector('input[type=checkbox]');return {kind:'task-enter',count:matches.length,mounted:!!e?.isConnected&&viewer.contains(e),text:e?.textContent.trim()??null,checked:box?.checked??null,distinct:!!e&&e!==window.qaEightTarget,originalDetached:!window.qaEightTarget?.isConnected};})()`);
     enter.replacement.sourceExact=await exact()===source.slice(0,at)+'\n'+source.slice(at);
@@ -338,11 +362,11 @@ async function newFirstListWitness(row,result,before,kind) {
   let end=0;while(end<before.length-start&&end<after.length-start&&before[before.length-1-end]===after[after.length-1-end])end++;
   const removed=before.slice(start,before.length-end),inserted=after.slice(start,after.length-end);
   const lo=before.indexOf('This is a test'),hi=before.indexOf('tere',lo);
-  const sourceBoundaryExact=lo>=0&&hi>lo&&start>=lo&&start<=hi&&/^[\s0-9.*+\-]*$/.test(removed+inserted)&&
+  const sourceBoundaryExact=before===after || lo>=0&&hi>lo&&start>=lo&&start<=hi&&/^[\s0-9.*+\-]*$/.test(removed+inserted)&&
     before.slice(0,start)===after.slice(0,start)&&before.slice(before.length-end)===after.slice(after.length-end);
-  const proof=await page(`(()=>{const s=getSelection(),n=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement,li=n?.closest('li'),list=li?.parentElement;return {kind:'new-first-list',caseName:${q(row.name)},originalTag:window.qaEightTarget?.tagName??null,originalDetached:!window.qaEightTarget?.isConnected,replacementTag:list?.tagName??null,mounted:!!list?.isConnected&&viewer.contains(list),distinct:!!list&&list!==window.qaEightTarget,emptyItem:!!li&&li.textContent.trim()==='',caretCollapsed:s.isCollapsed,caretInItem:!!li&&(s.anchorNode===li||li.contains(s.anchorNode)),caretOffset:s.anchorOffset};})()`);
+  const proof=await page(`(()=>{const s=getSelection(),n=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement,li=n?.closest('li'),block=li||n?.closest('p'),replacement=${kind==='bullet'?'block':'li?.parentElement'};return {kind:'new-first-list',caseName:${q(row.name)},originalTag:window.qaFirstOriginal?.tagName??null,originalDetached:!window.qaFirstOriginal?.isConnected,replacementTag:replacement?.tagName??null,mounted:!!replacement?.isConnected&&viewer.contains(replacement),distinct:!!replacement&&replacement!==window.qaFirstOriginal,emptyItem:!!block&&block.textContent.trim()==='',caretCollapsed:s.isCollapsed,caretInItem:!!block&&(s.anchorNode===block||block.contains(s.anchorNode)),caretOffset:s.anchorOffset};})()`);
   proof.sourceBoundaryExact=sourceBoundaryExact;
-  assert.equal(proof.replacementTag,kind==='bullet'?'UL':'OL',JSON.stringify(proof));
+  assert.equal(proof.replacementTag,kind==='bullet'?'P':'OL',JSON.stringify(proof));
   assert.equal(proof.mounted,true,JSON.stringify(proof));
   assert.equal(proof.emptyItem,true,JSON.stringify(proof));
   assert.equal(proof.caretCollapsed,true,JSON.stringify(proof));
@@ -353,24 +377,58 @@ async function newFirstListWitness(row,result,before,kind) {
 }
 for(const kind of ['paragraph','bullet','numbered']) cases.set(`new-first-${kind}`,async row=>{
   row.steps=[];await newGap(row,'plain');await page('window.qaListDelete=[];window.qaContextTrace=[];window.qaAdvancedTrace=[]');
-  const target=selector('This is a tes');
+  const target=exactSelector('This is a tes');
   const len=await page(`(()=>{const e=${target};return e?.textContent.length??0;})()`);await focus(target,len);
-  if(kind==='paragraph'){const enter=await step('enter',()=>key('Enter'));row.steps.push(enter);const first=await step('first',()=>type('Q'));row.steps.push(first);}
-  else {await key('Enter');await ready();const beforeToolbar=await exact();const old=await page(`(()=>{const s=getSelection(),n=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement;window.qaFirstOriginal=n?.closest('p');return {tag:window.qaFirstOriginal?.tagName,mounted:!!window.qaFirstOriginal?.isConnected&&viewer.contains(window.qaFirstOriginal)};})()`);assert.deepEqual(old,{tag:'P',mounted:true});const toolbar=await step('toolbar',()=>click(control(kind==='bullet'?'bullet':'ordered')),null,{expression:'window.qaFirstOriginal',observationOnly:true});row.steps.push(toolbar);await ready();if(kind==='numbered')await wait('numbered DOM',`[...viewer.querySelectorAll('ol')].some(root=>root.children.length===1&&!root.textContent.trim()&&root.previousElementSibling?.textContent.includes('This is a test')&&root.nextElementSibling?.textContent.includes('This is a tes'))`);await newFirstListWitness(row,toolbar,beforeToolbar,kind);row.before=await newState();row.preSource=await exact();row.dom=await page(`document.activeElement?.parentElement?.tagName+':'+document.activeElement?.outerHTML.slice(0,150)`);const first=await step('first',()=>type('Q'));row.steps.push(first);}
+  if(kind==='paragraph'){
+    const before=await exact(),seam='- This is a tes\n- tere',at=before.indexOf(seam);
+    assert.ok(at>=0&&before.indexOf(seam,at+seam.length)<0,'paragraph list seam must be unique');
+    const entered=before.slice(0,at)+seam.replace('\n- tere','\n-\n- tere')+before.slice(at+seam.length);
+    const typed=before.slice(0,at)+seam.replace('\n- tere','\n- Q\n- tere')+before.slice(at+seam.length);
+    const targetRoot={expression:listRoot('This is a tes'),observationOnly:true};
+    const enter=await step('enter',()=>key('Enter'),null,targetRoot);row.steps.push(enter);
+    await listReplacement(row,enter,entered,'This is a tes','UL',{next:'',following:'tere'});
+    const first=await step('first',()=>type('Q'),null,targetRoot);row.steps.push(first);
+    await listReplacement(row,first,typed,'This is a tes','UL',{next:'Q',following:'tere'});assert.equal(first.roots,0);
+    const last=await step('last',()=>key('Backspace'),null,targetRoot);row.steps.push(last);
+    await listReplacement(row,last,entered,'This is a tes','UL',{next:'',following:'tere'});assert.equal(last.roots,0);
+    const undo=await step('undo',()=>click(control('undo')),null,targetRoot);row.steps.push(undo);await ready();
+    await listReplacement(row,undo,typed,'This is a tes','UL',{next:'Q',following:'tere'});
+    const redo=await step('redo',()=>click(control('redo')),null,targetRoot);row.steps.push(redo);await ready();
+    await listReplacement(row,redo,entered,'This is a tes','UL',{next:'',following:'tere'});
+    row.trace=await page('window.qaListDelete');row.context=await page('window.qaContextTrace');row.advanced=await page('window.qaAdvancedTrace');
+    assert.ok(undo.roots<=4);assert.ok(redo.roots<=4);return;
+  }
+  else {await key('Enter');await ready();const beforeToolbar=await exact();const old=await page(`(()=>{const s=getSelection(),n=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement,second=[...viewer.querySelectorAll('li')].find(e=>e.textContent==='This is a tes'),empty=[...(second?.parentElement?.children||[])].find(e=>!e.textContent.trim()&&e.previousElementSibling===second);window.qaFirstOriginal=empty||n?.closest('li,p');window.qaFirstParent=window.qaFirstOriginal?.parentElement?.parentElement;return {tag:window.qaFirstOriginal?.tagName,mounted:!!window.qaFirstOriginal?.isConnected&&viewer.contains(window.qaFirstOriginal)};})()`);assert.ok(['LI','P'].includes(old.tag)&&old.mounted,JSON.stringify(old));const parent={expression:'window.qaFirstParent',observationOnly:true};const toolbar=await step('toolbar',()=>click(control(kind==='bullet'?'bullet':'ordered')),null,parent);row.steps.push(toolbar);await ready();if(kind==='numbered')await wait('numbered DOM',`[...viewer.querySelectorAll('ol')].some(root=>root.children.length===1&&!root.textContent.trim()&&root.previousElementSibling?.textContent.includes('This is a tes')&&root.nextElementSibling?.textContent.includes('tere'))`);await newFirstListWitness(row,toolbar,beforeToolbar,kind);row.before=await newState();row.preSource=await exact();row.dom=await page(`document.activeElement?.parentElement?.tagName+':'+document.activeElement?.outerHTML.slice(0,150)`);const first=await step('first',()=>type('Q'),null,parent);row.steps.push(first);}
   const source=await exact();row.trace=await page('window.qaListDelete');assert.ok(source.includes('Q'));assert.equal(row.steps.at(-1).roots,0);
-  if(kind==='paragraph'){const last=await step('last',()=>key('Backspace'));row.steps.push(last);assert.equal(await exact(),source.replace('- Q','-'));assert.equal(last.roots,0);}
-  const before=await exact();const undo=await step('undo',()=>click(control('undo')));row.steps.push(undo);await ready();const redo=await step('redo',()=>click(control('redo')));row.steps.push(redo);await ready();row.context=await page('window.qaContextTrace');row.advanced=await page('window.qaAdvancedTrace');assert.equal(await exact(),before);assert.ok(undo.roots<=4);assert.ok(redo.roots<=4);
-  if(kind==='numbered'){const q=selector('Q');await focus(q,1);const enter=await step('enter',()=>key('Enter'));row.steps.push(enter);const next=await step('next',()=>type('Z'));row.steps.push(next);row.trace=await page('window.qaListDelete');assert.ok((await exact()).includes('2. Z'));assert.equal(enter.roots,0);assert.equal(next.roots,0);}
+  const before=await exact(),parent={expression:'window.qaFirstParent',observationOnly:true};const undo=await step('undo',()=>click(control('undo')),null,parent);row.steps.push(undo);await ready();const redo=await step('redo',()=>click(control('redo')),null,parent);row.steps.push(redo);await ready();row.context=await page('window.qaContextTrace');row.advanced=await page('window.qaAdvancedTrace');assert.equal(await exact(),before);assert.ok(undo.roots<=4);assert.ok(redo.roots<=4);
+  if(kind==='numbered'){
+    const q=selector('Q');await focus(q,1);
+    const parent={expression:'window.qaFirstParent',observationOnly:true};
+    const enter=await step('enter',()=>key('Enter'),null,parent);row.steps.push(enter);
+    row.numberedEnter=await page(`(()=>{const list=[...viewer.querySelectorAll('ol')].find(n=>n.children[0]?.textContent==='Q'),s=getSelection(),li=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement;return {mounted:!!list?.isConnected&&viewer.contains(list),items:[...(list?.children||[])].map(n=>n.textContent),caret:s.isCollapsed&&li?.closest('li')===list?.children[1]};})()`);
+    assert.deepEqual(row.numberedEnter,{mounted:true,items:['Q',''],caret:true});
+    const next=await step('next',()=>type('Z'),null,parent);row.steps.push(next);
+    row.numberedNext=await page(`(()=>{const list=[...viewer.querySelectorAll('ol')].find(n=>n.children[0]?.textContent==='Q'),s=getSelection(),li=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement;return {mounted:!!list?.isConnected&&viewer.contains(list),items:[...(list?.children||[])].map(n=>n.textContent),caret:s.isCollapsed&&li?.closest('li')===list?.children[1]&&s.anchorOffset===1};})()`);
+    assert.deepEqual(row.numberedNext,{mounted:true,items:['Q','Z'],caret:true});
+    row.trace=await page('window.qaListDelete');assert.ok((await exact()).includes('2. Z'));assert.equal(enter.roots,0);assert.equal(next.roots,0);
+  }
 });
 cases.set('new-plain-gap',async row=>{
   row.steps=[];await page('window.qaContextTrace=[]');await advanced();const source=await exact(),marker='Passage 065, checkpoint 01:',at=source.indexOf(marker);assert.ok(at>0);
   await raw(at);await command('Input.insertText',{text:'This is a test\n\nThis is a tes\n\ntere\n\n'});await ready();await visual();await ready();
-  const target=selector('This is a tes'),len=await page(`(()=>{const e=${target};return e?.textContent.length??0;})()`);assert.ok(len);
-  await focus(target,len);const enter=await step('enter',()=>key('Enter'));row.steps.push(enter);
-  const first=await step('first',()=>type('Q'));row.steps.push(first);const typed=await exact();assert.ok(typed.includes('Q'));
-  const last=await step('last',()=>key('Backspace'));row.steps.push(last);assert.equal(await exact(),typed.replace('Q',''));
-  const before=await exact(),undo=await step('undo',()=>click(control('undo')));row.steps.push(undo);await ready();
-  const redo=await step('redo',()=>click(control('redo')));row.steps.push(redo);await ready();row.context=await page('window.qaContextTrace');assert.equal(await exact(),before);
+  const target=exactSelector('This is a tes'),len=await page(`(()=>{const e=${target};return e?.textContent.length??0;})()`);assert.ok(len);
+  await focus(target,len);
+  await page(`window.qaPlainGapParent=(${target})?.parentElement;window.qaPlainGapOriginal=${target};`);
+  const enter=await step('enter',()=>key('Enter'),null,{expression:'window.qaPlainGapParent',observationOnly:true});row.steps.push(enter);
+  assert.equal(await exact(),source.replace('Passage 065, checkpoint 01:','This is a test\n\nThis is a tes\n\ntere\n\nPassage 065, checkpoint 01:'));
+  row.enterWitness=await page(`(()=>{const s=getSelection(),n=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement,p=n?.closest('p');return {mounted:!!p?.isConnected&&viewer.contains(p),distinct:p!==window.qaPlainGapOriginal,empty:p?.textContent==='',caret:s.isCollapsed&&s.anchorOffset===0,originalMounted:!!window.qaPlainGapOriginal?.isConnected};})()`);
+  assert.deepEqual(row.enterWitness,{mounted:true,distinct:true,empty:true,caret:true,originalMounted:true});
+  const parent={expression:'window.qaPlainGapParent',observationOnly:true};
+  const first=await step('first',()=>type('Q'),null,parent);row.steps.push(first);const typed=await exact();
+  assert.equal(typed,source.replace('Passage 065, checkpoint 01:','This is a test\n\nThis is a tes\n\nQ\n\ntere\n\nPassage 065, checkpoint 01:'));
+  const last=await step('last',()=>key('Backspace'),null,parent);row.steps.push(last);assert.equal(await exact(),typed.replace('\n\nQ\n\n','\n\n\n\n'));
+  const before=await exact(),undo=await step('undo',()=>click(control('undo')),null,parent);row.steps.push(undo);await ready();
+  const redo=await step('redo',()=>click(control('redo')),null,parent);row.steps.push(redo);await ready();row.context=await page('window.qaContextTrace');assert.equal(await exact(),before);
   for(const item of row.steps)assert.equal(item.roots,0,item.label);
 });
 cases.set('new-numbered-target',async row=>{
@@ -389,10 +447,13 @@ cases.set('new-advanced-structure',async row=>{
 });
 cases.set('new-numbered-unicode',async row=>{
   await advanced();const source=await exact(),marker='Passage 065, checkpoint 01:',at=source.indexOf(marker);
+  assert.ok(at>=0);
   await raw(at);await command('Input.insertText',{text:'1.\n\n'});await ready();await visual();await ready();
+  assert.equal(await exact(),source.slice(0,at)+'1.\n\n'+source.slice(at));
   const target=`[...viewer.querySelectorAll('ol')].find(n=>n.children.length===1&&!n.textContent.trim()).firstElementChild`;
-  await focus(target,0);await timed(row,'unicode',()=>command('Input.insertText',{text:'é'}));await ready();
-  assert.ok((await exact()).includes('1. é'));assert.equal((await newState()).warning,'');
+  await focus(target,0);const edit=await timed(row,'unicode',()=>command('Input.insertText',{text:'é'}),{expression:`(${target}).parentElement`,observationOnly:true});await ready();
+  const expected=source.slice(0,at)+'1. é\n\n'+source.slice(at);
+  await listReplacement(row,edit,expected,'é','OL',{children:1,caret:1});assert.equal((await newState()).warning,'');
   await key('Backspace');await ready();await click(control('ordered'));await ready();
   assert.ok(!(await exact()).includes('1.\n\nPassage 065'));
 });
@@ -411,12 +472,19 @@ cases.set('new-advanced-eof',async row=>{
   assert.equal(await exact(),old.slice(0,at)+'\n'+old.slice(at));
   assert.deepEqual(await page('({start:markdownEditor.selectionStart,end:markdownEditor.selectionEnd})'),{start:at+1,end:at+1});
   await visual();await ready();
-  const target=selector('beta');await focus(target,4);await timed(row,'type',()=>type('Q'));await ready();assert.ok((await exact()).includes('- betaQ'));
+  const baseline=await exact(),beta=baseline.lastIndexOf('- beta');assert.ok(beta>=0);
+  const target=selector('beta');await focus(target,4);
+  const edit=await timed(row,'type',()=>type('Q'),{expression:listRoot('beta'),observationOnly:true});await ready();
+  const expected=baseline.slice(0,beta+'- beta'.length)+'Q'+baseline.slice(beta+'- beta'.length);
+  await listReplacement(row,edit,expected,'betaQ','UL',{children:2,previous:'alpha',caret:5});
 });
 cases.set('new-advanced-rich',async row=>{
   await advanced();const source=await exact(),at=source.indexOf('Passage 065, checkpoint 01:');
   await raw(at);await command('Input.insertText',{text:'- alpha\n- [docs][qaRef]\n- :tada:\n\n[qaRef]: /path\n\n'});await ready();
-  const old=await exact(),position=old.indexOf('- alpha')+'- alpha'.length;await raw(position);await timed(row,'enter',()=>key('Enter'));await ready();
+  const old=await exact(),start=old.indexOf('- alpha');assert.ok(start>=0);const position=start+'- alpha'.length;await raw(position);
+  const enter=await timed(row,'enter',()=>key('Enter'),{expression:listRoot('alpha'),observationOnly:true});await ready();
+  const expected=old.slice(0,position)+'\n'+old.slice(position),rawCaret=old.slice(0,position).replace(/\r\n?/g,'\n').length+1;
+  await listReplacement(row,enter,expected,'alpha','UL',{rawCaret,rich:true});
   row.rich=await page(`(()=>{const ul=[...viewer.querySelectorAll('ul')].find(n=>n.textContent.includes('alpha')&&n.textContent.includes('docs'));return {link:ul?.querySelector('a')?.getAttribute('href'),text:ul?.textContent};})()`);
   assert.equal(row.rich.link,'/path');assert.ok(!row.rich.text.includes(':tada:'));
 });
@@ -456,6 +524,15 @@ const codeWitness = async (item,operation,sourceExact) => {
   assert.equal(proof.sourceExact,true,JSON.stringify(proof));
   return proof;
 };
+const paragraphRoot = text => `(()=>{const rows=[...viewer.querySelectorAll('p')].filter(e=>e.textContent===${q(text)});return rows.length===1?rows[0]:null;})()`;
+const paragraphWitness = async (rowName,operation,marker,text,sourceExact) => {
+  const proof=await page(`(()=>{const rows=[...viewer.querySelectorAll('p')].filter(e=>e.textContent===${q(text)}),e=rows[0];return {kind:'paragraph-history',caseName:${q(rowName)},operation:${q(operation)},marker:${q(marker)},count:rows.length,originalTag:window.qaEightTarget?.tagName??null,originalDetached:!window.qaEightTarget?.isConnected,replacementTag:e?.tagName??null,mounted:!!e?.isConnected&&viewer.contains(e),distinct:!!e&&e!==window.qaEightTarget,text:e?.textContent??null,expectedText:${q(text)}};})()`);
+  proof.sourceExact=sourceExact;
+  assert.equal(proof.count,1,JSON.stringify(proof));assert.equal(proof.mounted,true,JSON.stringify(proof));
+  assert.equal(proof.originalTag,'P',JSON.stringify(proof));assert.equal(proof.replacementTag,'P',JSON.stringify(proof));
+  assert.equal(proof.text,text,JSON.stringify(proof));assert.equal(proof.sourceExact,true,JSON.stringify(proof));
+  return proof;
+};
 const mediaExpression = (kind,index) => kind==='image'?`viewer.querySelectorAll('img')[${index}]`:`document.querySelectorAll('.mermaid-container')[${index}]`;
 const mediaWitness = async (kind,index,expected,sourceExact,attribute='text',forbidden=null) => {
   if(kind==='mermaid')await wait('expected Mermaid content',`(${mediaExpression(kind,index)})?.textContent.includes(${q(expected)})`);
@@ -483,16 +560,34 @@ for(const number of [2,90]) {
     await page('historyClear()'); const before=await exact(), item=paragraphRaw(before,number);
     await focus(selector(item.marker),8); const action=await step('type',()=>type('Q')); row.steps=[compact(action)];
     const after=before.replace(item.marker,item.marker.slice(0,8)+'Q'+item.marker.slice(8));
-    assert.equal(action.source,after); await historyCycle(row,before,after);
+    const changedMarker=item.marker.slice(0,8)+'Q'+item.marker.slice(8),changedText=item.text.replace(item.marker,changedMarker);
+    assert.equal(action.source,after); await historyCycle(row,before,after,null,true,{
+      target:label=>({expression:paragraphRoot(label==='undo'?changedText:item.text),observationOnly:true}),
+      capture:(label,result,expected)=>paragraphWitness(row.name,label,label==='undo'?item.marker:changedMarker,
+        label==='undo'?item.text:changedText,result.source===expected)
+    });
   });
   cases.set(`contextual-blank-${number}`,async row=>{
     await page('historyClear();window.qaHistoryTrace=[];window.qaGapPatchTrace={};'); const before=await exact(), item=paragraphRaw(before,number);
     await focus(selector(item.marker),8); row.steps=[];
     const split=before.replace(item.marker,`Passage&#32;\n\n${String(number).padStart(3,'0')}, checkpoint 01:`);
     const states=[before,split,split,split.replace('&#32;\n\n','&#32;\n\n\n\n'),split.replace('&#32;\n\n','&#32;\n\n\n\n\n')];
-    for(let i=1;i<=4;i++){const r=await step(`enter-${i}`,()=>key('Enter'));row.steps.push(compact(r));assert.equal(r.source,states[i]);}
-    for(let i=4;i>=2;i--){const r=await step(`undo-${i}`,()=>key('Z',2));row.steps.push(compact(r));assert.equal(r.source,i===2?before:states[i-1]);assert.equal(r.roots,0);assert.ok(r.outer<1000);}
-    for(let i=1;i<=3;i++){const r=await step(`redo-${i}`,()=>key('Y',2));row.steps.push(compact(r));row.trace=await page('window.qaHistoryTrace.splice(0)');assert.equal(r.source,i===1?states[1]:i===2?states[3]:states[4]);assert.equal(r.roots,0);assert.ok(r.outer<1000);}
+    for(let i=1;i<=4;i++){
+      await page(`window.qaBlankTarget=document.activeElement!==viewer&&viewer.contains(document.activeElement)?document.activeElement.parentElement:null;`);
+      const r=await step(`enter-${i}`,()=>key('Enter'),null,await page('!!window.qaBlankTarget')?{expression:'window.qaBlankTarget',observationOnly:true}:null);
+      row.steps.push(compact(r));assert.equal(r.source,states[i]);
+    }
+    for(let i=4;i>=2;i--){
+      await page(`window.qaBlankTarget=document.activeElement!==viewer&&viewer.contains(document.activeElement)?document.activeElement.parentElement:null;`);
+      const r=await step(`undo-${i}`,()=>key('Z',2),null,await page('!!window.qaBlankTarget')?{expression:'window.qaBlankTarget',observationOnly:true}:null);
+      row.steps.push(compact(r));assert.equal(r.source,i===2?before:states[i-1]);assert.equal(r.roots,0);assert.ok(r.outer<1000);
+      if(i===2) assert.equal(await page(`!!(${selector(item.marker)})`),true);
+    }
+    for(let i=1;i<=3;i++){
+      await page(`window.qaBlankTarget=document.activeElement!==viewer&&viewer.contains(document.activeElement)?document.activeElement.parentElement:null;`);
+      const r=await step(`redo-${i}`,()=>key('Y',2),null,await page('!!window.qaBlankTarget')?{expression:'window.qaBlankTarget',observationOnly:true}:null);
+      row.steps.push(compact(r));row.trace=await page('window.qaHistoryTrace.splice(0)');assert.equal(r.source,i===1?states[1]:i===2?states[3]:states[4]);assert.equal(r.roots,0);assert.ok(r.outer<1000);
+    }
   });
   cases.set(`contextual-code-${number}`,async row=>{
     await page('historyClear()'); const before=await exact(), item=paragraphRaw(before,number);
@@ -672,9 +767,13 @@ cases.set('rendered-table-mixed', async row => {
   const target=cell(1,2);
   await focus(`${target}.querySelectorAll('li')[0]`,8);
   row.setup=await page(`(()=>{const e=${target},s=getSelection();return {active:document.activeElement?.outerHTML.slice(0,100),td:document.activeElement===e,anchor:s.anchorNode?.parentElement?.outerHTML.slice(0,100),offset:s.anchorOffset};})()`);
-  await timed(row,'type',()=>type('Q')); await ready(); row.first=await sourceCell(); row.firstSource=await exact();
-  assert.equal(row.firstSource,initial.replace('<li>sdfsfdds</li>','<li>sdfsfddsQ</li>')); assert.equal(row.first.warning,'');
+  const edit=await timed(row,'type',()=>type('Q'),{expression:target,observationOnly:true}); await ready(); row.first=await sourceCell(); row.firstSource=await exact();
+  const expected=initial.replace('<li>sdfsfdds</li>','<li>sdfsfddsQ</li>');assert.equal(row.firstSource,expected); assert.equal(row.first.warning,'');
   assert.equal(row.first.text,'Duplicate row 001, field 03, review state pendingsdfsfddsQ!iew state pending');
+  edit.receipt.replacement=await page(`(()=>{const e=${target},first=e?.querySelectorAll('li')[0];return {kind:'mixed-table-type',caseName:'rendered-table-mixed',operation:'type',table:1,row:1,column:2,originalTag:window.qaEightTarget?.tagName??null,originalDetached:!window.qaEightTarget?.isConnected,replacementTag:e?.tagName??null,mounted:!!e?.isConnected&&viewer.contains(e),distinct:!!e&&e!==window.qaEightTarget,text:e?.textContent??null,firstItem:first?.textContent??null};})()`);
+  edit.receipt.replacement.sourceExact=edit.source===expected;
+  assert.equal(edit.receipt.replacement.mounted,true,JSON.stringify(edit.receipt.replacement));
+  assert.equal(edit.receipt.replacement.firstItem,'sdfsfddsQ',JSON.stringify(edit.receipt.replacement));
   await focus(`${target}.querySelectorAll('li')[1]`,1);
   await type(' cant type here'); await ready(); row.second=await sourceCell(); row.secondSource=await exact();
   assert.equal(row.secondSource,initial.replace('<li>sdfsfdds</li>','<li>sdfsfddsQ</li>').replace('<li>!<br>','<li>!&#32;cant&#32;type&#32;here<br>'));
@@ -993,7 +1092,8 @@ cases.set('contextual-plain-list',async row=>{
   const list='- Alpha\n- Beta\n- Gamma\n\n';
   await raw(at);await command('Input.insertText',{text:list});await ready();await visual();
   const baseline=await exact();assert.equal(baseline,original.slice(0,at)+list+original.slice(at));await page('historyClear()');
-  await focus(selector('Alpha'),2);await timed(row,'type',()=>type('Q'));await ready();assert.equal(await exact(),baseline.replace('Alpha','AlQpha'));
+  await focus(selector('Alpha'),2);const edit=await timed(row,'type',()=>type('Q'),{expression:listRoot('Alpha'),observationOnly:true});await ready();
+  await listReplacement(row,edit,baseline.replace('Alpha','AlQpha'),'AlQpha','UL',{children:3,next:'Beta',following:'Gamma',caret:3});
   await click(control('undo'));await ready();assert.equal(await exact(),baseline);
   await type('R');await ready();assert.equal(await exact(),baseline.replace('Alpha','AlRpha'));
   await click(control('undo'));await ready();assert.equal(await exact(),baseline);

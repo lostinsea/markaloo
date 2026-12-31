@@ -122,7 +122,7 @@ test('structural witness expressions compile and retain their evidence', async (
   assert.ok(from >= 0 && end > from);
   code = code.slice(0, from) + 'const page = expression => globalThis.fakePage(expression);' + code.slice(end);
   code = code.replace('main().catch(e=>{console.error(e);process.exitCode=1;});',
-    'globalThis.probes={codeWitness,mediaWitness,emptyListWitness,newFirstListWitness};');
+    'globalThis.probes={codeWitness,mediaWitness,emptyListWitness,newFirstListWitness,listReplacement,paragraphWitness};');
   let currentSource = 'expected-source';
   const fakePage = async expression => {
     new vm.Script(expression);
@@ -142,7 +142,17 @@ test('structural witness expressions compile and retain their evidence', async (
     };
     if (expression.includes("kind:'new-first-list'")) return {
       kind:'new-first-list',caseName:'new-first-bullet',originalTag:'P',originalDetached:true,
-      replacementTag:'UL',mounted:true,distinct:true,emptyItem:true,caretCollapsed:true,caretInItem:true,caretOffset:0
+      replacementTag:'P',mounted:true,distinct:true,emptyItem:true,caretCollapsed:true,caretInItem:true,caretOffset:0
+    };
+    if (expression.includes("kind:'anchored-list-edit'")) return {
+      kind:'anchored-list-edit',caseName:'contextual-plain-list',operation:'type',marker:'AlQpha',mode:'exact',
+      count:1,originalTag:'UL',originalDetached:true,replacementTag:'UL',mounted:true,distinct:true,
+      itemText:'AlQpha',nextText:'Beta',followingText:'Gamma',childCount:3,caretCollapsed:true,caretOffset:3
+    };
+    if (expression.includes("kind:'paragraph-history'")) return {
+      kind:'paragraph-history',caseName:'contextual-paragraph-2',operation:'undo',marker:'Passage 002, checkpoint 01:',
+      count:1,originalTag:'P',originalDetached:true,replacementTag:'P',mounted:true,distinct:true,
+      text:'Passage 002, checkpoint 01: text',expectedText:'Passage 002, checkpoint 01: text'
     };
     throw Error(`Unexpected expression: ${expression}`);
   };
@@ -160,6 +170,12 @@ test('structural witness expressions compile and retain their evidence', async (
   const listReceipt={};
   await context.probes.newFirstListWitness({name:'new-first-bullet'},listReceipt,before,'bullet');
   assert.equal(listReceipt.replacement.sourceBoundaryExact,true);
+  currentSource='expected-source';
+  const edit={label:'type',source:'expected-source',receipt:{}};
+  await context.probes.listReplacement({name:'contextual-plain-list'},edit,'expected-source','AlQpha','UL',
+    {children:3,next:'Beta',following:'Gamma',caret:3});
+  assert.equal(edit.receipt.replacement.sourceExact,true);
+  assert.equal((await context.probes.paragraphWitness('contextual-paragraph-2','undo',item.marker,item.text,true)).sourceExact,true);
 });
 
 test('padding probe selects a hit-tested bottom cell edge with an end caret', () => {
@@ -264,7 +280,7 @@ test('structural replacements require the exact case, operation and mounted witn
     ['empty-numbered','toolbar',{kind:'empty-list-toolbar',caseName:'empty-numbered',originalTag:'LI',originalDetached:true,distinct:true,neighborText:'Step 008: record the editing result and check Undo.',neighborMounted:true,activeMounted:true,caretCollapsed:true,caretInActive:true,sourceExact:true}],
     ['empty-second-child','toolbar',{kind:'empty-list-toolbar',caseName:'empty-second-child',originalTag:'LI',originalDetached:true,distinct:true,neighborText:'Second',neighborMounted:true,activeMounted:true,caretCollapsed:true,caretInActive:true,sourceExact:true}],
     ['empty-first-link','toolbar',{kind:'empty-list-toolbar',caseName:'empty-first-link',originalTag:'LI',originalDetached:true,distinct:true,neighborTag:'A',neighborText:'Link',neighborMounted:true,activeMounted:true,caretCollapsed:true,caretInActive:true,sourceExact:true}],
-    ['new-first-bullet','toolbar',{kind:'new-first-list',caseName:'new-first-bullet',originalTag:'P',originalDetached:true,distinct:true,mounted:true,replacementTag:'UL',emptyItem:true,caretCollapsed:true,caretInItem:true,caretOffset:0,sourceBoundaryExact:true}],
+    ['new-first-bullet','toolbar',{kind:'new-first-list',caseName:'new-first-bullet',originalTag:'LI',originalDetached:true,distinct:true,mounted:true,replacementTag:'P',emptyItem:true,caretCollapsed:true,caretInItem:true,caretOffset:0,sourceBoundaryExact:true}],
     ['new-first-numbered','toolbar',{kind:'new-first-list',caseName:'new-first-numbered',originalTag:'P',originalDetached:true,distinct:true,mounted:true,replacementTag:'OL',emptyItem:true,caretCollapsed:true,caretInItem:true,caretOffset:0,sourceBoundaryExact:true}],
     ['numbered-eight','delete',{kind:'numbered-deletion',caseName:'numbered-eight',originalTag:'OL',originalDetached:true,distinct:true,marker:'Passage 039, checkpoint 01:',markerMounted:true,caretCollapsed:true,caretInside:true,caretBoundary:true,sourceExact:true,selection:labels}],
     ['numbered-eight-visual','delete',{kind:'numbered-deletion',caseName:'numbered-eight-visual',originalTag:'OL',originalDetached:true,distinct:true,marker:'Passage 038, checkpoint 01',markerMounted:true,caretCollapsed:true,caretInside:true,caretBoundary:true,sourceExact:true,selection:labels}],
@@ -287,6 +303,44 @@ test('structural replacements require the exact case, operation and mounted witn
     assert.equal(matrix.validPostMutationTarget({ name: 'new-table-start' }, sampleItem), false, `${name}/${label} wrong case`);
     assert.equal(matrix.validPostMutationTarget(selected, { ...sampleItem, label: 'unrelated' }), false, `${name}/${label} wrong operation`);
   }
+});
+
+test('anchored list, paragraph and table replacements reject unrelated detachments', () => {
+  const common={originalDetached:true,distinct:true,mounted:true,sourceExact:true,count:1};
+  const list=(name,operation,marker,tag,extra={})=>({...common,kind:'anchored-list-edit',caseName:name,operation,marker,
+    mode:'exact',originalTag:tag,replacementTag:tag,itemText:marker,...extra});
+  const bullet='Bullet 008: inspect this entry before moving to the next block.';
+  const numbered='Step 008: record the editing result and check Undo.';
+  const examples=[
+    ['new-advanced-enter','enter',list('new-advanced-enter','enter',bullet,'UL',{mode:'prefix',rawCaretExact:true})],
+    ['new-advanced-roundtrip-bullet','enter',list('new-advanced-roundtrip-bullet','enter',bullet,'UL',{mode:'prefix',rawCaretExact:true})],
+    ['new-advanced-roundtrip-numbered','enter',list('new-advanced-roundtrip-numbered','enter',numbered,'OL',{mode:'prefix',rawCaretExact:true})],
+    ['new-advanced-rich','enter',list('new-advanced-rich','enter','alpha','UL',{rawCaretExact:true,link:'/path',emoji:true})],
+    ...['enter','first','last','undo','redo'].map(label=>['new-first-paragraph',label,
+      list('new-first-paragraph',label,'This is a tes','UL',{nextText:['first','undo'].includes(label)?'Q':'',followingText:'tere'})]),
+    ['new-numbered-unicode','unicode',list('new-numbered-unicode','unicode','é','OL',{childCount:1,caretCollapsed:true,caretOffset:1})],
+    ['new-advanced-eof','type',list('new-advanced-eof','type','betaQ','UL',{childCount:2,previousText:'alpha',caretCollapsed:true,caretOffset:5})],
+    ['contextual-plain-list','type',list('contextual-plain-list','type','AlQpha','UL',{childCount:3,nextText:'Beta',followingText:'Gamma',caretCollapsed:true,caretOffset:3})],
+    ...[2,90].flatMap(number=>['undo','redo'].map(operation=>{
+      const marker=`Passage ${operation==='redo'?'Q':''}${String(number).padStart(3,'0')}, checkpoint 01:`,text=marker+' text';
+      return [`contextual-paragraph-${number}`,operation,{...common,kind:'paragraph-history',caseName:`contextual-paragraph-${number}`,
+        operation,marker,originalTag:'P',replacementTag:'P',text,expectedText:text}];
+    })),
+    ['rendered-table-mixed','type',{...common,kind:'mixed-table-type',caseName:'rendered-table-mixed',operation:'type',
+      table:1,row:1,column:2,originalTag:'TD',replacementTag:'TD',firstItem:'sdfsfddsQ',
+      text:'Duplicate row 001, field 03, review state pendingsdfsfddsQ!iew state pending'}]
+  ];
+  for(const [name,label,proof] of examples){
+    const scenario=registry.scenarios.find(item=>item.name===name),sampleItem={label,mountedTarget:false,replacement:proof};
+    assert.equal(matrix.validPostMutationTarget(scenario,sampleItem),true,`${name}/${label}`);
+    for(const change of [{originalDetached:false},{distinct:false},{mounted:false},{sourceExact:false},{caseName:'other'},{operation:'other'}])
+      assert.equal(matrix.validPostMutationTarget(scenario,{...sampleItem,replacement:{...proof,...change}}),false,`${name}/${label}: ${JSON.stringify(change)}`);
+    assert.equal(matrix.validPostMutationTarget({name:'new-table-start'},sampleItem),false,`${name}/${label}: wrong case`);
+  }
+  const [name,label,proof]=examples[0],selected=registry.scenarios.find(item=>item.name===name);
+  const row={name,status:'PASS',steps:[{...sample,label,target:false,replacement:proof}]};
+  assert.equal(matrix.assess(row,0,selected).status,'PASS');
+  assert.equal(matrix.assess({...row,steps:[{...row.steps[0],replacement:{...proof,rawCaretExact:false}}]},0,selected).status,'BLOCKED');
 });
 
 test('timeout cleanup targets only the verified Electron tree and harness', () => {
@@ -450,6 +504,9 @@ test('only actual timing fields are sampled; missing fields block rather than di
   assert.equal(result.incomplete, 1);
   assert.equal(result.measurements[0].mutation, 3);
   assert.equal(result.measurements[0].mountedTarget, true);
+  const grid=matrix.extract({cells:[{...sample,label:undefined,row:1,column:2,text:'mounted cell text'}]});
+  assert.equal(grid.measurements[0].label,'1-2');
+  assert.equal(grid.measurements[0].text,'mounted cell text');
   const save = matrix.extract({ steps: [{ ...sample, mutation: null, mutationRequired: false }] });
   assert.equal(save.incomplete, 0);
   assert.equal(save.measurements[0].mutation, null);

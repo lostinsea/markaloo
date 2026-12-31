@@ -109,8 +109,8 @@ function extract(row) {
       if (values.some(n => !Number.isFinite(n) || n < 0) ||
           (item.mutation === null ? item.mutationRequired !== false : !Number.isFinite(item.mutation) || item.mutation < 0)) { incomplete++; continue; }
       measurements.push({
-        label: String(item.label ?? item.text ?? (item.row !== undefined && item.column !== undefined ?
-          `${item.row}-${item.column}` : item.row ?? item.column ?? index)),
+        label: String(item.label ?? (item.row !== undefined && item.column !== undefined ?
+          `${item.row}-${item.column}` : item.text ?? item.row ?? item.column ?? index)),
         outer, mutation: item.mutation, raf: item.raf, roots: item.roots,
         rootLimit: item.rootLimit ?? null,
         mutationRequired: item.mutationRequired !== false,
@@ -146,6 +146,57 @@ function validPostMutationTarget(scenario, item) {
   }
   const common = proof?.originalDetached === true && proof.distinct === true &&
     proof.mounted === true && proof.sourceExact === true;
+  const rawLists = {
+    'new-advanced-enter': ['Bullet 008: inspect this entry before moving to the next block.','UL','prefix'],
+    'new-advanced-roundtrip-bullet': ['Bullet 008: inspect this entry before moving to the next block.','UL','prefix'],
+    'new-advanced-roundtrip-numbered': ['Step 008: record the editing result and check Undo.','OL','prefix'],
+    'new-advanced-rich': ['alpha','UL','exact']
+  };
+  const listSpec = rawLists[scenario.name];
+  if (listSpec && item.label === 'enter') {
+    return common && proof.kind === 'anchored-list-edit' && proof.caseName === scenario.name &&
+      proof.operation === item.label && proof.marker === listSpec[0] && proof.mode === listSpec[2] &&
+      proof.originalTag === listSpec[1] && proof.replacementTag === listSpec[1] && proof.count === 1 &&
+      typeof proof.itemText === 'string' && (listSpec[2] === 'prefix' ? proof.itemText.startsWith(listSpec[0]) : proof.itemText === listSpec[0]) &&
+      proof.rawCaretExact === true && (scenario.name !== 'new-advanced-rich' || proof.link === '/path' && proof.emoji === true);
+  }
+  if (scenario.name === 'new-first-paragraph' && ['enter','first','last','undo','redo'].includes(item.label)) {
+    const next = item.label === 'first' || item.label === 'undo' ? 'Q' : '';
+    return common && proof.kind === 'anchored-list-edit' && proof.caseName === scenario.name &&
+      proof.operation === item.label && proof.marker === 'This is a tes' && proof.mode === 'exact' &&
+      proof.originalTag === 'UL' && proof.replacementTag === 'UL' && proof.count === 1 &&
+      proof.itemText === 'This is a tes' && proof.nextText === next && proof.followingText === 'tere';
+  }
+  const visualLists = {
+    'new-numbered-unicode': ['unicode','é','OL',1,null,null,null,1],
+    'new-advanced-eof': ['type','betaQ','UL',2,'alpha',null,null,5],
+    'contextual-plain-list': ['type','AlQpha','UL',3,null,'Beta','Gamma',3]
+  };
+  const visualSpec = visualLists[scenario.name];
+  if (visualSpec && item.label === visualSpec[0]) {
+    return common && proof.kind === 'anchored-list-edit' && proof.caseName === scenario.name &&
+      proof.operation === item.label && proof.marker === visualSpec[1] && proof.mode === 'exact' &&
+      proof.originalTag === visualSpec[2] && proof.replacementTag === visualSpec[2] && proof.count === 1 &&
+      proof.itemText === visualSpec[1] && proof.childCount === visualSpec[3] &&
+      (visualSpec[4] === null || proof.previousText === visualSpec[4]) &&
+      (visualSpec[5] === null || proof.nextText === visualSpec[5]) &&
+      (visualSpec[6] === null || proof.followingText === visualSpec[6]) &&
+      proof.caretCollapsed === true && proof.caretOffset === visualSpec[7];
+  }
+  const paragraphMatch = /^contextual-paragraph-(2|90)$/.exec(scenario.name);
+  if (paragraphMatch && ['undo','redo'].includes(item.label)) {
+    const number = paragraphMatch[1].padStart(3,'0'), marker = `Passage ${item.label === 'redo' ? 'Q' : ''}${number}, checkpoint 01:`;
+    return common && proof.kind === 'paragraph-history' && proof.caseName === scenario.name &&
+      proof.operation === item.label && proof.marker === marker && proof.originalTag === 'P' &&
+      proof.replacementTag === 'P' && proof.count === 1 && typeof proof.text === 'string' &&
+      proof.text.startsWith(marker) && proof.text === proof.expectedText;
+  }
+  if (scenario.name === 'rendered-table-mixed' && item.label === 'type') {
+    return common && proof.kind === 'mixed-table-type' && proof.caseName === scenario.name &&
+      proof.operation === item.label && proof.table === 1 && proof.row === 1 && proof.column === 2 &&
+      proof.originalTag === 'TD' && proof.replacementTag === 'TD' && proof.firstItem === 'sdfsfddsQ' &&
+      proof.text === 'Duplicate row 001, field 03, review state pendingsdfsfddsQ!iew state pending';
+  }
   const codeMatch = /^contextual-code-(2|90)$/.exec(scenario.name);
   if (codeMatch && ['code','undo','redo'].includes(item.label)) {
     const oldTag = item.label === 'undo' ? 'PRE' : 'P', newTag = item.label === 'undo' ? 'P' : 'PRE';
@@ -166,9 +217,9 @@ function validPostMutationTarget(scenario, item) {
       proof.activeMounted === true && proof.caretCollapsed === true && proof.caretInActive === true && proof.sourceExact === true;
   }
   if ((scenario.name === 'new-first-bullet' || scenario.name === 'new-first-numbered') && item.label === 'toolbar') {
-    return proof?.kind === 'new-first-list' && proof.caseName === scenario.name && proof.originalTag === 'P' &&
+    return proof?.kind === 'new-first-list' && proof.caseName === scenario.name && ['LI','P'].includes(proof.originalTag) &&
       proof.originalDetached === true && proof.distinct === true && proof.mounted === true &&
-      proof.replacementTag === (scenario.name === 'new-first-bullet' ? 'UL' : 'OL') &&
+      proof.replacementTag === (scenario.name === 'new-first-bullet' ? 'P' : 'OL') &&
       proof.emptyItem === true && proof.caretCollapsed === true && proof.caretInItem === true &&
       proof.caretOffset === 0 && proof.sourceBoundaryExact === true;
   }

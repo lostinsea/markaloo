@@ -728,8 +728,11 @@ export const plainProse = text => plainLine.test(text);
 const blankBefore = /(?:\r\n|\r(?!\n)|\n){2}$/;
 const blankAfter = /^(?:\r\n|\r(?!\n)|\n){2}/;
 const flatListLine = /^(?:[-+*]|\d{1,9}[.)])(?: [\p{L}\p{N}][\p{L}\p{N} ,.!?:;'()-]*(?:&#32;)*)?$/u;
+// A sole empty ordered marker can safely own an escaped list/heading opener
+// or a painted space. The isolated lexer still proves the exact item node.
+const emptyOrderedLiteral = /^\d{1,9}\. (?:\\[-+>#]|&#32;)$/;
 const literalList = raw => raw.length <= 4096 &&
-  raw.split(/\r\n?|\n/).every(line => !line.endsWith(' ') && flatListLine.test(line));
+  (emptyOrderedLiteral.test(raw) || raw.split(/\r\n?|\n/).every(line => !line.endsWith(' ') && flatListLine.test(line)));
 
 function blankBounded(source, from, to, allowTerminalEol = false) {
   const bom = Number(source.charCodeAt(0) === 0xfeff);
