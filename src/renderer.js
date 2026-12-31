@@ -7539,7 +7539,7 @@ function advancedListEnter(projection,before,source) {
   if(raw.trim().length>20000) return null;
   const oldLines=[...raw.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)];
   const line=oldLines.find(match=>entry.from+match.index+match[0].indexOf(match[3])+match[3].length===from ||
-    entry.from+match.index+match[0].indexOf(match[3])+match[3].length+1===from && before[from-1]==='\n');
+    entry.from+match.index+match[0].indexOf(match[3])+match[3].length+match[4].length===from && match[4]);
   if(!line||!line[3]||line[3].includes('[')||line[3].includes('`')) return null;
   const tokens=marked.lexer(next);
   if(tokens.length!==1||tokens[0].type!=='list'||tokens[0].items.length!==oldLines.filter(match=>!match[1]).length) return null;
@@ -7547,10 +7547,18 @@ function advancedListEnter(projection,before,source) {
     token.type==='paragraph'?'text':token.type;
   const previous=marked.lexer(raw);
   if(previous.length!==1||JSON.stringify(structure(previous[0]))!==JSON.stringify(structure(tokens[0])))return null;
+  const shape = (token, unwrap = false) => {
+    const template=document.createElement('template');template.innerHTML=sanitizeHtml(marked.parser([token]));
+    const walk=node=>[node.tagName,...[...node.children].flatMap(child=>unwrap&&child.tagName==='P'&&node.tagName==='LI'?
+      [...child.children].map(walk):[walk(child)])];
+    return walk(template.content.firstElementChild);
+  };
+  const replacement=JSON.stringify(shape(previous[0]))!==JSON.stringify(shape(tokens[0]));
+  if(replacement&&JSON.stringify(shape(previous[0],true))!==JSON.stringify(shape(tokens[0],true)))return null;
   const rows=[...entry.body.querySelectorAll('li')],index=oldLines.indexOf(line),row=rows[index];
   if(!row) return null;
   const marker=line[2];
-  return {entry,row,marker,index,from,to,insert};
+  return {entry,row,marker,index,from,to,insert,replacement,tokens};
 }
 
 function advancedImageEdit(projection, before, source) {
@@ -7753,8 +7761,11 @@ function patchVisualContextHistory(before, after, projection) {
       const old=projection.blocks.slice(first,last+1);
       if(old.some(block=>block.type==='list')&&old.some(block=>block.type==='paragraph'||after.slice(from,after.length-suffix).includes('\n'))) {
         const start=old[0].from,end=old.at(-1).to,raw=after.slice(start,end+delta);
+        if(start>from||to>end)return null;
         const normalized=normaliseReloadSnapshot(raw),lexer=new marked.Lexer(marked.defaults);
-        Object.assign(lexer.tokens.links,marked.lexer(normaliseReloadSnapshot(before)).links);
+        const oldLinks=marked.lexer(normaliseReloadSnapshot(before)).links,newLinks=marked.lexer(normaliseReloadSnapshot(after)).links;
+        if(JSON.stringify(oldLinks)!==JSON.stringify(newLinks))return null;
+        Object.assign(lexer.tokens.links,oldLinks);
         const tokens=lexer.lex(normalized),stage=document.createElement('template');
         stage.innerHTML=sanitizeHtml(marked.parser(tokens));
         const bodies=[...stage.content.children];
@@ -7900,7 +7911,7 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
     if(!list) {
       const enter=advancedListEnter(projection,projection.source,source);
       if(enter) {
-        const {entry:block,row,marker,index}=enter;
+        const {entry:block,row,marker,index,replacement,tokens}=enter;
         const canonical=visualCanonical.get(block.body);
         if(!canonical) return false;
         const template=document.createElement('template');template.innerHTML=canonical;
@@ -7909,6 +7920,15 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
         if(!cleanRow||clone.outerHTML!==canonical)return false;
         beginProjectedViewerMutation();
         if(generation!==renderGeneration||projection!==visualRendered||!ownsAdvancedPreview(entry,owner)) return true;
+        if(replacement) {
+          const staged=document.createElement('template');staged.innerHTML=sanitizeHtml(marked.parser(tokens));
+          const body=staged.content.firstElementChild;
+          if(!body||!['UL','OL'].includes(body.tagName))return false;
+          body.dataset.blockHash=_blockHash(body.outerHTML);
+          block.body.replaceWith(body);visualCanonical.set(body,body.outerHTML);
+          visualRendered={...admitVisualProjection(projection,block,body,block.type,source,true),generation};
+          _lastRenderedContent=source;tocTracking.invalidate();resyncSearchAfterRender(permit);return true;
+        }
         // An authored blank line has no list marker: it is whitespace, not a new item.
         // A mounted text node records the edit without inventing a row that Visual would reject.
         row.after(document.createTextNode('\n'));

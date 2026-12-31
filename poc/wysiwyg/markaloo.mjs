@@ -2430,6 +2430,10 @@ export function createSurface(viewer, callbacks) {
       if (mapped && (action === 'bullet' || action === 'ordered')) {
         const host = mappedPoint(selection.anchorNode, selection.anchorOffset);
         const location = host && listTextLocation(host.block.listText, host.run);
+        if(host?.block.node && action==='ordered' && location?.item.parts.every(part=>!part.text&&!part.label)) {
+          const ordinary=unwrapOrdinaryList(host);
+          if(ordinary){place(ordinary,0);run(action,ordinary,null,true);return;}
+        }
         if (location?.item.parts.every(part => !part.text && !part.label) &&
             location.plan.ordered === (action === 'ordered')) {
           const result = session.removeMappedEmptyItem(mapped.from, host.run);
@@ -3155,7 +3159,7 @@ export function createSurface(viewer, callbacks) {
         const {from,to}=listHost.block,source=session.source;
         const bounded=(from===0||/\n\n$/.test(source.slice(Math.max(0,from-4),from)))&&
           (to===source.length||/^\n\n/.test(source.slice(to,to+4)));
-        if(!bounded) {
+        if(!bounded || !/^[A-Za-z0-9 ,.!?:;'()/-]*$/.test(event.data)) {
           const offset=document.getSelection().anchorOffset;
           const ordinary=unwrapOrdinaryList(listHost);
           if(ordinary) {
@@ -3274,7 +3278,16 @@ export function createSurface(viewer, callbacks) {
     const text = event.clipboardData?.getData('text/plain')?.replace(/\r\n?/g, '\n');
     if (!text) return;
     if (gap?.element === event.target && !text.includes('\n')) useGap(text);
-    else if (listTextHosts.has(event.target)) notify('Use Advanced to paste into this list.');
+    else if (listTextHosts.has(event.target)) {
+      const mapped=listTextHosts.get(event.target);
+      if(!mapped.block.node){notify('Use Advanced to paste into this list.');return;}
+      const ordinary=unwrapOrdinaryList(mapped);
+      if(!ordinary){notify('Use Advanced to paste into this list.');return;}
+      place(ordinary,0);
+      readSelection(ordinary);
+      if(!text.includes('\n'))submit(insertVisualText(session.state.tr,text));
+      else notify('Paste one line, or use Advanced for multiline Markdown.');
+    }
     else {
       const host = readSelection(hostFor(event.target));
       if (host && (!text.includes('\n') || host.node.type.spec.code)) submit(insertVisualText(session.state.tr, text));

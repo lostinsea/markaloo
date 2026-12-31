@@ -209,7 +209,9 @@ test('140 stale Advanced scroll map takes light-format priming instead of reuse'
 
 test('140 mid-cell Advanced edit includes the unchanged suffix', () => {
   const method = between(renderer, 'function advancedTableCellEdit(', 'function patchAdvancedPreview(');
-  assert.match(method, /value = source\.slice\(left, right \+ source\.length - before\.length\)/);
+  assert.match(method, /valueEnd = Math\.max\(right, from\) \+ source\.length - before\.length/);
+  assert.match(method, /value = source\.slice\(left, valueEnd\)/);
+  assert.match(method, /padding \+ candidate\.slice\(nextEnd - entry\.from\)/);
 });
 
 test('140 gap insertion distinguishes an existing block at its boundary', () => {
