@@ -527,8 +527,10 @@ function cleanupOwnedProcesses(snapshot, identity, receipt, stop) {
 
 function runPowerShell(script) {
   const encoded = Buffer.from(`$ProgressPreference='SilentlyContinue'\n${script}`, 'utf16le').toString('base64');
-  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-    { encoding: 'utf8', timeout: 15000, maxBuffer: 8 * 1024 * 1024 }).trim();
+  const shell = process.env.EIGHT_POWERSHELL || (process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true' ?
+    'pwsh.exe' : 'powershell.exe');
+  return execFileSync(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+    { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024 }).trim();
 }
 
 function processSnapshot() {

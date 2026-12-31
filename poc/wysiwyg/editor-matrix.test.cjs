@@ -481,7 +481,7 @@ test('timeout tracks the latest Electron process after a reopen', async () => {
   assert.deepEqual(stopped, [44444, child.pid]);
 });
 
-test('Windows cleanup stops an owned real process tree', { skip: process.platform !== 'win32', timeout: 30000 }, async () => {
+test('Windows cleanup stops an owned real process tree', { skip: process.platform !== 'win32', timeout: 90000 }, async () => {
   const bounded = (promise, ms) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(Error('owned process did not respond')), ms);
     promise.then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
@@ -501,6 +501,13 @@ console.log(app.pid);setTimeout(()=>process.exit(0),15000);`;
   assert.ok(result.outcomes.some(entry => entry.pid === appPid));
   assert.ok(result.outcomes.some(entry => entry.pid === child.pid));
   await bounded(closed, 5000);
+});
+
+test('hosted cleanup prefers pwsh and bounded PowerShell startup', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'editor-matrix.cjs'), 'utf8');
+  assert.match(source, /process\.env\.EIGHT_POWERSHELL/);
+  assert.match(source, /'pwsh\.exe' : 'powershell\.exe'/);
+  assert.match(source, /timeout: 30000/);
 });
 
 test('only Windows Sandbox or Windows Actions are accepted', () => {
