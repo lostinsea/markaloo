@@ -1090,21 +1090,26 @@ export function createSurface(viewer, callbacks) {
   function unwrapOrdinaryList(host) {
     const element=host.element,parent=element.parentElement,block=host.block;
     if(!block.node||parent?.tagName!=='LI')return null;
-    const item=block.node.child(0);
+    const index=[...parent.parentElement.children].indexOf(parent);
+    if(index<0||index>=block.node.childCount)return null;
+    const item=block.node.child(index);
     if(!item?.firstChild)return null;
     const text=element.firstChild;
     listTextHosts.delete(element);
     if(text?.nodeType===Node.TEXT_NODE)element.replaceWith(text);
     else element.remove();
-    const ordinary=addHost(parent,block.position+3,item.firstChild,block,'',0);
+    let position=block.position+3;
+    for(let i=0;i<index;i++)position+=block.node.child(i).nodeSize;
+    const ordinary=addHost(parent,position,item.firstChild,block,'',index);
     if(ordinary)active=ordinary;
     return ordinary;
   }
 
   function splitMappedListText(host) {
     if(host.block.node) {
+      const offset=document.getSelection().anchorOffset;
       const ordinary=unwrapOrdinaryList(host);
-      if(ordinary) {run('enter',ordinary,null,true);return;}
+      if(ordinary) {place(ordinary,offset);run('enter',ordinary,null,true);return;}
     }
     const caret = listTextCaret(host);
     if (!caret || host.element !== document.activeElement || caret.anchor !== caret.head ||
@@ -3159,7 +3164,7 @@ export function createSurface(viewer, callbacks) {
         const {from,to}=listHost.block,source=session.source;
         const bounded=(from===0||/\n\n$/.test(source.slice(Math.max(0,from-4),from)))&&
           (to===source.length||/^\n\n/.test(source.slice(to,to+4)));
-        if(!bounded || !/^[A-Za-z0-9 ,.!?:;'()/-]*$/.test(event.data)) {
+        if(!bounded || event.data===' ' || event.data==='-' || !/^[A-Za-z0-9 ,.!?:;'()/-]*$/.test(event.data)) {
           const offset=document.getSelection().anchorOffset;
           const ordinary=unwrapOrdinaryList(listHost);
           if(ordinary) {
@@ -3281,9 +3286,10 @@ export function createSurface(viewer, callbacks) {
     else if (listTextHosts.has(event.target)) {
       const mapped=listTextHosts.get(event.target);
       if(!mapped.block.node){notify('Use Advanced to paste into this list.');return;}
+      const offset=document.getSelection().anchorOffset;
       const ordinary=unwrapOrdinaryList(mapped);
       if(!ordinary){notify('Use Advanced to paste into this list.');return;}
-      place(ordinary,0);
+      place(ordinary,offset);
       readSelection(ordinary);
       if(!text.includes('\n'))submit(insertVisualText(session.state.tr,text));
       else notify('Paste one line, or use Advanced for multiline Markdown.');
@@ -3857,11 +3863,10 @@ export function createSurface(viewer, callbacks) {
           if (code && !hosts.has(code)) addCodeHost(entry.body, block);
         }
         if (entry.type !== 'list' || old.has(entry.body)) continue;
-        if (block.listText) bindListText(entry.body, block);
-        else if (block.node && entry.body.children.length === block.node.childCount) {
+        if (block.node && entry.body.children.length === block.node.childCount) {
           block.node.forEach((item, offset, index) =>
             addHost(entry.body.children[index], block.position + offset + 3, item.firstChild, block, '', index));
-        }
+        } else if (block.listText) bindListText(entry.body, block);
       }
       return true;
     },

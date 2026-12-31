@@ -7558,7 +7558,16 @@ function advancedListEnter(projection,before,source) {
   const rows=[...entry.body.querySelectorAll('li')],index=oldLines.indexOf(line),row=rows[index];
   if(!row) return null;
   const marker=line[2];
-  return {entry,row,marker,index,from,to,insert,replacement,tokens};
+  const token=tokens[0], size=token.raw.trimEnd().length;
+  const offset=n=>{let at=0;for(let i=0;i<n;i++){if(next[at]==='\r'&&next[at+1]==='\n')at++;at++;}return at;};
+  const end=entry.from+offset(size);
+  let replacementTokens=tokens;
+  if(replacement) {
+    const lexer=new marked.Lexer(marked.defaults);
+    Object.assign(lexer.tokens.links,marked.lexer(normaliseReloadSnapshot(source)).links);
+    replacementTokens=lexer.lex(normaliseReloadSnapshot(parseEmojis(next)));
+  }
+  return {entry,row,marker,index,from,to,insert,replacement,tokens:replacementTokens,end};
 }
 
 function advancedImageEdit(projection, before, source) {
@@ -7911,7 +7920,7 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
     if(!list) {
       const enter=advancedListEnter(projection,projection.source,source);
       if(enter) {
-        const {entry:block,row,marker,index,replacement,tokens}=enter;
+        const {entry:block,row,marker,index,replacement,tokens,end}=enter;
         const canonical=visualCanonical.get(block.body);
         if(!canonical) return false;
         const template=document.createElement('template');template.innerHTML=canonical;
@@ -7926,7 +7935,8 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
           if(!body||!['UL','OL'].includes(body.tagName))return false;
           body.dataset.blockHash=_blockHash(body.outerHTML);
           block.body.replaceWith(body);visualCanonical.set(body,body.outerHTML);
-          visualRendered={...admitVisualProjection(projection,block,body,block.type,source,true),generation};
+          visualRendered={...admitVisualProjectionRange(projection,projection.blocks.indexOf(block),1,
+            [{...block,body,to:end}],source,true),generation};
           _lastRenderedContent=source;tocTracking.invalidate();resyncSearchAfterRender(permit);return true;
         }
         // An authored blank line has no list marker: it is whitespace, not a new item.
@@ -7935,7 +7945,8 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
         cleanRow.after(document.createTextNode('\n'));
         clone.removeAttribute('data-block-hash');clone.dataset.blockHash=_blockHash(clone.outerHTML);
         block.body.dataset.blockHash=clone.dataset.blockHash;visualCanonical.set(block.body,clone.outerHTML);
-        visualRendered={...admitVisualProjection(projection,block,block.body,block.type,source,true),generation};
+        visualRendered={...admitVisualProjectionRange(projection,projection.blocks.indexOf(block),1,
+          [{...block,to:end}],source,true),generation};
         _lastRenderedContent=source;tocTracking.invalidate();resyncSearchAfterRender(permit);return true;
       }
     }

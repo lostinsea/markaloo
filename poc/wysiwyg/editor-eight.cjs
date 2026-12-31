@@ -299,6 +299,25 @@ cases.set('new-numbered-unicode',async row=>{
   await key('Backspace');await ready();await click(control('ordered'));await ready();
   assert.ok(!(await exact()).includes('1.\n\nPassage 065'));
 });
+cases.set('new-numbered-special',async row=>{
+  await advanced();const source=await exact(),at=source.indexOf('Passage 065, checkpoint 01:');
+  await raw(at);await command('Input.insertText',{text:'1.\n\n'});await ready();await visual();await ready();
+  const target=`[...viewer.querySelectorAll('ol')].find(n=>n.children.length===1&&!n.textContent.trim()).firstElementChild`;
+  await focus(target,0);await key('-');await ready();assert.ok((await exact()).includes('1. \\-'));
+  await key('Backspace');await ready();await delay(300);await focus(target,0);await key(' ');await ready();row.after=await exact();assert.ok(row.after.includes('1. &#32;'),row.after.slice(at-10,at+80));
+});
+cases.set('new-advanced-eof',async row=>{
+  await advanced();const source=await exact();await raw(source.length);await command('Input.insertText',{text:'\n\n- alpha\n- beta'});await ready();
+  const old=await exact(),at=old.indexOf('- beta')+'- beta'.length;await raw(at);await key('Enter');await ready();await visual();await ready();
+  const target=selector('beta');await focus(target,4);await type('Q');await ready();assert.ok((await exact()).includes('- betaQ'));
+});
+cases.set('new-advanced-rich',async row=>{
+  await advanced();const source=await exact(),at=source.indexOf('Passage 065, checkpoint 01:');
+  await raw(at);await command('Input.insertText',{text:'- alpha\n- [docs][qaRef]\n- :tada:\n\n[qaRef]: /path\n\n'});await ready();
+  const old=await exact(),position=old.indexOf('- alpha')+'- alpha'.length;await raw(position);await key('Enter');await ready();
+  row.rich=await page(`(()=>{const ul=[...viewer.querySelectorAll('ul')].find(n=>n.textContent.includes('alpha')&&n.textContent.includes('docs'));return {link:ul?.querySelector('a')?.getAttribute('href'),text:ul?.textContent};})()`);
+  assert.equal(row.rich.link,'/path');assert.ok(!row.rich.text.includes(':tada:'));
+});
 const compact = result => ({label:result.label,outer:result.outer,mutation:result.mutation,raf:result.raf,roots:result.roots,timeout:result.mutationTimeout});
 const pointerAt = async (x,y) => {
   for(const [type,button,buttons] of [['mouseMoved','none',0],['mousePressed','left',1],['mouseReleased','left',0]])
