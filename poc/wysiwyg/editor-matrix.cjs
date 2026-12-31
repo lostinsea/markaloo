@@ -150,7 +150,8 @@ function validPostMutationTarget(scenario, item) {
     'new-advanced-enter': ['Bullet 008: inspect this entry before moving to the next block.','UL','prefix'],
     'new-advanced-roundtrip-bullet': ['Bullet 008: inspect this entry before moving to the next block.','UL','prefix'],
     'new-advanced-roundtrip-numbered': ['Step 008: record the editing result and check Undo.','OL','prefix'],
-    'new-advanced-rich': ['alpha','UL','exact']
+    'new-advanced-rich': ['alpha','UL','exact'],
+    'new-advanced-structure': ['alpha','UL','exact']
   };
   const listSpec = rawLists[scenario.name];
   if (listSpec && item.label === 'enter') {
@@ -169,6 +170,7 @@ function validPostMutationTarget(scenario, item) {
   }
   const visualLists = {
     'new-numbered-unicode': ['unicode','é','OL',1,null,null,null,1],
+    'new-numbered-special': ['special','-','OL',1,null,null,null,1],
     'new-advanced-eof': ['type','betaQ','UL',2,'alpha',null,null,5],
     'contextual-plain-list': ['type','AlQpha','UL',3,null,'Beta','Gamma',3]
   };
@@ -182,6 +184,12 @@ function validPostMutationTarget(scenario, item) {
       (visualSpec[5] === null || proof.nextText === visualSpec[5]) &&
       (visualSpec[6] === null || proof.followingText === visualSpec[6]) &&
       proof.caretCollapsed === true && proof.caretOffset === visualSpec[7];
+  }
+  if (scenario.name === 'advanced-list-sections' && item.label === 'Follow the [middle link][middle].') {
+    return common && proof.kind === 'anchored-list-edit' && proof.caseName === scenario.name &&
+      proof.operation === item.label && proof.marker === 'Follow the middle link.Q' &&
+      proof.originalTag === 'UL' && proof.replacementTag === 'UL' && proof.count === 1 &&
+      proof.itemText === 'Follow the middle link.Q' && proof.rawCaretExact === true;
   }
   const paragraphMatch = /^contextual-paragraph-(2|90)$/.exec(scenario.name);
   if (paragraphMatch && ['undo','redo'].includes(item.label)) {

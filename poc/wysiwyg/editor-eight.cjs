@@ -441,7 +441,9 @@ cases.set('new-numbered-target',async row=>{
 cases.set('new-advanced-structure',async row=>{
   await advanced();const source=await exact(),marker='Passage 065, checkpoint 01:',at=source.indexOf(marker);
   await raw(at);await command('Input.insertText',{text:'- alpha\n  ---\n- beta\n\n'});await ready();
-  const old=await exact(),position=old.indexOf('- alpha')+'- alpha'.length;await raw(position);await timed(row,'enter',()=>key('Enter'));await ready();
+  const old=await exact(),position=old.indexOf('- alpha')+'- alpha'.length;await raw(position);
+  const edit=await timed(row,'enter',()=>key('Enter'),{expression:listRoot('alpha'),observationOnly:true});await ready();
+  await listReplacement(row,edit,old.slice(0,position)+'\n'+old.slice(position),'alpha','UL',{rawCaret:position+1});
   row.dom=await page(`(()=>{const ul=[...viewer.querySelectorAll('ul')].find(n=>n.textContent.includes('alpha')&&n.textContent.includes('beta'));return {heading:!!ul?.querySelector('h2'),rule:!!ul?.querySelector('hr'),html:ul?.outerHTML};})()`);
   assert.equal(row.dom.heading,false);assert.equal(row.dom.rule,true);
 });
@@ -461,7 +463,10 @@ cases.set('new-numbered-special',async row=>{
   await advanced();const source=await exact(),at=source.indexOf('Passage 065, checkpoint 01:');
   await raw(at);await command('Input.insertText',{text:'1.\n\n'});await ready();await visual();await ready();
   const target=`[...viewer.querySelectorAll('ol')].find(n=>n.children.length===1&&!n.textContent.trim()).firstElementChild`;
-  await focus(target,0);await timed(row,'special',()=>key('-'));await ready();assert.ok((await exact()).includes('1. \\-'));
+  await focus(target,0);
+  const edit=await timed(row,'special',()=>key('-'),{expression:`(${target}).parentElement`,observationOnly:true});await ready();
+  await listReplacement(row,edit,source.slice(0,at)+'1. \\-\n\n'+source.slice(at),'-','OL',{children:1,caret:1});
+  assert.ok((await exact()).includes('1. \\-'));
   await key('Backspace');await ready();await delay(300);await focus(target,0);await key(' ');await ready();row.after=await exact();assert.ok(row.after.includes('1. &#32;'),row.after.slice(at-10,at+80));
 });
 cases.set('new-advanced-eof',async row=>{
@@ -963,12 +968,18 @@ cases.set('advanced-list-sections', async row => {
   const labels=['Bullet 001','Bullet 008','Bullet 016','Bullet 050','Bullet 100','Step 001','Step 008','Step 050','Step 100','Nested observation','Deeper observation','Nested check','Compare the second result','Confirm the document opened in Reading.','Edit a nested list item and undo the change.','Follow the [middle link][middle].'];
   for(const label of labels){
     const at=source.indexOf(label); assert.ok(at>=0,label);
-    await raw(at+label.length); const target=await advancedListTarget(label); row.expectedSource=source.slice(0,at+label.length)+'Q'+source.slice(at+label.length); const result=await step(label,()=>type('Q'),null,target);
+    await raw(at+label.length); const target=label==='Follow the [middle link][middle].'?
+      {expression:`(()=>{const li=[...viewer.querySelectorAll('li')].find(n=>n.querySelector('a')?.textContent==='middle link'||n.textContent.trim().includes('Follow the [middle link][middle].'));return li?.parentElement??null;})()`,observationOnly:true}:await advancedListTarget(label);
+    row.expectedSource=source.slice(0,at+label.length)+'Q'+source.slice(at+label.length); const result=await step(label,()=>type('Q'),null,target);
     const fallback=label==='Follow the [middle link][middle].'&&!target;
     if(fallback) await wait('fallback list text',`[...viewer.querySelectorAll('li')].some(n=>n.textContent.includes('Follow the middle link.Q'))`);
     const painted=await page(`(()=>{const row=[...viewer.querySelectorAll('li')].find(n=>n.textContent.includes(${q(fallback?'Follow the middle link':label)}));return row?.textContent;})()`);
     if(fallback) assert.ok(painted?.includes('Follow the middle link.Q'),`${label}: fallback text`);
     const item={label,outer:result.outer,mutation:result.mutation,anyMutation:result.anyMutation,targetMutation:result.targetMutation,targetMounted:result.targetMounted,target:result.target,hit:result.hit,expectedText:result.expectedText,expectText:result.expectText,text:result.text,timeout:result.mutationTimeout,raf:result.raf,roots:result.roots,rootLimit:fallback?undefined:0,exact:result.source===source.slice(0,at+label.length)+'Q'+source.slice(at+label.length),fallback,painted,trace:await page('window.qaAdvancedTrace.splice(0)')};
+    if(label==='Follow the [middle link][middle].') {
+      await listReplacement(row,result,row.expectedSource,'Follow the middle link.Q','UL',{rawCaret:at+label.length+1});
+      item.replacement=result.replacement;
+    }
     const prior=row.items.find(entry=>entry.label===label); if(prior)Object.assign(prior,item);else row.items.push(item);
     await key('Z',2); await ready();
   }
