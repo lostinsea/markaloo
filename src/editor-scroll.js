@@ -2517,15 +2517,16 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
       return { prior, source: next };
     };
   }
-  function preparePlainPreviewUpdate(before, exact, body, from, to, text) {
+  function preparePlainPreviewUpdate(before, exact, body, from, to, text, marker = '') {
     const prior = committed, sealed = prior && sourceTextReceipts.get(prior);
     if (!active() || frozen() || !sealed || prior.original !== before || prior.selection !== identity()) return null;
     const next = new Source(exact);
     if (next.source !== editor.value) return null;
     const start = before.slice(0, from).replace(/\r\n?/g, '\n').length;
-    const end = start + to - from, delta = text.length - (end - start);
-    if (prior.source.slice(start, end) !== body.textContent ||
-        prior.source.slice(0, start) + text + prior.source.slice(end) !== next.source) return null;
+    const end = before.slice(0, to).replace(/\r\n?/g, '\n').length, textStart = start + marker.length;
+    const delta = text.length - (end - textStart);
+    if (prior.source.slice(start, textStart) !== marker || prior.source.slice(textStart, end) !== body.textContent ||
+        prior.source.slice(0, textStart) + text + prior.source.slice(end) !== next.source) return null;
 
     // Shift only sealed spans outside the replacement. An overlap other than
     // the known paragraph would make the local update ambiguous.
@@ -2539,7 +2540,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     const span = (record, offset = shift(record.start, record.end)) => {
       return offset ? { ...record, start: record.start + offset, end: record.end + offset } : record;
     };
-    const view = { text, at: offset => start + offset, exact: offset => offset >= 0 && offset <= text.length };
+    const view = { text, at: offset => textStart + offset, exact: offset => offset >= 0 && offset <= text.length };
     const runs = [{ from: 0, display: text, view }];
     const shiftView = (view, offset) => {
       if (!view || !offset) return view;
@@ -2556,7 +2557,7 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     });
     let bound = false;
     next.bindings = prior.bindings.map(binding => {
-      if (binding.root && binding.element === body && binding.kind === 'paragraph' &&
+      if (binding.root && binding.element === body && (binding.kind === 'paragraph' || binding.kind === 'heading' && marker) &&
           binding.start === start && binding.end === end && !binding.lines.length) {
         bound = true;
         return { ...binding, end: end + delta, view };
@@ -2588,11 +2589,12 @@ window.createEditorScroll = function ({ editor, preview, active, frozen, identit
     for (const [fresh, proof] of oldProofs || []) {
       if (proof.adopted === body) {
         const oldRun = proof.specs.runs[0], root = proof.bindings[0];
-        if (paragraphProof || proof.tree.tag !== 'P' || proof.bindings.length !== 1 || root.node !== fresh ||
-            root.descriptor.kind !== 'paragraph' || readingBounds(root.descriptor) !== root.descriptor ||
+        if (paragraphProof || proof.tree.tag !== body.tagName || proof.bindings.length !== 1 || root.node !== fresh ||
+            (root.descriptor.kind !== 'paragraph' && (root.descriptor.kind !== 'heading' || !marker)) ||
+            readingBounds(root.descriptor) !== root.descriptor ||
             root.descriptor.start !== start || root.descriptor.end !== end || proof.specs.text !== body.textContent ||
             proof.specs.runs.length !== 1 || oldRun.from !== 0 || oldRun.display !== body.textContent ||
-            oldRun.view.at(0) !== start || oldRun.view.at(oldRun.display.length) !== end) return null;
+            oldRun.view.at(0) !== textStart || oldRun.view.at(oldRun.display.length) !== end) return null;
         paragraphProof = { ...proof,
           specs: { ...proof.specs, text, runs: [{ ...oldRun, display: text, view }] },
           bindings: [{ ...root, descriptor: { ...root.descriptor, end: end + delta, view } }] };

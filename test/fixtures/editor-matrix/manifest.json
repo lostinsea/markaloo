@@ -1,0 +1,21 @@
+{
+  "wysiwyg-stress.md": {
+    "bytes": 526366,
+    "sha256": "BA45A0489FAA969F040E7B33D0699ADD357F4680438586E255F0A81BE2966300"
+  },
+  "markaloo-file.png": {
+    "bytes": 109363,
+    "sha256": "7D0F051CFFE8442F9270826282426E0FB4E882A31F17CD4F10F147CEE96BDD1D",
+    "trackedSource": "assets/file-icon.png"
+  },
+  "markaloo-icon.png": {
+    "bytes": 238151,
+    "sha256": "DC9000006510AA46FD5DDDEB6EED1CF1103A6C188DB780131493E0C76823F989",
+    "trackedSource": "assets/app-icon.png"
+  },
+  "markaloo-logo.png": {
+    "bytes": 238151,
+    "sha256": "DC9000006510AA46FD5DDDEB6EED1CF1103A6C188DB780131493E0C76823F989",
+    "trackedSource": "assets/app-icon.png"
+  }
+}

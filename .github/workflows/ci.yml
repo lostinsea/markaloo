@@ -16,7 +16,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -38,6 +38,7 @@ permissions:
 
 jobs:
   test:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     # Windows only, deliberately. Markaloo is a Windows-only fork - the packaging
     # suite pins the build targets and the docs say so - and the windowed suites
     # drive real BrowserWindows. Running them on ubuntu would need xvfb to say
@@ -235,7 +236,7 @@ jobs:
       # Keep the full acceptance suite and existing audit gates. A failed
       # collection or proof still fails this job.
       - name: Run feature acceptance before the legacy suite
-        run: npm test
+        run: npm run test:acceptance
 
       # Read-only and about a second, but it is the check that catches a revert
       # record whose anchor text has been edited out from under it - the failure
@@ -264,6 +265,7 @@ jobs:
   # additional coverage. On its own runner it costs nothing the maintainer waits
   # for, and the two jobs cannot contend for one machine.
   revert-audit:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 60
 
@@ -300,9 +302,41 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Independent of the acceptance job: failures there must not hide the editor
+  # gate. Zooms run on separate Windows runners to bound the native wall clock.
+  editor-matrix:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        zoom: [140, 100]
+    steps:
+      - name: Check out native editor matrix
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+      - name: Install pinned dependencies
+        run: npm ci && npm ci --prefix poc/wysiwyg
+      - name: Run native functional and performance matrix
+        run: npm run test:visual-editor-matrix -- --zoom=${{ matrix.zoom }}
+      - name: Retain native editor matrix
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-editor-matrix-${{ matrix.zoom }}
+          path: ci-test-results/editor-matrix/
+          if-no-files-found: error
+          retention-days: 7
+
   clean-refresh:
     if: github.event_name == 'workflow_dispatch' && inputs.clean_refresh
-    needs: [test, revert-audit]
+    needs: [test, revert-audit, editor-matrix]
     runs-on: windows-latest
     timeout-minutes: 205
     env:

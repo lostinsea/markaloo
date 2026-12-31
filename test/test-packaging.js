@@ -4144,7 +4144,7 @@ async function main() {
       ciCommands.length > 0 && beforeLegacy(ciCalls), JSON.stringify(ciCommands));
     const editPositionStep = ordinaryJob.match(/^      - name: Check Edit mode position\r?\n([\s\S]*?)(?=^      - |(?![\s\S]))/m)?.[1];
     check("ordinary CI reaches the Node actor gate through npm test without changing job budgets",
-      ciCommands.join(" ") === "test:edit-position test" &&
+      ciCommands.join(" ") === "test:edit-position test:acceptance" &&
         editPositionStep?.replace(/\r\n/g, "\n").trim() ===
           "if: ${{ always() && steps.install_dependencies.outcome == 'success' }}\n" +
           "        run: npm run test:edit-position" &&
@@ -4152,8 +4152,20 @@ async function main() {
           "node --check test/test-edit-mode-position.js && electron test/test-edit-mode-position.js" &&
         standardCalls?.includes("test:edit-position") === false &&
         pkg.scripts.test.startsWith("npm run test:actor-contracts && ") &&
+        standardCalls?.includes("test:visual-editor-matrix") === true &&
+        orderedCalls(pkg.scripts, "test:acceptance")?.includes("test:actor-contracts") === true &&
+        orderedCalls(pkg.scripts, "test:acceptance")?.includes("test:visual-editor-matrix") === false &&
         /^    timeout-minutes: 45\s*$/m.test(ordinaryJob) &&
         /^    timeout-minutes: 60\s*$/m.test(auditJob), JSON.stringify(ciCommands));
+    const matrixJob = read(".github/workflows/ci.yml").match(/^  editor-matrix:\r?\n([\s\S]*?)(?=^  [\w-]+:|(?![\s\S]))/m)?.[1] || "";
+    check("the independent native editor matrix runs both zooms for every push and pull request",
+      /runs-on: windows-latest/.test(matrixJob) && /zoom: \[140, 100\]/.test(matrixJob) &&
+        /run: npm run test:visual-editor-matrix -- --zoom=\$\{\{ matrix\.zoom \}\}/.test(matrixJob) &&
+        /run: npm ci && npm ci --prefix poc\/wysiwyg/.test(matrixJob) &&
+        /fail-fast: false/.test(matrixJob) && /if: always\(\)/.test(matrixJob) &&
+        !/^    if:/m.test(matrixJob) && /branches: \['\*\*'\]/.test(read(".github/workflows/ci.yml")) &&
+        /pull_request:/.test(read(".github/workflows/ci.yml")) &&
+        /needs: \[test, revert-audit, editor-matrix\]/.test(read(".github/workflows/ci.yml")), matrixJob);
     const fixtureScripts = { test: "npm run test:features && npm run test:tabs",
       "test:features": featureScripts.map(name => "npm run " + name).join(" && "),
       "test:tabs": "electron test/test-tab-refresh.js",

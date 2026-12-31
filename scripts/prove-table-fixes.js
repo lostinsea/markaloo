@@ -1286,7 +1286,11 @@ const READING_LIFECYCLE_REVERTS = [
   ].map(([id, action, mode, content, prefix]) => {
     // Keep the local replay exit in the editor anchor so only the full-render fallback is mutated.
     const replay = mode === "editor" ? "\n    if (project?.()) {\n      undoRedoRendering = false;\n      return;\n    }" : "";
-    const start = prefix + replay + "\n    const initial = renderMarkdown(" + content + ", null, viewport);\n    Promise.all([initial, viewport.completion]).then(() => {\n";
+    const editorMode = mode === "editor" ? "\n" +
+      "    const mode = visualListHistoryMode(currentContent, " + content + ");\n" +
+      "    viewport.visualHistoryList = mode === 'light-format';" : "";
+    const renderMode = mode === "editor" ? "mode" : "null";
+    const start = prefix + replay + editorMode + "\n    const initial = renderMarkdown(" + content + ", " + renderMode + ", viewport);\n    Promise.all([initial, viewport.completion]).then(() => {\n";
     return {
       id, what: "let the " + mode + " " + action + " continuation overwrite newer viewport intent",
       from: start + "      if (readingViewport.isPermitCurrent(viewport.permit)) contentWrapper.scrollTop = scrollPos;",
@@ -3918,8 +3922,8 @@ const REVERTS = [
   {
     id: "VISUAL-140-ADVANCED-SEAM", what: "refuse exact canonical Advanced seam admission",
     file: RENDERER, suite: EDITOR_140_SOURCE_SUITE,
-    from: "if (!before || ![1, 3].includes(source.length - before.length)) return null;",
-    to: "if (true || !before || ![1, 3].includes(source.length - before.length)) return null;",
+    from: "if (!before || before === source) return null;",
+    to: "if (true || !before || before === source) return null;",
     expect: [editor140SourceChecks[40]], mustPass: [editor140SourceChecks[0]],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   },
@@ -4019,8 +4023,8 @@ const REVERTS = [
   {
     id: "VISUAL-NATIVE-MERMAID-PUNCTUATION", what: "redraw a Mermaid paragraph when punctuation changes a stale scroll map",
     file: RENDERER, suite: "test:visual-native-input",
-    from: "seamContinuation = heading && list || advancedMermaidParagraph(projection, block);",
-    to: "seamContinuation = heading && list;",
+    from: "seamContinuation = !heading && (previousHeading && list || advancedMermaidParagraph(projection, block));",
+    to: "seamContinuation = !heading && (previousHeading && list);",
     expect: [/^native Mermaid punctuation preserves a mounted paragraph at exact fences$/],
     mustPass: [/^native editing moves are never dropped by global hover throttling$/],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
@@ -4890,8 +4894,8 @@ const REVERTS = [
     id: "VISUAL-LIST-TEXT-LOCAL-LEX",
     what: "lex the whole document before committing an existing mapped list edit",
     file: path.join(ROOT, "poc", "wysiwyg", "source.mjs"), suite: "test:visual-list-text",
-    from: "      if (!fullValidation && !record.listText.split && !part.beforeLink && plainRun(part.text) && plainRun(text) &&",
-    to: "      if (false && !fullValidation && !record.listText.split && !part.beforeLink && plainRun(part.text) && plainRun(text) &&",
+    from: "      if (!fullValidation && (!record.listText.split || listTextOnly(record.listText)) &&\n          !part.beforeLink && plainRun(part.text) && plainRun(text) &&",
+    to: "      if (false && !fullValidation && (!record.listText.split || listTextOnly(record.listText)) &&\n          !part.beforeLink && plainRun(part.text) && plainRun(text) &&",
     expect: [/^existing mapped list spelling input retains its mounted text host$/],
     mustPass: [/^nested and task list item text is caret editable with exact history$/,
       /^flat list text keeps its ordinary edit and history path$/,
@@ -4991,7 +4995,7 @@ const REVERTS = [
       path.join(ROOT, "poc", "wysiwyg", "source.mjs"), "!right && !['paragraph', 'heading'].includes(left?.type)",
       "!right && !['paragraph', 'heading', 'code', 'html'].includes(left?.type)", 9],
     ["VISUAL-140-MID-CELL", "drop the unchanged suffix on a mid-cell Advanced edit",
-      RENDERER, "value = source.slice(left, right + source.length - before.length)",
+      RENDERER, "value = source.slice(left, valueEnd)",
       "value = source.slice(left, nextEnd)", 10],
     ["VISUAL-140-GAP-BOUNDARY", "treat an existing block at a gap as the replaced target",
       path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), "old.from === from && to > from ? targetEnd",
@@ -16144,7 +16148,7 @@ const REVERTS = [
     // assertion can no longer see anything at all".
     file: CI_YML,
     what: "CI narrowed to the node-only packaging suite, leaving the ten windowed suites unguarded",
-    from: "        run: npm test\n",
+    from: "        run: npm run test:acceptance\n",
     to: "        run: npm run test:packaging\n",
     suite: "test:packaging",
     expect: [
@@ -31278,8 +31282,8 @@ const REVERTS = [
           id: "R756",
           what: "omit private session migration and restore coverage from ordinary tests",
           file: PKG,
-          from: " && npm run test:document-session",
-          to: "",
+          from: '"test": "npm run test:actor-contracts && npm run test:acceptance-before-document && npm run test:document-session',
+          to: '"test": "npm run test:actor-contracts && npm run test:acceptance-before-document',
           suite: "test:packaging",
           expect: [/^the private document session suite runs through its Node phase controller in ordinary tests$/],
           mustPass: [
@@ -35940,8 +35944,12 @@ const REVERTS = [
         {
           id: "R1052", what: "strand the accepted feature gate behind the legacy tab failure",
           file: PKG,
-          from: "npm run test:features && npm run test:tabs",
-          to: "npm run test:tabs && npm run test:features",
+          from: '"test": "npm run test:actor-contracts && npm run test:acceptance-before-document && npm run test:document-session && npm run test:features && npm run test:tabs',
+          to: '"test": "npm run test:actor-contracts && npm run test:acceptance-before-document && npm run test:document-session && npm run test:tabs && npm run test:features',
+          also: [{
+            from: '"test:acceptance": "npm run test:actor-contracts && npm run test:acceptance-before-document && npm run test:document-session && npm run test:features && npm run test:tabs',
+            to: '"test:acceptance": "npm run test:actor-contracts && npm run test:acceptance-before-document && npm run test:document-session && npm run test:tabs && npm run test:features',
+          }],
           suite: "test:packaging",
           expect: [/^npm test executes the complete feature gate before legacy tabs and retains full reading later$/,
             /^ordinary CI executes the complete feature gate before legacy tabs$/,

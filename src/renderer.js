@@ -7095,37 +7095,52 @@ function advancedPlainParagraph(projection, source) {
   while (left < before.length && left < source.length && before[left] === source[left]) left++;
   // A deletion can end at the former end of the paragraph; the exact suffix
   // check, not the common prefix alone, proves the edit fits this block.
-  const block = projection.blocks.find(({ type, from, to }) => type === 'paragraph' && from <= left && left <= to);
+  const block = projection.blocks.find(({ type, from, to }) =>
+    (type === 'paragraph' || type === 'heading') && from <= left && left <= to);
   if (!block) return null;
   const { from, to } = block, end = to + source.length - before.length;
-  const plain = /^[A-Za-z][A-Za-z0-9 ,.!?:;'()/-]*$/;
   if (end <= from || Math.max(to, end) - from > 4096 ||
       before.slice(to) !== source.slice(end)) return null;
-  const old = before.slice(from, to), text = source.slice(from, end);
-  const heading = projection.blocks.find(previous => previous.type === 'heading' && previous.to === from - 1);
+  const raw = before.slice(from, to), next = source.slice(from, end);
+  const heading = block.type === 'heading';
+  const marker = heading ? /^#{1,6} /.exec(raw)?.[0] : '';
+  if (marker == null || heading && (!next.startsWith(marker) || /[\r\n]/.test(raw + next))) return null;
+  const old = raw.slice(marker.length), text = next.slice(marker.length);
+  const plain = heading ? visualMermaid.plainProse : value => /^[A-Za-z][A-Za-z0-9 ,.!?:;'()/-]*$/.test(value) ||
+    visualMermaid.plainProse(value);
+  if (/[&]/.test(old + text) || heading && (!plain(old) || !plain(text) || parseEmojis(next) !== next)) return null;
+  if (heading) {
+    const tokens = marked.lexer(next);
+    if (tokens.length !== 1 || tokens[0].type !== 'heading' || tokens[0].raw.trimEnd() !== next ||
+        tokens[0].text !== text || tokens[0].tokens?.length !== 1 || tokens[0].tokens[0].type !== 'text' ||
+        tokens[0].tokens[0].raw !== text || tokens[0].tokens[0].text !== text) return null;
+  }
+  const previousHeading = projection.blocks.find(previous => previous.type === 'heading' && previous.to === from - 1);
   const list = projection.blocks.find(next => next.type === 'list' && next.from === to + 1);
-  const seamContinuation = heading && list || advancedMermaidParagraph(projection, block);
-  if (!plain.test(old) || !plain.test(text) || !seamContinuation && (old.endsWith(' ') || text.endsWith(' ')) ||
+  const seamContinuation = !heading && (previousHeading && list || advancedMermaidParagraph(projection, block));
+  if (!plain(old) || !plain(text) || !seamContinuation && (old.endsWith(' ') || text.endsWith(' ')) ||
       parseEmojis(text) !== text) return null;
   // The mounted root proves the old block; blank seams make this replacement
   // independent of the rest of the block grammar and reference definitions.
-  const starts = from === Number(before.charCodeAt(0) === 0xfeff) ||
+  const starts = heading || from === Number(before.charCodeAt(0) === 0xfeff) ||
     /\n\n$/.test(normaliseReloadSnapshot(before.slice(Math.max(0, from - 4), from))) ||
     projection.blocks.some(previous => previous.type === 'heading' && previous.to === from - 1 &&
       before[previous.to] === '\n');
   const tail = normaliseReloadSnapshot(before.slice(to, to + 4));
-  const ends = to === before.length || tail.startsWith('\n\n') ||
+  const ends = heading || to === before.length || tail.startsWith('\n\n') ||
     (tail === '\n' && before.length - to <= 2) ||
     projection.blocks.some(next => next.type === 'list' && next.from === to + 1 && before[to] === '\n');
   if (!starts || !ends) return null;
-  if (heading && list && !advancedHeadingListParagraph(heading, { from: list.from + source.length - before.length },
+  if (seamContinuation && !advancedMermaidParagraph(projection, block) && !advancedHeadingListParagraph(
+    previousHeading, { from: list.from + source.length - before.length },
       source, from, end)) return null;
+  if (heading) return { block, old, text, marker };
   const tokens = marked.lexer(text);
   if (tokens.length !== 1 || tokens[0].type !== 'paragraph' || tokens[0].raw !== text ||
       tokens[0].tokens?.length !== 1 || tokens[0].tokens[0].type !== 'text' ||
       tokens[0].tokens[0].raw !== text || (seamContinuation ? tokens[0].tokens[0].text.trimEnd() !== text.trimEnd() :
       tokens[0].tokens[0].text !== text)) return null;
-  return { block, old, text };
+  return { block, old, text, marker };
 }
 
 function advancedHeadingListParagraph(heading, list, source, from, to) {
@@ -7535,15 +7550,23 @@ function advancedListEnter(projection,before,source) {
   if(from!==to||!/^(?:\r\n|(?<!\r)\n|\r(?!\n))$/.test(insert)) return null;
   const entry=projection.blocks.find(block=>block.type==='list'&&block.from<=from&&from<=block.to);
   if(!entry||!entry.body.matches('ul,ol')||!viewer.contains(entry.body)) return null;
+  // Replacing a list would discard generated controls that the full renderer
+  // restores (notably code Copy buttons); links alone are safe to reparse.
+  if(entry.body.querySelector?.('pre, .mermaid-container, img, table')) return null;
   const raw=before.slice(entry.from,entry.to),next=source.slice(entry.from,entry.to+insert.length);
   if(raw.trim().length>20000) return null;
   const oldLines=[...raw.matchAll(/^( *)([-+*]|\d{1,9}[.)]) +(.*?)(\r\n?|\n|$)/gm)];
   const line=oldLines.find(match=>entry.from+match.index+match[0].indexOf(match[3])+match[3].length===from ||
     entry.from+match.index+match[0].indexOf(match[3])+match[3].length+match[4].length===from && match[4]);
-  if(!line||!line[3]||line[3].includes('[')||line[3].includes('`')) return null;
+  const task=/^\[[ xX]\] /.exec(line?.[3])?.[0]??'', content=line?.[3]?.slice(task.length);
+  if(!content||content.includes('[')||content.includes('`')) return null;
   const tokens=marked.lexer(next);
   if(tokens.length!==1||tokens[0].type!=='list'||tokens[0].items.length!==oldLines.filter(match=>!match[1]).length) return null;
-  const structure = token => token.type==='list' ? [token.type,token.ordered,token.items.map(item=>item.tokens.filter(t=>t.type!=='space').map(structure))] :
+  // A blank line wraps task items in paragraphs; their checkbox and text still
+  // have the same structure as the tight list. Only that wrapper may change.
+  const structure = token => token.type==='list' ? [token.type,token.ordered,token.items.map(item=>
+    item.tokens.filter(t=>t.type!=='space').flatMap(t=>t.type==='paragraph'&&t.tokens[0]?.type==='checkbox'?
+      t.tokens.map(structure):[structure(t)]))] :
     token.type==='paragraph'?'text':token.type;
   const previous=marked.lexer(raw);
   if(previous.length!==1||JSON.stringify(structure(previous[0]))!==JSON.stringify(structure(tokens[0])))return null;
@@ -7564,7 +7587,10 @@ function advancedListEnter(projection,before,source) {
   let replacementTokens=tokens;
   if(replacement) {
     const lexer=new marked.Lexer(marked.defaults);
-    Object.assign(lexer.tokens.links,marked.lexer(normaliseReloadSnapshot(source)).links);
+    // The splice is only a newline inside this list; definitions outside it
+    // are unchanged. Reuse the mounted document's lexer inventory if present.
+    const links=projection.tableLinks??marked.lexer(normaliseReloadSnapshot(source)).links;
+    Object.assign(lexer.tokens.links,links);
     replacementTokens=lexer.lex(normaliseReloadSnapshot(parseEmojis(next)));
   }
   return {entry,row,marker,index,from,to,insert,replacement,tokens:replacementTokens,end};
@@ -8021,13 +8047,16 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
     resyncSearchAfterRender(permit);
     return true;
   }
-  const { block, old, text } = edit, { body, from, to } = block;
-  const mounted = () => viewer.contains(body) && body.tagName === 'P' && body.textContent === old &&
+  const { block, old, text, marker } = edit, { body, from, to } = block;
+  const heading = block.type === 'heading';
+  const row = heading && tocEntries.find(item => item.header === body);
+  if (heading && !row) return false;
+  const mounted = () => viewer.contains(body) && body.tagName === (heading ? `H${marker.length - 1}` : 'P') && body.textContent === old &&
     isCanonicalPlainText(body);
   if (!mounted()) return false;
-  const advanceScroll = editorScroll.preparePlainPreviewUpdate(projection.source, source, body, from, to, text);
-  const seamContinuation = projection.blocks.some(previous => previous.type === 'heading' && previous.to === from - 1) &&
-    projection.blocks.some(next => next.type === 'list' && next.from === to + 1) || advancedMermaidParagraph(projection, block);
+  const advanceScroll = editorScroll.preparePlainPreviewUpdate(projection.source, source, body, from, to, text, marker);
+  const seamContinuation = !heading && (projection.blocks.some(previous => previous.type === 'heading' && previous.to === from - 1) &&
+    projection.blocks.some(next => next.type === 'list' && next.from === to + 1) || advancedMermaidParagraph(projection, block));
   if (!advanceScroll && !(seamContinuation && !editorScroll.matchesSource(projection.source))) return false;
   const canonical = plainTextCanonical(body.tagName, text);
   const display = readingDisplay?.finalized && readingDisplay.generation === generation - 1 && readingDisplay.tab === tab &&
@@ -8039,6 +8068,7 @@ function patchAdvancedPreview(entry, projection, generation, permit, owner) {
   body.firstChild.data = text;
   body.dataset.blockHash = canonical.dataset.blockHash;
   visualCanonical.set(body, canonical.outerHTML);
+  if (row) row.item.textContent = text;
   visualRendered = { ...admitVisualProjection(projection, block, body, block.type, source, true), generation };
   const scroll = advanceScroll?.(canonical);
   _lastRenderedContent = source;

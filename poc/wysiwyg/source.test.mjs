@@ -85,6 +85,57 @@ function rejected(session, transaction) {
   assert.deepEqual(session.save(), bytes);
 }
 
+test('Unicode prose remains local at early and late isolated paragraphs', () => {
+  const text = 'Passage 002, checkpoint 01: ordinary text.';
+  const padding = 'Middle paragraph\n\n'.repeat(120);
+  const source = 'Before\n\n' + text + '\n\n' + padding + 'Passage 090, checkpoint 01: ordinary text.\n\nAfter';
+  for (const marker of ['Passage 002', 'Passage 090']) {
+    const edit = createSession(source), entry = edit.renderedBlocks().find(block => block.node?.textContent.startsWith(marker));
+    const at = entry.position + 1 + 8;
+    select(edit, at);
+    assert.equal(edit.submit(edit.state.tr.insertText('e\u0301🙂')).status, 'changed');
+    assert.equal(edit.validation, 'local');
+    assert.equal(edit.source, source.replace(marker + ', checkpoint', marker.slice(0, 8) + 'e\u0301🙂' + marker.slice(8) + ', checkpoint'));
+    assert.equal(edit.state.selection.$from.parentOffset, 8 + 'e\u0301🙂'.length);
+    select(edit, at + 'e\u0301🙂'.length - 2, at + 'e\u0301🙂'.length);
+    assert.equal(edit.submit(edit.state.tr.deleteSelection()).status, 'changed');
+    assert.equal(edit.validation, 'local');
+    assert.ok(edit.source.includes(marker.slice(0, 8) + 'e\u0301' + marker.slice(8)));
+    select(edit, at + 1, at + 2);
+    assert.equal(edit.submit(edit.state.tr.deleteSelection()).status, 'changed');
+    assert.equal(edit.validation, 'local');
+    assert.equal(edit.source, source.replace(marker + ', checkpoint', marker.slice(0, 8) + 'e' + marker.slice(8) + ', checkpoint'));
+  }
+});
+
+test('loose nested EOF Enter validates only its literal list and preserves the exact split and history', () => {
+  const prefix = 'Intro\n\n' + 'Middle paragraph\n\n'.repeat(120);
+  const source = prefix + '- Outer\n\n  - Child\n\n  - Sibling';
+  const edit = createSession(source), block = edit.renderedBlocks().at(-1);
+  assert.equal(block.kind, 'Unsupported list');
+  assert.equal(block.listText.split, true);
+  const child = block.listText.items[0].following[0].list.items[0].parts[0];
+  assert.equal(child.text, 'Child');
+  const result = edit.splitListText(block.from, child.run, 5);
+  assert.equal(result.status, 'changed');
+  assert.equal(edit.validation, 'local');
+  const after = source.replace('  - Child\n\n  - Sibling', '  - Child\n  -\n\n  - Sibling');
+  assert.equal(edit.source, after);
+  assert.deepEqual(result.caret, { from: block.from, listTextRun: child.run + 1, anchor: 0, head: 0, reveal: true });
+  assert.equal(edit.history('undo'), true);
+  assert.equal(edit.source, source);
+  assert.equal(edit.history('redo'), true);
+  assert.equal(edit.source, after);
+  assert.equal(edit.replaceListText(block.from, result.caret.listTextRun, 0, 0, 'Q').status, 'changed');
+  assert.equal(edit.validation, 'local');
+  assert.equal(edit.source, after.replace('  -\n\n  - Sibling', '  - Q\n\n  - Sibling'));
+  const protectedProse = createSession('Intro\n\n- Outer\n\n  Protected prose\n\n  - Child\n- Next');
+  const protectedBlock = protectedProse.renderedBlocks().find(block => block.listText);
+  const parent = protectedBlock.listText.items[0].parts[0];
+  assert.equal(protectedProse.splitListText(protectedBlock.from, parent.run, 5).status, 'rejected');
+  assert.equal(protectedProse.source, 'Intro\n\n- Outer\n\n  Protected prose\n\n  - Child\n- Next');
+});
+
 test('independent UTF-8 byte corpus survives open, rendered projection, navigation and save', () => {
   for (const input of [fidelity, '', '\ufeff\r\n\r\n', 'first\r\r# next\r', 'one\n\n\n\n',
     'a \\*literal\\* and __spelled differently__\r\n', 'a [reference]\n\n[reference]: /x\n\nb\n']) {
@@ -902,15 +953,13 @@ test('cached word edits match full validation across shifted opaque neighbors an
   replay.edit(0, 1, 1, 'z', 'local');
 });
 
-test('uncertified text and single line-ending seams still take the full validator', () => {
+test('uncertified syntax and single line-ending seams still take the full validator', () => {
   const cases = [
     ['Alpha beta\n# Next', 0, 1, 'z'],
     ['Alpha beta\r\n# Next', 0, 1, 'z'],
     ['# Prior\nAlpha beta', 1, 1, 'z'],
     ['# Prior\r\nAlpha beta', 1, 1, 'z'],
-    ['Alpha beta 😀\r\n\r\n# Next', 0, 1, 'z'],
     ['Alpha *beta*\n\n# Next', 0, 1, 'z'],
-    ['Alpha beta\n\n# Next', 0, 1, 'é'],
     ['Alpha beta\n\n# Next', 0, 1, '!'],
     ['## End checkpoint\nNext paragraph', 0, 3, 'X'],
     ['## End *checkpoint*\n\nNext paragraph', 0, 3, 'X'],
@@ -918,6 +967,8 @@ test('uncertified text and single line-ending seams still take the full validato
   for (const [source, section, offset, insert] of cases) {
     compareSessions(source).edit(section, offset, offset, insert, 'whole');
   }
+  compareSessions('Alpha beta 😀\r\n\r\n# Next').edit(0, 1, 1, 'z', 'local');
+  compareSessions('Alpha beta\n\n# Next').edit(0, 1, 1, 'é', 'local');
 });
 
 test('cached ATX heading edits agree with whole validation across exact history', () => {

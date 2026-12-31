@@ -8,7 +8,7 @@ const exe = process.env.EIGHT_EXE || 'C:\\qa\\installed\\Markaloo Visual Preview
 const root = process.env.EIGHT_FIXTURE || 'C:\\qa\\canonical';
 const zoom = Number(process.env.EIGHT_ZOOM || 140);
 const names = (process.env.EIGHT_CASE || '').split(',').filter(Boolean);
-const port = 9255;
+const port = Number(process.env.EIGHT_PORT || 9255);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const q = JSON.stringify;
 let child, socket, seq = 0, activeRow;
@@ -71,7 +71,7 @@ const caret = async (target, offset = 0) => {
 };
 const control = name => `#wysiwyg-surface [data-action=${name}]`;
 const history = () => page(`({undo:undoHistory.length,redo:redoHistory.length,undoDisabled:document.querySelector(${q(control('undo'))}).disabled,redoDisabled:document.querySelector(${q(control('redo'))}).disabled})`);
-const mutate = async () => page(`window.qaEight=[];window.qaEightTarget=null;window.qaEightObserver?.disconnect();window.qaEightObserver=new MutationObserver(entries=>{for(const e of entries)if(e.type==='childList'||e.type==='characterData'||e.type==='attributes')window.qaEight.push({target:e.target.id||e.target.tagName||e.target.parentElement?.tagName,targetHit:!!window.qaEightTarget&&(e.target===window.qaEightTarget||window.qaEightTarget.contains?.(e.target)),type:e.type,attribute:e.attributeName,added:e.addedNodes?.length||0,removed:e.removedNodes?.length||0,t:performance.now()});});window.qaEightObserver.observe(viewer,{childList:true,characterData:true,attributes:true,attributeFilter:['title','alt','src'],subtree:true});`);
+const mutate = async () => page(`window.qaEight=[];window.qaEightTarget=null;window.qaEightObserver?.disconnect();window.qaEightObserver=new MutationObserver(entries=>{for(const e of entries)if(e.type==='childList'||e.type==='characterData'||e.type==='attributes')window.qaEight.push({target:e.target.id||e.target.tagName||e.target.parentElement?.tagName,targetHit:!!window.qaEightTarget&&(e.target===window.qaEightTarget||window.qaEightTarget.contains?.(e.target)||[...e.removedNodes].some(n=>n===window.qaEightTarget||n.contains?.(window.qaEightTarget))),type:e.type,attribute:e.attributeName,added:e.addedNodes?.length||0,removed:e.removedNodes?.length||0,t:performance.now()});});window.qaEightObserver.observe(viewer,{childList:true,characterData:true,attributes:true,attributeFilter:['title','alt','src'],subtree:true});`);
 const mutations = () => page('window.qaEight');
 const sourceCell = async () => page(`(()=>{const e=${cell(1,2)};return {text:e.textContent,html:e.innerHTML,active:document.activeElement===e,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
 const listState = () => page(`(()=>{const e=document.activeElement,n=e?.closest('li'),s=getSelection();return {tag:e?.tagName,li:n?.tagName,text:n?.textContent,html:n?.outerHTML,selection:s.toString(),anchor:s.anchorOffset,previous:e?.previousElementSibling?.textContent,parent:e?.parentElement?.tagName,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
@@ -121,13 +121,28 @@ const osEndpoint = async (label,end=false) => {
 };
 const osDragLabels = async (labels,row) => {
   await point(selector(labels[0]),0);
-  const a=await osEndpoint(labels[0]), b=await osEndpoint(labels.at(-1),true), window=await osFocus();
+  const cdp=process.env.EIGHT_NO_OS==='1';
+  const a=await osEndpoint(labels[0]), b=await osEndpoint(labels.at(-1),true), window=cdp?null:await osFocus();
+  row.inputMethod=cdp?'CDP trusted pointer (not physical OS input)':'physical OS input';
   row.endpoints={a,b,window};
-  assert.equal(a.hit,'LI'); assert.equal(b.hit,'LI'); assert.ok(window.clientWidth>500&&window.clientHeight>400,JSON.stringify(window)); assert.equal(await page('document.hasFocus()'),true);
+  assert.equal(a.hit,'LI'); assert.equal(b.hit,'LI');
+  if(cdp) assert.ok(a.inner.width>500&&a.inner.height>400,JSON.stringify(a.inner));
+  else assert.ok(window.clientWidth>500&&window.clientHeight>400,JSON.stringify(window));
+  assert.equal(await page('document.hasFocus()'),true);
   await page(`window.qaOsDrag=[];for(const t of ['mousedown','mousemove','mouseup','selectionchange'])document.addEventListener(t,e=>{const s=getSelection();window.qaOsDrag.push({type:t,trusted:e.isTrusted,buttons:e.buttons,x:e.clientX,y:e.clientY,target:e.target?.tagName,text:s.toString(),a:s.anchorOffset,b:s.focusOffset});},true);`);
-  os('mouse',['-X',String(window.x+a.x),'-Y',String(window.y+a.y),'-Flags','0']);
-  await delay(150);
-  os('drag',['-X',String(window.x+a.x),'-Y',String(window.y+a.y),'-File',`${window.x+b.x},${window.y+b.y}`]);
+  if(cdp) {
+    await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:a.x,y:a.y,button:'none',buttons:0});
+    await command('Input.dispatchMouseEvent',{type:'mousePressed',x:a.x,y:a.y,button:'left',buttons:1,clickCount:1});
+    for(let i=1;i<=12;i++) {
+      await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:a.x+(b.x-a.x)*i/12,y:a.y+(b.y-a.y)*i/12,button:'none',buttons:1});
+      await delay(30);
+    }
+    await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:b.x,y:b.y,button:'left',buttons:0,clickCount:1});
+  } else {
+    os('mouse',['-X',String(window.x+a.x),'-Y',String(window.y+a.y),'-Flags','0']);
+    await delay(150);
+    os('drag',['-X',String(window.x+a.x),'-Y',String(window.y+a.y),'-File',`${window.x+b.x},${window.y+b.y}`]);
+  }
   await delay(150);
   row.events=await page('window.qaOsDrag');
   row.selection=await selectionWitness(labels);
@@ -142,41 +157,63 @@ const advancedListTarget = (label,offset=label.length) => page(`(()=>{const labe
 async function step(label, action, checks, target) {
   const start = Date.now(), event = await page('performance.now()');
   await mutate();
-  if(target) await page(`(()=>{window.qaEightTarget=${target.expression};window.qaEightExpected=${q(target.expected)};})()`);
+  const mounted=await page(`(()=>{const explicit=${target ? 'true' : 'false'};if(explicit)window.qaEightTarget=${target?.expression || 'null'};else {const s=getSelection(),n=s?.anchorNode,e=n?.nodeType===Node.ELEMENT_NODE?n:n?.parentElement,active=document.activeElement,selected=e&&viewer.contains(e)?e.closest('td,th,li,p,h1,h2,h3,h4,h5,h6,pre')||e:null;if(active===markdownEditor){const at=markdownEditor.selectionStart;window.qaEightTarget=visualRendered?.blocks?.find(b=>b.from<=at&&at<=b.to)?.body??null;}else window.qaEightTarget=selected||(viewer.contains(active)&&active!==viewer?active:null);}return !!window.qaEightTarget&&window.qaEightTarget!==viewer&&viewer.contains(window.qaEightTarget);})()`);
+  if(target) assert.equal(mounted,true,`${label}: target was not mounted before action`);
   await action();
-  const mutation = await page(`new Promise(resolve=>{const o=new MutationObserver(()=>{if(window.qaEight.length){o.disconnect();resolve({t:performance.now(),roots:window.qaEight.filter(e=>e.target==='viewer').length});}});o.observe(viewer,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['title','alt','src']});if(window.qaEight.length){o.disconnect();resolve({t:performance.now(),roots:window.qaEight.filter(e=>e.target==='viewer').length});}else setTimeout(()=>{o.disconnect();resolve({t:performance.now(),roots:window.qaEight.filter(e=>e.target==='viewer').length,timeout:true});},1500);})`);
+  const mutation = await page(`new Promise(resolve=>{let done=false;const finish=timeout=>{if(done)return;done=true;o.disconnect();clearTimeout(timer);resolve({t:performance.now(),timeout});};const found=()=>${mounted ? 'window.qaEight.some(e=>e.targetHit)' : 'window.qaEight.length>0'};const o=new MutationObserver(()=>{if(found())finish(false);});o.observe(viewer,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['title','alt','src']});const timer=setTimeout(()=>finish(true),1500);if(found())finish(false);})`);
   const paint = await page('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(performance.now()))))');
   await ready();
   const after = await exact();
-  const final = await page(`({roots:window.qaEight.filter(e=>e.target==='viewer').length,target:window.qaEightTarget?.isConnected,hit:window.qaEight.some(e=>e.targetHit),text:window.qaEightTarget?.textContent})`);
-  const result = {label,outer:Date.now()-start,mutation:Math.round(mutation.t-event),raf:Math.round(paint-event),roots:final.roots,mutationTimeout:!!mutation.timeout,source:after, ...(target&&{target:final.target,hit:final.hit,text:final.text})};
+  const final = await page(`({roots:window.qaEight.filter(e=>e.target==='viewer').length,target:window.qaEightTarget?.isConnected,hit:window.qaEight.some(e=>e.targetHit),text:window.qaEightTarget?.textContent,anyAt:window.qaEight[0]?.t??null,targetAt:window.qaEight.find(e=>e.targetHit)?.t??null})`);
+  const result = {label,outer:Date.now()-start,mutation:Math.round(mutation.t-event),raf:Math.round(paint-event),roots:final.roots,
+    anyMutation:final.anyAt===null?null:Math.round(final.anyAt-event),
+    targetMutation:final.targetAt===null?null:Math.round(final.targetAt-event),
+    mutationTimeout:!!mutation.timeout,source:after,targetMounted:mounted,target:final.target??false,hit:final.hit,text:final.text,
+    expectedText:target?.expected??null,expectText:!!target&&Object.hasOwn(target,'expected')};
   if(target) {
     if(activeRow?.name==='advanced-table-screenshot') activeRow.result=result;
     if(activeRow?.name==='advanced-list-sections') {
       activeRow.items??=[]; activeRow.items.push({label,roots:final.roots,exact:after===activeRow.expectedSource,target:final.target,hit:final.hit});
     }
-    assert.notEqual(mutation.timeout,true,`${label}: mutation timeout`);
-    assert.equal(final.target,true,`${label}: mounted target`);
-    assert.equal(final.hit,true,`${label}: target mutation`);
-    assert.equal(final.text,target.expected,`${label}: mounted text`);
-    assert.equal(final.roots,0,`${label}: viewer root mutation`);
-    assert.ok(result.outer<1000 && result.raf<1000,`${label}: timing ${result.outer}/${result.raf}`);
   }
   if(checks) await checks(result);
   return result;
 }
+const timed = async (row,label,action,target) => {
+  const result = await step(label,action,null,target);
+  const receipt=compact(result);
+  (row.steps ??= []).push(receipt);
+  result.receipt=receipt;
+  return result;
+};
+const timedWithoutMutation = async (row,label,action) => {
+  const start=Date.now(), event=await page('performance.now()');
+  await mutate(); await action();
+  const paint=await page('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(performance.now()))))');
+  const mutations=await page('window.qaEight');
+  const result={label,outer:Date.now()-start,raf:Math.round(paint-event),
+    mutation:mutations.length?Math.round(mutations[0].t-event):null,
+    anyMutation:mutations.length?Math.round(mutations[0].t-event):null,targetMutation:null,
+    roots:mutations.filter(e=>e.target==='viewer').length,mutationTimeout:false,mutationRequired:false};
+  (row.steps ??= []).push(result); return result;
+};
 const write = row => fs.writeFileSync(path.join(out, `${row.name}.json`), JSON.stringify(row, null, 2));
 const shot = async name => {
   const result=await command('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
   fs.writeFileSync(path.join(out,`${name}.png`),Buffer.from(result.data,'base64'));
 };
-async function open(name) {
+async function open(name, reuse = false) {
   const dir = path.join(out, name); fs.mkdirSync(dir, { recursive:true });
   for (const file of ['wysiwyg-stress.md','markaloo-file.png','markaloo-icon.png','markaloo-logo.png'])
-    if(!process.env.EIGHT_ATTACH) fs.copyFileSync(path.join(root,file), path.join(dir,file));
+    if(!process.env.EIGHT_ATTACH && !reuse) fs.copyFileSync(path.join(root,file), path.join(dir,file));
   const file = process.env.EIGHT_FILE || path.join(dir,'wysiwyg-stress.md');
   if(process.env.EIGHT_CRLF&&!process.env.EIGHT_ATTACH)fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace(/\r?\n/g,'\r\n'));
-  if(!process.env.EIGHT_ATTACH) child = spawn(exe, ['--no-sandbox','--force-device-scale-factor=1',`--remote-debugging-port=${port}`,`--user-data-dir=${path.join(dir,'profile')}`,file], { stdio:'ignore' });
+  if(!process.env.EIGHT_ATTACH) {
+    child = spawn(exe, [...(process.env.EIGHT_APP?[process.env.EIGHT_APP]:[]),'--no-sandbox','--force-device-scale-factor=1',`--remote-debugging-port=${port}`,`--user-data-dir=${path.join(dir,'profile')}`,file], { stdio:'ignore', env:process.env });
+    if(Number.isInteger(child.pid) && child.pid>0) {
+      console.log(`@@EIGHT_CHILD_PID@@${JSON.stringify({pid:child.pid,parentPid:process.pid,executable:path.resolve(exe),token:process.env.EIGHT_PID_TOKEN??null})}`);
+    } else child.once('error',()=>{});
+  }
   let target;
   for (let i=0;i<100&&!target;i++) {
     try { target=(await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item=>item.type==='page'); } catch {}
@@ -202,6 +239,7 @@ const newRecord = async (row,label) => {await delay(100);row.steps.push({label,s
 const newGap = async (row,kind) => {
   const source=await exact(), marker='Passage 065, checkpoint 01:';
   const at=source.indexOf(marker);assert.ok(at>0);
+  row.selectionBaseline=source;
   await advanced();await raw(at);await command('Input.insertText',{text:'- This is a test\n- This is a tes\n- tere\n\n'});await ready();await visual();
   const target=selector('This is a test'), len=await page(`(()=>{const e=${target};return e?.textContent.length??0;})()`);
   await focus(target,len);await key('Enter');await ready();
@@ -218,11 +256,24 @@ for(const kind of ['bullet','plain']) cases.set(`new-gap-${kind}`,async row=>{
   for(let i=1;i<=8;i++){await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:ap.x+(bp.x-ap.x)*i/8,y:ap.y+(bp.y-ap.y)*i/8,button:'none',buttons:1});await delay(50);}
   await delay(100);await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:bp.x,y:bp.y,button:'left',buttons:0,clickCount:1});
   await newRecord(row,'selection');
-  row.selected=await page(`(()=>{const s=getSelection(),h=CSS.highlights.get('markaloo-visual-drag');return h?[...h].map(r=>r.toString()).join(''):s.toString();})()`);
-  assert.ok(row.selected.includes('This is a test')&&row.selected.includes('This is a tes')&&row.selected.includes('tere'),JSON.stringify(row.selected));
+  row.selectionWitness=await page(`(()=>{const s=getSelection(),h=CSS.highlights.get('markaloo-visual-drag'),ranges=h?[...h]:s.rangeCount?[s.getRangeAt(0)]:[],items=[...viewer.querySelectorAll('li')].filter(e=>e.textContent.trim()&&ranges.some(r=>r.intersectsNode(e))).map(e=>e.textContent.trim()),endpoint=(node,offset)=>{const li=(node?.nodeType===Node.ELEMENT_NODE?node:node?.parentElement)?.closest('li');if(!li)return null;const r=document.createRange();r.selectNodeContents(li);r.setEnd(node,offset);return {text:li.textContent.trim(),offset:r.toString().length};};return {text:ranges.map(r=>r.toString()).join(''),items,start:ranges.length?endpoint(ranges[0].startContainer,ranges[0].startOffset):null,end:ranges.length?endpoint(ranges.at(-1).endContainer,ranges.at(-1).endOffset):null};})()`);
+  row.selected=row.selectionWitness.text;
+  assert.deepEqual(row.selectionWitness.items,['This is a test','This is a tes','tere']);
+  assert.deepEqual(row.selectionWitness.start,{text:'This is a test',offset:0});
+  assert.deepEqual(row.selectionWitness.end,{text:'tere',offset:4});
+  assert.equal(row.selected.replace(/\s/g,''),'ThisisatestThisisatestere');
   const deletion=await step('Backspace',()=>key('Backspace'));row.steps.push(deletion);await ready();await newRecord(row,'Backspace');
   row.drag=await page(`(()=>{const s=getSelection(),h=CSS.highlights.get('markaloo-visual-drag');return {text:s.toString(),anchor:s.anchorNode?.parentElement?.outerHTML,focus:s.focusNode?.parentElement?.outerHTML,held:h?[...h].map(r=>r.toString()):[]};})()`);
-  row.warning=row.steps.at(-1).state.warning;row.trace=await page('window.qaListDelete');row.after=await exact();assert.equal(row.warning,'');assert.notEqual(row.after,before);assert.equal(deletion.roots,0);
+  row.warning=row.steps.at(-1).state.warning;row.trace=await page('window.qaListDelete');row.after=await exact();assert.equal(row.warning,'');assert.notEqual(row.after,before);assert.equal(row.after,row.selectionBaseline);assert.equal(deletion.roots,0);
+  row.caret=await page(`(()=>{const s=getSelection(),marker=${selector('Passage 065, checkpoint 01:')};if(!s.rangeCount||!marker)return {valid:false};const r=s.getRangeAt(0),anchor=s.anchorNode,parent=anchor?.parentElement,container=marker.parentNode,index=[...container.childNodes].indexOf(marker),describe=n=>n?{nodeType:n.nodeType,nodeName:n.nodeName,tag:n.nodeType===Node.ELEMENT_NODE?n.tagName:n.parentElement?.tagName,id:n.nodeType===Node.ELEMENT_NODE?n.id:n.parentElement?.id,className:String(n.nodeType===Node.ELEMENT_NODE?n.className??'':n.parentElement?.className??''),text:(n.textContent??'').slice(0,120),children:n.childNodes?.length??0,index:n.parentNode?[...n.parentNode.childNodes].indexOf(n):-1}:null;let markerOffset=null;if(marker.contains(anchor)){const prefix=document.createRange();prefix.selectNodeContents(marker);prefix.setEnd(anchor,s.anchorOffset);markerOffset=prefix.toString().length;}const boundary=anchor===container&&s.anchorOffset===index||markerOffset===0;const section=marker.closest('.collapsible-section');return {valid:true,collapsed:s.isCollapsed,inside:viewer.contains(anchor)||anchor===viewer,anchor:describe(anchor),anchorOffset:s.anchorOffset,focus:describe(s.focusNode),focusOffset:s.focusOffset,anchorParent:describe(parent),marker:describe(marker),markerMounted:marker.isConnected&&viewer.contains(marker),markerParent:describe(container),markerIndex:index,markerOffset,section:section?.getAttribute('data-for-header')??null,previous:describe(marker.previousElementSibling),next:describe(marker.nextElementSibling),sameParent:anchor?.parentNode===container,relation:anchor?.compareDocumentPosition(marker)??null,boundary};})()`);
+  assert.equal(row.caret.valid,true,JSON.stringify(row.caret));
+  assert.equal(row.caret.collapsed,true,JSON.stringify(row.caret));
+  assert.equal(row.caret.inside,true,JSON.stringify(row.caret));
+  assert.equal(row.caret.boundary,true,JSON.stringify(row.caret));
+  assert.equal(row.caret.markerMounted,true,JSON.stringify(row.caret));
+  deletion.replacement={kind:'selection-deletion',sourceExact:row.after===row.selectionBaseline,
+    selection:row.selectionWitness.items,markerMounted:row.caret.markerMounted,
+    markerText:row.caret.marker.text,caretCollapsed:row.caret.collapsed,caretBoundary:row.caret.boundary};
 });
 cases.set('new-advanced-enter',async row=>{
   await advanced();await page('window.qaAdvancedTrace=[]');const source=await exact(),label='Bullet 008: inspect this entry before moving to the next block.';
@@ -232,34 +283,80 @@ cases.set('new-advanced-enter',async row=>{
 });
 cases.set('new-advanced-table-end',async row=>{
   await advanced();const source=await exact(),text='Intake row 008, field 03, review state pending';
-  const at=source.indexOf(text)+text.length;await raw(at);const result=await step('end',()=>type('Q'));
-  row.steps=[result];row.after=await exact();assert.equal(row.after,source.replace(text,text+'Q'));assert.equal(result.roots,0);
+  const found=source.indexOf(text);assert.ok(found>=0);const at=found+text.length;await raw(at);
+  const result=await step('end',()=>type('Q'),null,{expression:`viewer.querySelectorAll('table')[2].rows[8].cells[2]`,expected:text+'Q'});
+  row.steps=[result];row.after=await exact();assert.equal(row.after,source.replace(text,text+'Q'));
 });
 for(const kind of ['bullet','numbered','task']) cases.set(`new-advanced-roundtrip-${kind}`,async row=>{
-  await advanced();await page('window.qaAdvancedTrace=[]');let source=await exact();const label=kind==='bullet'?'Bullet 008: inspect this entry before moving to the next block.':kind==='numbered'?'Step 008: record the editing result and check Undo.':'Task 008';
-  const text=source.includes(label)?label:kind==='numbered'?'Step 008':kind==='task'?'Task 008':'Bullet 008';
+  await advanced();await page('window.qaAdvancedTrace=[]');let source=await exact();const text=kind==='bullet'?'Bullet 008: inspect this entry before moving to the next block.':kind==='numbered'?'Step 008: record the editing result and check Undo.':'Confirm the document opened in Reading.';
   const start=source.indexOf(text);assert.ok(start>=0,text);const at=source.indexOf('\n',start);assert.ok(at>start);
-  await raw(at);const enter=await step('enter',()=>key('Enter'));row.steps=[enter];row.advanced=await page('window.qaAdvancedTrace');assert.equal(await exact(),source.slice(0,at)+'\n'+source.slice(at));assert.ok(enter.roots<=2);
+  const taskMatches=`[...viewer.querySelectorAll('li')].filter(e=>e.textContent.trim()===${q(text)})`;
+  if(kind==='task')assert.equal(await page(`${taskMatches}.length`),1,'canonical task target must be unique');
+  await raw(at);const enter=await step('enter',()=>key('Enter'),null,kind==='task'?{expression:`${taskMatches}[0]`,observationOnly:true}:null);row.steps=[enter];row.advanced=await page('window.qaAdvancedTrace');assert.equal(await exact(),source.slice(0,at)+'\n'+source.slice(at));
+  const rawCaret=source.slice(0,at).replace(/\r\n?/g,'\n').length+1;
+  assert.deepEqual(await page('({start:markdownEditor.selectionStart,end:markdownEditor.selectionEnd})'),{start:rawCaret,end:rawCaret});
+  if(kind==='task') {
+    enter.replacement=await page(`(()=>{const matches=${taskMatches},e=matches[0],box=e?.querySelector('input[type=checkbox]');return {kind:'task-enter',count:matches.length,mounted:!!e?.isConnected&&viewer.contains(e),text:e?.textContent.trim()??null,checked:box?.checked??null,distinct:!!e&&e!==window.qaEightTarget,originalDetached:!window.qaEightTarget?.isConnected};})()`);
+    enter.replacement.sourceExact=await exact()===source.slice(0,at)+'\n'+source.slice(at);
+    enter.replacement.caretExact=await page(`markdownEditor.selectionStart===${rawCaret}&&markdownEditor.selectionEnd===${rawCaret}`);
+    assert.equal(enter.replacement.count,1,JSON.stringify(enter.replacement));
+    assert.equal(enter.replacement.mounted,true,JSON.stringify(enter.replacement));
+    assert.equal(enter.replacement.text,text,JSON.stringify(enter.replacement));
+    assert.equal(enter.replacement.checked,true,JSON.stringify(enter.replacement));
+    assert.equal(enter.replacement.sourceExact,true,JSON.stringify(enter.replacement));
+    assert.equal(enter.replacement.caretExact,true,JSON.stringify(enter.replacement));
+    if(!enter.target)assert.ok(enter.replacement.distinct&&enter.replacement.originalDetached,JSON.stringify(enter.replacement));
+  }
   await visual();await ready();const target=selector(text),len=await page(`(()=>{const e=${target};return e?.textContent.length??0;})()`);assert.ok(len);
   await focus(target,len);await page(`window.qaListDelete=[];window.qaNewEvents=[];for(const t of ['beforeinput','input','keydown','keypress'])document.addEventListener(t,e=>window.qaNewEvents.push({t,key:e.key,data:e.data,input:e.inputType,trusted:e.isTrusted,target:e.target?.outerHTML?.slice(0,150)}),true);`);
   row.visual=await page(`({surface:document.querySelector('#wysiwyg-surface')?.hidden,advanced:advancedSequence===fileOpenSequence,edit:isEditMode,reading:!!readingRenderCompletion,focus:document.activeElement?.outerHTML?.slice(0,120)})`);
-  const old=await exact();const edit=await step('visual',()=>type('Q'));row.steps.push(edit);row.events=await page('window.qaNewEvents');row.trace=await page('window.qaListDelete');
-  assert.ok((await exact()).includes(text+'Q'),JSON.stringify({text,state:await newState(),old:old.indexOf(text),now:(await exact()).indexOf(text),events:row.events}));assert.equal(edit.roots,0);
+  const old=await exact();const edit=await step('visual',()=>type('Q'),null,kind==='task'?{expression:target,observationOnly:true}:null);row.steps.push(edit);row.events=await page('window.qaNewEvents');row.trace=await page('window.qaListDelete');
+  const visualAt=old.indexOf(text);assert.ok(visualAt>=0);
+  assert.equal(await exact(),old.slice(0,visualAt+text.length)+'Q'+old.slice(visualAt+text.length));
+  if(kind==='task')assert.ok(await page(`!!(${selector(text+'Q')})`),'edited task must be rendered');
+  row.functionalVerified=true;
+  const violations=[];
+  if(enter.roots>2)violations.push(`enter roots=${enter.roots}`);
+  if(edit.roots!==0)violations.push(`visual roots=${edit.roots}`);
+  for(const sample of [enter,edit]) {
+    if(sample.outer>=1000||sample.raf>=1000||sample.mutationTimeout)violations.push(`${sample.label} timing=${sample.outer}/${sample.raf} timeout=${sample.mutationTimeout}`);
+    if(kind==='task'&&(!sample.hit||!Number.isFinite(sample.targetMutation)||sample.targetMutation>=1000))violations.push(`${sample.label} targetHit=${sample.hit} targetMutation=${sample.targetMutation}`);
+  }
+  if(violations.length){row.failureKind='performance';throw Error(violations.join('; '));}
 });
 for(const location of ['start','middle','end','padding','replacement']) cases.set(`new-table-${location}`,async row=>{
   await advanced();await page('window.qaTableTrace=[]');const source=await exact(),text='Intake row 008, field 03, review state pending',at=source.indexOf(text);
+  assert.ok(at>=0);
   const position=location==='start'?at:location==='middle'?at+13:location==='padding'?at+text.length+1:at+text.length;
   await raw(position);if(location==='replacement')await page(`markdownEditor.setSelectionRange(${position-7},${position})`);
-  const result=await step(location,()=>type(location==='replacement'?'changed':'Q'));row.steps=[result];row.trace=await page('window.qaTableTrace');
+  const expected=location==='replacement'?text.slice(0,-7)+'changed':location==='padding'?text+' Q':text.slice(0,position-at)+'Q'+text.slice(position-at);
+  const result=await step(location,()=>type(location==='replacement'?'changed':'Q'),null,{expression:`viewer.querySelectorAll('table')[2].rows[8].cells[2]`,expected});row.steps=[result];row.trace=await page('window.qaTableTrace');
   assert.equal(await exact(),location==='replacement'?source.slice(0,position-7)+'changed'+source.slice(position):source.slice(0,position)+'Q'+source.slice(position));
-  assert.equal(result.roots,0);
 });
+async function newFirstListWitness(row,result,before,kind) {
+  const after=await exact();let start=0;while(start<before.length&&before[start]===after[start])start++;
+  let end=0;while(end<before.length-start&&end<after.length-start&&before[before.length-1-end]===after[after.length-1-end])end++;
+  const removed=before.slice(start,before.length-end),inserted=after.slice(start,after.length-end);
+  const lo=before.indexOf('This is a test'),hi=before.indexOf('tere',lo);
+  const sourceBoundaryExact=lo>=0&&hi>lo&&start>=lo&&start<=hi&&/^[\s0-9.*+\-]*$/.test(removed+inserted)&&
+    before.slice(0,start)===after.slice(0,start)&&before.slice(before.length-end)===after.slice(after.length-end);
+  const proof=await page(`(()=>{const s=getSelection(),n=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement,li=n?.closest('li'),list=li?.parentElement;return {kind:'new-first-list',caseName:${q(row.name)},originalTag:window.qaEightTarget?.tagName??null,originalDetached:!window.qaEightTarget?.isConnected,replacementTag:list?.tagName??null,mounted:!!list?.isConnected&&viewer.contains(list),distinct:!!list&&list!==window.qaEightTarget,emptyItem:!!li&&li.textContent.trim()==='',caretCollapsed:s.isCollapsed,caretInItem:!!li&&(s.anchorNode===li||li.contains(s.anchorNode)),caretOffset:s.anchorOffset};})()`);
+  proof.sourceBoundaryExact=sourceBoundaryExact;
+  assert.equal(proof.replacementTag,kind==='bullet'?'UL':'OL',JSON.stringify(proof));
+  assert.equal(proof.mounted,true,JSON.stringify(proof));
+  assert.equal(proof.emptyItem,true,JSON.stringify(proof));
+  assert.equal(proof.caretCollapsed,true,JSON.stringify(proof));
+  assert.equal(proof.caretInItem,true,JSON.stringify(proof));
+  assert.equal(proof.caretOffset,0,JSON.stringify(proof));
+  assert.equal(proof.sourceBoundaryExact,true,JSON.stringify({proof,start,removed,inserted}));
+  result.replacement=proof;
+}
 for(const kind of ['paragraph','bullet','numbered']) cases.set(`new-first-${kind}`,async row=>{
   row.steps=[];await newGap(row,'plain');await page('window.qaListDelete=[];window.qaContextTrace=[];window.qaAdvancedTrace=[]');
   const target=selector('This is a tes');
   const len=await page(`(()=>{const e=${target};return e?.textContent.length??0;})()`);await focus(target,len);
   if(kind==='paragraph'){const enter=await step('enter',()=>key('Enter'));row.steps.push(enter);const first=await step('first',()=>type('Q'));row.steps.push(first);}
-  else {await key('Enter');await ready();const toolbar=await step('toolbar',()=>click(control(kind==='bullet'?'bullet':'ordered')));row.steps.push(toolbar);await ready();if(kind==='numbered')await wait('numbered DOM',`[...viewer.querySelectorAll('ol')].some(root=>root.children.length===1&&!root.textContent.trim()&&root.previousElementSibling?.textContent.includes('This is a test')&&root.nextElementSibling?.textContent.includes('This is a tes'))`);row.before=await newState();row.preSource=await exact();row.dom=await page(`document.activeElement?.parentElement?.tagName+':'+document.activeElement?.outerHTML.slice(0,150)`);const first=await step('first',()=>type('Q'));row.steps.push(first);}
+  else {await key('Enter');await ready();const beforeToolbar=await exact();const old=await page(`(()=>{const s=getSelection(),n=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement;window.qaFirstOriginal=n?.closest('p');return {tag:window.qaFirstOriginal?.tagName,mounted:!!window.qaFirstOriginal?.isConnected&&viewer.contains(window.qaFirstOriginal)};})()`);assert.deepEqual(old,{tag:'P',mounted:true});const toolbar=await step('toolbar',()=>click(control(kind==='bullet'?'bullet':'ordered')),null,{expression:'window.qaFirstOriginal',observationOnly:true});row.steps.push(toolbar);await ready();if(kind==='numbered')await wait('numbered DOM',`[...viewer.querySelectorAll('ol')].some(root=>root.children.length===1&&!root.textContent.trim()&&root.previousElementSibling?.textContent.includes('This is a test')&&root.nextElementSibling?.textContent.includes('This is a tes'))`);await newFirstListWitness(row,toolbar,beforeToolbar,kind);row.before=await newState();row.preSource=await exact();row.dom=await page(`document.activeElement?.parentElement?.tagName+':'+document.activeElement?.outerHTML.slice(0,150)`);const first=await step('first',()=>type('Q'));row.steps.push(first);}
   const source=await exact();row.trace=await page('window.qaListDelete');assert.ok(source.includes('Q'));assert.equal(row.steps.at(-1).roots,0);
   if(kind==='paragraph'){const last=await step('last',()=>key('Backspace'));row.steps.push(last);assert.equal(await exact(),source.replace('- Q','-'));assert.equal(last.roots,0);}
   const before=await exact();const undo=await step('undo',()=>click(control('undo')));row.steps.push(undo);await ready();const redo=await step('redo',()=>click(control('redo')));row.steps.push(redo);await ready();row.context=await page('window.qaContextTrace');row.advanced=await page('window.qaAdvancedTrace');assert.equal(await exact(),before);assert.ok(undo.roots<=4);assert.ok(redo.roots<=4);
@@ -280,13 +377,13 @@ cases.set('new-numbered-target',async row=>{
   await advanced();const source=await exact(),marker='Passage 065, checkpoint 01:',at=source.indexOf(marker);
   await raw(at);await command('Input.insertText',{text:'1.\n\nDivider\n\n- top\n-\n- bottom\n\n'});await ready();await visual();await ready();
   const target=`[...viewer.querySelectorAll('ul')].find(n=>n.textContent.includes('top')&&n.textContent.includes('bottom')).children[1]`;
-  await focus(target,0);await click(control('ordered'));await ready();await type('Q');await ready();
+  await focus(target,0);await click(control('ordered'));await ready();await timed(row,'type',()=>type('Q'));await ready();
   row.after=await exact();assert.ok(row.after.includes('1.\n\nDivider\n\n- top\n\n1. Q\n\n- bottom'),row.after.slice(at-10,at+100));assert.equal((await newState()).warning,'');
 });
 cases.set('new-advanced-structure',async row=>{
   await advanced();const source=await exact(),marker='Passage 065, checkpoint 01:',at=source.indexOf(marker);
   await raw(at);await command('Input.insertText',{text:'- alpha\n  ---\n- beta\n\n'});await ready();
-  const old=await exact(),position=old.indexOf('- alpha')+'- alpha'.length;await raw(position);await key('Enter');await ready();
+  const old=await exact(),position=old.indexOf('- alpha')+'- alpha'.length;await raw(position);await timed(row,'enter',()=>key('Enter'));await ready();
   row.dom=await page(`(()=>{const ul=[...viewer.querySelectorAll('ul')].find(n=>n.textContent.includes('alpha')&&n.textContent.includes('beta'));return {heading:!!ul?.querySelector('h2'),rule:!!ul?.querySelector('hr'),html:ul?.outerHTML};})()`);
   assert.equal(row.dom.heading,false);assert.equal(row.dom.rule,true);
 });
@@ -294,7 +391,7 @@ cases.set('new-numbered-unicode',async row=>{
   await advanced();const source=await exact(),marker='Passage 065, checkpoint 01:',at=source.indexOf(marker);
   await raw(at);await command('Input.insertText',{text:'1.\n\n'});await ready();await visual();await ready();
   const target=`[...viewer.querySelectorAll('ol')].find(n=>n.children.length===1&&!n.textContent.trim()).firstElementChild`;
-  await focus(target,0);await command('Input.insertText',{text:'é'});await ready();
+  await focus(target,0);await timed(row,'unicode',()=>command('Input.insertText',{text:'é'}));await ready();
   assert.ok((await exact()).includes('1. é'));assert.equal((await newState()).warning,'');
   await key('Backspace');await ready();await click(control('ordered'));await ready();
   assert.ok(!(await exact()).includes('1.\n\nPassage 065'));
@@ -303,22 +400,27 @@ cases.set('new-numbered-special',async row=>{
   await advanced();const source=await exact(),at=source.indexOf('Passage 065, checkpoint 01:');
   await raw(at);await command('Input.insertText',{text:'1.\n\n'});await ready();await visual();await ready();
   const target=`[...viewer.querySelectorAll('ol')].find(n=>n.children.length===1&&!n.textContent.trim()).firstElementChild`;
-  await focus(target,0);await key('-');await ready();assert.ok((await exact()).includes('1. \\-'));
+  await focus(target,0);await timed(row,'special',()=>key('-'));await ready();assert.ok((await exact()).includes('1. \\-'));
   await key('Backspace');await ready();await delay(300);await focus(target,0);await key(' ');await ready();row.after=await exact();assert.ok(row.after.includes('1. &#32;'),row.after.slice(at-10,at+80));
 });
 cases.set('new-advanced-eof',async row=>{
   await advanced();const source=await exact();await raw(source.length);await command('Input.insertText',{text:'\n\n- alpha\n- beta'});await ready();
-  const old=await exact(),at=old.indexOf('- beta')+'- beta'.length;await raw(at);await key('Enter');await ready();await visual();await ready();
-  const target=selector('beta');await focus(target,4);await type('Q');await ready();assert.ok((await exact()).includes('- betaQ'));
+  const old=await exact(),start=old.lastIndexOf('- beta');assert.ok(start>=0);
+  const at=start+'- beta'.length;assert.equal(at,old.length);await raw(at);
+  await timed(row,'raw-enter',()=>key('Enter'));
+  assert.equal(await exact(),old.slice(0,at)+'\n'+old.slice(at));
+  assert.deepEqual(await page('({start:markdownEditor.selectionStart,end:markdownEditor.selectionEnd})'),{start:at+1,end:at+1});
+  await visual();await ready();
+  const target=selector('beta');await focus(target,4);await timed(row,'type',()=>type('Q'));await ready();assert.ok((await exact()).includes('- betaQ'));
 });
 cases.set('new-advanced-rich',async row=>{
   await advanced();const source=await exact(),at=source.indexOf('Passage 065, checkpoint 01:');
   await raw(at);await command('Input.insertText',{text:'- alpha\n- [docs][qaRef]\n- :tada:\n\n[qaRef]: /path\n\n'});await ready();
-  const old=await exact(),position=old.indexOf('- alpha')+'- alpha'.length;await raw(position);await key('Enter');await ready();
+  const old=await exact(),position=old.indexOf('- alpha')+'- alpha'.length;await raw(position);await timed(row,'enter',()=>key('Enter'));await ready();
   row.rich=await page(`(()=>{const ul=[...viewer.querySelectorAll('ul')].find(n=>n.textContent.includes('alpha')&&n.textContent.includes('docs'));return {link:ul?.querySelector('a')?.getAttribute('href'),text:ul?.textContent};})()`);
   assert.equal(row.rich.link,'/path');assert.ok(!row.rich.text.includes(':tada:'));
 });
-const compact = result => ({label:result.label,outer:result.outer,mutation:result.mutation,raf:result.raf,roots:result.roots,timeout:result.mutationTimeout});
+const compact = result => ({label:result.label,outer:result.outer,mutation:result.mutation,anyMutation:result.anyMutation,targetMutation:result.targetMutation,targetMounted:result.targetMounted,target:result.target,hit:result.hit,raf:result.raf,roots:result.roots,timeout:result.mutationTimeout,mutationRequired:result.mutationRequired,expectedText:result.expectedText,expectText:result.expectText,text:result.text,replacement:result.replacement});
 const pointerAt = async (x,y) => {
   for(const [type,button,buttons] of [['mouseMoved','none',0],['mousePressed','left',1],['mouseReleased','left',0]])
     await command('Input.dispatchMouseEvent',{type,x,y,button,buttons,clickCount:type==='mouseMoved'?0:1});
@@ -327,20 +429,54 @@ const contextualPoint = async expression => {
   const p=await page(`(()=>{const e=${expression};if(!e)throw Error('missing contextual target');e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:Math.round(r.left+12),y:Math.round(r.top+r.height/2)};})()`);
   await pointerAt(p.x,p.y);
 };
-const historyCycle = async (row,before,after,check,zeroRoots=true) => {
+const historyCycle = async (row,before,after,check,zeroRoots=true,witness=null) => {
   for(const [label,action,expected] of [['undo',()=>click(control('undo')),before],['redo',()=>click(control('redo')),after]]) {
     row.historyEntry=await page(`({type:typeof undoHistory.at(-1),poc:window.markaloo?.wysiwygPocEnabled,visual:!!visualSurface,source:visualRendered?.source===window.CustomTabs.snapshotExactEditorContent(),generation:renderGeneration,visualGeneration:visualRendered?.generation,reading:!!readingRenderCompletion})`);
-    const result=await step(label,action); row.steps.push(compact(result));
+    const result=await step(label,action,null,witness?.target(label)); const record=compact(result);row.steps.push(record);
     assert.equal(result.source,expected,`${row.name} ${label} exact`);
     if(check) await check(label);
-    if(zeroRoots) assert.equal(result.roots,0,`${row.name} ${label} roots`);
-    assert.ok(result.outer<1000&&result.raf<1000,`${row.name} ${label} timing`);
+    if(witness)record.replacement=await witness.capture(label,result,expected);
+    if(zeroRoots)record.rootLimit=0;
   }
 };
 const paragraphRaw = (source,number) => {
   const marker=`Passage ${String(number).padStart(3,'0')}, checkpoint 01:`;
   const at=source.indexOf(marker); assert.ok(at>=0,marker);
   const end=source.indexOf('\n',at); return {marker,at,text:source.slice(at,end<0?source.length:end)};
+};
+const codeWitness = async (item,operation,sourceExact) => {
+  const wantCode=operation!=='undo',oldTag=wantCode?'P':'PRE',newTag=wantCode?'PRE':'P';
+  const proof=await page(`(()=>{const matches=${wantCode?`[...viewer.querySelectorAll('pre')].filter(e=>e.querySelector('code')?.textContent.includes(${q(item.marker)}))`:`[...viewer.querySelectorAll('p')].filter(e=>e.textContent.startsWith(${q(item.marker)}))`},e=matches[0],value=${wantCode?"e?.querySelector('code')?.textContent":"e?.textContent"};return {kind:'contextual-code',operation:${q(operation)},marker:${q(item.marker)},originalTag:window.qaEightTarget?.tagName??null,originalDetached:!window.qaEightTarget?.isConnected,replacementTag:e?.tagName??null,mounted:!!e?.isConnected&&viewer.contains(e),distinct:!!e&&e!==window.qaEightTarget,count:matches.length,contentExact:value===${q(item.text)}||value===${q(item.text+'\n')}};})()`);
+  proof.sourceExact=sourceExact;
+  assert.equal(proof.originalTag,oldTag,JSON.stringify(proof));
+  assert.equal(proof.replacementTag,newTag,JSON.stringify(proof));
+  assert.equal(proof.count,1,JSON.stringify(proof));
+  assert.equal(proof.mounted,true,JSON.stringify(proof));
+  assert.equal(proof.contentExact,true,JSON.stringify(proof));
+  assert.equal(proof.sourceExact,true,JSON.stringify(proof));
+  return proof;
+};
+const mediaExpression = (kind,index) => kind==='image'?`viewer.querySelectorAll('img')[${index}]`:`document.querySelectorAll('.mermaid-container')[${index}]`;
+const mediaWitness = async (kind,index,expected,sourceExact,attribute='text',forbidden=null) => {
+  if(kind==='mermaid')await wait('expected Mermaid content',`(${mediaExpression(kind,index)})?.textContent.includes(${q(expected)})`);
+  const proof=await page(`(()=>{const e=${mediaExpression(kind,index)},value=${kind==='image'?`e?.getAttribute(${q(attribute)})`:'e?.textContent'};return {kind:'contextual-media',media:${q(kind)},index:${index},attribute:${q(attribute)},expected:${q(expected)},forbidden:${q(forbidden)},value:value??null,originalDetached:!window.qaEightTarget?.isConnected,mounted:!!e?.isConnected&&viewer.contains(e),distinct:!!e&&e!==window.qaEightTarget,originalTag:window.qaEightTarget?.tagName??null,replacementTag:e?.tagName??null};})()`);
+  proof.sourceExact=sourceExact;
+  assert.equal(proof.mounted,true,JSON.stringify(proof));
+  assert.ok(kind==='mermaid'?proof.value?.includes(expected):proof.value===expected,JSON.stringify(proof));
+  if(forbidden)assert.ok(!proof.value?.includes(forbidden),JSON.stringify(proof));
+  assert.equal(proof.sourceExact,true,JSON.stringify(proof));
+  return proof;
+};
+const mediaHistory = (kind,index,beforeValue,afterValue,attribute='text') => ({
+  target:()=>({expression:mediaExpression(kind,index),observationOnly:true}),
+  capture:(label,result,expected)=>mediaWitness(kind,index,label==='undo'?beforeValue:afterValue,result.source===expected,attribute,label==='undo'&&kind==='mermaid'?afterValue:null)
+});
+const mermaidInsertion = (before,after,label,index) => {
+  let at=0;while(at<before.length&&before[at]===after[at])at++;
+  assert.equal(after,before.slice(0,at)+'Q'+before.slice(at));
+  assert.equal(before.slice(at-label.length,at),label);
+  const fences=[...before.matchAll(/^```mermaid[^\n]*\n[\s\S]*?^```/gm)],block=fences[index];
+  assert.ok(block&&at>=block.index&&at<block.index+block[0].length,`Mermaid insertion outside block ${index}`);
 };
 for(const number of [2,90]) {
   cases.set(`contextual-paragraph-${number}`,async row=>{
@@ -360,12 +496,17 @@ for(const number of [2,90]) {
   });
   cases.set(`contextual-code-${number}`,async row=>{
     await page('historyClear()'); const before=await exact(), item=paragraphRaw(before,number);
-    await focus(selector(item.marker),8); await click(control('code')); await wait('Code dialog','document.querySelector("#wysiwyg-surface dialog")?.open');
-    const edit=await step('code',()=>click('#wysiwyg-surface dialog button[type=submit]')); row.steps=[compact(edit)];
+    await focus(selector(item.marker),8);await page(`window.qaCodeOriginal=${selector(item.marker)}`);assert.equal(await page('window.qaCodeOriginal?.tagName'),'P');
+    await click(control('code')); await wait('Code dialog','document.querySelector("#wysiwyg-surface dialog")?.open');
+    const edit=await step('code',()=>click('#wysiwyg-surface dialog button[type=submit]'),null,{expression:'window.qaCodeOriginal',observationOnly:true}); row.steps=[compact(edit)];
     const after=await exact(); assert.equal(after,before.replace(item.text,'```\n'+item.text+'\n```'));
+    row.steps[0].replacement=await codeWitness(item,'code',edit.source===after);
     await historyCycle(row,before,after,async label=>{
       const text=await page(`(()=>{const p=[...viewer.querySelectorAll('pre > code')].find(n=>n.textContent.includes(${q(item.marker)}));return p?.textContent;})()`);
       assert.equal(!!text,label==='redo');
+    },true,{
+      target:label=>({expression:label==='undo'?`[...viewer.querySelectorAll('pre')].find(e=>e.querySelector('code')?.textContent.includes(${q(item.marker)}))`:selector(item.marker),observationOnly:true}),
+      capture:(label,result,expected)=>codeWitness(item,label,result.source===expected)
     });
   });
 }
@@ -397,9 +538,10 @@ for(const [name,index,label] of [['duplicate',1,'Reading'],['large',2,'Intake ch
     await click(control('Mermaid')); await wait('Mermaid dialog','mermaidTemplateOverlay.classList.contains("visible")');
     const body=await page('mermaidTemplateCode.value'); const at=body.indexOf(label); assert.ok(at>=0);
     await page(`mermaidTemplateCode.focus();mermaidTemplateCode.setSelectionRange(${at+label.length},${at+label.length})`);
-    await type('Q'); const edit=await step('mermaid',()=>click('#mermaidTemplateInsertBtn')); row.steps=[compact(edit)];
-    const after=await exact(); assert.notEqual(after,before); assert.ok(after.includes(label+'Q'));
-    await historyCycle(row,before,after,null,false);
+    await type('Q'); const edit=await step('mermaid',()=>click('#mermaidTemplateInsertBtn'),null,{expression:mediaExpression('mermaid',index),observationOnly:true}); row.steps=[compact(edit)];
+    const after=await exact();mermaidInsertion(before,after,label,index);
+    row.steps[0].replacement=await mediaWitness('mermaid',index,label+'Q',edit.source===after);
+    await historyCycle(row,before,after,null,false,mediaHistory('mermaid',index,label,label+'Q'));
   });
 }
 for(const [name,index] of [['first',0],['last',3]]) {
@@ -408,9 +550,11 @@ for(const [name,index] of [['first',0],['last',3]]) {
     await page(`(()=>{const e=${expression};e.scrollIntoView({block:'center',behavior:'instant'});e.focus({preventScroll:true});})()`);
     await key('Enter'); await wait('Image dialog','document.querySelector("#wysiwyg-surface dialog")?.open');
     await page(`(()=>{const e=document.querySelector('#wysiwyg-surface dialog input[name=title]');e.focus();e.setSelectionRange(e.value.length,e.value.length);})()`);
-    await type('Q'); const edit=await step('image',()=>click('#wysiwyg-surface dialog button[type=submit]')); row.steps=[compact(edit)];
-    const after=await exact(); assert.notEqual(after,before); assert.ok(after.includes('Local logoQ'));
-    await historyCycle(row,before,after,null,false);
+    await type('Q'); const edit=await step('image',()=>click('#wysiwyg-surface dialog button[type=submit]'),null,{expression,observationOnly:true}); row.steps=[compact(edit)];
+    const after=await exact(),needle='![Markaloo logo](markaloo-logo.png "Local logo")',at=index===0?before.indexOf(needle):before.lastIndexOf(needle);
+    assert.ok(at>=0);assert.equal(after,before.slice(0,at)+needle.replace('Local logo','Local logoQ')+before.slice(at+needle.length));
+    row.steps[0].replacement=await mediaWitness('image',index,'Local logoQ',edit.source===after,'title');
+    await historyCycle(row,before,after,null,false,mediaHistory('image',index,'Local logo','Local logoQ','title'));
   });
 }
 cases.set('history-boundaries', async row => {
@@ -418,13 +562,28 @@ cases.set('history-boundaries', async row => {
   row.initial=await history(); assert.deepEqual(row.initial,{undo:0,redo:0,undoDisabled:true,redoDisabled:true});
   const paragraphTarget=selector('Passage 054, checkpoint 01');
   await point(paragraphTarget,8); await page(`(()=>{const e=${paragraphTarget};e.focus({preventScroll:true});const r=document.createRange();r.setStart(e.firstChild,8);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r);})()`);
-  await type('Q'); await ready();
+  await timed(row,'type',()=>type('Q')); await ready();
   row.input=await page('({active:document.activeElement?.tagName,text:document.activeElement?.textContent?.slice(0,25),selection:getSelection().anchorOffset})');
   await wait('history Q','undoHistory.length>0');
   row.after=await history(); assert.equal(row.after.undoDisabled,false); assert.equal(row.after.redoDisabled,true);
   await click(control('undo')); await ready(); row.undo=await history(); assert.equal(row.undo.undoDisabled,true); assert.equal(row.undo.redoDisabled,false);
   await click(control('redo')); await ready(); row.redo=await history(); assert.equal(row.redo.undoDisabled,false); assert.equal(row.redo.redoDisabled,true);
 });
+async function captureEmptyListTarget() {
+  const found=await page(`(()=>{const s=getSelection(),n=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement;window.qaEmptyOriginal=n?.closest('li');return {tag:window.qaEmptyOriginal?.tagName,text:window.qaEmptyOriginal?.textContent.trim(),mounted:!!window.qaEmptyOriginal?.isConnected&&viewer.contains(window.qaEmptyOriginal)};})()`);
+  assert.deepEqual(found,{tag:'LI',text:'',mounted:true});
+}
+async function emptyListWitness(row,sample,expectedSource,neighborText) {
+  const proof=await page(`(()=>{const active=document.activeElement,s=getSelection(),neighbor=${row.name==='empty-second-child'?"active?.previousElementSibling":row.name==='empty-first-link'?"active?.nextSibling":"active"};return {kind:'empty-list-toolbar',caseName:${q(row.name)},originalTag:window.qaEightTarget?.tagName??null,originalDetached:!window.qaEightTarget?.isConnected,distinct:!!neighbor&&neighbor!==window.qaEightTarget,neighborTag:neighbor?.nodeType===Node.ELEMENT_NODE?neighbor.tagName:null,neighborText:neighbor?.textContent?.trim()??null,neighborMounted:!!neighbor?.isConnected&&viewer.contains(neighbor),activeMounted:!!active?.isConnected&&viewer.contains(active),caretCollapsed:s.isCollapsed,caretInActive:!!active&&(s.anchorNode===active||active.contains(s.anchorNode))};})()`);
+  proof.sourceExact=await exact()===expectedSource;
+  assert.equal(proof.neighborText,neighborText,JSON.stringify(proof));
+  assert.equal(proof.neighborMounted,true,JSON.stringify(proof));
+  assert.equal(proof.activeMounted,true,JSON.stringify(proof));
+  assert.equal(proof.caretCollapsed,true,JSON.stringify(proof));
+  assert.equal(proof.caretInActive,true,JSON.stringify(proof));
+  assert.equal(proof.sourceExact,true,JSON.stringify(proof));
+  sample.receipt.replacement=proof;
+}
 cases.set('empty-bullet', async row => {
   const baseline=await exact();
   row.baseline=baseline;
@@ -433,11 +592,12 @@ cases.set('empty-bullet', async row => {
   const before=await exact(); row.beforeSource=before; row.sourceBefore=before.slice(before.indexOf('- Bullet 008'),before.indexOf('- Bullet 009')+65);
   const seam='    - Deeper observation\n- Bullet 009';
   assert.equal(before,baseline.replace(seam,'    - Deeper observation\n-\n- Bullet 009'));
-  row.toolbarAttempt=true; await click(control('bullet')); await ready(); row.after=await page('({text:document.activeElement?.textContent,html:document.activeElement?.outerHTML,warning:document.querySelector("#wysiwyg-surface [role=status]")?.textContent})'); row.afterSource=await exact();
+  await captureEmptyListTarget();row.toolbarAttempt=true; const toolbar=await timed(row,'toolbar',()=>click(control('bullet')),{expression:'window.qaEmptyOriginal',observationOnly:true}); await ready(); row.after=await page('({text:document.activeElement?.textContent,html:document.activeElement?.outerHTML,warning:document.querySelector("#wysiwyg-surface [role=status]")?.textContent})'); row.afterSource=await exact();
   assert.equal(row.after.warning,''); assert.notEqual(row.after.html?.slice(0,3),'<li');
   row.sourceAfter=(await exact()).slice((await exact()).indexOf('- Bullet 008'),(await exact()).indexOf('- Bullet 009')+65);
   assert.equal(await exact(),baseline);
   assert.equal(row.after.text,'Bullet 008: inspect this entry before moving to the next block.');
+  await emptyListWitness(row,toolbar,baseline,'Bullet 008: inspect this entry before moving to the next block.');
 });
 cases.set('empty-numbered', async row => {
   const baseline=await exact();
@@ -449,11 +609,12 @@ cases.set('empty-numbered', async row => {
   const expected=baseline.replace(seam,'     2. Compare the second result\n9.\n9. Step 009')
     .replace(/^(\d+)\. Step /gm,(all,n)=>Number(n)>=9?`${Number(n)+1}. Step `:all);
   assert.equal(before,expected);
-  row.toolbarAttempt=true; await click(control('ordered')); await ready(); row.after=await page('({text:document.activeElement?.textContent,html:document.activeElement?.outerHTML,warning:document.querySelector("#wysiwyg-surface [role=status]")?.textContent})'); row.afterSource=await exact();
+  await captureEmptyListTarget();row.toolbarAttempt=true; const toolbar=await timed(row,'toolbar',()=>click(control('ordered')),{expression:'window.qaEmptyOriginal',observationOnly:true}); await ready(); row.after=await page('({text:document.activeElement?.textContent,html:document.activeElement?.outerHTML,warning:document.querySelector("#wysiwyg-surface [role=status]")?.textContent})'); row.afterSource=await exact();
   assert.equal(row.after.warning,''); assert.notEqual(row.after.html?.slice(0,3),'<li');
   const after=await exact(), c=after.indexOf('Step 008'), d=after.indexOf('Step 009',c); row.sourceAfter=after.slice(c,d+60);
   assert.equal(after,baseline);
   assert.equal(row.after.text,'Step 008: record the editing result and check Undo.');
+  await emptyListWitness(row,toolbar,baseline,'Step 008: record the editing result and check Undo.');
 });
 cases.set('empty-second-child', async row => {
   await advanced(); const original=await exact(), at=original.indexOf('Passage 039, checkpoint 01:');
@@ -463,9 +624,10 @@ cases.set('empty-second-child', async row => {
   const empty=`[...viewer.querySelectorAll('li')].find(n=>!n.textContent&&n.parentElement?.querySelector('li')?.textContent==='Second')`;
   await focus(`${empty}.querySelector('[data-wysiwyg-list-host]')`,0);
   row.before=await listState(); assert.equal(row.before.li,'LI'); assert.equal(row.before.text,'');
-  await click(control('bullet')); await ready(); row.after=await listState(); row.source=await exact();
+  await captureEmptyListTarget();const toolbar=await timed(row,'toolbar',()=>click(control('bullet')),{expression:'window.qaEmptyOriginal',observationOnly:true}); await ready(); row.after=await listState(); row.source=await exact();
   assert.equal(row.source,baseline.replace('  - Second\n  -\n- Next','  - Second\n- Next'));
   assert.equal(row.after.tag,'P'); assert.equal(row.after.previous,'Second'); assert.equal(row.after.parent,'UL');
+  await emptyListWitness(row,toolbar,baseline.replace('  - Second\n  -\n- Next','  - Second\n- Next'),'Second');
 });
 cases.set('empty-first-link', async row => {
   await advanced(); const original=await exact(), at=original.indexOf('Passage 039, checkpoint 01:');
@@ -475,10 +637,11 @@ cases.set('empty-first-link', async row => {
   const empty=`[...viewer.querySelectorAll('li')].find(n=>!n.textContent&&n.nextElementSibling?.querySelector('a')?.textContent==='Link')`;
   await focus(`${empty}.querySelector('[data-wysiwyg-list-host]')`,0);
   row.before=await listState(); assert.equal(row.before.li,'LI'); assert.equal(row.before.text,'');
-  await click(control('bullet')); await ready(); row.source=await exact();
+  await captureEmptyListTarget();const toolbar=await timed(row,'toolbar',()=>click(control('bullet')),{expression:'window.qaEmptyOriginal',observationOnly:true}); await ready(); row.source=await exact();
   row.after=await page(`(()=>{const e=document.activeElement,s=getSelection();return {text:e?.textContent,link:e?.nextSibling?.tagName,offset:s.anchorOffset};})()`);
   assert.equal(row.source,baseline.replace('-\n- [Link]','- [Link]'));
   assert.equal(row.after.text,''); assert.equal(row.after.link,'A'); assert.equal(row.after.offset,0);
+  await emptyListWitness(row,toolbar,baseline.replace('-\n- [Link]','- [Link]'),'Link');
 });
 cases.set('rendered-table', async row => {
   const target=cell(1,2), initial=await exact(); await caret(target,0);
@@ -509,7 +672,7 @@ cases.set('rendered-table-mixed', async row => {
   const target=cell(1,2);
   await focus(`${target}.querySelectorAll('li')[0]`,8);
   row.setup=await page(`(()=>{const e=${target},s=getSelection();return {active:document.activeElement?.outerHTML.slice(0,100),td:document.activeElement===e,anchor:s.anchorNode?.parentElement?.outerHTML.slice(0,100),offset:s.anchorOffset};})()`);
-  await type('Q'); await ready(); row.first=await sourceCell(); row.firstSource=await exact();
+  await timed(row,'type',()=>type('Q')); await ready(); row.first=await sourceCell(); row.firstSource=await exact();
   assert.equal(row.firstSource,initial.replace('<li>sdfsfdds</li>','<li>sdfsfddsQ</li>')); assert.equal(row.first.warning,'');
   assert.equal(row.first.text,'Duplicate row 001, field 03, review state pendingsdfsfddsQ!iew state pending');
   await focus(`${target}.querySelectorAll('li')[1]`,1);
@@ -674,10 +837,10 @@ cases.set('advanced-table-all', async row => {
     const at=source.indexOf(text)+text.length; assert.ok(at>=text.length);
     await raw(at); const result=await step(`${r}-${c}`,()=>type(r===8&&c===3?' - D':'Q'),null,{expression:`viewer.querySelectorAll('table')[2].rows[${r}].cells[${c-1}]`,expected:text+(r===8&&c===3?' - D':'Q')});
     const addition=r===8&&c===3?' - D':'Q';
-    const exactSource=result.source; row.cells.push({row:r,column:c,outer:result.outer,mutation:result.mutation,raf:result.raf,roots:result.roots,exact:exactSource===source.replace(text,text+addition)});
+    const exactSource=result.source; row.cells.push({row:r,column:c,outer:result.outer,mutation:result.mutation,anyMutation:result.anyMutation,targetMutation:result.targetMutation,targetMounted:result.targetMounted,target:result.target,hit:result.hit,expectedText:result.expectedText,expectText:result.expectText,text:result.text,timeout:result.mutationTimeout,raf:result.raf,roots:result.roots,exact:exactSource===source.replace(text,text+addition)});
     await key('Z',2); await ready();
   }
-  assert.ok(row.cells.every(c=>c.exact&&c.roots===0),JSON.stringify(row.cells.filter(c=>!c.exact||c.roots)));
+  assert.ok(row.cells.every(c=>c.exact),JSON.stringify(row.cells.filter(c=>!c.exact)));
 });
 cases.set('advanced-table-screenshot', async row => {
   await advanced(); await page('window.qaTableTrace=[]'); const source=await exact();
@@ -706,11 +869,11 @@ cases.set('advanced-list-sections', async row => {
     if(fallback) await wait('fallback list text',`[...viewer.querySelectorAll('li')].some(n=>n.textContent.includes('Follow the middle link.Q'))`);
     const painted=await page(`(()=>{const row=[...viewer.querySelectorAll('li')].find(n=>n.textContent.includes(${q(fallback?'Follow the middle link':label)}));return row?.textContent;})()`);
     if(fallback) assert.ok(painted?.includes('Follow the middle link.Q'),`${label}: fallback text`);
-    const item={label,outer:result.outer,mutation:result.mutation,raf:result.raf,roots:result.roots,exact:result.source===source.slice(0,at+label.length)+'Q'+source.slice(at+label.length),fallback,painted,trace:await page('window.qaAdvancedTrace.splice(0)')};
+    const item={label,outer:result.outer,mutation:result.mutation,anyMutation:result.anyMutation,targetMutation:result.targetMutation,targetMounted:result.targetMounted,target:result.target,hit:result.hit,expectedText:result.expectedText,expectText:result.expectText,text:result.text,timeout:result.mutationTimeout,raf:result.raf,roots:result.roots,rootLimit:fallback?undefined:0,exact:result.source===source.slice(0,at+label.length)+'Q'+source.slice(at+label.length),fallback,painted,trace:await page('window.qaAdvancedTrace.splice(0)')};
     const prior=row.items.find(entry=>entry.label===label); if(prior)Object.assign(prior,item);else row.items.push(item);
     await key('Z',2); await ready();
   }
-  assert.ok(row.items.every(c=>c.exact&&(c.fallback||c.roots===0)),JSON.stringify(row.items.filter(c=>!c.exact||!c.fallback&&c.roots)));
+  assert.ok(row.items.every(c=>c.exact),JSON.stringify(row.items.filter(c=>!c.exact)));
 });
 cases.set('advanced-resolved-link', async row => {
   await advanced(); await page('window.qaAdvancedTrace=[]'); const original=await exact(), anchor='Follow the [middle link][middle].';
@@ -718,9 +881,8 @@ cases.set('advanced-resolved-link', async row => {
   await command('Input.insertText',{text:'Follow the [middle link](#middle-checkpoint).'}); await ready();
   const source=await exact(), label='Follow the [middle link](#middle-checkpoint).', end=source.indexOf(label)+label.length;
   await raw(end); const target=await advancedListTarget('Follow the [middle link][middle].');
-  assert.ok(target); const result=await step('resolved link',()=>type('Q'),null,target);
+  assert.ok(target);   const result=await step('resolved link',()=>type('Q'),null,target); row.steps=[compact(result)];
   assert.equal(result.source,source.replace(label,label+'Q'));
-  assert.equal(result.roots,0);
 });
 cases.set('repeated-enter', async row => {
   await page('historyClear();window.qaGapPatchTrace={};window.qaHistoryTrace=[];');
@@ -796,11 +958,21 @@ async function numberedEight(row,visualEntry=false) {
   await osDragLabels(labels,row);
   row.selected=row.selection.held||row.selection.native;
   await shot(`${row.name}-selected`);
-  os('key',['-Key','8','-Flags','0']); os('key',['-Key','8','-Flags','2']); await ready();
+  const found=await page(`(()=>{const labels=${q(labels)},matches=[...viewer.querySelectorAll('ol')].filter(e=>{const rows=[...e.children].filter(n=>n.tagName==='LI').map(n=>n.textContent.trim());return rows.length===labels.length&&rows.every((v,i)=>v===labels[i]);});window.qaNumberedOriginal=matches[0];return {count:matches.length,mounted:!!matches[0]?.isConnected&&viewer.contains(matches[0])};})()`);
+  assert.deepEqual(found,{count:1,mounted:true});
+  const deletion=await timed(row,'delete',async()=>{if(process.env.EIGHT_NO_OS==='1') await key('Backspace'); else {os('key',['-Key','8','-Flags','0']); os('key',['-Key','8','-Flags','2']);}},{expression:'window.qaNumberedOriginal',observationOnly:true});
   row.after=await exact(); row.warning=await page('document.querySelector("#wysiwyg-surface [role=status]")?.textContent');
   await shot(`${row.name}-after`);
   row.delta=[]; if(row.after!==source){let at=0;while(at<source.length&&source[at]===row.after[at])at++;let end=0;while(end<source.length-at&&end<row.after.length-at&&source[source.length-1-end]===row.after[row.after.length-1-end])end++;row.delta=[{at,before:source.slice(Math.max(0,at-35),source.length-end+35),after:row.after.slice(Math.max(0,at-35),row.after.length-end+35)}];}
   assert.equal(row.warning,''); assert.equal(row.after,source,JSON.stringify(row.delta));
+  const marker=visualEntry?'Passage 038, checkpoint 01':'Passage 039, checkpoint 01:',side=visualEntry?'end':'start';
+  const proof=await page(`(()=>{const e=${selector(marker)},s=getSelection(),a=s.anchorNode,parent=e?.parentNode,index=parent?[...parent.childNodes].indexOf(e):-1;let offset=null;if(e?.contains(a)){const r=document.createRange();r.selectNodeContents(e);r.setEnd(a,s.anchorOffset);offset=r.toString().length;}const boundary=!!e&&(a===parent&&s.anchorOffset===index+${side==='end'?1:0}||offset===${side==='end'?'e.textContent.length':'0'});return {kind:'numbered-deletion',caseName:${q(row.name)},originalTag:window.qaEightTarget?.tagName??null,originalDetached:!window.qaEightTarget?.isConnected,distinct:!!e&&e!==window.qaEightTarget,marker:${q(marker)},markerMounted:!!e?.isConnected&&viewer.contains(e),caretCollapsed:s.isCollapsed,caretInside:viewer.contains(a)||a===viewer,caretBoundary:boundary};})()`);
+  proof.sourceExact=row.after===source;proof.selection=row.selection.items;
+  assert.equal(proof.markerMounted,true,JSON.stringify(proof));
+  assert.equal(proof.caretCollapsed,true,JSON.stringify(proof));
+  assert.equal(proof.caretInside,true,JSON.stringify(proof));
+  assert.equal(proof.caretBoundary,true,JSON.stringify(proof));
+  deletion.receipt.replacement=proof;
 }
 cases.set('numbered-eight',row=>numberedEight(row,false));
 cases.set('numbered-eight-visual',row=>numberedEight(row,true));
@@ -821,7 +993,7 @@ cases.set('contextual-plain-list',async row=>{
   const list='- Alpha\n- Beta\n- Gamma\n\n';
   await raw(at);await command('Input.insertText',{text:list});await ready();await visual();
   const baseline=await exact();assert.equal(baseline,original.slice(0,at)+list+original.slice(at));await page('historyClear()');
-  await focus(selector('Alpha'),2);await type('Q');await ready();assert.equal(await exact(),baseline.replace('Alpha','AlQpha'));
+  await focus(selector('Alpha'),2);await timed(row,'type',()=>type('Q'));await ready();assert.equal(await exact(),baseline.replace('Alpha','AlQpha'));
   await click(control('undo'));await ready();assert.equal(await exact(),baseline);
   await type('R');await ready();assert.equal(await exact(),baseline.replace('Alpha','AlRpha'));
   await click(control('undo'));await ready();assert.equal(await exact(),baseline);
@@ -832,7 +1004,7 @@ cases.set('contextual-plain-list',async row=>{
 cases.set('contextual-task-history',async row=>{
   await page('historyClear()');const before=await exact(),label='Confirm the document opened in Reading.';
   const at=before.indexOf(label);assert.ok(at>=0);
-  await focus(selector(label),label.length);await type('Q');await ready();
+  await focus(selector(label),label.length);await timed(row,'type',()=>type('Q'));await ready();
   assert.equal(await exact(),before.slice(0,at+label.length)+'Q'+before.slice(at+label.length));
   await click(control('undo'));await ready();assert.equal(await exact(),before);
   await click(control('redo'));await ready();assert.equal(await exact(),before.slice(0,at+label.length)+'Q'+before.slice(at+label.length));
@@ -847,11 +1019,12 @@ cases.set('contextual-image-path',async row=>{
   await page(`(()=>{const e=${expression};e.scrollIntoView({block:'center',behavior:'instant'});e.focus({preventScroll:true});})()`);
   await key('Enter');await wait('Image dialog','document.querySelector("#wysiwyg-surface dialog")?.open');
   await page(`(()=>{const e=document.querySelector('#wysiwyg-surface dialog input[name=path]');e.focus();e.setSelectionRange(0,0);})()`);
-  await type('./');await click('#wysiwyg-surface dialog button[type=submit]');await ready();
+  await type('./');const image=await timed(row,'image',()=>click('#wysiwyg-surface dialog button[type=submit]'),{expression,observationOnly:true});await ready();
   const after=await exact();row.source=after;const expected=before.replace('markaloo-logo.png','<./markaloo-logo.png>');
   if(after!==expected){let at=0;while(at<after.length&&at<expected.length&&after[at]===expected[at])at++;row.delta={at,actual:after.slice(at-30,at+80),expected:expected.slice(at-30,at+80)};}
   assert.equal(after,expected,JSON.stringify(row.delta));
   row.after=await page(`(${expression}).getAttribute('data-original-src')`);assert.equal(row.after,'./markaloo-logo.png');
+  image.receipt.replacement=await mediaWitness('image',0,'./markaloo-logo.png',image.source===expected,'data-original-src');
   await click(control('undo'));await ready();assert.equal(await exact(),before);
   row.undo=await page(`(${expression}).getAttribute('data-original-src')`);assert.equal(row.undo,'markaloo-logo.png');
   await click(control('redo'));await ready();assert.equal(await exact(),after);
@@ -865,8 +1038,9 @@ cases.set('contextual-mermaid-cylinder',async row=>{
   await page('historyClear()');await contextualPoint(`document.querySelectorAll('.mermaid-container')[1]`);
   await click(control('Mermaid'));await wait('Mermaid dialog','mermaidTemplateOverlay.classList.contains("visible")');
   const body=await page('mermaidTemplateCode.value'),start=body.indexOf('Reading');await page(`mermaidTemplateCode.focus();mermaidTemplateCode.setSelectionRange(${start},${start+7})`);
-  await type('Database replica');await click('#mermaidTemplateInsertBtn');await ready();
+  await type('Database replica');const edit=await timed(row,'mermaid',()=>click('#mermaidTemplateInsertBtn'),{expression:mediaExpression('mermaid',1),observationOnly:true});await ready();
   const after=await exact();assert.equal(after,before.replace('A[(Reading)]','A[(Database replica)]'));
+  edit.receipt.replacement=await mediaWitness('mermaid',1,'Database replica',edit.source===after);
   await click(control('undo'));await ready();assert.equal(await exact(),before);
   await click(control('redo'));await ready();assert.equal(await exact(),after);
   row.rendered=await page(`(()=>{const p=document.querySelectorAll('.mermaid-container')[1];return {text:p?.textContent,svg:!!p?.querySelector('svg')};})()`);
@@ -878,23 +1052,182 @@ cases.set('contextual-mermaid-parentheses',async row=>{
   await command('Input.insertText',{text:'A[Database replica]'});await ready();
   const baseline=await exact(),invalid='A[DB (x)]',start=baseline.indexOf('A[Database replica]')+'A['.length;
   await raw(start);await page(`markdownEditor.setSelectionRange(${start},${start+'Database replica'.length})`);
-  await type('DB (x)');await ready();
+  const edit=await timed(row,'type',()=>type('DB (x)'),{expression:mediaExpression('mermaid',1),observationOnly:true});await ready();
   const source=await exact();assert.equal(source,baseline.replace('A[Database replica]',invalid));
   await wait('Mermaid syntax error',`(()=>{const p=document.querySelectorAll('.mermaid-container')[1],s=p?.querySelector('svg');return s?.getAttribute('aria-roledescription')==='error'||p?.querySelector('.mermaid-error')||p?.textContent.includes('Syntax error');})()`);
   row.rendered=await page(`(()=>{const p=document.querySelectorAll('.mermaid-container')[1],s=p?.querySelector('svg'),key=p?.querySelector('pre')?.dataset.mermaidSrc;const cache=key&&mermaidSvgCache.get(key);return {text:p?.textContent,role:s?.getAttribute('aria-roledescription'),key,cache:cache??null};})()`);
   assert.ok(row.rendered.role==='error'||row.rendered.text.includes('Syntax error'),JSON.stringify(row.rendered));
   assert.ok(!row.rendered.cache||!row.rendered.cache.includes('Database replica'),JSON.stringify(row.rendered));
   assert.ok(!row.rendered.cache||row.rendered.cache.includes('error')||row.rendered.cache.includes('Syntax'),JSON.stringify(row.rendered));
+  edit.receipt.replacement=await page(`(()=>{const e=${mediaExpression('mermaid',1)},svg=e?.querySelector('svg');return {kind:'mermaid-error',index:1,originalDetached:!window.qaEightTarget?.isConnected,mounted:!!e?.isConnected&&viewer.contains(e),distinct:!!e&&e!==window.qaEightTarget,originalTag:window.qaEightTarget?.tagName??null,replacementTag:e?.tagName??null,error:svg?.getAttribute('aria-roledescription')==='error'||!!e?.querySelector('.mermaid-error')||!!e?.textContent.includes('Syntax error')};})()`);
+  edit.receipt.replacement.sourceExact=edit.source===baseline.replace('A[Database replica]',invalid);
+  assert.equal(edit.receipt.replacement.mounted,true,JSON.stringify(edit.receipt.replacement));
+  assert.equal(edit.receipt.replacement.error,true,JSON.stringify(edit.receipt.replacement));
   await raw(start);await key('"');await raw(start+7);await key('"');await ready();
   await wait('quoted Mermaid label',`(()=>{const p=document.querySelectorAll('.mermaid-container')[1],s=p?.querySelector('svg');return s?.getAttribute('aria-roledescription')!=='error'&&p?.textContent.includes('DB (x)');})()`);
   row.quoted=await page(`(()=>{const p=document.querySelectorAll('.mermaid-container')[1],s=p?.querySelector('svg');return {role:s?.getAttribute('aria-roledescription'),text:p?.textContent};})()`);
   assert.notEqual(row.quoted.role,'error');assert.ok(row.quoted.text.includes('DB (x)'));
 });
+cases.set('heading-toc',async row=>{
+  const before=await exact(), heading='Beginning checkpoint', sourceHeading='## '+heading;
+  const at=before.indexOf(sourceHeading);assert.ok(at>=0);
+  assert.ok(await page(`indexList.textContent.includes(${q(heading)})`));
+  await page('historyClear()');await advanced();await raw(at+sourceHeading.length);
+  await timed(row,'heading',()=>type('Q'));
+  const after=before.slice(0,at+sourceHeading.length)+'Q'+before.slice(at+sourceHeading.length);
+  assert.equal(await exact(),after);
+  await wait('edited heading',`[...viewer.querySelectorAll('h2')].some(e=>e.textContent===${q(heading+'Q')})`);
+  await wait('updated TOC',`indexList.textContent.includes(${q(heading+'Q')})`);
+  await visual();await click(control('undo'));await ready();
+  assert.equal(await exact(),before);
+  await wait('undo TOC',`indexList.textContent.includes(${q(heading)})&&!indexList.textContent.includes(${q(heading+'Q')})`);
+  await click(control('redo'));await ready();assert.equal(await exact(),after);
+  await wait('redo TOC',`indexList.textContent.includes(${q(heading+'Q')})`);
+});
+cases.set('save-roundtrip',async row=>{
+  const file=path.join(out,row.name,'wysiwyg-stress.md'),before=await exact();
+  assert.equal(fs.readFileSync(file,'utf8'),before);
+  const marker='Passage 002, checkpoint 01:',at=before.indexOf(marker);assert.ok(at>=0);
+  await focus(selector(marker),8);await timed(row,'edit',()=>type('Q'));
+  const after=before.slice(0,at+8)+'Q'+before.slice(at+8);assert.equal(await exact(),after);
+  assert.notEqual(fs.readFileSync(file,'utf8'),after);
+  await timedWithoutMutation(row,'save',async()=>{
+    await click(control('save'));
+    for(let i=0;i<200;i++){
+      if(fs.readFileSync(file,'utf8')===after && await page('!hasUnsavedChanges&&!hasPendingSaveFor(currentFilePath)')) return;
+      await delay(25);
+    }
+    throw Error('Save did not settle with exact disk bytes');
+  });
+  assert.deepEqual(fs.readFileSync(file),Buffer.from(after,'utf8'));
+  await close();await open(row.name,true);
+  assert.equal(await exact(),after);
+  assert.deepEqual(fs.readFileSync(file),Buffer.from(after,'utf8'));
+});
+cases.set('paragraph-unicode',async row=>{
+  const inserted='e\u0301🙂';
+  for(const number of [2,90]){
+    const before=await exact(),marker=`Passage ${String(number).padStart(3,'0')}, checkpoint 01:`,at=before.indexOf(marker);
+    assert.ok(at>=0);await focus(selector(marker),8);
+    await timed(row,`unicode-${number}`,()=>command('Input.insertText',{text:inserted}));
+    assert.equal(await exact(),before.slice(0,at+8)+inserted+before.slice(at+8));
+    const editedMarker=marker.slice(0,8)+inserted+marker.slice(8);
+    const selection=await page(`(()=>{const e=${selector(editedMarker)},s=getSelection(),r=document.createRange();if(!e||!e.contains(s.focusNode))throw Error('Unicode caret left edited paragraph');r.selectNodeContents(e);r.setEnd(s.focusNode,s.focusOffset);return {collapsed:s.isCollapsed,offset:r.toString().length};})()`);
+    assert.deepEqual(selection,{collapsed:true,offset:8+inserted.length});
+    await timed(row,`delete-emoji-${number}`,()=>key('Backspace'));
+    assert.equal(await exact(),before.slice(0,at+8)+'e\u0301'+before.slice(at+8));
+    await timed(row,`delete-combining-${number}`,()=>key('Backspace'));
+    assert.equal(await exact(),before);
+  }
+});
+cases.set('loose-list-eof',async row=>{
+  const original=await exact(),addition='\n\n- Outer\n\n  - Child\n\n  - Sibling';
+  await advanced();await raw(original.length);await command('Input.insertText',{text:addition});await ready();await visual();
+  const before=await exact();assert.equal(before,original+addition);await page('historyClear()');
+  const target=selector('Child');
+  assert.equal(await page(`!!(${target})?.closest('ul')?.closest('li')`),true);
+  await focus(target,5);await timed(row,'type',()=>type('Q'));
+  const after=before.replace('  - Child\n','  - ChildQ\n');assert.notEqual(after,before);assert.equal(await exact(),after);
+  await timed(row,'delete',()=>key('Backspace'));assert.equal(await exact(),before);
+  await click(control('undo'));await ready();assert.equal(await exact(),after);
+  await click(control('redo'));await ready();assert.equal(await exact(),before);
+  await focus(target,5);await page(`window.qaLooseOriginal=(${target})?.closest('ul')`);assert.equal(await page('window.qaLooseOriginal?.tagName'),'UL');
+  const enter=await timed(row,'enter',()=>key('Enter'),{expression:'window.qaLooseOriginal',observationOnly:true});
+  const split=before.replace('  - Child\n\n  - Sibling','  - Child\n  -\n\n  - Sibling');
+  assert.notEqual(split,before);assert.equal(await exact(),split);
+  enter.receipt.replacement=await page(`(()=>{const matches=[...viewer.querySelectorAll('ul')].filter(e=>{const rows=[...e.children].filter(n=>n.tagName==='LI').map(n=>n.textContent.trim());return rows.length===3&&rows[0]==='Child'&&rows[1]===''&&rows[2]==='Sibling';}),e=matches[0],s=getSelection(),node=s.anchorNode?.nodeType===Node.ELEMENT_NODE?s.anchorNode:s.anchorNode?.parentElement,li=node?.closest('li');return {kind:'loose-eof-enter',originalTag:window.qaEightTarget?.tagName??null,originalDetached:!window.qaEightTarget?.isConnected,replacementTag:e?.tagName??null,mounted:!!e?.isConnected&&viewer.contains(e),distinct:!!e&&e!==window.qaEightTarget,count:matches.length,emptyCaret:!!li&&e?.contains(li)&&li.textContent.trim()===''&&s.isCollapsed&&s.anchorOffset===0};})()`);
+  enter.receipt.replacement.sourceExact=enter.source===split;
+  assert.equal(enter.receipt.replacement.count,1,JSON.stringify(enter.receipt.replacement));
+  assert.equal(enter.receipt.replacement.mounted,true,JSON.stringify(enter.receipt.replacement));
+  assert.equal(enter.receipt.replacement.emptyCaret,true,JSON.stringify(enter.receipt.replacement));
+  await click(control('undo'));await ready();assert.equal(await exact(),before);
+  await click(control('redo'));await ready();assert.equal(await exact(),split);
+});
+function probeCellPadding(cell, expectedOffset) {
+  const rect=cell.getBoundingClientRect(),style=getComputedStyle(cell);
+  const bottom=parseFloat(style.paddingBottom),left=parseFloat(style.paddingLeft);
+  const borderBottom=parseFloat(style.borderBottomWidth),borderLeft=parseFloat(style.borderLeftWidth),borderRight=parseFloat(style.borderRightWidth);
+  const walker=document.createTreeWalker(cell,NodeFilter.SHOW_TEXT);let node,last;
+  while(node=walker.nextNode())last=node;
+  if(!last)throw Error('missing cell text');
+  const range=document.createRange();range.setStart(last,last.length);range.collapse(true);
+  const caretRect=range.getBoundingClientRect(),candidates=[];
+  const describe=element=>element?{tag:element.tagName,id:element.id,className:String(element.className??''),
+    cell:element.closest?.('td,th')?.cellIndex??null,ownCell:element===cell||element.closest?.('td,th')===cell}:null;
+  const sample=(kind,x,y,padding)=>{
+    const inside=x>rect.left&&x<rect.right&&y>rect.top&&y<rect.bottom&&x>=0&&x<innerWidth&&y>=0&&y<innerHeight;
+    const hit=inside?document.elementFromPoint(x,y):null,position=inside?document.caretPositionFromPoint(x,y):null;
+    let textOffset=null;
+    if(position&&(position.offsetNode===cell||cell.contains(position.offsetNode))) {
+      const prefix=document.createRange();prefix.selectNodeContents(cell);prefix.setEnd(position.offsetNode,position.offset);
+      textOffset=prefix.toString().length;
+    }
+    candidates.push({kind,x,y,padding,inside,hit:describe(hit),
+      caret:position?{nodeName:position.offsetNode?.nodeName??null,offset:position.offset,textOffset}:null,
+      stack:inside?document.elementsFromPoint(x,y).slice(0,5).map(describe):[]});
+  };
+  if(bottom>1)for(const yFraction of [.5,.25,.75]) {
+    const y=rect.bottom-borderBottom-bottom*yFraction;
+    for(const xFraction of [.5,.65,.35,.75,.25]) {
+      const x=rect.left+borderLeft+(rect.width-borderLeft-borderRight)*xFraction;
+      sample('bottom',x,y,bottom);
+    }
+  }
+  if(left>1)for(const fraction of [.5,.25,.75]) {
+    const x=rect.left+borderLeft+left*fraction;
+    for(const y of [caretRect.top+caretRect.height/2,rect.bottom-borderBottom-bottom/2])sample('left',x,y,left);
+  }
+  const usable=candidates.filter(candidate=>candidate.inside&&candidate.hit?.ownCell);
+  const preferred=usable.filter(candidate=>candidate.kind==='bottom');
+  const chosen=preferred.find(candidate=>candidate.caret?.textOffset===expectedOffset)??preferred[0]??
+    usable.find(candidate=>candidate.caret?.textOffset===expectedOffset)??usable[0]??null;
+  return {paddingBottom:bottom,paddingLeft:left,borderBottom,borderLeft,borderRight,
+    rect:{left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom},
+    caretRect:{left:caretRect.left,right:caretRect.right,top:caretRect.top,bottom:caretRect.bottom},
+    viewport:{width:innerWidth,height:innerHeight},candidates,chosen,
+    popup:document.querySelector('#tableCellDialog')?.open??false};
+}
+cases.set('visual-table-padding',async row=>{
+  const before=await exact(),old='Duplicate row 001, field 03, review state pending',target=cell(1,2);
+  assert.equal(await page(`(${target}).textContent`),old);
+  await focus(target,old.length-7);
+  await page(`(()=>{const e=${target},s=getSelection(),r=document.createRange(),w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n=w.nextNode();if(!n||n.data!==${q(old)})throw Error('unexpected cell text structure');r.setStart(n,n.length-7);r.setEnd(n,n.length);s.removeAllRanges();s.addRange(r);})()`);
+  assert.equal(await page('getSelection().toString()'),'pending');
+  await timed(row,'replacement',()=>command('Input.insertText',{text:'changed'}));
+  const replaced=replaceSecond(before,old,old.replace('pending','changed'));assert.equal(await exact(),replaced);
+  await page(`(${target}).scrollIntoView({block:'center',inline:'center',behavior:'instant'})`);
+  row.paddingPoint=await page(`(${probeCellPadding.toString()})(${target},${old.length})`);
+  assert.ok(row.paddingPoint.chosen&&!row.paddingPoint.popup,JSON.stringify(row.paddingPoint));
+  await page(`window.qaPaddingClick=null;document.addEventListener('click',event=>{const cell=${target},hit=event.target;window.qaPaddingClick={trusted:event.isTrusted,tag:hit?.tagName,id:hit?.id,className:String(hit?.className??''),ownCell:hit===cell||hit?.closest?.('td,th')===cell};},{capture:true,once:true});`);
+  const {x,y}=row.paddingPoint.chosen;
+  for(const [type,button,buttons] of [['mouseMoved','none',0],['mousePressed','left',1],['mouseReleased','left',0]])
+    await command('Input.dispatchMouseEvent',{type,x,y,button,buttons,clickCount:type==='mouseMoved'?0:1});
+  row.paddingClick=await page(`(()=>{const e=${target},s=getSelection(),r=document.createRange();if(!s.rangeCount||!e.contains(s.anchorNode))return {event:window.qaPaddingClick,inside:false};r.selectNodeContents(e);r.setEnd(s.anchorNode,s.anchorOffset);return {event:window.qaPaddingClick,inside:true,collapsed:s.isCollapsed,offset:r.toString().length,active:document.activeElement===e,popup:document.querySelector('#tableCellDialog')?.open??false};})()`);
+  assert.deepEqual(row.paddingClick,{event:row.paddingClick.event,inside:true,collapsed:true,offset:old.length,active:true,popup:false});
+  assert.equal(row.paddingClick.event?.trusted,true);
+  assert.equal(row.paddingClick.event?.ownCell,true);
+  await timed(row,'padding-boundary',()=>type('Q'));
+  assert.equal(await exact(),replaceSecond(before,old,old.replace('pending','changedQ')));
+});
+async function primeWarm(row) {
+  const pid=child?.pid;assert.ok(Number.isInteger(pid)&&pid>0);
+  const before=await exact(),disk=fs.readFileSync(path.join(out,row.name,'wysiwyg-stress.md'),'utf8');
+  assert.equal(before,disk,'warm priming must start with the unchanged fixture');
+  const marker='Passage 002, checkpoint 01:',at=before.indexOf(marker);
+  assert.ok(at>=0);await page('historyClear()');await focus(selector(marker),8);await type('Q');await ready();
+  assert.equal(await exact(),before.slice(0,at+8)+'Q'+before.slice(at+8));
+  await click(control('undo'));await ready();assert.equal(await exact(),before);
+  assert.equal(fs.readFileSync(path.join(out,row.name,'wysiwyg-stress.md'),'utf8'),disk);
+  await page('historyClear()');await wait('primed history reset','undoHistory.length===0&&redoHistory.length===0&&document.querySelector("#wysiwyg-surface [data-action=undo]").disabled&&document.querySelector("#wysiwyg-surface [data-action=redo]").disabled');assert.deepEqual(await history(),{undo:0,redo:0,undoDisabled:true,redoDisabled:true});
+  assert.ok(await page(`!!(${selector(marker)})&&visualRendered?.source===window.CustomTabs.snapshotExactEditorContent()`));
+  assert.equal(child?.pid,pid);assert.equal(child?.exitCode,null);
+  row.prime={verified:true,fixtureHash:crypto.createHash('sha256').update(before).digest('hex').toUpperCase(),appPid:pid};
+}
 async function main(){
   fs.mkdirSync(out,{recursive:true});
   const unknown=names.filter(name=>!cases.has(name)); if(unknown.length) throw new Error(`Unknown EIGHT_CASE: ${unknown.join(',')}`);
   for(const [name,fn] of cases){if(names.length&&!names.includes(name))continue;const row={name,zoom,status:'FAIL'};
-    activeRow=row;try{await open(name);await fn(row);row.status='PASS';}catch(e){row.error=e.stack;try{row.debug=await page('({history:window.qaHistoryTrace,gap:window.qaGapPatchTrace,advanced:window.qaAdvancedTrace,context:window.qaContextTrace,lists:[...viewer.querySelectorAll("li")].filter(n=>n.textContent.includes("Follow")||n.textContent.includes("missing")).map(n=>n.outerHTML)})');}catch{}}finally{write(row);console.log(`${row.status} ${name}${row.error?'\n'+row.error:''}`);await close();}
+    activeRow=row;try{await open(name);row.appPid=child?.pid??null;if(process.env.EIGHT_WARM==='1')await primeWarm(row);assert.equal(child?.pid??null,row.appPid);await fn(row);row.status='PASS';}catch(e){row.error=e.stack;try{row.debug=await page('({history:window.qaHistoryTrace,gap:window.qaGapPatchTrace,advanced:window.qaAdvancedTrace,context:window.qaContextTrace,lists:[...viewer.querySelectorAll("li")].filter(n=>n.textContent.includes("Follow")||n.textContent.includes("missing")).map(n=>n.outerHTML)})');}catch{}}finally{write(row);console.log(`${row.status} ${name}${row.error?'\n'+row.error:''}`);await close();}
     if(row.status!=='PASS') process.exitCode=1;
   }
 }

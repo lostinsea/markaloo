@@ -577,6 +577,11 @@ Individual suites are available as `npm run test:tabs`, `test:security`,
 `test:tables`, `test:mermaid`, `test:packaging` and others - see
 `package.json`.
 
+The [native editor matrix](poc/wysiwyg/EDITOR-MATRIX.md) is part of `npm test`
+and runs independently on every push and pull request, with separate Windows
+jobs for 140% and 100%. It uses the checked-in, hash-pinned large document and
+records functional and performance evidence separately.
+
 The two conventions described under [Engineering](#engineering) - every fix is
 proven by reverting it, and measure rather than reason - are not aspirations;
 a change that does not follow them will not pass review here. The full working

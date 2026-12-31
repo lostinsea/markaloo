@@ -5,6 +5,7 @@ import { exactOffset, literalTextSpan, normalizedOffset, visibleListRowOffset } 
 import { createSession, listTextLocation, schema } from './source.mjs';
 export { applyMermaid, mermaidTarget } from './contextual.mjs';
 export { createOpaqueGuard } from './opaque-guard.mjs';
+export { plainProse } from './source.mjs';
 export * as presentationPosition from './presentation-position.mjs';
 
 const controlGroups = [

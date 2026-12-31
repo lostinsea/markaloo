@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { Lexer, Parser, defaults } from 'marked';
 import { TextSelection } from 'prosemirror-state';
-import { createSession } from './source.mjs';
+import { createSession, plainProse } from './source.mjs';
 import { commands } from './commands.mjs';
 
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -911,6 +912,115 @@ test('140 Advanced canonical blank seams select local edits at exact mounted bou
   assert.equal(context.run(projection, 'left\nQQ\nright'), null);
   assert.equal(context.run(projection, 'left\n\nQrght'), null);
   assert.equal(context.run({ ...projection, blocks: [{ to: 3 }, { from: 6 }] }, 'left\nQ\nright'), null);
+});
+
+test('140 Advanced plain heading edits keep their exact mounted root and refuse richer Markdown', () => {
+  const method = between(renderer, 'function advancedPlainParagraph(', 'function advancedHeadingListParagraph(');
+  const context = vm.createContext({
+    visualMermaid: { plainProse }, marked: { lexer: text => Lexer.lex(text, { gfm: true }) },
+    parseEmojis: text => text, normaliseReloadSnapshot: text => text.replace(/\r\n?/g, '\n'),
+    advancedMermaidParagraph: () => false,
+  });
+  vm.runInContext(`${method}\nglobalThis.run=advancedPlainParagraph;`, context);
+  const source = 'Before\n\n## Beginning checkpoint\n\nAfter', from = source.indexOf('##'), to = source.indexOf('\n\nAfter');
+  const heading = { type: 'heading', from, to, body: {} };
+  const projection = { source, blocks: [{ type: 'paragraph', from: 0, to: 6 }, heading,
+    { type: 'paragraph', from: to + 2, to: source.length }] };
+  const next = source.replace('checkpoint', 'checkpointQ');
+  assert.deepEqual({ ...context.run(projection, next) }, { block: heading, old: 'Beginning checkpoint',
+    text: 'Beginning checkpointQ', marker: '## ' });
+  assert.equal(context.run(projection, source.replace('checkpoint', 'checkpoint#')), null);
+  assert.equal(context.run(projection, source.replace('## ', '# ')), null);
+  assert.equal(context.run(projection, source.replace('checkpoint', 'checkpoint&#32;')), null);
+});
+
+test('140 Advanced plain prose rejects encoded entities but keeps Unicode literal', () => {
+  const method = between(renderer, 'function advancedPlainParagraph(', 'function advancedHeadingListParagraph(');
+  const context = vm.createContext({
+    visualMermaid: { plainProse }, marked: { lexer: text => Lexer.lex(text, { gfm: true }) },
+    parseEmojis: text => text, normaliseReloadSnapshot: text => text.replace(/\r\n?/g, '\n'),
+    advancedMermaidParagraph: () => false,
+  });
+  vm.runInContext(`${method}\nglobalThis.run=advancedPlainParagraph;`, context);
+  const source = 'Before\n\nAlpha\n\nAfter', from = source.indexOf('Alpha'), to = from + 5;
+  const block = { type: 'paragraph', from, to, body: {} };
+  const projection = { source, blocks: [{ type: 'paragraph', from: 0, to: 6 }, block,
+    { type: 'paragraph', from: to + 2, to: source.length }] };
+  assert.equal(context.run(projection, source.replace('Alpha', 'Alpha&#32;')), null);
+  assert.equal(context.run(projection, source.replace('Alpha', 'Alpha🙂')).text, 'Alpha🙂');
+});
+
+test('140 Advanced heading scroll rebases the inner text view without moving its ATX marker', () => {
+  const method = between(scroll, '  function preparePlainPreviewUpdate(', '  function normalizedRangeBoundary(');
+  const source = 'Before\n\n## Beginning checkpoint\n\nAfter';
+  const from = source.indexOf('##'), to = source.indexOf('\n\nAfter'), textStart = from + 3;
+  const body = { tagName: 'H2', textContent: 'Beginning checkpoint', innerHTML: 'Beginning checkpoint' };
+  const binding = { root: true, element: body, kind: 'heading', start: from, end: to, lines: [] };
+  const view = { at: offset => textStart + offset };
+  const group = { element: body, text: body.textContent, runs: [{ from: 0, display: body.textContent, view }], owners: [] };
+  const canonical = { outerHTML: '<h2>Beginning checkpointQ</h2>' };
+  const prior = { original: source, source, selection: 1, bindings: [binding], textGroups: [group],
+    captureGaps: [], editableTables: new Map(), warnings: new Set() };
+  const receipts = new WeakMap([[prior, { groups: [group], gaps: [] }]]);
+  const context = vm.createContext({
+    committed: prior, sourceTextReceipts: receipts, active: () => true, frozen: () => false, identity: () => 1,
+    editor: { value: source.replace('checkpoint', 'checkpointQ') }, Source: class { constructor(text) { this.source = text; } },
+    shiftedPreviewViews: new WeakMap(), readingBodies: new WeakMap(), textReceipts: new WeakMap(), invalidate() {},
+  });
+  vm.runInContext(`${method}\nglobalThis.run=preparePlainPreviewUpdate;`, context);
+  const apply = context.run(source, context.editor.value, body, from, to, 'Beginning checkpointQ', '## ');
+  assert.equal(typeof apply, 'function');
+  const result = apply(canonical);
+  assert.equal(result.prior, prior);
+  assert.equal(result.source.bindings[0].end, to + 1);
+  assert.equal(result.source.editableText[0].runs[0].view.at(0), textStart);
+  assert.equal(result.source.editableText[0].runs[0].view.at(1), textStart + 1);
+  assert.equal(result.source.editableText[0].canonical, canonical.outerHTML);
+});
+
+test('140 Advanced task Enter admits a loose mounted list and still refuses rich task content', () => {
+  const method = between(renderer, 'function advancedListEnter(', 'function advancedImageEdit(');
+  const raw = '- [x] Confirm the document opened in Reading.\n- [ ] Edit a nested list item and undo the change.\n- [ ] Follow the [middle link][middle].';
+  const source = raw + '\n\n[middle]: #middle-checkpoint', at = raw.indexOf('\n');
+  const rows = [{}, {}, {}], body = { matches: () => true, querySelectorAll: () => rows,
+    querySelector: () => null };
+  const projection = { blocks: [{ type: 'list', from: 0, to: raw.length, body }],
+    tableLinks: { middle: { href: '#middle-checkpoint', title: null } } };
+  const element = tagName => ({ tagName, children: [] });
+  const document = { createElement: () => {
+    const template = { content: { children: [] } };
+    Object.defineProperty(template, 'innerHTML', { set(html) {
+      const stack = [template.content];
+      for (const match of html.matchAll(/<(\/?)([a-z][\w-]*)\b[^>]*>/gi)) {
+        if (match[1]) { stack.pop(); continue; }
+        const node = element(match[2].toUpperCase());
+        stack.at(-1).children.push(node);
+        if (node.tagName !== 'INPUT') stack.push(node);
+      }
+      template.content.firstElementChild = template.content.children[0];
+    } });
+    return template;
+  } };
+  const lexes = [];
+  const marked = { lexer: text => { lexes.push(text); return Lexer.lex(text, { gfm: true }); }, parser: tokens => Parser.parse(tokens),
+    Lexer, defaults };
+  const context = vm.createContext({ marked, document, viewer: { contains: () => true }, sanitizeHtml: html => html,
+    normaliseReloadSnapshot: text => text.replace(/\r\n?/g, '\n'), parseEmojis: text => text });
+  vm.runInContext(`${method}\nglobalThis.run=advancedListEnter;`, context);
+  const result = context.run(projection, source, source.slice(0, at) + '\n' + source.slice(at));
+  assert.equal(result.replacement, true);
+  assert.equal(result.row, rows[0]);
+  assert.equal(result.end, raw.length + 1);
+  assert.ok(JSON.stringify(result.tokens.links).includes('middle-checkpoint'));
+  assert.equal(lexes.some(text => text === source), false);
+  body.querySelector = selector => selector.includes('pre') ? {} : null;
+  assert.equal(context.run(projection, source, source.slice(0, at) + '\n' + source.slice(at)), null);
+  body.querySelector = () => null;
+  const rich = raw.replace('Reading.', '[Reading].');
+  const richSource = rich + '\n\n[middle]: #middle-checkpoint';
+  const richProjection = { blocks: [{ type: 'list', from: 0, to: rich.length, body }] };
+  const richAt = rich.indexOf('\n');
+  assert.equal(context.run(richProjection, richSource, richSource.slice(0, richAt) + '\n' + richSource.slice(richAt)), null);
 });
 
 test('140 Advanced seam refuses nested list text and prose-before-image absorption', () => {

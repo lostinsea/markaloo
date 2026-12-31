@@ -721,7 +721,10 @@ function minimalSplice(from, original, replacement) {
     insert: replacement.slice(start, replacement.length - end) };
 }
 
-const plainLine = /^(?:&#32;)*[A-Za-z0-9][A-Za-z0-9 ,'.:;?()/-]*(?:&#32;)*$/;
+// Letters, combining marks and emoji are literal prose; ASCII Markdown
+// punctuation stays excluded so a local edit cannot create another token.
+const plainLine = /^(?:&#32;)*(?:[\p{L}\p{N}\p{Extended_Pictographic}])[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\uFE0E\uFE0F\u20E3 ,'.:;?()/-]*(?:&#32;)*$/u;
+export const plainProse = text => plainLine.test(text);
 const blankBefore = /(?:\r\n|\r(?!\n)|\n){2}$/;
 const blankAfter = /^(?:\r\n|\r(?!\n)|\n){2}/;
 const flatListLine = /^(?:[-+*]|\d{1,9}[.)])(?: [\p{L}\p{N}][\p{L}\p{N} ,.!?:;'()-]*(?:&#32;)*)?$/u;
@@ -2048,7 +2051,8 @@ export function createSession(source, {
       const candidate = source.slice(0, from) + insert + source.slice(to);
       const delta = insert.length - (to - from);
       const last = listLineEnd(source, record.to), nextEnd = last + delta;
-      const local = !fullValidation && !record.listText.split && blankBounded(source, at, last, true) &&
+      const local = !fullValidation && (!record.listText.split || listTextOnly(record.listText)) &&
+        blankBounded(source, at, last, true) &&
         !adjacentList(source, record, records[first - 1]) && !adjacentList(source, record, records[first + 1]) &&
         scan(candidate.slice(at, nextEnd) + (/^(?:\r\n|[\r\n])/.exec(candidate.slice(nextEnd))?.[0] ?? ''), record.listLinks);
       const parsed = local?.length === 1 && local[0].from === 0 &&
