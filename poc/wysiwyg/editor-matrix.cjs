@@ -82,9 +82,14 @@ function validateRegistry() {
           !Number.isInteger(policy.maxRoots) || policy.maxRoots < 0)) ||
         (item.nonMutatingOperations !== undefined && (!Array.isArray(item.nonMutatingOperations) ||
           item.nonMutatingOperations.some(label => typeof label !== 'string' || !label))) ||
+        (item.inputSequence !== undefined && (typeof item.inputSequence !== 'string' || !item.inputSequence.length)) ||
+        (item.diagnosticOperations !== undefined && (!Array.isArray(item.diagnosticOperations) ||
+          !item.diagnosticOperations.length || item.diagnosticOperations.some(label => typeof label !== 'string' || !label) ||
+          new Set(item.diagnosticOperations).size !== item.diagnosticOperations.length)) ||
         (item.performance === 'planned' && !item.blocker)) throw Error(`Invalid scenario: ${item.name}`);
     const operations = requiredOperations(item.name);
     if ((item.nonMutatingOperations || []).some(label => !operations.includes(label))) throw Error(`Unknown nonmutating operation: ${item.name}`);
+    if ((item.diagnosticOperations || []).some(label => operations.includes(label))) throw Error(`Diagnostic operation also gated: ${item.name}`);
     names.add(item.name);
   }
   if (Object.keys(registry.scenarioOperations).some(name => !names.has(name))) throw Error('Orphan operation registry entry');
@@ -269,6 +274,38 @@ function validPostMutationTarget(scenario, item) {
   return false;
 }
 
+function inputSequenceEvidence(row, scenario) {
+  const expected = scenario.inputSequence;
+  if (!expected) return { valid: true, failures: [] };
+  const samples = row.inputTiming;
+  const valid = Array.isArray(samples) && samples.length === [...expected].length &&
+    samples.every((item, index) => item?.data === [...expected][index] &&
+      item.key?.toLowerCase() === item.data.toLowerCase() &&
+      item.trusted === true && item.beforeTrusted === true &&
+      (item.boundary === 'beforeinput' && item.prevented === true || item.boundary === 'input' && item.inputTrusted === true) &&
+      [item.start, item.before, item.end, item.raf].every(Number.isFinite) &&
+      item.start <= item.before && item.before <= item.end && item.end <= item.raf);
+  if (!valid) return { valid: false, failures: [] };
+  const gate = registry.performancePolicies[scenario.performance];
+  return { valid: true, failures: samples.filter(item =>
+    item.end - item.start >= gate.outerLtMs || item.raf - item.start >= gate.rafLtMs) };
+}
+
+function diagnosticEvidence(row, scenario) {
+  const expected = scenario.diagnosticOperations || [];
+  const samples = row.diagnostics || [];
+  if (!expected.length && !samples.length) return { valid: true, measurements: [] };
+  if (!Array.isArray(samples) || samples.length !== expected.length) return { valid: false, measurements: [] };
+  const labels = samples.map(item => item.label);
+  if (expected.some(label => !labels.includes(label)) || new Set(labels).size !== labels.length) return { valid: false, measurements: [] };
+  const maxRoots = scenario.maxRoots ?? registry.performancePolicies[scenario.performance].maxRoots;
+  if (samples.some(item => [item.outer, item.mutation, item.raf, item.roots].some(value => !Number.isFinite(value) || value < 0) ||
+    item.roots > maxRoots || item.mutationTimeout === true || item.timeout === true ||
+    item.targetMounted !== true || item.target !== true || item.hit !== true ||
+    !Number.isFinite(item.targetMutation) || item.targetMutation < 0)) return { valid: false, measurements: [] };
+  return { valid: true, measurements: samples };
+}
+
 function assess(row, processCode, scenario) {
   const result = { functional: 'FAIL', performance: 'BLOCKED', status: 'FAIL', reasons: [] };
   if (row?.name === scenario.name && row.status === 'FAIL' && row.functionalVerified === true &&
@@ -292,6 +329,12 @@ function assess(row, processCode, scenario) {
   }
   const gate = registry.performancePolicies[scenario.performance];
   const maxRoots = scenario.maxRoots ?? gate.maxRoots;
+  const input = inputSequenceEvidence(row, scenario), diagnostics = diagnosticEvidence(row, scenario);
+  if (!input.valid || !diagnostics.valid) {
+    result.status = 'BLOCKED';
+    result.reasons.push(!input.valid ? 'Trusted per-input timing evidence incomplete or mismatched' : 'Diagnostic operation evidence incomplete or mismatched');
+    return result;
+  }
   if (measurements.some(item => item.rootLimit !== null &&
       (!Number.isInteger(item.rootLimit) || item.rootLimit < 0 || item.rootLimit > maxRoots))) {
     result.status = 'BLOCKED';
@@ -301,9 +344,9 @@ function assess(row, processCode, scenario) {
   const failures = measurements.filter(item => item.outer >= gate.outerLtMs || item.raf >= gate.rafLtMs ||
     item.roots > (item.rootLimit ?? maxRoots) || item.mutationTimeout === true ||
     (item.mutationRequired && Number.isFinite(item.targetMutation) && item.targetMutation >= gate.outerLtMs));
-  if (failures.length) {
+  if (failures.length || input.failures.length) {
     result.performance = result.status = 'FAIL';
-    result.reasons.push(`${failures.length} timing/mutation gate failure(s)`);
+    result.reasons.push(`${failures.length} timing/mutation gate failure(s); ${input.failures.length} trusted input timing gate failure(s)`);
     return result;
   }
   const expected = requiredOperations(scenario.name);
@@ -380,6 +423,8 @@ function markdown(report) {
     lines.push(`### ${item.name} @ ${item.zoom}%`, '', `Oracle: ${item.oracle}`, '',
       `Gate: ${registry.performancePolicies[item.policy].description} Root limit: ${item.maxRoots}.`, '');
     lines.push(`Required operations: ${item.operations.join(', ')}.`, '');
+    if (item.diagnosticOperations?.length) lines.push(`Diagnostic only (not a gated operation): ${item.diagnosticOperations.join(', ')}. The sequence contains separate trusted inputs; aggregate driver and RAF wall time includes the sequence, while each keydown-to-handled-beforeinput (or emitted input) and double-RAF interval remains gated independently.`, '');
+    if (item.inputSequence) lines.push(`Trusted input sequence: ${item.inputSequence} (including spaces).`, '');
     if (item.nonMutatingOperations?.length) lines.push(`No viewer mutation required for: ${item.nonMutatingOperations.join(', ')}.`, '');
     if (item.reasons.length) lines.push(`Reason: ${item.reasons.map(safe).join('; ')}`, '');
     const methods = [...new Set(item.runs.map(run => run.inputMethod).filter(Boolean))];
@@ -390,6 +435,15 @@ function markdown(report) {
       for (const group of item.stats) {
         const format = metric => `${metric.p50}/${metric.p95}/${metric.max}`;
         lines.push(`| ${group.phase} | ${safe(group.label)} | ${group.stats.outer.n} | ${format(group.stats.outer)} | ${format(group.stats.mutation)} | ${format(group.stats.anyMutation)} | ${format(group.stats.targetMutation)} | ${format(group.stats.raf)} | ${format(group.stats.roots)} |`);
+      }
+      lines.push('');
+    }
+    if (item.diagnosticOperations?.length) {
+      lines.push('| Phase | Diagnostic aggregate | n | Outer p50/p95/max ms | RAF p50/p95/max ms | Roots p50/p95/max |',
+        '| --- | --- | ---: | --- | --- | --- |');
+      for (const group of summaries(item.runs.map(run => ({ ...run, measurements: run.diagnostics || [] })))) {
+        const format = metric => `${metric.p50}/${metric.p95}/${metric.max}`;
+        lines.push(`| ${group.phase} | ${safe(group.label)} | ${group.stats.outer.n} | ${format(group.stats.outer)} | ${format(group.stats.raf)} | ${format(group.stats.roots)} |`);
       }
       lines.push('');
     }
@@ -626,6 +680,8 @@ async function run(config, selected) {
       zoom, policy: scenario.performance, maxRoots: scenario.maxRoots ?? registry.performancePolicies[scenario.performance].maxRoots,
       operations: requiredOperations(scenario.name),
       nonMutatingOperations: scenario.nonMutatingOperations || [],
+      diagnosticOperations: scenario.diagnosticOperations || [],
+      inputSequence: scenario.inputSequence || null,
       status: 'BLOCKED', functional: 'BLOCKED', performance: 'BLOCKED',
       reasons: scenario.blocker ? [scenario.blocker] : [], runs: [], stats: []
     })))
@@ -691,6 +747,8 @@ async function run(config, selected) {
             }
             if (row) {
               record.measurements = extract(row).measurements;
+              if (row.inputTiming) record.inputTiming = row.inputTiming;
+              if (row.diagnostics) record.diagnostics = row.diagnostics;
               if (row.inputMethod) record.inputMethod = row.inputMethod;
               if (row.prime) record.prime = row.prime;
             }

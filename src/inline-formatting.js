@@ -58,7 +58,9 @@ window.MarkalooInlineFormatting = (() => {
   const inlineTags = new Set(['A', 'B', 'STRONG', 'I', 'EM', 'DEL', 'S', 'CODE', 'SPAN',
     'SUB', 'SUP', 'BR', 'IMG', 'KBD', 'MARK', 'U', 'SMALL', 'ABBR', 'Q', 'CITE']);
   const cellListTags = new Set(['UL', 'OL', 'LI']);
-  const isCellList = node => node?.tagName === 'UL' || node?.tagName === 'OL';
+  // The witness copy is a template-root DocumentFragment. Text nodes can
+  // sit between the list and BR after a browser normalization between keys.
+  const isCellList = node => node?.nodeName === 'UL' || node?.nodeName === 'OL';
   const orderedOpening = /^<ol start="([1-9]\d{0,8})">$/;
   function cellListOrder(node, attributes = [...node.attributes].map(attr => [attr.name, attr.value])) {
     if (!attributes.length) return 1;
@@ -1389,7 +1391,9 @@ window.MarkalooInlineFormatting = (() => {
     const insertionBreak = boundary || br;
     const listBoundary = group === top && group.children.find(child =>
       child.copy.nodeName === 'BR' && child.start === start && child.end === start + 2 &&
-      cellBreak(child.fragment) && child.copy.previousSibling && isCellList(child.copy.previousSibling));
+      cellBreak(child.fragment) && child.copy.previousSibling &&
+      (isCellList(child.copy.previousSibling) || child.copy.previousSibling.nodeType === Node.TEXT_NODE &&
+        !child.copy.previousSibling.data.trim() && isCellList(child.copy.previousSibling.previousSibling)));
     if (type === 'insertText' && (!data || !data.isWellFormed() || /[\r\n]/.test(data))) return null;
     let node, from, to, newSource, caretNode, caretOffset;
     if (placeholder && group === item && start === end && (start === br.start || start === br.end) &&

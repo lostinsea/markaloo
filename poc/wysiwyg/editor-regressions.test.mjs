@@ -156,6 +156,23 @@ test('140 former empty list boundary retains a real BR before trailing prose and
   assert.equal(context.run({root,top:{copy:root,children:[wrong]},groups:[]},10,10,'insertText','Q',()=> 'Q'),null);
 });
 
+test('140 former empty list boundary survives a normalized whitespace node between list and BR', () => {
+  const context=vm.createContext({Node:{TEXT_NODE:3,ELEMENT_NODE:1},isCellList:node=>node?.nodeName==='UL',
+    cellBreak:fragment=>fragment?.tag==='BR',visualFrameSource:fragment=>({from:fragment.from,to:fragment.to})});
+  vm.runInContext(`${whole}\nglobalThis.run=planVisualCellInput;`,context);
+  const doc={createTextNode:data=>({nodeType:3,data}),createRange:()=>{const r={collapse(){},setStart(n,o){this.startContainer=n;this.startOffset=o;}};return r;}};
+  const root={ownerDocument:doc,childNodes:[],normalize(){}};
+  const list={nodeName:'UL'},space={nodeType:3,nodeName:'#text',data:' ',previousSibling:list},br={nodeName:'BR',previousSibling:space,parentNode:root};
+  const boundary={copy:br,start:10,end:12,fragment:{tag:'BR',from:8,to:12}};
+  root.childNodes=[list,space,br];
+  br.before=node=>{root.childNodes.splice(root.childNodes.indexOf(br),0,node);node.parentNode=root;};
+  const shape={root,top:{copy:root,children:[boundary]},groups:[]};
+  const result=context.run(shape,10,10,'insertText','Trying to type here',()=> 'Trying to type here');
+  assert.equal(result.from,8);assert.equal(result.to,8);
+  assert.equal(root.childNodes[2].data,'Trying to type here');
+  assert.equal(root.childNodes[3],br);
+});
+
 test('140 sole empty list unwrap places caret after BR when no preceding list remains', () => {
   const method=between(formatting,'  function changeCellList(','  function escapeCellListLinkClosers(');
   assert.ok(method.includes('const afterBreak = afterEmpty && !(node.previousSibling && isCellList(node.previousSibling));'));

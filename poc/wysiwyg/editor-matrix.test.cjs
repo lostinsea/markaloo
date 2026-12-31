@@ -90,11 +90,47 @@ test('first duplicate table R1 is a permanent native matrix case', () => {
   assert.equal(item.maxRoots, 0);
   assert.deepEqual(registry.scenarioOperations[item.name], ['type']);
   assert.deepEqual(registry.scenarioOperations['table-middle-empty-r1-second'], ['type']);
+  assert.deepEqual(item.diagnosticOperations, ['remaining']);
+  assert.equal(item.inputSequence, 'Trying to type here');
   const source = fs.readFileSync(path.join(__dirname, 'editor-eight.cjs'), 'utf8');
   assert.match(source, /table-middle-empty-r1/);
   assert.match(source, /for\(const index of \[0,1\]\)/);
   assert.match(source, /querySelectorAll\("table"\)\[\$\{index\}\]\.rows\[1\]\.cells\[2\]/);
   assert.match(source, /Trying to type here/);
+  assert.match(source, /button:'left',buttons:1/);
+  assert.match(source, /row\.press=await cellState\(\)/);
+  assert.match(source, /row\.diagnostics=\[compact\(rest\)\]/);
+  assert.match(source, /requestAnimationFrame\(\(\)=>requestAnimationFrame\(\(\)=>item\.raf=performance\.now\(\)\)\)/);
+  assert.match(source, /type==='beforeinput'&&!e\.defaultPrevented/);
+});
+
+test('R1 gates every trusted key and retains its aggregate as diagnostic only', () => {
+  const item = registry.scenarios.find(entry => entry.name === 'table-middle-empty-r1');
+  const second = registry.scenarios.find(entry => entry.name === 'table-middle-empty-r1-second');
+  const sequence = [...item.inputSequence];
+  const inputs = sequence.map((data, index) => ({ key: data.toLowerCase(), data, trusted: true, beforeTrusted: true, boundary: 'beforeinput', prevented: true,
+    start: index * 100, before: index * 100 + 1, end: index * 100 + 2, raf: index * 100 + 18 }));
+  const row = { name: item.name, status: 'PASS', steps: [{ ...sample, label: 'type' }], inputTiming: inputs,
+    diagnostics: [{ ...sample, label: 'remaining', outer: 1900, raf: 1800 }] };
+  assert.equal(matrix.assess(row, 0, item).status, 'PASS');
+  assert.equal(matrix.assess({ ...row, name: second.name }, 0, second).status, 'PASS');
+  assert.equal(matrix.assess({ ...row, steps: [{ ...sample, label: 'type', outer: 1000 }] }, 0, item).performance, 'FAIL');
+  assert.equal(matrix.assess({ ...row, inputTiming: inputs.map((input, i) => i === 18 ? { ...input, end: input.start + 1000, raf: input.start + 1001 } : input) }, 0, item).performance, 'FAIL');
+  assert.equal(matrix.assess({ ...row, inputTiming: inputs.map((input, i) => i === 18 ? { ...input, raf: input.start + 1000 } : input) }, 0, item).performance, 'FAIL');
+  assert.equal(matrix.assess({ ...row, inputTiming: inputs.map((input, i) => i === 4 ? { ...input, trusted: false } : input) }, 0, item).status, 'BLOCKED');
+  assert.equal(matrix.assess({ ...row, inputTiming: inputs.map((input, i) => i === 4 ? { ...input, prevented: false } : input) }, 0, item).status, 'BLOCKED');
+  assert.equal(matrix.assess({ ...row, inputTiming: inputs.map((input, i) => i === 4 ? { ...input, boundary: 'input', inputTrusted: true } : input) }, 0, item).status, 'PASS');
+  assert.equal(matrix.assess({ ...row, inputTiming: inputs.slice(1) }, 0, item).status, 'BLOCKED');
+  assert.equal(matrix.assess({ ...row, inputTiming: inputs.map((input, i) => i === 6 ? { ...input, data: 'x' } : input) }, 0, item).status, 'BLOCKED');
+  assert.equal(matrix.assess({ ...row, diagnostics: [] }, 0, item).status, 'BLOCKED');
+  assert.equal(matrix.assess({ ...row, diagnostics: [{ ...row.diagnostics[0], roots: 1 }] }, 0, item).status, 'BLOCKED');
+  const entry = { name: item.name, zoom: 140, family: item.family, location: item.location, oracle: item.oracle,
+    policy: item.performance, maxRoots: 0, operations: ['type'], diagnosticOperations: item.diagnosticOperations, inputSequence: item.inputSequence,
+    reasons: [], stats: [], runs: [{ phase: 'cold', repeat: 1, inputTiming: inputs, diagnostics: row.diagnostics }] };
+  const report = { status: 'PASS', config: { zooms: [140], repeats: 1 }, entries: [entry] };
+  assert.match(matrix.markdown(report), /Diagnostic only \(not a gated operation\): remaining/);
+  assert.match(matrix.markdown(report), /1900\/1900\/1900/);
+  assert.match(matrix.markdown(report), /1800\/1800\/1800/);
 });
 
 test('explicit target waits past unrelated mutation', async () => {

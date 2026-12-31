@@ -92,6 +92,18 @@ timeout is a missing target, not a successful timing. These are DOM/RAF
 timings, not compositor-paint claims. CI's hosted Windows timings are not
 interchangeable with an offline Sandbox or a physical-device measurement.
 
+The R1 duplicate-table variants separately time the first key and every
+subsequent trusted input from `keydown` to the handled `beforeinput` (or an
+emitted `input`) and to a double RAF. The Visual editor deliberately prevents
+the native `beforeinput` and applies the edit itself, so Chromium does not emit
+`input` for this path; the document-bubble `beforeinput` is recorded after
+the viewer handler and must confirm `defaultPrevented`. All
+individual inputs retain the 1000 ms gate. The `remaining` diagnostic retains
+the 18-key aggregate wall/RAF timing and viewer-root count in the row and
+matrix JSON/Markdown; it is not a gated single interaction, because it spans
+18 separate key events and includes sequential driver overhead. The aggregate
+must still prove its mounted target and zero roots.
+
 ## Growing the matrix
 
 Add a stable ID to the register, give it an exact target and functional
