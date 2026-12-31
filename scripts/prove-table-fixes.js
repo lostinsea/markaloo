@@ -96,6 +96,12 @@ const presentationPositionChecks = [
 ];
 const EDITOR_140_SOURCE_TEST = path.join(ROOT, "poc", "wysiwyg", "editor-regressions.test.mjs");
 const EDITOR_140_SOURCE_SUITE = "visual:editor-140-source";
+const EDITOR_R1_BOUNDARY_SUITE = "visual:editor-r1-boundary";
+const editorR1BoundaryChecks = [
+  /^140 former empty list boundary survives a normalized whitespace node between list and BR$/,
+  /^140 former empty list boundary retains a real BR before trailing prose and refuses unrelated breaks$/,
+  /^140 typing at former empty list boundary inserts before its BR and trailing prose$/,
+];
 const HISTORY_REBIND_TEST = path.join(ROOT, "poc", "wysiwyg", "history-rebind.test.cjs");
 const HISTORY_REBIND_SUITE = "test:visual-history-rebind";
 const historyRebindChecks = [
@@ -5123,6 +5129,15 @@ const REVERTS = [
     mustPass: [/^main table Bullet off then typing stays outside the list without a banner$/,
       /^main table Bullet off then typing retains the formatted caret without a banner$/],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
+  },
+  {
+    id: "VISUAL-TABLE-R1-NORMALIZED-BOUNDARY",
+    what: "refuse a former empty table list boundary when a normalized whitespace node precedes its authored BR",
+    file: path.join(ROOT, "src", "inline-formatting.js"), suite: EDITOR_R1_BOUNDARY_SUITE,
+    from: "(isCellList(child.copy.previousSibling) || child.copy.previousSibling.nodeType === Node.TEXT_NODE &&\n        !child.copy.previousSibling.data.trim() && isCellList(child.copy.previousSibling.previousSibling))",
+    to: "isCellList(child.copy.previousSibling)",
+    expect: [editorR1BoundaryChecks[0]], mustPass: editorR1BoundaryChecks.slice(1),
+    requireMustPassAssertions: true, requireExactFailures: true,
   },
   {
     id: "VISUAL-TABLE-LIST-MARKDOWN-SUFFIX",
@@ -36520,6 +36535,9 @@ function runSuite(suite) {
   if (suite === EDITOR_140_SOURCE_SUITE) {
     return runNodeFixtureProofs(EDITOR_140_SOURCE_TEST, editor140SourceChecks.map(check => check.source).join("|"), editor140SourceChecks);
   }
+  if (suite === EDITOR_R1_BOUNDARY_SUITE) {
+    return runNodeFixtureProofs(EDITOR_140_SOURCE_TEST, editorR1BoundaryChecks.map(check => check.source).join("|"), editorR1BoundaryChecks);
+  }
   if (suite === HISTORY_REBIND_SUITE) {
     return runNodeFixtureProofs(HISTORY_REBIND_TEST, historyRebindChecks.map(check => check.source).join("|"), historyRebindChecks);
   }
@@ -38352,7 +38370,7 @@ function proveSuiteNames() {
         return r.suite !== PROFILE_FIXTURE_SUITE && r.suite !== MOUNTED_INPUT_FIXTURE_SUITE && r.suite !== SPLIT_JOIN_INPUT_SUITE &&
           r.suite !== COLD_AUTHORITY_SUITE &&
           r.suite !== LIST_FINAL_INPUT_SUITE && r.suite !== LIST_TOGGLE_SUITE && r.suite !== PRESENTATION_POSITION_SUITE &&
-          r.suite !== EDITOR_140_SOURCE_SUITE &&
+          r.suite !== EDITOR_140_SOURCE_SUITE && r.suite !== EDITOR_R1_BOUNDARY_SUITE &&
           r.suite !== STARTUP_CONSOLE_SUITE &&
           !declared.has(r.suite) && !VIRTUAL_SUITES[r.suite];
       }).map((r) => `${r.id} -> ${r.suite}`),
