@@ -1049,6 +1049,8 @@ for(const index of [0,1]) cases.set(index===0?'table-middle-empty-r1':'table-mid
   assert.equal(await exact(),before.replace(anchor,'</ul>Trying&#32;to&#32;type&#32;her<br> 03, review state pending'));
   await click(control('redo'));await ready();
   assert.equal(await exact(),row.source);
+  row.manualPolicy=await page(`(()=>{const e=${target},table=e.closest('table'),hadCell=e.classList.contains('nowrap-col'),hadTable=table.classList.contains('table-manually-sized');e.classList.add('nowrap-col');table.classList.add('table-manually-sized');const before=getComputedStyle(e).whiteSpace;e.focus({preventScroll:true});const after=getComputedStyle(e).whiteSpace;if(!hadCell)e.classList.remove('nowrap-col');if(!hadTable)table.classList.remove('table-manually-sized');return {before,after};})()`);
+  assert.deepEqual(row.manualPolicy,{before:'normal',after:'normal'});
 });
 cases.set('physical-r1-sole',async row=>{
   row.steps=[];await physicalMonitor();

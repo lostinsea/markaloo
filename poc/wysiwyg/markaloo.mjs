@@ -555,11 +555,7 @@ export function createSurface(viewer, callbacks) {
     verticalArrow = null;
     focusTableInput(null);
     for (const table of keyboardTables.keys()) retireKeyboardTable(table);
-    for (const table of visualTables) {
-      table.removeAttribute('data-wysiwyg-table');
-      callbacks.noteAttribute(table, 'data-wysiwyg-table');
-    }
-    visualTables.clear();
+    for (const table of visualTables) unmarkVisualTable(table);
     if (failed) warningFocus = null;
     fieldHistoryCaret = null;
     releaseCodeFocus?.();
@@ -2731,6 +2727,14 @@ export function createSurface(viewer, callbacks) {
     table.setAttribute('data-wysiwyg-table', '');
     callbacks.noteAttribute(table, 'data-wysiwyg-table');
   }
+  function unmarkVisualTable(table) {
+    if (!visualTables.delete(table)) return;
+    table.removeAttribute('data-wysiwyg-table');
+    callbacks.noteAttribute(table, 'data-wysiwyg-table');
+  }
+  function pruneVisualTables() {
+    for (const table of visualTables) if (!viewer.contains(table)) unmarkVisualTable(table);
+  }
   function addKeyboardTable(table) {
     if (keyboardTables.has(table)) return;
     const cell = table.querySelector('th,td');
@@ -3708,6 +3712,7 @@ export function createSurface(viewer, callbacks) {
         for (const table of keyboardTables.keys()) {
           if (!viewer.contains(table)) retireKeyboardTable(table);
         }
+        pruneVisualTables();
         const table = projected.blocks.find(block => block.from === range.from && block.type === 'table')?.body;
         if (table) { markVisualTable(table); addKeyboardTable(table); }
       }
@@ -3860,6 +3865,7 @@ export function createSurface(viewer, callbacks) {
         }
       }
       mapping = rendered;
+      pruneVisualTables();
       for (const entry of rendered.blocks) {
         const block = blocks.get(entry.from);
         if (!block || block.to !== entry.to) continue;

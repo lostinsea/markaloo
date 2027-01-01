@@ -44,7 +44,7 @@ test('140 editor source controls remain independently executable', () => {
 });
 
 test('R1 table cells retain identical whitespace before and after editable focus', () => {
-  const selector='table[data-wysiwyg-table] > :is(thead, tbody, tfoot) > tr > :is(td, th):not(:has(pre))';
+  const selector='table[data-wysiwyg-table]:not(.table-manually-sized) > :is(thead, tbody, tfoot) > tr > :is(td, th):not(:has(pre))';
   const from=visualCss.indexOf(selector);
   assert.ok(from>=0);
   assert.match(visualCss.slice(from,visualCss.indexOf('}',from)+1),/white-space: break-spaces/);
@@ -54,15 +54,34 @@ test('R1 table cells retain identical whitespace before and after editable focus
   assert.match(surface,/if \(entry\.type === 'table' && block\.kind === 'Table'\) markVisualTable\(entry\.body\)/);
   assert.match(surface,/table\.setAttribute\('data-wysiwyg-table', ''\)/);
   assert.match(surface,/table\.removeAttribute\('data-wysiwyg-table'\)/);
+  assert.match(surface,/if \(!visualTables\.delete\(table\)\) return/);
+  assert.match(surface,/for \(const table of visualTables\) if \(!viewer\.contains\(table\)\) unmarkVisualTable\(table\)/);
 });
 
 test('R1 mapped nowrap policy survives focus and raw HTML tables stay unmarked', () => {
   assert.match(visualCss,/:not\(code, td, th\)\[contenteditable="true"\]/);
-  assert.match(visualCss,/table\[data-wysiwyg-table\]:not\(\.wrap-anyway\)[^{]+\{\s*white-space: pre;/);
+  assert.match(visualCss,/table\[data-wysiwyg-table\]:not\(\.wrap-anyway, \.table-manually-sized\)[^{]+\{\s*white-space: pre;/);
+  assert.match(visualCss,/table\[data-wysiwyg-table\]:not\(\.table-manually-sized\)[^{]+\{\s*white-space: break-spaces;/);
   assert.match(visualCss,/table\[data-wysiwyg-table\]\.wrap-anyway[^{]+\{\s*white-space: normal;/);
   assert.doesNotMatch(visualCss,/>\s*#viewer\s+:is\(td, th\):not\(:has\(pre\)\)/);
   assert.match(surface,/if \(entry\.type === 'table'\) \{\s*if \(block\.kind === 'Table'\) markVisualTable\(root\)/);
   assert.match(surface,/if \(table\) \{ markVisualTable\(table\); addKeyboardTable\(table\); \}/);
+});
+
+test('R1 detached contextual tables are released but mounted replacements stay marked', () => {
+  const method=between(surface,'  function unmarkVisualTable(','  function addKeyboardTable(');
+  const marked=new Set(),notes=[];
+  const old={removeAttribute:(name)=>notes.push(['old',name])},live={removeAttribute:(name)=>notes.push(['live',name])};
+  marked.add(old);marked.add(live);
+  const context=vm.createContext({visualTables:marked,viewer:{contains:table=>table===live},
+    callbacks:{noteAttribute:(table,name)=>notes.push([table===old?'old-note':'live-note',name])}});
+  vm.runInContext(`${method}\nglobalThis.run=pruneVisualTables;globalThis.unmark=unmarkVisualTable;`,context);
+  context.run();
+  assert.equal(marked.has(old),false);assert.equal(marked.has(live),true);
+  assert.deepEqual(notes,[['old','data-wysiwyg-table'],['old-note','data-wysiwyg-table']]);
+  context.unmark(old);
+  assert.equal(notes.length,2);
+  assert.match(surface,/for \(const table of keyboardTables\.keys\(\)\) \{\s*if \(!viewer\.contains\(table\)\) retireKeyboardTable\(table\);\s*\}\s*pruneVisualTables\(\)/);
 });
 
 test('140 word double-click selects painted text but not table padding', () => {
