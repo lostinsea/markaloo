@@ -135,7 +135,7 @@ test('first duplicate table R1 is a permanent native matrix case', () => {
   assert.match(source, /querySelectorAll\("table"\)\[\$\{index\}\]\.rows\[1\]\.cells\[2\]/);
   assert.match(source, /Trying to type here/);
   assert.match(source, /button:'left',buttons:1/);
-  assert.match(source, /row\.press=await cellState\(\)/);
+  assert.match(source, /row\.press=attempt\.press/);
   assert.match(source, /row\.diagnostics=\[compact\(rest\)\]/);
   assert.match(source, /requestAnimationFrame\(\(\)=>requestAnimationFrame\(\(\)=>item\.raf=performance\.now\(\)\)\)/);
   assert.match(source, /type==='beforeinput'&&!e\.defaultPrevented/);
@@ -148,7 +148,7 @@ test('R1 calibrates trusted glyph endpoints without relaxing exact selection', (
   const from=original.indexOf('const page = async expression => {'),end=original.indexOf('\n};',from)+3;
   assert.ok(from>=0&&end>from);
   const code=(original.slice(0,from)+'const page = expression => globalThis.fakePage(expression);'+original.slice(end))
-    .replace('main().catch(e=>{console.error(e);process.exitCode=1;});','globalThis.probe=r1DragPoint;');
+    .replace('main().catch(e=>{console.error(e);process.exitCode=1;});','globalThis.probe=r1DragPoint;globalThis.candidates=r1DragCandidates;globalThis.button=r1DragButton;');
   let expression;
   const context={require,__dirname,process,console,setTimeout,clearTimeout,Buffer,fakePage:async value=>{expression=value;return 'probe';}};
   vm.runInNewContext(code,context,{filename:file});
@@ -170,7 +170,13 @@ test('R1 calibrates trusted glyph endpoints without relaxing exact selection', (
     const hostedStart=await run(false,true),hostedEnd=await run(true,true);
     assert.equal(hostedStart.chosen.offset,19);assert.equal(hostedEnd.chosen.offset,24);
     assert.ok(hostedStart.chosen.delta>=-2);assert.ok(hostedEnd.chosen.delta<=0);
-    assert.match(original,/assert\.equal\(row\.selection\.selection,'field'/);
+    const candidates=context.candidates(hostedStart,hostedEnd);
+    assert.ok(candidates.length>0);
+    assert.equal(candidates[0].a.offset,19);assert.equal(candidates[0].b.offset,24);
+    assert.equal(context.button(0),'left');assert.equal(context.button(1),'none');
+    assert.match(original,/row\.selection\?\.selection,'field'/);
+    assert.match(original,/getSelection\(\)\.removeAllRanges\(\)/);
+    assert.match(original,/y=Math\.round\(g\.top\+g\.height\/2\)/);
   })();
 });
 
