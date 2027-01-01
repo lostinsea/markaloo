@@ -988,6 +988,9 @@ for(const index of [0,1]) cases.set(index===0?'table-middle-empty-r1':'table-mid
   const start=old.indexOf('field'),end=start+5;
   row.initial=await page(`(()=>{const e=${target};return {active:document.activeElement===e,editable:e.isContentEditable,whiteSpace:getComputedStyle(e).whiteSpace};})()`);
   assert.deepEqual(row.initial,{active:false,editable:false,whiteSpace:'break-spaces'});
+  row.tablePolicy=await page(`(()=>{const mapped=${target}.closest('table'),raw=[...viewer.querySelectorAll('table')].find(t=>t.textContent.includes('Raw HTML')),cell=raw?.querySelector('td');return {mapped:mapped.hasAttribute('data-wysiwyg-table'),raw:!!raw,rawMarked:raw?.hasAttribute('data-wysiwyg-table'),rawWhitespace:cell&&getComputedStyle(cell).whiteSpace,rawNowrap:cell?.classList.contains('nowrap-col'),rawWrapAnyway:raw?.classList.contains('wrap-anyway')};})()`);
+  assert.equal(row.tablePolicy.mapped,true);assert.equal(row.tablePolicy.raw,true);assert.equal(row.tablePolicy.rawMarked,false);
+  assert.equal(row.tablePolicy.rawWhitespace,row.tablePolicy.rawNowrap&&!row.tablePolicy.rawWrapAnyway?'nowrap':'normal');
   const startGlyph=await r1DragPoint(target,start),endGlyph=await r1DragPoint(target,end,true);
   row.glyphs={start:startGlyph,end:endGlyph};
   const a=startGlyph.chosen,b=endGlyph.chosen;

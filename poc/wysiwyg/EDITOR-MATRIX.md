@@ -115,6 +115,9 @@ Chromium's `none` button convention with `buttons:1`. The drag y coordinate
 uses the glyph itself: a collapsed boundary before a wrapped word can report
 the prior line. Visual table cells preserve `break-spaces` before and after
 focus so Chromium cannot move the word at pointerdown.
+The rule is limited to mapped Markdown tables. Raw HTML tables retain their
+own whitespace; nowrap columns retain nowrap (`pre` while editable), with the
+existing `wrap-anyway` fallback kept at `normal`.
 The empty bullet/numbered cases prove the exact mounted text endpoint before
 trusted Enter. Hosted narrow viewports can wrap the label so End reaches a
 visual line end; setup then restores the authored end explicitly and records

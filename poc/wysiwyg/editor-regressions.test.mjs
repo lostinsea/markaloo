@@ -44,12 +44,25 @@ test('140 editor source controls remain independently executable', () => {
 });
 
 test('R1 table cells retain identical whitespace before and after editable focus', () => {
-  const selector='.content-wrapper:has(> #wysiwyg-surface:not([hidden])) > #viewer :is(td, th):not(:has(pre))';
+  const selector='table[data-wysiwyg-table] > :is(thead, tbody, tfoot) > tr > :is(td, th):not(:has(pre))';
   const from=visualCss.indexOf(selector);
   assert.ok(from>=0);
   assert.match(visualCss.slice(from,visualCss.indexOf('}',from)+1),/white-space: break-spaces/);
   assert.doesNotMatch(selector,/\[contenteditable/);
   assert.match(visualCss,/Native anchoring can jump to the bottom of a tall table/);
+  assert.match(surface,/if \(block\.kind === 'Table'\) markVisualTable\(root\)/);
+  assert.match(surface,/if \(entry\.type === 'table' && block\.kind === 'Table'\) markVisualTable\(entry\.body\)/);
+  assert.match(surface,/table\.setAttribute\('data-wysiwyg-table', ''\)/);
+  assert.match(surface,/table\.removeAttribute\('data-wysiwyg-table'\)/);
+});
+
+test('R1 mapped nowrap policy survives focus and raw HTML tables stay unmarked', () => {
+  assert.match(visualCss,/:not\(code, td, th\)\[contenteditable="true"\]/);
+  assert.match(visualCss,/table\[data-wysiwyg-table\]:not\(\.wrap-anyway\)[^{]+\{\s*white-space: pre;/);
+  assert.match(visualCss,/table\[data-wysiwyg-table\]\.wrap-anyway[^{]+\{\s*white-space: normal;/);
+  assert.doesNotMatch(visualCss,/>\s*#viewer\s+:is\(td, th\):not\(:has\(pre\)\)/);
+  assert.match(surface,/if \(entry\.type === 'table'\) \{\s*if \(block\.kind === 'Table'\) markVisualTable\(root\)/);
+  assert.match(surface,/if \(table\) \{ markVisualTable\(table\); addKeyboardTable\(table\); \}/);
 });
 
 test('140 word double-click selects painted text but not table padding', () => {

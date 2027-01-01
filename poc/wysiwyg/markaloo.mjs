@@ -555,6 +555,11 @@ export function createSurface(viewer, callbacks) {
     verticalArrow = null;
     focusTableInput(null);
     for (const table of keyboardTables.keys()) retireKeyboardTable(table);
+    for (const table of visualTables) {
+      table.removeAttribute('data-wysiwyg-table');
+      callbacks.noteAttribute(table, 'data-wysiwyg-table');
+    }
+    visualTables.clear();
     if (failed) warningFocus = null;
     fieldHistoryCaret = null;
     releaseCodeFocus?.();
@@ -881,7 +886,10 @@ export function createSurface(viewer, callbacks) {
         bindListText(root, block);
         continue;
       }
-      if (entry.type === 'table') addKeyboardTable(root);
+      if (entry.type === 'table') {
+        if (block.kind === 'Table') markVisualTable(root);
+        addKeyboardTable(root);
+      }
       if (block.kind === 'Image' && root.tagName === 'P') {
         const images = root.querySelectorAll('img');
         const image = images.length === 1 && images[0];
@@ -2715,7 +2723,14 @@ export function createSurface(viewer, callbacks) {
 
   const tableControls = new Map();
   const keyboardTables = new Map();
+  const visualTables = new Set();
   let tableInput;
+  function markVisualTable(table) {
+    if (table.tagName !== 'TABLE' || visualTables.has(table)) return;
+    visualTables.add(table);
+    table.setAttribute('data-wysiwyg-table', '');
+    callbacks.noteAttribute(table, 'data-wysiwyg-table');
+  }
   function addKeyboardTable(table) {
     if (keyboardTables.has(table)) return;
     const cell = table.querySelector('th,td');
@@ -3694,7 +3709,7 @@ export function createSurface(viewer, callbacks) {
           if (!viewer.contains(table)) retireKeyboardTable(table);
         }
         const table = projected.blocks.find(block => block.from === range.from && block.type === 'table')?.body;
-        if (table) addKeyboardTable(table);
+        if (table) { markVisualTable(table); addKeyboardTable(table); }
       }
       rebaseBindings(updates);
       contextTarget = null;
@@ -3850,6 +3865,7 @@ export function createSurface(viewer, callbacks) {
         if (!block || block.to !== entry.to) continue;
         // A list replay can replace prose/code bodies too; leaving their old
         // hosts detached makes native typing silently return before submission.
+        if (entry.type === 'table' && block.kind === 'Table') markVisualTable(entry.body);
         if (entry.type === 'table' && !keyboardTables.has(entry.body)) addKeyboardTable(entry.body);
         if (block.kind === 'Image' && entry.body.tagName === 'P') {
           const images = entry.body.querySelectorAll('img');
