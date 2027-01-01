@@ -96,6 +96,11 @@ const presentationPositionChecks = [
 ];
 const EDITOR_140_SOURCE_TEST = path.join(ROOT, "poc", "wysiwyg", "editor-regressions.test.mjs");
 const EDITOR_140_SOURCE_SUITE = "visual:editor-140-source";
+const EDITOR_RAW_DEBOUNCE_SUITE = "visual:editor-raw-debounce";
+const editorRawDebounceChecks = [
+  /^140 Advanced raw preview debounce leaves headroom below 200 ms$/,
+  /^140 editor source controls remain independently executable$/,
+];
 const EDITOR_R1_BOUNDARY_SUITE = "visual:editor-r1-boundary";
 const editorR1BoundaryChecks = [
   /^140 former empty list boundary survives a normalized whitespace node between list and BR$/,
@@ -5060,7 +5065,7 @@ const REVERTS = [
       path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), "const continuation = flatList && !listConversion && !listGap",
       "const continuation = false && flatList && !listConversion && !listGap", 25],
     ["VISUAL-140-RAW-DEBOUNCE", "restore the 100 ms Advanced raw preview debounce",
-      RENDERER, "visualPreviewDebounceDelay: 80", "visualPreviewDebounceDelay: 100", 26],
+      RENDERER, "visualPreviewDebounceDelay: 40", "visualPreviewDebounceDelay: 100", 26],
     ["VISUAL-140-CROSS-HOST", "clamp a backward cross-host selection to its end host",
       path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"),
       "if (host.element !== endHost.element) viewer.focus({ preventScroll: true });",
@@ -5103,8 +5108,9 @@ const REVERTS = [
       path.join(ROOT, "poc", "wysiwyg", "markaloo.mjs"), "if (event.target.closest('td,th') && tableWordDoubleClick",
       "if (false && event.target.closest('td,th') && tableWordDoubleClick", 38],
   ].map(([id, what, file, from, to, index]) => ({
-    id, what, file, from, to, suite: EDITOR_140_SOURCE_SUITE,
-    expect: [editor140SourceChecks[index]], mustPass: [editor140SourceChecks[0]],
+    id, what, file, from, to, suite: id === 'VISUAL-140-RAW-DEBOUNCE' ? EDITOR_RAW_DEBOUNCE_SUITE : EDITOR_140_SOURCE_SUITE,
+    expect: [id === 'VISUAL-140-RAW-DEBOUNCE' ? editorRawDebounceChecks[0] : editor140SourceChecks[index]],
+    mustPass: [id === 'VISUAL-140-RAW-DEBOUNCE' ? editorRawDebounceChecks[1] : editor140SourceChecks[0]],
     requireMustPassAssertions: true, requireExactFailures: true, expectedFailureCount: 1,
   })),
   {
@@ -36535,6 +36541,9 @@ function runSuite(suite) {
   if (suite === EDITOR_140_SOURCE_SUITE) {
     return runNodeFixtureProofs(EDITOR_140_SOURCE_TEST, editor140SourceChecks.map(check => check.source).join("|"), editor140SourceChecks);
   }
+  if (suite === EDITOR_RAW_DEBOUNCE_SUITE) {
+    return runNodeFixtureProofs(EDITOR_140_SOURCE_TEST, editorRawDebounceChecks.map(check => check.source).join("|"), editorRawDebounceChecks);
+  }
   if (suite === EDITOR_R1_BOUNDARY_SUITE) {
     return runNodeFixtureProofs(EDITOR_140_SOURCE_TEST, editorR1BoundaryChecks.map(check => check.source).join("|"), editorR1BoundaryChecks);
   }
@@ -38370,7 +38379,7 @@ function proveSuiteNames() {
         return r.suite !== PROFILE_FIXTURE_SUITE && r.suite !== MOUNTED_INPUT_FIXTURE_SUITE && r.suite !== SPLIT_JOIN_INPUT_SUITE &&
           r.suite !== COLD_AUTHORITY_SUITE &&
           r.suite !== LIST_FINAL_INPUT_SUITE && r.suite !== LIST_TOGGLE_SUITE && r.suite !== PRESENTATION_POSITION_SUITE &&
-          r.suite !== EDITOR_140_SOURCE_SUITE && r.suite !== EDITOR_R1_BOUNDARY_SUITE &&
+          r.suite !== EDITOR_140_SOURCE_SUITE && r.suite !== EDITOR_RAW_DEBOUNCE_SUITE && r.suite !== EDITOR_R1_BOUNDARY_SUITE &&
           r.suite !== STARTUP_CONSOLE_SUITE &&
           !declared.has(r.suite) && !VIRTUAL_SUITES[r.suite];
       }).map((r) => `${r.id} -> ${r.suite}`),
