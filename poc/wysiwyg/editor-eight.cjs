@@ -86,8 +86,17 @@ const advanced = async () => {
 };
 const visual = async () => {
   if(await page('advancedSequence!==fileOpenSequence'))return;
-  await click('#exitEditBtn'); await ready();
-  await wait('Visual bindings','window.markaloo?.wysiwygPocEnabled===true&&advancedSequence!==fileOpenSequence&&!!visualSurface&&!document.querySelector("#wysiwyg-surface")?.hidden&&!!viewer.querySelector("[contenteditable=true]")');
+  if(activeRow?.name==='contextual-task-history')await page(`window.qaVisualClick=[];for(const type of ['pointerdown','mousedown','pointerup','mouseup','click'])document.addEventListener(type,e=>{const b=e.target?.closest?.('#exitEditBtn'),x=e.clientX,y=e.clientY,rect=document.querySelector('#exitEditBtn')?.getBoundingClientRect();window.qaVisualClick.push({type:e.type,target:e.target?.tagName,id:e.target?.id,button:e.button,detail:e.detail,trusted:e.isTrusted,x,y,focus:document.activeElement?.id,advanced:advancedSequence,revision:editorModeRevision,exit:!!b,rect:rect&&{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom}});},true);`);
+  const state=()=>page(`(()=>{const e=document.querySelector('#exitEditBtn'),r=e?.getBoundingClientRect(),x=r?.left+r?.width/2,y=r?.top+r?.height/2,h=Number.isFinite(x)&&Number.isFinite(y)?document.elementFromPoint(x,y):null,s=getSelection();return {advanced:advancedSequence,sequence:fileOpenSequence,revision:editorModeRevision,renderGeneration,rendered:visualRendered&&{source:visualRendered.source===window.CustomTabs.snapshotExactEditorContent(),generation:visualRendered.generation,sequence:visualRendered.sequence,tab:visualRendered.tab===currentDocumentActionOwner()},surface:!!visualSurface,hidden:document.querySelector('#wysiwyg-surface')?.hidden,editable:!!viewer.querySelector('[contenteditable=true]'),index:indexPanel.classList.contains('visible'),focus:document.activeElement?.id||document.activeElement?.tagName,selection:s.toString(),anchor:s.anchorOffset,exit:{rect:r&&{left:r.left,top:r.top,right:r.right,bottom:r.bottom},visible:!!e?.getClientRects().length,hit:!!h&&(h===e||e.contains(h)),tag:h?.tagName,id:h?.id,className:String(h?.className??'')}};})()`);
+  if(activeRow?.name==='contextual-task-history')activeRow.visualBefore=await state();
+  await wait('Advanced layout settled','!editorPanel.classList.contains("visual-advanced-opening-panel")');
+  if(activeRow?.name==='contextual-task-history')activeRow.visualSettled=await state();
+  await click('#exitEditBtn');
+  if(activeRow?.name==='contextual-task-history'){activeRow.visualClicked=await state();activeRow.visualClick=await page('window.qaVisualClick');}
+  await ready();
+  try { await wait('Visual bindings','window.markaloo?.wysiwygPocEnabled===true&&advancedSequence!==fileOpenSequence&&!!visualSurface&&!document.querySelector("#wysiwyg-surface")?.hidden&&!!viewer.querySelector("[contenteditable=true]")'); }
+  catch(error) { if(activeRow?.name==='contextual-task-history')activeRow.visualAfter=await state();throw error; }
+  if(activeRow?.name==='contextual-task-history')activeRow.visualAfter=await state();
 };
 const point = async (target, offset = 0) => page(`(()=>{const e=${target};e.scrollIntoView({block:'center',behavior:'instant'});const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n,left=${offset};while(n=w.nextNode()){if(left<=n.length)break;left-=n.length;}if(!n){n=e;left=0;}const r=document.createRange();r.setStart(n,left);r.collapse(true);const b=r.getBoundingClientRect();return {x:Math.round(b.left),y:Math.round(b.top+b.height/2)};})()`);
 const caret = async (target, offset = 0) => {
@@ -1107,13 +1116,14 @@ cases.set('advanced-table-rows', async row => {
   assert.ok(row.rows.every(c=>c.exact&&c.roots===0),JSON.stringify(row.rows));
 });
 cases.set('advanced-table-all', async row => {
-  await advanced(); const source=await exact(); row.cells=[];
+  await advanced(); const source=await exact(); row.cells=[];await page('window.qaTableTrace=[];window.qaAdvancedTrace=[]');
   for(let r=1;r<=12;r++)for(let c=1;c<=16;c++){
     const text=`Intake row ${String(r).padStart(3,'0')}, field ${String(c).padStart(2,'0')}, review state pending`;
     const at=source.indexOf(text)+text.length; assert.ok(at>=text.length);
     await raw(at); const result=await step(`${r}-${c}`,()=>type(r===8&&c===3?' - D':'Q'),null,{expression:`viewer.querySelectorAll('table')[2].rows[${r}].cells[${c-1}]`,expected:text+(r===8&&c===3?' - D':'Q')});
     const addition=r===8&&c===3?' - D':'Q';
     const exactSource=result.source; row.cells.push({row:r,column:c,outer:result.outer,mutation:result.mutation,anyMutation:result.anyMutation,targetMutation:result.targetMutation,targetMounted:result.targetMounted,target:result.target,hit:result.hit,expectedText:result.expectedText,expectText:result.expectText,text:result.text,timeout:result.mutationTimeout,raf:result.raf,roots:result.roots,exact:exactSource===source.replace(text,text+addition)});
+    if(r===8&&c===3)row.trace=await page('({table:window.qaTableTrace,advanced:window.qaAdvancedTrace,scroll:editorScroll.diagnostics()})');
     await key('Z',2); await ready();
   }
   assert.ok(row.cells.every(c=>c.exact),JSON.stringify(row.cells.filter(c=>!c.exact)));
