@@ -2422,6 +2422,7 @@ if (process.argv.includes('--extract')) {
     'src/inline-formatting.js': process.env.NATIVE_REPORT_INLINE,
     'src/custom-performance.js': process.env.NATIVE_REPORT_PERFORMANCE,
     'src/styles.css': process.env.NATIVE_REPORT_STYLES,
+    'poc/wysiwyg/markaloo.css': process.env.NATIVE_REPORT_VISUAL_STYLES,
     'poc/wysiwyg/markaloo.mjs': process.env.NATIVE_REPORT_SURFACE,
     'poc/wysiwyg/source.mjs': process.env.NATIVE_REPORT_SOURCE,
   }).filter(([, value]) => value));

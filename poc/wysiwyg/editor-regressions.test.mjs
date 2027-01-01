@@ -16,6 +16,7 @@ function between(source, start, end) {
 const surface = read('./markaloo.mjs'), formatting = read('../../src/inline-formatting.js'), renderer = read('../../src/renderer.js');
 const preload = read('../../src/main-preload.js');
 const scroll = read('../../src/editor-scroll.js');
+const visualCss = read('./markaloo.css');
 const doubleClick = between(surface, 'function tableWordDoubleClick(', 'function matchesProse(');
 const whole = between(formatting, '  function planVisualCellInput(', '  function visualFrameSource(');
 const submit = between(surface, '  function submitRange(', '  const projectsProse');
@@ -40,6 +41,15 @@ test('140 editor source controls remain independently executable', () => {
   assert.equal(typeof whole, 'string');
   assert.equal(typeof submit, 'string');
   assert.equal(typeof advanced, 'string');
+});
+
+test('R1 table cells retain identical whitespace before and after editable focus', () => {
+  const selector='.content-wrapper:has(> #wysiwyg-surface:not([hidden])) > #viewer :is(td, th):not(:has(pre))';
+  const from=visualCss.indexOf(selector);
+  assert.ok(from>=0);
+  assert.match(visualCss.slice(from,visualCss.indexOf('}',from)+1),/white-space: break-spaces/);
+  assert.doesNotMatch(selector,/\[contenteditable/);
+  assert.match(visualCss,/Native anchoring can jump to the bottom of a tall table/);
 });
 
 test('140 word double-click selects painted text but not table padding', () => {

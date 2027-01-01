@@ -115,17 +115,6 @@ const osPoint = async (expression, offset=0, end=false) => {
   return page(`(()=>{const e=${expression};if(!e)throw Error('missing OS R1 target');e.scrollIntoView({block:'center',behavior:'instant'});const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n,left=${offset};while(n=w.nextNode()){if(left<=n.length)break;left-=n.length;}if(!n){n=e;left=0;}const r=document.createRange();r.setStart(n,left);r.collapse(true);const b=r.getBoundingClientRect(),x=Math.round(${end}?b.right:b.left),y=Math.round(b.top+b.height/2),hit=document.elementFromPoint(x,y),caret=document.caretPositionFromPoint(x,y);return {x,y,hit:hit?.tagName,hitText:hit?.textContent?.slice(0,60),caret:caret?.offsetNode?.parentElement?.tagName,offset:caret?.offset,node:n.nodeType===Node.TEXT_NODE?n.data:null,nodeOffset:left};})()`);
 };
 const r1DragPoint = (expression,offset,end=false) => page(`(()=>{const e=${expression};if(!e)throw Error('missing R1 glyph target');e.scrollIntoView({block:'center',behavior:'instant'});const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n,left=${offset};while(n=w.nextNode()){if(left<=n.length)break;left-=n.length;}if(!n||n.nodeType!==Node.TEXT_NODE)throw Error('missing R1 glyph text');const boundary=document.createRange();boundary.setStart(n,left);boundary.collapse(true);const b=boundary.getBoundingClientRect(),glyph=document.createRange();const at=${end}?left-1:left;if(at<0||at>=n.length)throw Error('missing R1 glyph');glyph.setStart(n,at);glyph.setEnd(n,at+1);const g=glyph.getBoundingClientRect(),y=Math.round(g.top+g.height/2),origin=${end}?g.right:g.left,steps=${end}?[-2,-1,0,-3,1,2]:[-2,-1,0,1,2,3];const probes=steps.map(delta=>{const x=Math.round(origin+delta),h=document.elementFromPoint(x,y),c=document.caretPositionFromPoint(x,y);return {delta,x,y,hit:h?.tagName,caret:c?.offsetNode?.parentElement?.tagName,offset:c?.offset,node:c?.offsetNode===n,inside:e.contains(h),glyph:{left:g.left,right:g.right,top:g.top,bottom:g.bottom},boundary:{left:b.left,right:b.right,top:b.top,bottom:b.bottom}};});const chosen=probes.find(p=>p.inside&&p.node&&p.offset===left);return {chosen,probes,node:n.data,nodeOffset:left,expected:left};})()`);
-const r1DragCandidates = (start,end) => {
-  const seen=new Set(),candidates=[];
-  for(const delta of [-2,-1,0,1,2])for(const side of [0,1]) {
-    const a=start.probes.find(p=>p.delta===(side===0?delta:start.chosen?.delta??-2));
-    const b=end.probes.find(p=>p.delta===(side===1?delta:end.chosen?.delta??-2));
-    if(!a||!b||!a.inside||!b.inside||!a.node||!b.node||a.offset!==start.expected||b.offset!==end.expected)continue;
-    const id=`${a.delta}:${b.delta}`;if(seen.has(id))continue;seen.add(id);candidates.push({a,b});
-  }
-  return candidates;
-};
-const r1DragButton = (attempt) => attempt===0?'left':'none';
 const osMouse = (window,p,flags) => os('mouse',['-X',String(window.x+p.x),'-Y',String(window.y+p.y),'-Flags',String(flags)]);
 const osClickAt = async p => {const window=await osFocus();osMouse(window,p,0);await delay(100);osMouse(window,p,2);await delay(80);osMouse(window,p,4);await delay(100);};
 const osDbl = async p => {
@@ -293,6 +282,8 @@ async function open(name, reuse = false) {
     const width=Number(match[1]),height=Number(match[2]);
     if(width<900||height<600)throw Error('EIGHT_VIEWPORT is below the native matrix minimum');
     await command('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await page('new Promise(resolve=>{let frames=8;const next=()=>--frames?requestAnimationFrame(next):resolve();requestAnimationFrame(next);})');
+    await wait('viewport table breakout','typeof tableBreakoutCoalesceTimer==="undefined"||tableBreakoutCoalesceTimer===null');
     const measured=await page('({width:innerWidth,height:innerHeight,screenWidth:screen.availWidth,screenHeight:screen.availHeight})');
     if(activeRow)activeRow.viewport=measured;
     assert.equal(measured.width,width);assert.equal(measured.height,height);
@@ -995,39 +986,29 @@ for(const index of [0,1]) cases.set(index===0?'table-middle-empty-r1':'table-mid
   const cellState=()=>page(`(()=>{const e=${target},s=getSelection(),n=s.focusNode?.nodeType===Node.ELEMENT_NODE?s.focusNode:s.focusNode?.parentElement;return {html:e.innerHTML,text:e.textContent,selection:s.toString(),caret:s.focusOffset,tag:n?.tagName,active:document.activeElement===e,warning:document.querySelector('#wysiwyg-surface [role=status]')?.textContent};})()`);
   const clickAt=async p=>{for(const [type,button,buttons] of [['mouseMoved','none',0],['mousePressed','left',1],['mouseReleased','left',0]])await command('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button,buttons,clickCount:type==='mouseMoved'?0:1});};
   const start=old.indexOf('field'),end=start+5;
-  const focusPoint=await page(`(()=>{const e=${target};e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect(),x=Math.round(r.left+3),y=Math.round(r.top+4);return {x,y,hit:document.elementFromPoint(x,y)?.tagName};})()`);
-  assert.equal(focusPoint.hit,'TD',JSON.stringify(focusPoint));
-  await clickAt(focusPoint);
-  await page('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-  if(!await page(`document.activeElement===${target}`)) {
-    await page(`(${target}).focus({preventScroll:true})`);
-    await page('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-  }
-  row.focus=await page(`(()=>{const e=${target};return {active:document.activeElement===e,editable:e.isContentEditable,whiteSpace:getComputedStyle(e).whiteSpace};})()`);
-  assert.deepEqual(row.focus,{active:true,editable:true,whiteSpace:'break-spaces'});
+  row.initial=await page(`(()=>{const e=${target};return {active:document.activeElement===e,editable:e.isContentEditable,whiteSpace:getComputedStyle(e).whiteSpace};})()`);
+  assert.deepEqual(row.initial,{active:false,editable:false,whiteSpace:'break-spaces'});
   const startGlyph=await r1DragPoint(target,start),endGlyph=await r1DragPoint(target,end,true);
   row.glyphs={start:startGlyph,end:endGlyph};
-  const candidates=r1DragCandidates(startGlyph,endGlyph);
-  assert.ok(candidates.length,JSON.stringify(row.glyphs));row.attempts=[];
+  const a=startGlyph.chosen,b=endGlyph.chosen;
+  assert.ok(a&&b,JSON.stringify(row.glyphs));assert.equal(a.offset,start);assert.equal(b.offset,end);
+  row.attempts=[];
   await page(`window.qaR1Events=[];for(const type of ['mousedown','mousemove','mouseup','selectionchange'])document.addEventListener(type,e=>{const c=typeof e.clientX==='number'?document.caretPositionFromPoint(e.clientX,e.clientY):null,cell=viewer.querySelectorAll("table")[${index}].rows[1].cells[2],n=cell.firstChild,r=document.createRange(),g=()=>{const b=r.getBoundingClientRect();return {left:b.left,right:b.right,top:b.top,bottom:b.bottom};};if(n?.nodeType===Node.TEXT_NODE){r.setStart(n,19);r.setEnd(n,20);var start=g();r.setStart(n,23);r.setEnd(n,24);var end=g();}const box=cell.getBoundingClientRect(),scroller=getViewerScroller(),anc=[];for(let p=cell;p&&p!==document.documentElement;p=p.parentElement){const s=getComputedStyle(p);anc.push({tag:p.tagName,cls:p.className,left:p.scrollLeft,top:p.scrollTop,overflow:s.overflowX,display:s.display,textAlign:s.textAlign,whiteSpace:s.whiteSpace});}window.qaR1Events.push({type:e.type,button:e.button,buttons:e.buttons,detail:e.detail,trusted:e.isTrusted,x:e.clientX,y:e.clientY,target:e.target?.tagName,cell:e.target?.closest?.('td,th')?.tagName,editable:e.target?.closest?.('td,th')?.isContentEditable,focus:document.activeElement?.tagName,caret:c?.offset,selection:getSelection().toString(),offset:getSelection().focusOffset,start,end,box:{left:box.left,right:box.right,top:box.top,bottom:box.bottom},scroll:{left:scroller.scrollLeft,top:scroller.scrollTop},anc});},true);`);
-  for(const [index,{a,b}] of candidates.entries()) {
-    const button=r1DragButton(index),attempt={index,button,a,b};
-    await page('window.qaR1Events=[];getSelection().removeAllRanges();');
-    await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:a.x,y:a.y,button:'none',buttons:0});
-    await command('Input.dispatchMouseEvent',{type:'mousePressed',x:a.x,y:a.y,button:'left',buttons:1,clickCount:1});
-    await delay(100);
-    attempt.press=await cellState();
-    for(let i=1;i<=12;i++){await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:a.x+(b.x-a.x)*i/12,y:a.y+(b.y-a.y)*i/12,button,buttons:1,modifiers:0});await delay(45);}
-    await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:b.x,y:b.y,button,buttons:1,modifiers:0});
-    await delay(100);
-    await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:b.x,y:b.y,button:'left',buttons:0,clickCount:1});
-    await delay(100);
-    attempt.selection=await cellState();attempt.events=await page('window.qaR1Events');
-    row.attempts.push(attempt);
-    if(attempt.selection.selection==='field') {
-      row.press=attempt.press;row.selection=attempt.selection;row.endpoints={a,b};row.events=attempt.events;break;
-    }
-  }
+  const attempt={index:0,button:'none',a,b};
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:a.x,y:a.y,button:'none',buttons:0});
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:a.x,y:a.y,button:'left',buttons:1,clickCount:1});
+  await delay(100);
+  attempt.press=await cellState();
+  for(let i=1;i<=12;i++){await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:a.x+(b.x-a.x)*i/12,y:a.y+(b.y-a.y)*i/12,button:'none',buttons:1,modifiers:0});await delay(45);}
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:b.x,y:b.y,button:'none',buttons:1,modifiers:0});
+  await delay(100);
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:b.x,y:b.y,button:'left',buttons:0,clickCount:1});
+  await delay(100);
+  attempt.selection=await cellState();attempt.events=await page('window.qaR1Events');
+  row.attempts.push(attempt);row.press=attempt.press;row.selection=attempt.selection;row.endpoints={a,b};row.events=attempt.events;
+  assert.ok(row.events.some(e=>e.type==='mousedown'&&e.trusted&&e.detail===1),JSON.stringify(row.events));
+  assert.ok(row.events.filter(e=>e.type==='mousemove'&&e.buttons===1&&e.trusted).length>=5,JSON.stringify(row.events));
+  assert.ok(row.events.some(e=>e.type==='mouseup'&&e.trusted),JSON.stringify(row.events));
   assert.equal(row.selection?.selection,'field',JSON.stringify({glyphs:row.glyphs,attempts:row.attempts}));
   await click(control('bullet'));await ready();
   row.list=await cellState();assert.ok(row.list.html.includes('<ul>')&&row.list.html.includes('Duplicate row 001,')&&row.list.html.includes('03, review state pending'),JSON.stringify(row.list));

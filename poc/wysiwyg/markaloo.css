@@ -225,6 +225,11 @@ body.dark-mode #wysiwyg-surface { color-scheme: dark; }
 .content-wrapper:has(> #wysiwyg-surface:not([hidden])) > #viewer :not(code)[contenteditable="true"] {
   white-space: break-spaces;
 }
+/* A table cell becomes editable on pointerdown. Keep its authored spacing and
+   wraps identical before focus so the first drag cannot move its target. */
+.content-wrapper:has(> #wysiwyg-surface:not([hidden])) > #viewer :is(td, th):not(:has(pre)) {
+  white-space: break-spaces;
+}
 #viewer ::highlight(markaloo-visual-drag) {
   background-color: var(--primary-color);
   color: var(--on-accent-fg);

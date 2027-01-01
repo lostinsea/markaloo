@@ -85,6 +85,7 @@ test('native harness verifies visible click hits, Visual host readiness and list
   assert.match(source, /row\.endpoint\.corrected=await witness\(\)/);
   assert.match(source, /point\.logical,label\.length/);
   assert.match(source, /Emulation\.setDeviceMetricsOverride/);
+  assert.match(source, /let frames=8/);
   assert.match(source, /assert\.equal\(wrappedEmptyListEnd\(row\.endpoint\.end,label\),true/);
 });
 
@@ -148,7 +149,7 @@ test('R1 calibrates trusted glyph endpoints without relaxing exact selection', (
   const from=original.indexOf('const page = async expression => {'),end=original.indexOf('\n};',from)+3;
   assert.ok(from>=0&&end>from);
   const code=(original.slice(0,from)+'const page = expression => globalThis.fakePage(expression);'+original.slice(end))
-    .replace('main().catch(e=>{console.error(e);process.exitCode=1;});','globalThis.probe=r1DragPoint;globalThis.candidates=r1DragCandidates;globalThis.button=r1DragButton;');
+    .replace('main().catch(e=>{console.error(e);process.exitCode=1;});','globalThis.probe=r1DragPoint;');
   let expression;
   const context={require,__dirname,process,console,setTimeout,clearTimeout,Buffer,fakePage:async value=>{expression=value;return 'probe';}};
   vm.runInNewContext(code,context,{filename:file});
@@ -170,12 +171,10 @@ test('R1 calibrates trusted glyph endpoints without relaxing exact selection', (
     const hostedStart=await run(false,true),hostedEnd=await run(true,true);
     assert.equal(hostedStart.chosen.offset,19);assert.equal(hostedEnd.chosen.offset,24);
     assert.ok(hostedStart.chosen.delta>=-2);assert.ok(hostedEnd.chosen.delta<=0);
-    const candidates=context.candidates(hostedStart,hostedEnd);
-    assert.ok(candidates.length>0);
-    assert.equal(candidates[0].a.offset,19);assert.equal(candidates[0].b.offset,24);
-    assert.equal(context.button(0),'left');assert.equal(context.button(1),'none');
     assert.match(original,/row\.selection\?\.selection,'field'/);
-    assert.match(original,/getSelection\(\)\.removeAllRanges\(\)/);
+    assert.doesNotMatch(original.slice(original.indexOf("for(const index of [0,1]) cases.set")),/getSelection\(\)\.removeAllRanges\(\)/);
+    assert.match(original,/whiteSpace:'break-spaces'/);
+    assert.match(original,/button:'none',buttons:1/);
     assert.match(original,/y=Math\.round\(g\.top\+g\.height\/2\)/);
   })();
 });

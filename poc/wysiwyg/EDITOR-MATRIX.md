@@ -109,16 +109,12 @@ R1 calibrates each trusted drag endpoint against the actual glyph and caret
 offset: Chromium can round a boundary to a neighboring character on a hosted
 viewport. It retains the chosen points and probe candidates but still requires
 the exact native selection `field`, not a trimmed or fuzzy match.
-If held motion does not select, R1 retries bounded endpoint deltas with
-trusted input and a cleared selection between attempts. The first attempt uses
-explicit left button on held moves; later attempts also exercise Chromium's
-`none` held-motion convention. Attempts retain their event evidence and only
-the exact selection can proceed.
-The setup first focuses the TD with a trusted padding click and waits for two
-RAFs before probing glyphs: Chromium changes focused contenteditable
-`white-space` to `break-spaces`, moving the word on narrow viewports.
-The drag y coordinate uses the glyph itself: a collapsed boundary before a
-wrapped word can report the prior line even after focus.
+R1 requires the first trusted drag from the initially unfocused TD to select
+exactly `field`; it does not retry or pre-focus the cell. The held motion uses
+Chromium's `none` button convention with `buttons:1`. The drag y coordinate
+uses the glyph itself: a collapsed boundary before a wrapped word can report
+the prior line. Visual table cells preserve `break-spaces` before and after
+focus so Chromium cannot move the word at pointerdown.
 The empty bullet/numbered cases prove the exact mounted text endpoint before
 trusted Enter. Hosted narrow viewports can wrap the label so End reaches a
 visual line end; setup then restores the authored end explicitly and records
