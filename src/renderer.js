@@ -1076,7 +1076,9 @@ function i18n(key, params) {
 
 const TIMING = {
   previewDebounceDelay: 400,   // Editor input debounce (was 3000ms)
-  visualPreviewDebounceDelay: 80,
+  // Keep headroom for a seven-key trusted replacement; a 80ms burst boundary
+  // plus parsing/RAF reached the 1000ms gate in the narrow hosted viewport.
+  visualPreviewDebounceDelay: 40,
   previewRenderDelay: 400,     // Preview render debounce
   // PERF-02: highlightSearchTerm() walks and rewrites the whole rendered tree.
   // On a 2MB / 2001-heading document a common term measured 316ms, which was

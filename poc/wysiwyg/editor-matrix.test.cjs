@@ -87,6 +87,7 @@ test('native harness verifies visible click hits, Visual host readiness and list
   assert.match(source, /Emulation\.setDeviceMetricsOverride/);
   assert.match(source, /let frames=8/);
   assert.match(source, /wait\('Advanced layout settled','!editorPanel\.classList\.contains\("visual-advanced-opening-panel"\)'\)/);
+  assert.match(source, /actionOuter:actionEnd-actionStart/);
   assert.match(source, /assert\.equal\(wrappedEmptyListEnd\(row\.endpoint\.end,label\),true/);
 });
 

@@ -122,6 +122,7 @@ function extract(row) {
         label: String(item.label ?? (item.row !== undefined && item.column !== undefined ?
           `${item.row}-${item.column}` : item.text ?? item.row ?? item.column ?? index)),
         outer, mutation: item.mutation, raf: item.raf, roots: item.roots,
+        actionOuter: item.actionOuter ?? null,
         rootLimit: item.rootLimit ?? null,
         mutationRequired: item.mutationRequired !== false,
         mutationTimeout: item.mutationTimeout ?? item.timeout ?? null,

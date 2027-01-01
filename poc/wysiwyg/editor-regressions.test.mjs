@@ -350,7 +350,7 @@ test('140 raw focus is scheduled without the old 520 ms delay', () => {
 });
 
 test('140 Advanced raw preview debounce leaves headroom below 200 ms', () => {
-  assert.equal(renderer.includes('visualPreviewDebounceDelay: 80'), true);
+  assert.equal(renderer.includes('visualPreviewDebounceDelay: 40'), true);
 });
 
 test('140 double-click trims Blink trailing word whitespace', () => {

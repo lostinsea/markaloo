@@ -197,13 +197,16 @@ async function step(label, action, checks, target) {
   await mutate();
   const mounted=await page(`(()=>{const explicit=${target ? 'true' : 'false'};if(explicit)window.qaEightTarget=${target?.expression || 'null'};else {const s=getSelection(),n=s?.anchorNode,e=n?.nodeType===Node.ELEMENT_NODE?n:n?.parentElement,active=document.activeElement,selected=e&&viewer.contains(e)?e.closest('td,th,li,p,h1,h2,h3,h4,h5,h6,pre')||e:null;if(active===markdownEditor){const at=markdownEditor.selectionStart;window.qaEightTarget=visualRendered?.blocks?.find(b=>b.from<=at&&at<=b.to)?.body??null;}else window.qaEightTarget=selected||(viewer.contains(active)&&active!==viewer?active:null);}return !!window.qaEightTarget&&window.qaEightTarget!==viewer&&viewer.contains(window.qaEightTarget);})()`);
   if(target) assert.equal(mounted,true,`${label}: target was not mounted before action`);
+  const actionStart=Date.now();
   await action();
+  const actionEnd=Date.now();
   const mutation = await page(`new Promise(resolve=>{let done=false;const finish=timeout=>{if(done)return;done=true;o.disconnect();clearTimeout(timer);resolve({t:performance.now(),timeout});};const found=()=>${mounted ? 'window.qaEight.some(e=>e.targetHit)' : 'window.qaEight.length>0'};const o=new MutationObserver(()=>{if(found())finish(false);});o.observe(viewer,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['title','alt','src']});const timer=setTimeout(()=>finish(true),1500);if(found())finish(false);})`);
   const paint = await page('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(performance.now()))))');
   await ready();
   const after = await exact();
   const final = await page(`({roots:window.qaEight.filter(e=>e.target==='viewer').length,target:window.qaEightTarget?.isConnected,hit:window.qaEight.some(e=>e.targetHit),text:window.qaEightTarget?.textContent,anyAt:window.qaEight[0]?.t??null,targetAt:window.qaEight.find(e=>e.targetHit)?.t??null})`);
   const result = {label,outer:Date.now()-start,mutation:Math.round(mutation.t-event),raf:Math.round(paint-event),roots:final.roots,
+    actionOuter:actionEnd-actionStart,
     anyMutation:final.anyAt===null?null:Math.round(final.anyAt-event),
     targetMutation:final.targetAt===null?null:Math.round(final.targetAt-event),
     mutationTimeout:!!mutation.timeout,source:after,targetMounted:mounted,target:final.target??false,hit:final.hit,text:final.text,
@@ -562,7 +565,7 @@ cases.set('new-advanced-rich',async row=>{
   row.rich=await page(`(()=>{const ul=[...viewer.querySelectorAll('ul')].find(n=>n.textContent.includes('alpha')&&n.textContent.includes('docs'));return {link:ul?.querySelector('a')?.getAttribute('href'),text:ul?.textContent};})()`);
   assert.equal(row.rich.link,'/path');assert.ok(!row.rich.text.includes(':tada:'));
 });
-const compact = result => ({label:result.label,outer:result.outer,mutation:result.mutation,anyMutation:result.anyMutation,targetMutation:result.targetMutation,targetMounted:result.targetMounted,target:result.target,hit:result.hit,raf:result.raf,roots:result.roots,timeout:result.mutationTimeout,mutationRequired:result.mutationRequired,expectedText:result.expectedText,expectText:result.expectText,text:result.text,replacement:result.replacement});
+const compact = result => ({label:result.label,outer:result.outer,actionOuter:result.actionOuter,mutation:result.mutation,anyMutation:result.anyMutation,targetMutation:result.targetMutation,targetMounted:result.targetMounted,target:result.target,hit:result.hit,raf:result.raf,roots:result.roots,timeout:result.mutationTimeout,mutationRequired:result.mutationRequired,expectedText:result.expectedText,expectText:result.expectText,text:result.text,replacement:result.replacement});
 const pointerAt = async (x,y) => {
   for(const [type,button,buttons] of [['mouseMoved','none',0],['mousePressed','left',1],['mouseReleased','left',0]])
     await command('Input.dispatchMouseEvent',{type,x,y,button,buttons,clickCount:type==='mouseMoved'?0:1});
