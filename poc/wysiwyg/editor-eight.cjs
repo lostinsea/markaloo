@@ -1050,7 +1050,23 @@ for(const index of [0,1]) cases.set(index===0?'table-middle-empty-r1':'table-mid
   await click(control('redo'));await ready();
   assert.equal(await exact(),row.source);
   row.manualPolicy=await page(`(()=>{const e=${target},table=e.closest('table'),hadCell=e.classList.contains('nowrap-col'),hadTable=table.classList.contains('table-manually-sized');e.classList.add('nowrap-col');table.classList.add('table-manually-sized');const before=getComputedStyle(e).whiteSpace;e.focus({preventScroll:true});const after=getComputedStyle(e).whiteSpace;if(!hadCell)e.classList.remove('nowrap-col');if(!hadTable)table.classList.remove('table-manually-sized');return {before,after};})()`);
-  assert.deepEqual(row.manualPolicy,{before:'normal',after:'normal'});
+  assert.deepEqual(row.manualPolicy,{before:'break-spaces',after:'break-spaces'});
+  row.trailingSpace=[];
+  const endAnchor='Trying&#32;to&#32;type&#32;here<br> 03, review state pending';
+  for(const mode of ['manual','wrap']) {
+    const setup=await page(`(()=>{const e=${target},table=e.closest('table'),hadCell=e.classList.contains('nowrap-col'),hadManual=table.classList.contains('table-manually-sized'),hadWrap=table.classList.contains('wrap-anyway');e.classList.add('nowrap-col');if(${q(mode)}==='manual'){table.classList.add('table-manually-sized');table.classList.remove('wrap-anyway');}else{table.classList.remove('table-manually-sized');table.classList.add('wrap-anyway');}return {hadCell,hadManual,hadWrap,length:e.textContent.length,whiteSpace:getComputedStyle(e).whiteSpace};})()`);
+    assert.equal(setup.whiteSpace,'break-spaces');
+    await focus(target,setup.length);
+    const geometry=()=>page(`(()=>{const s=getSelection(),r=s.rangeCount?s.getRangeAt(0).cloneRange():null;if(!r)return null;r.collapse(false);const b=r.getBoundingClientRect();return {x:b.left,y:b.top,height:b.height,collapsed:s.isCollapsed,offset:s.focusOffset};})()`);
+    const before=await geometry();
+    await type(' ');await ready();
+    const after=await geometry(),source=await exact();
+    row.trailingSpace.push({mode,before,after,source:source===row.source.replace(endAnchor,endAnchor+'&#32;')});
+    assert.equal(source,row.source.replace(endAnchor,endAnchor+'&#32;'));
+    assert.ok(before&&after&&after.collapsed&&(after.x-before.x>2||after.y-before.y>Math.max(2,before.height/2)),JSON.stringify(row.trailingSpace.at(-1)));
+    await click(control('undo'));await ready();assert.equal(await exact(),row.source);
+    await page(`(()=>{const e=${target},table=e.closest('table'),setup=${q(setup)};if(!setup.hadCell)e.classList.remove('nowrap-col');if(!setup.hadManual)table.classList.remove('table-manually-sized');if(!setup.hadWrap)table.classList.remove('wrap-anyway');if(setup.hadManual)table.classList.add('table-manually-sized');if(setup.hadWrap)table.classList.add('wrap-anyway');})()`);
+  }
 });
 cases.set('physical-r1-sole',async row=>{
   row.steps=[];await physicalMonitor();

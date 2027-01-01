@@ -116,8 +116,9 @@ uses the glyph itself: a collapsed boundary before a wrapped word can report
 the prior line. Visual table cells preserve `break-spaces` before and after
 focus so Chromium cannot move the word at pointerdown.
 The rule is limited to mapped Markdown tables. Raw HTML tables retain their
-own whitespace; nowrap columns retain nowrap (`pre` while editable), with the
-existing `wrap-anyway` fallback kept at `normal`.
+own whitespace; nowrap columns retain nowrap (`pre` while editable), while
+manually sized and `wrap-anyway` cells use `break-spaces` so wrapping and
+trailing typed spaces remain visible.
 The empty bullet/numbered cases prove the exact mounted text endpoint before
 trusted Enter. Hosted narrow viewports can wrap the label so End reaches a
 visual line end; setup then restores the authored end explicitly and records

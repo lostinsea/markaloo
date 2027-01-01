@@ -228,7 +228,7 @@ body.dark-mode #wysiwyg-surface { color-scheme: dark; }
 /* Only mapped Markdown cells become editable on pointerdown. Match their
    authored spacing before focus without changing raw HTML or nowrap columns. */
 .content-wrapper:has(> #wysiwyg-surface:not([hidden])) > #viewer
-  table[data-wysiwyg-table]:not(.table-manually-sized) > :is(thead, tbody, tfoot) > tr > :is(td, th):not(:has(pre)) {
+  table[data-wysiwyg-table] > :is(thead, tbody, tfoot) > tr > :is(td, th):not(:has(pre)) {
   white-space: break-spaces;
 }
 .content-wrapper:has(> #wysiwyg-surface:not([hidden])) > #viewer
@@ -237,7 +237,7 @@ body.dark-mode #wysiwyg-surface { color-scheme: dark; }
 }
 .content-wrapper:has(> #wysiwyg-surface:not([hidden])) > #viewer
   table[data-wysiwyg-table].wrap-anyway > :is(thead, tbody, tfoot) > tr > :is(td, th).nowrap-col:not(:has(pre)) {
-  white-space: normal;
+  white-space: break-spaces;
 }
 #viewer ::highlight(markaloo-visual-drag) {
   background-color: var(--primary-color);

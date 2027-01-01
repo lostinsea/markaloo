@@ -44,7 +44,7 @@ test('140 editor source controls remain independently executable', () => {
 });
 
 test('R1 table cells retain identical whitespace before and after editable focus', () => {
-  const selector='table[data-wysiwyg-table]:not(.table-manually-sized) > :is(thead, tbody, tfoot) > tr > :is(td, th):not(:has(pre))';
+  const selector='table[data-wysiwyg-table] > :is(thead, tbody, tfoot) > tr > :is(td, th):not(:has(pre))';
   const from=visualCss.indexOf(selector);
   assert.ok(from>=0);
   assert.match(visualCss.slice(from,visualCss.indexOf('}',from)+1),/white-space: break-spaces/);
@@ -61,8 +61,8 @@ test('R1 table cells retain identical whitespace before and after editable focus
 test('R1 mapped nowrap policy survives focus and raw HTML tables stay unmarked', () => {
   assert.match(visualCss,/:not\(code, td, th\)\[contenteditable="true"\]/);
   assert.match(visualCss,/table\[data-wysiwyg-table\]:not\(\.wrap-anyway, \.table-manually-sized\)[^{]+\{\s*white-space: pre;/);
-  assert.match(visualCss,/table\[data-wysiwyg-table\]:not\(\.table-manually-sized\)[^{]+\{\s*white-space: break-spaces;/);
-  assert.match(visualCss,/table\[data-wysiwyg-table\]\.wrap-anyway[^{]+\{\s*white-space: normal;/);
+  assert.match(visualCss,/table\[data-wysiwyg-table\] >[^{]+\{\s*white-space: break-spaces;/);
+  assert.match(visualCss,/table\[data-wysiwyg-table\]\.wrap-anyway[^{]+\{\s*white-space: break-spaces;/);
   assert.doesNotMatch(visualCss,/>\s*#viewer\s+:is\(td, th\):not\(:has\(pre\)\)/);
   assert.match(surface,/if \(entry\.type === 'table'\) \{\s*if \(block\.kind === 'Table'\) markVisualTable\(root\)/);
   assert.match(surface,/if \(table\) \{ markVisualTable\(table\); addKeyboardTable\(table\); \}/);
