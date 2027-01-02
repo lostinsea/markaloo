@@ -15475,7 +15475,8 @@ function applyWideContentLayout(onlyContainer = null, publishReading = true) {
   if (!splitView) splitTableLayout = null;
   const tables = splitView ? [...containers].map(container => {
     const table = container.querySelector('table');
-    return { table, hash: table?.dataset.blockHash, hidden: !!container.closest('.collapsible-section.collapsed') };
+    return { table, hash: table?.dataset.blockHash, wanted: table ? tableColumnSizing.wanted(table) : null,
+      hidden: !!container.closest('.collapsible-section.collapsed') };
   }) : null;
   const width = splitView ? viewer.clientWidth : 0;
   const mermaidChanged = !onlyContainer && applyMermaidBreakout(budget, publishReading);
@@ -15483,7 +15484,8 @@ function applyWideContentLayout(onlyContainer = null, publishReading = true) {
       splitTableLayout.zoom === zoomFactor && splitTableLayout.available === available &&
       splitTableLayout.tables.length === tables.length &&
       splitTableLayout.tables.every((item, index) => item.table === tables[index].table &&
-        item.hash === tables[index].hash && item.hidden === tables[index].hidden)) {
+        item.hash === tables[index].hash && item.wanted === tables[index].wanted &&
+        item.hidden === tables[index].hidden)) {
     if (mermaidChanged) refreshReadingPresentation();
     return;
   }
@@ -15535,7 +15537,7 @@ function applyWideContentLayout(onlyContainer = null, publishReading = true) {
     if (!onlyContainer && publishReading) splitTableLayout = { width, zoom: zoomFactor, available, tables };
     if (onlyContainer && splitTableLayout) {
       const table = tables[0].table, item = splitTableLayout.tables.find(item => item.table === table);
-      if (item) item.hash = tables[0].hash;
+      if (item) { item.hash = tables[0].hash; item.wanted = tables[0].wanted; }
     }
     if (publishReading) refreshReadingPresentation();
     return;

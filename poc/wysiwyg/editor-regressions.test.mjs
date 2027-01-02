@@ -366,9 +366,32 @@ test('Advanced split global table layout reuses only identical visible table geo
   assert.match(method,/splitTableLayout\?\.width === width/);
   assert.match(method,/item\.table === tables\[index\]\.table/);
   assert.match(method,/item\.hash === tables\[index\]\.hash/);
+  assert.match(method,/item\.wanted === tables\[index\]\.wanted/);
   assert.match(method,/item\.hidden === tables\[index\]\.hidden/);
   assert.match(method,/!onlyContainer && publishReading && !budgetChanged && splitTableLayout/);
   assert.match(renderer,/onLayout: table => \{\s*\/\/ Manual widths are stored in a generated style, not in the table hash\.\s*splitTableLayout = null;\s*applyWideContentLayout\(table\.parentElement\);/);
+  assert.match(renderer,/function reset\(\) \{\s*cancelResizeLayout\(\);\s*finish\(false\);\s*clearControls\(\);\s*for \(const table of states\.keys\(\)\) removeWidths\(table\);/);
+  assert.match(renderer,/wanted: table => states\.has\(table\)\s*\? states\.get\(table\)\.widths\.reduce/);
+});
+
+test('Advanced split geometry remeasures after manual widths are written and reset', () => {
+  const method=between(renderer,'function applyWideContentLayout(','// Read pass. Nothing is written')+'}';
+  let wanted=null,refresh=0;
+  const table={dataset:{blockHash:'same'},classList:{remove:()=>{},toggle:()=>{}}};
+  const container={clientWidth:500,scrollWidth:500,querySelector:()=>table,closest:()=>null,
+    classList:{remove:()=>{}},style:{removeProperty:()=>{}}};
+  const context=vm.createContext({splitTableLayout:null,tableBreakoutCoalesceTimer:null,clearTimeout:()=>{},
+    viewer:{clientWidth:500,querySelectorAll:()=>[container],querySelector:()=>null},
+    publishBreakoutBudget:()=>({splitView:true,available:500,zoomFactor:1,budgetChanged:false}),
+    applyMermaidBreakout:()=>false,refreshReadingPresentation:()=>{},
+    tableColumnSizing:{wanted:()=>wanted,isDragging:()=>false,refresh:()=>refresh++}});
+  vm.runInContext(`${method}\nglobalThis.run=applyWideContentLayout;`,context);
+  context.run();assert.equal(refresh,1);
+  context.run();assert.equal(refresh,1);
+  wanted=600;context.run();assert.equal(refresh,2);
+  context.run();assert.equal(refresh,2);
+  wanted=null;context.run();assert.equal(refresh,3);
+  context.run();assert.equal(refresh,3);
 });
 
 test('140 single terminal newline can mount its inserted paragraph', () => {
