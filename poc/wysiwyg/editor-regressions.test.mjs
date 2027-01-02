@@ -978,6 +978,27 @@ test('140 Mermaid history refuses cylinder syntax and embedded unquoted parenthe
   assert.throws(()=>context.run(null,quoted,'A["Load"]','A["Load (x)"]',{from:0,to:'A["Load"]'.length}),/quoted SVG lookup reached/);
 });
 
+test('Visual Mermaid edit parses once and stages the document-scale drawing without duplicate validation', async () => {
+  const method=between(renderer,'async function validateMermaidDialogCode(','async function insertMermaidFromDialog(');
+  const calls=[];
+  const context=vm.createContext({mermaid:{parse:async(code,options)=>{calls.push(['parse',code,options.suppressErrors]);return true;}},
+    renderMermaidDialogDraft:async(id,code)=>{calls.push(['draw',id,code]);}});
+  vm.runInContext(`${method}\nglobalThis.run=validateMermaidDialogCode;`,context);
+  assert.equal(await context.run('graph TD',true,7),true);
+  assert.deepEqual(calls,[['parse','graph TD',false]]);
+  calls.length=0;assert.equal(await context.run('graph TD',false,7),true);
+  assert.deepEqual(calls,[['draw','mermaid-validate-7','graph TD']]);
+  const insert=between(renderer,'async function insertMermaidFromDialog(','const refuseEdit =');
+  assert.match(insert,/clearTimeout\(mermaidPreviewDebounce\)/);
+  assert.match(insert,/validateMermaidDialogCode\(code, !!\(labelEdit \|\| visual && candidate !== null\), session\)/);
+  assert.match(insert,/stage = await stageVisualMermaid\(visual, edited, isDialogCurrent\)/);
+  assert.match(insert,/if \(mode === 'edit' && edited !== visual\.exact && !labelEdit && !stage\)/);
+  assert.match(insert,/await validateMermaidDialogCode\(code, false, session\)/);
+  assert.match(insert,/Could not stage the projected Visual Mermaid update:[\s\S]*?return;/);
+  context.mermaid.parse=async()=>false;
+  assert.equal(await context.run('invalid',true,7),false);
+});
+
 test('140 mapped history preserves checkbox spacing and leaves unchanged saved text alone', () => {
   const method=between(surface,'  function refreshHistoryListText(','  function patchMountedListText(');
   const context=vm.createContext({Node:{TEXT_NODE:3}});

@@ -1342,6 +1342,18 @@ cases.set('contextual-mermaid-cylinder',async row=>{
   row.rendered=await page(`(()=>{const p=document.querySelectorAll('.mermaid-container')[1];return {text:p?.textContent,svg:!!p?.querySelector('svg')};})()`);
   assert.equal(row.rendered.svg,true);assert.ok(row.rendered.text.includes('Database replica'));
 });
+cases.set('contextual-mermaid-invalid-dialog',async row=>{
+  await contextualPoint(`document.querySelectorAll('.mermaid-container')[1]`);
+  await click(control('Mermaid'));await wait('Mermaid dialog','mermaidTemplateOverlay.classList.contains("visible")');
+  const before=await exact();
+  await page(`mermaidTemplateCode.focus();mermaidTemplateCode.value='invalid diagram';`);
+  await click('#mermaidTemplateInsertBtn');
+  await wait('visible invalid Mermaid dialog','!!mermaidTemplatePreviewEl.querySelector(".mermaid-preview-error")');
+  assert.equal(await exact(),before);
+  assert.equal(await page('mermaidTemplateOverlay.classList.contains("visible")'),true);
+  row.error=await page('mermaidTemplatePreviewEl.querySelector(".mermaid-preview-error").textContent');
+  assert.ok(row.error);
+});
 cases.set('contextual-mermaid-parentheses',async row=>{
   await advanced();const original=await exact(),at=original.indexOf('A[Reading]'),second=original.indexOf('A[Reading]',at+1);
   assert.ok(second>at);await raw(second);await page(`markdownEditor.setSelectionRange(${second},${second+'A[Reading]'.length})`);

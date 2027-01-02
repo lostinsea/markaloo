@@ -21813,6 +21813,12 @@ function refuseStaleLegacyMermaidInsert(owner) {
   return true;
 }
 
+async function validateMermaidDialogCode(code, parseOnly, session) {
+  if (parseOnly) return await mermaid.parse(code, { suppressErrors: false }) !== false;
+  await renderMermaidDialogDraft('mermaid-validate-' + session, code);
+  return true;
+}
+
 async function insertMermaidFromDialog() {
   if (!mayMutateRendererDocument('mermaid-dialog-commit')) return;
   // Strip ``` code fences if user accidentally pasted the whole code block
@@ -21853,6 +21859,7 @@ async function insertMermaidFromDialog() {
   // why the token is the thing a revert can perturb (R542).
   if (mermaidDialogSubmitting) return;
   mermaidDialogSubmitting = true;
+  clearTimeout(mermaidPreviewDebounce);
   const session = ++mermaidDialogSession;
   const draft = mermaidTemplateCode.value;
   const mode = mermaidDialogMode;
@@ -21865,11 +21872,9 @@ async function insertMermaidFromDialog() {
   let validated = false;
   try {
     await ensureMermaid();
-    if (labelEdit) validated = await mermaid.parse(code, { suppressErrors: false }) !== false;
-    else {
-      await renderMermaidDialogDraft('mermaid-validate-' + session, code);
-      validated = true;
-    }
+    // A Visual edit stages the exact document-scale SVG below. Parsing now
+    // avoids drawing the same candidate twice; staging must still validate it.
+    validated = await validateMermaidDialogCode(code, !!(labelEdit || visual && candidate !== null), session);
   } catch (err) {
     if (session === mermaidDialogSession && mermaidTemplateCode.value === draft && mermaidTemplatePreviewEl) {
       const fallback = 'Invalid diagram syntax \u2014 fix errors before inserting';
@@ -21921,11 +21926,28 @@ async function insertMermaidFromDialog() {
         stage = await stageVisualMermaid(visual, edited, isDialogCurrent);
       } catch (error) {
         console.error('Could not stage the projected Visual Mermaid update:', error);
+        if (session === mermaidDialogSession && mermaidTemplateCode.value === draft) {
+          mermaidTemplatePreviewEl?.replaceChildren(buildMermaidPreviewError(error,
+            'Invalid diagram syntax \u2014 fix errors before inserting'));
+        }
+        return;
       } finally {
         if (session === mermaidDialogSession) mermaidDialogSubmitting = false;
       }
     }
     if (!isDialogCurrent() || !mayMutateRendererDocument('mermaid-dialog-commit-after-await')) return;
+    // The non-local fallback still needs a real drawing before committing.
+    if (mode === 'edit' && edited !== visual.exact && !labelEdit && !stage) {
+      try { await validateMermaidDialogCode(code, false, session); }
+      catch (error) {
+        if (session === mermaidDialogSession && mermaidTemplateCode.value === draft) {
+          mermaidTemplatePreviewEl?.replaceChildren(buildMermaidPreviewError(error,
+            'Invalid diagram syntax \u2014 fix errors before inserting'));
+        }
+        return;
+      }
+      if (!isDialogCurrent() || !mayMutateRendererDocument('mermaid-dialog-commit-after-await')) return;
+    }
     const editing = mode === 'edit' && edited !== visual.exact;
     const restoreFocus = editing && mermaidTemplateOverlay.contains(document.activeElement) && mermaidTemplateOverlay;
     const anchor = editing && captureVisualContextViewport(visual.sequence, visual.exact,
