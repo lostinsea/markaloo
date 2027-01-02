@@ -325,8 +325,7 @@ test('140 Advanced hides bindings without tearing down mounted hosts', () => {
 });
 
 test('140 Advanced restores its saved anchor after the large split settles', () => {
-  assert.equal(renderer.replace(/\r\n/g, '\n').includes('if (entry?.sequence === sequence) requestAnimationFrame(() =>\n' +
-    '          positionPresentationViewport(entry.saved, entry.tab, entry.source))'), true);
+  assert.match(renderer, /if \(entry\?\.sequence === sequence\) requestAnimationFrame\(\(\) =>\s*positionPresentationViewport\(entry\.saved, entry\.tab, entry\.source\)\)/);
 });
 
 test('140 task spacing is restored before Advanced roundtrip rebinding', () => {
@@ -334,9 +333,29 @@ test('140 task spacing is restored before Advanced roundtrip rebinding', () => {
 });
 
 test('140 Advanced opening cleanup retires a tab-owned panel', () => {
-  assert.equal(renderer.includes('clearTimeout(advancedLayoutTimer);'), true);
-  assert.equal(renderer.replace(/\r\n/g, '\n').includes("advancedLayoutTimer = null;\n  editorPanel.classList.remove(" +
+  assert.equal(renderer.includes('cancelAdvancedLayout();'), true);
+  assert.equal(renderer.replace(/\r\n/g, '\n').includes("cancelAdvancedLayout();\n  editorPanel.classList.remove(" +
     "'visual-advanced-opening-panel', 'visual-advanced-input-ready')"), true);
+});
+
+test('Advanced layout settles on frames and never applies a stale opening', () => {
+  const method=between(renderer,'function cancelAdvancedLayout()','let advancedMermaidPending');
+  let next=0,sequence=1,frames=new Map(),calls=[];
+  const context=vm.createContext({advancedLayoutTimer:null,advancedSequence:1,advancedPosition:null,
+    editorPanel:{classList:{remove:(...items)=>calls.push(['remove',...items])}},
+    contentWrapper:{classList:{add:item=>calls.push(['add',item]),remove:item=>calls.push(['remove',item])}},
+    requestAnimationFrame:callback=>{frames.set(++next,callback);return next;},
+    cancelAnimationFrame:id=>{frames.delete(id);calls.push(['cancel',id]);}});
+  vm.runInContext(`let activeSequence=1;${method}\nglobalThis.settle=settleAdvancedLayout;globalThis.cancel=cancelAdvancedLayout;globalThis.timer=()=>advancedLayoutTimer;`,context);
+  const frame=()=>{const [id,callback]=frames.entries().next().value;frames.delete(id);callback();};
+  context.settle(sequence); assert.equal(frames.size,1); frame(); assert.equal(frames.size,1);
+  assert.equal(calls.some(item=>item[0]==='add'),false); frame();
+  assert.deepEqual(calls,[['add','split-view'],['remove','visual-edit'],['remove','visual-advanced-opening-panel']]);
+  calls=[];context.settle(sequence);context.cancel();assert.equal(frames.size,0);
+  assert.deepEqual(calls,[['cancel',3]]);
+  calls=[];context.settle(sequence);context.advancedSequence=2;frame();frame();
+  assert.deepEqual(calls,[['remove','visual-advanced-opening-panel','visual-advanced-input-ready']]);
+  assert.doesNotMatch(method,/setTimeout|700/);
 });
 
 test('140 single terminal newline can mount its inserted paragraph', () => {
@@ -351,6 +370,50 @@ test('140 raw focus is scheduled without the old 520 ms delay', () => {
 
 test('140 Advanced raw preview debounce leaves headroom below 200 ms', () => {
   assert.equal(renderer.includes('visualPreviewDebounceDelay: 40'), true);
+});
+
+test('Advanced raw cell padding insertion stays in the exact trimmed cell', () => {
+  const method=between(renderer,'function advancedTableCellEdit(','function advancedListTextEdit(');
+  const raw='| A | B |\n| --- | --- |\n| abc | xyz |';
+  const at=raw.indexOf('abc')+3, end=raw.indexOf('xyz')+3;
+  const index=text=>{
+    const line=text.split('\n')[2],offset=text.lastIndexOf('\n')+1;
+    const cells=line.split('|').slice(1,-1).map((part,column)=>{
+      const begin=line.indexOf('|')+1+(column?line.indexOf('|',line.indexOf('|')+1)+1-line.indexOf('|')-1:0);
+      const start=offset+begin+part.length-part.trimStart().length;
+      return {start,end:start+part.trim().length};
+    });
+    return {tables:[{writable:true,start:0,end:text.length,rows:[{cells:[]},{cells:[]},{cells}]}],
+      view:{offsets:Array.from({length:text.length+10},(_,i)=>i)},source:text};
+  };
+  const replace=({model},edits)=>{
+    const {cell,text}=edits[0];
+    return model.source.slice(0,cell.start)+text+model.source.slice(cell.end);
+  };
+  const context=vm.createContext({MarkalooTableCells:{index,replaceCells:replace},TableCellMode:{UPDATE_TABLE:'update'},
+    marked:{},protectTableSource:()=>{}});
+  vm.runInContext(`${method}\nglobalThis.run=advancedTableCellEdit;`,context);
+  const body={rows:[{cells:[]},{cells:[]},{cells:[{textContent:'abc'},{textContent:'xyz'}]}]};
+  const projection={blocks:[{type:'table',from:0,to:raw.length,body}]};
+  context.candidate=raw.slice(0,at)+' '+raw.slice(at);
+  const first=context.run(projection,raw,context.candidate);
+  assert.equal(first?.row,2);assert.equal(first?.column,0);assert.equal(first?.insert,' ');
+  assert.equal(first?.from,at+1);assert.equal(first?.candidate,context.candidate);
+  context.candidate=raw.slice(0,end)+' '+raw.slice(end);
+  const second=context.run(projection,raw,context.candidate);
+  assert.equal(second?.row,2);assert.equal(second?.column,1);assert.equal(second?.from,end+1);
+  context.candidate=raw.slice(0,at+1)+'|'+raw.slice(at+1);
+  assert.equal(context.run(projection,raw,context.candidate),null);
+  const prior=raw.slice(0,at+1)+'-  '+raw.slice(at+1);
+  const next=prior.slice(0,at+4)+'D'+prior.slice(at+4);
+  projection.blocks[0].to=prior.length;
+  const sequential=context.run(projection,prior,next);
+  assert.equal(sequential?.row,2);assert.equal(sequential?.column,0);assert.equal(sequential?.insert,'D');
+  const spaced=raw.slice(0,at)+' '+raw.slice(at);
+  const grouped=spaced.slice(0,at+1)+'-  '+spaced.slice(at+1);
+  projection.blocks[0].to=spaced.length;
+  const middle=context.run(projection,spaced,grouped);
+  assert.equal(middle?.row,2);assert.equal(middle?.column,0);assert.equal(middle?.insert,'-  ');
 });
 
 test('140 double-click trims Blink trailing word whitespace', () => {

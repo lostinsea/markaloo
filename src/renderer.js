@@ -6378,8 +6378,7 @@ function retainCurrentDocumentEditor() {
 
 function clearDocumentEditor() {
   if (!mayMutateRendererDocument('clear-document-editor')) return;
-  clearTimeout(advancedLayoutTimer);
-  advancedLayoutTimer = null;
+  cancelAdvancedLayout();
   editorPanel.classList.remove('visual-advanced-opening-panel', 'visual-advanced-input-ready');
   if (window.markaloo?.wysiwygPocEnabled) {
     visualRepaintReservation = null;
@@ -6433,6 +6432,28 @@ let advancedScrollPrime = null;
 let advancedScrollRelease = null;
 let advancedPositionTimer = null;
 let advancedLayoutTimer = null;
+function cancelAdvancedLayout() {
+  if (advancedLayoutTimer !== null) cancelAnimationFrame(advancedLayoutTimer);
+  advancedLayoutTimer = null;
+}
+function settleAdvancedLayout(sequence) {
+  cancelAdvancedLayout();
+  advancedLayoutTimer = requestAnimationFrame(() => {
+    advancedLayoutTimer = requestAnimationFrame(() => {
+      advancedLayoutTimer = null;
+      if (advancedSequence !== sequence) {
+        editorPanel.classList.remove('visual-advanced-opening-panel', 'visual-advanced-input-ready');
+        return;
+      }
+      contentWrapper.classList.add('split-view');
+      contentWrapper.classList.remove('visual-edit');
+      editorPanel.classList.remove('visual-advanced-opening-panel');
+      const entry = advancedPosition;
+      if (entry?.sequence === sequence) requestAnimationFrame(() =>
+        positionPresentationViewport(entry.saved, entry.tab, entry.source));
+    });
+  });
+}
 let advancedMermaidPending = null;
 const visualCanonical = new WeakMap();
 const presentationTables = new WeakMap();
@@ -6928,19 +6949,10 @@ function switchVisualPresentation(openAdvanced) {
   advancedSequence = openAdvanced ? fileOpenSequence : null;
   contentWrapper.classList.toggle('split-view', openAdvanced && source.length <= 100000);
   contentWrapper.classList.toggle('visual-edit', !openAdvanced || source.length > 100000);
-  clearTimeout(advancedLayoutTimer);
+  cancelAdvancedLayout();
   if (openAdvanced && source.length > 100000) {
     editorPanel.classList.add('visual-advanced-opening-panel', 'visual-advanced-input-ready');
-    advancedLayoutTimer = setTimeout(() => {
-      if (advancedSequence === sequence) {
-        contentWrapper.classList.add('split-view');
-        contentWrapper.classList.remove('visual-edit');
-        editorPanel.classList.remove('visual-advanced-opening-panel');
-        const entry = advancedPosition;
-        if (entry?.sequence === sequence) requestAnimationFrame(() =>
-          positionPresentationViewport(entry.saved, entry.tab, entry.source));
-      } else editorPanel.classList.remove('visual-advanced-opening-panel', 'visual-advanced-input-ready');
-    }, 700);
+    settleAdvancedLayout(sequence);
   } else {
     editorPanel.classList.remove('visual-advanced-opening-panel', 'visual-advanced-input-ready');
   }
@@ -7433,8 +7445,17 @@ function advancedTableCellEdit(projection, before, source) {
   for (const [row, line] of record.rows.entries()) for (const [column, cell] of line.cells.entries()) {
     const left = entry.from + model.view.offsets[cell.start], right = entry.from + model.view.offsets[cell.end];
     if (left <= from && to <= right) changed.push({ row, column, cell, left, right });
-    else if (right < from && to === from && /^[ \t]*$/.test(before.slice(right, from)) && before[from] === '|' &&
-        /[^\s|]/.test(source.slice(from, nextEnd))) changed.push({ row, column, cell, left, right });
+    // A caret at the trimmed cell end can sit on authored padding. Consume
+    // that whitespace as part of this cell instead of falling back to full.
+    else if (from === right && to === from && /^[ \t]+$/.test(source.slice(from, nextEnd)) &&
+        /^[ \t]$/.test(before[from] || '')) {
+      changed.push({ row, column, cell, left, right });
+    }
+    else if (right < from && to === from && /^[ \t]+$/.test(before.slice(right, from)) &&
+        /^[ \t]*\|/.test(before.slice(from)) &&
+        (/^[^|]*[^\s|][^|]*$/.test(source.slice(from, nextEnd)) || /^[ \t]+$/.test(source.slice(from, nextEnd)))) {
+      changed.push({ row, column, cell, left, right });
+    }
   }
   if (changed.length !== 1) return null;
   const { row, column, cell, left, right } = changed[0];
@@ -7451,7 +7472,7 @@ function advancedTableCellEdit(projection, before, source) {
     if (!error.message?.startsWith('tableCells.')) throw error;
     return null;
   }
-  const padding = from > right && to === from && before[from] === '|' ? before.slice(right, from) : '';
+  const padding = from > right && to === from && /^[ \t]*\|/.test(before.slice(from)) ? before.slice(right, from) : '';
   if (checked !== candidate && (!padding || checked !== candidate.slice(0, nextEnd - entry.from) +
       padding + candidate.slice(nextEnd - entry.from))) return null;
   return { entry, target, row, column, candidate, from, to, insert: source.slice(from, nextEnd) };
@@ -10105,19 +10126,6 @@ markdownEditor.addEventListener('input', () => {
     clearTimeout(advancedPositionTimer);
     advancedPositionTimer = null;
   }
-  if (typeof advancedLayoutTimer !== 'undefined' && advancedLayoutTimer) {
-    clearTimeout(advancedLayoutTimer);
-    advancedLayoutTimer = setTimeout(() => {
-      if (advancedSequence === fileOpenSequence) {
-        contentWrapper.classList.add('split-view');
-        contentWrapper.classList.remove('visual-edit');
-        editorPanel.classList.remove('visual-advanced-opening-panel');
-        const entry = advancedPosition;
-        if (entry) requestAnimationFrame(() => positionPresentationViewport(entry.saved, entry.tab, entry.source));
-      }
-    }, 700);
-  }
-
   const placement = currentAdvancedPosition(currentDocumentActionOwner());
   if (placement) {
     placement.hadSelection = true;
