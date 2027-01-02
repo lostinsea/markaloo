@@ -1354,6 +1354,23 @@ cases.set('contextual-mermaid-invalid-dialog',async row=>{
   row.error=await page('mermaidTemplatePreviewEl.querySelector(".mermaid-preview-error").textContent');
   assert.ok(row.error);
 });
+cases.set('contextual-mermaid-stage-error',async row=>{
+  await advanced();const original=await exact(),at=original.indexOf('A[Reading]'),second=original.indexOf('A[Reading]',at+1);
+  assert.ok(second>at);await raw(second);await page(`markdownEditor.setSelectionRange(${second},${second+'A[Reading]'.length})`);
+  await command('Input.insertText',{text:'A[(Reading)]'});await ready();await visual();
+  const before=await exact();await contextualPoint(`document.querySelectorAll('.mermaid-container')[1]`);
+  await click(control('Mermaid'));await wait('Mermaid dialog','mermaidTemplateOverlay.classList.contains("visible")');
+  const body=await page('mermaidTemplateCode.value'),start=body.indexOf('Reading');
+  await page(`mermaidTemplateCode.focus();mermaidTemplateCode.setSelectionRange(${start},${start+7})`);
+  await type('Database replica');
+  await page(`window.qaStageErrors={fallback:0};const fallback=renderMermaidDialogDraft;renderMermaidDialogDraft=(...args)=>{window.qaStageErrors.fallback++;return fallback(...args);};measureMermaidAtDocumentScale=async()=>{const clone=document.createElement('div'),svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),text=document.createElementNS('http://www.w3.org/2000/svg','text');svg.setAttribute('aria-roledescription','error');text.setAttribute('class','error-text');text.textContent='explicit stage SVG failure';svg.append(text);clone.append(svg);return [{clone}];};`);
+  await click('#mermaidTemplateInsertBtn');
+  await wait('visible staged SVG error','mermaidTemplatePreviewEl.textContent.includes("explicit stage SVG failure")');
+  assert.equal(await exact(),before);
+  assert.equal(await page('mermaidTemplateOverlay.classList.contains("visible")'),true);
+  assert.equal(await page('window.qaStageErrors.fallback'),0);
+  row.error=await page('mermaidTemplatePreviewEl.textContent');
+});
 cases.set('contextual-mermaid-parentheses',async row=>{
   await advanced();const original=await exact(),at=original.indexOf('A[Reading]'),second=original.indexOf('A[Reading]',at+1);
   assert.ok(second>at);await raw(second);await page(`markdownEditor.setSelectionRange(${second},${second+'A[Reading]'.length})`);

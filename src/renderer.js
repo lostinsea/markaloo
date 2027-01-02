@@ -9332,6 +9332,18 @@ function formatVisualTableCell(sequence, exact, cell, selection, command, input)
       MarkalooInlineFormatting.restoreCellListSelection(cell, listSelection) : null };
 }
 
+function visualMermaidStageSvg(clone) {
+  const svg = clone.firstElementChild;
+  if (clone.children.length !== 1 || svg?.localName !== 'svg' || svg.namespaceURI !== 'http://www.w3.org/2000/svg') {
+    throw new Error('Mermaid did not produce a diagram SVG');
+  }
+  if (svg.getAttribute('aria-roledescription') === 'error') {
+    const detail = svg.querySelector('.error-text, .errorText, text')?.textContent.trim();
+    throw new Error(detail || 'Mermaid could not render this diagram');
+  }
+  return svg;
+}
+
 async function stageVisualMermaid(visual, candidate, isDialogCurrent) {
   const { sequence, exact, range } = visual;
   const projection = visualRendered;
@@ -9398,10 +9410,8 @@ async function stageVisualMermaid(visual, candidate, isDialogCurrent) {
   };
   const [measured] = await queueMermaidWork(() =>
     measureMermaidAtDocumentScale([geometry], { suppressErrors: false }, isCurrent));
-  if (!measured || !isCurrent() || measured.clone.children.length !== 1) return null;
-  const svg = measured.clone.firstElementChild;
-  if (svg?.localName !== 'svg' || svg.namespaceURI !== 'http://www.w3.org/2000/svg' ||
-      svg.getAttribute('aria-roledescription') === 'error') return null;
+  if (!measured || !isCurrent()) return null;
+  const svg = visualMermaidStageSvg(measured.clone);
   return {
     range,
     guard,

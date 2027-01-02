@@ -999,6 +999,21 @@ test('Visual Mermaid edit parses once and stages the document-scale drawing with
   assert.equal(await context.run('invalid',true,7),false);
 });
 
+test('Visual Mermaid distinguishes unavailable staging from an explicit document-scale SVG error', () => {
+  const method=between(renderer,'function visualMermaidStageSvg(','async function stageVisualMermaid(');
+  const context=vm.createContext({});
+  vm.runInContext(`${method}\nglobalThis.run=visualMermaidStageSvg;`,context);
+  const svg={localName:'svg',namespaceURI:'http://www.w3.org/2000/svg',getAttribute:()=>null};
+  assert.equal(context.run({children:[svg],firstElementChild:svg}),svg);
+  assert.throws(()=>context.run({children:[],firstElementChild:null}),/did not produce/);
+  const error={...svg,getAttribute:()=> 'error',querySelector:()=>({textContent:'  explicit diagram error  '})};
+  assert.throws(()=>context.run({children:[error],firstElementChild:error}),/explicit diagram error/);
+  const stage=between(renderer,'async function stageVisualMermaid(','function visualMermaidLabelEdit(');
+  assert.match(stage,/if \(!measured \|\| !isCurrent\(\)\) return null;/);
+  assert.match(stage,/const svg = visualMermaidStageSvg\(measured\.clone\)/);
+  assert.match(renderer,/Could not stage the projected Visual Mermaid update:[\s\S]*?return;/);
+});
+
 test('140 mapped history preserves checkbox spacing and leaves unchanged saved text alone', () => {
   const method=between(surface,'  function refreshHistoryListText(','  function patchMountedListText(');
   const context=vm.createContext({Node:{TEXT_NODE:3}});
