@@ -105,7 +105,8 @@ test('Visual Mermaid stages a fitting label without a second drawing and validat
   const stage = source.slice(source.indexOf('async function stageVisualMermaid('), source.indexOf('function visualMermaidLabelEdit('));
   assert.match(stage, /patchAdvancedMermaidLabel\(pre, originalSvg, exact, candidate, range, false\)/);
   assert.ok(stage.indexOf('if (label) return') < stage.indexOf('await queueMermaidWork'));
-  assert.match(source, /if \(labelEdit\) validated = await mermaid\.parse\(code, \{ suppressErrors: false \}\) !== false/);
+  assert.match(source, /validated = await validateMermaidDialogCode\(code, !!\(labelEdit \|\| visual && candidate !== null\), session\)/);
+  assert.match(source, /if \(parseOnly\) return await mermaid\.parse\(code, \{ suppressErrors: false \}\) !== false/);
 });
 
 test('Advanced Mermaid keeps an exact syntax-error SVG mounted instead of forcing whole-viewer fallback', async () => {
