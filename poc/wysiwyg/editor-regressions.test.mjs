@@ -342,6 +342,7 @@ test('Advanced layout settles on frames and never applies a stale opening', () =
   const method=between(renderer,'function cancelAdvancedLayout()','let advancedMermaidPending');
   let next=0,sequence=1,frames=new Map(),calls=[];
   const context=vm.createContext({advancedLayoutTimer:null,advancedSequence:1,advancedPosition:null,
+    tableBreakoutCoalesceTimer:null,applyTableBreakout:()=>{calls.push(['breakout']);context.tableBreakoutCoalesceTimer=null;},
     editorPanel:{classList:{remove:(...items)=>calls.push(['remove',...items])}},
     contentWrapper:{classList:{add:item=>calls.push(['add',item]),remove:item=>calls.push(['remove',item])}},
     requestAnimationFrame:callback=>{frames.set(++next,callback);return next;},
@@ -349,13 +350,25 @@ test('Advanced layout settles on frames and never applies a stale opening', () =
   vm.runInContext(`let activeSequence=1;${method}\nglobalThis.settle=settleAdvancedLayout;globalThis.cancel=cancelAdvancedLayout;globalThis.timer=()=>advancedLayoutTimer;`,context);
   const frame=()=>{const [id,callback]=frames.entries().next().value;frames.delete(id);callback();};
   context.settle(sequence); assert.equal(frames.size,1); frame(); assert.equal(frames.size,1);
-  assert.equal(calls.some(item=>item[0]==='add'),false); frame();
-  assert.deepEqual(calls,[['add','split-view'],['remove','visual-edit'],['remove','visual-advanced-opening-panel']]);
+  assert.equal(calls.some(item=>item[0]==='add'),false); context.tableBreakoutCoalesceTimer=9;frame();
+  assert.deepEqual(calls,[['add','split-view'],['remove','visual-edit'],['remove','visual-advanced-opening-panel'],['breakout']]);
   calls=[];context.settle(sequence);context.cancel();assert.equal(frames.size,0);
   assert.deepEqual(calls,[['cancel',3]]);
   calls=[];context.settle(sequence);context.advancedSequence=2;frame();frame();
   assert.deepEqual(calls,[['remove','visual-advanced-opening-panel','visual-advanced-input-ready']]);
+  calls=[];context.advancedSequence=sequence;context.settle(sequence);frame();frame();
+  assert.deepEqual(calls,[['add','split-view'],['remove','visual-edit'],['remove','visual-advanced-opening-panel'],['breakout']]);
   assert.doesNotMatch(method,/setTimeout|700/);
+});
+
+test('Advanced split global table layout reuses only identical visible table geometry', () => {
+  const method=between(renderer,'function applyWideContentLayout(','// Read pass. Nothing is written');
+  assert.match(method,/splitTableLayout\?\.width === width/);
+  assert.match(method,/item\.table === tables\[index\]\.table/);
+  assert.match(method,/item\.hash === tables\[index\]\.hash/);
+  assert.match(method,/item\.hidden === tables\[index\]\.hidden/);
+  assert.match(method,/!onlyContainer && publishReading && !budgetChanged && splitTableLayout/);
+  assert.match(renderer,/onLayout: table => \{\s*\/\/ Manual widths are stored in a generated style, not in the table hash\.\s*splitTableLayout = null;\s*applyWideContentLayout\(table\.parentElement\);/);
 });
 
 test('140 single terminal newline can mount its inserted paragraph', () => {

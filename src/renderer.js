@@ -6448,6 +6448,9 @@ function settleAdvancedLayout(sequence) {
       contentWrapper.classList.add('split-view');
       contentWrapper.classList.remove('visual-edit');
       editorPanel.classList.remove('visual-advanced-opening-panel');
+      // Startup or a preceding zoom can have queued a global table pass. Run
+      // it at the split transition, not during the first native typing burst.
+      applyTableBreakout();
       const entry = advancedPosition;
       if (entry?.sequence === sequence) requestAnimationFrame(() =>
         positionPresentationViewport(entry.saved, entry.tab, entry.source));
@@ -15161,7 +15164,11 @@ const tableColumnSizing = createTableColumnSizing({
     tableHeaderTracking.setResizing(resizing);
     document.body.classList.toggle('table-column-resizing', resizing);
   },
-  onLayout: table => applyWideContentLayout(table.parentElement),
+  onLayout: table => {
+    // Manual widths are stored in a generated style, not in the table hash.
+    splitTableLayout = null;
+    applyWideContentLayout(table.parentElement);
+  },
   onControls(table, overlay) {
     const produced = readingGeneratedContainers.get(table);
     if (!produced) return;
@@ -15259,6 +15266,7 @@ function addTableMaximizeButtons(target = null) {
 // for the length of the delay in a place the reader is looking.
 let tableBreakoutCoalesceTimer = null;
 const advancedTableLayoutTimers = new WeakMap();
+let splitTableLayout = null;
 const TABLE_BREAKOUT_COALESCE_MS = 120;
 
 function scheduleTableBreakout() {
@@ -15464,7 +15472,21 @@ function applyWideContentLayout(onlyContainer = null, publishReading = true) {
 
   const budget = publishBreakoutBudget();
   const { splitView, available, zoomFactor, budgetChanged } = budget;
+  if (!splitView) splitTableLayout = null;
+  const tables = splitView ? [...containers].map(container => {
+    const table = container.querySelector('table');
+    return { table, hash: table?.dataset.blockHash, hidden: !!container.closest('.collapsible-section.collapsed') };
+  }) : null;
+  const width = splitView ? viewer.clientWidth : 0;
   const mermaidChanged = !onlyContainer && applyMermaidBreakout(budget, publishReading);
+  if (splitView && !onlyContainer && publishReading && !budgetChanged && splitTableLayout?.width === width &&
+      splitTableLayout.zoom === zoomFactor && splitTableLayout.available === available &&
+      splitTableLayout.tables.length === tables.length &&
+      splitTableLayout.tables.every((item, index) => item.table === tables[index].table &&
+        item.hash === tables[index].hash && item.hidden === tables[index].hidden)) {
+    if (mermaidChanged) refreshReadingPresentation();
+    return;
+  }
 
   // Read pass. A container inside a collapsed section (display: none) has zero
   // width and cannot be measured; clearing it would drop a breakout that could
@@ -15510,6 +15532,11 @@ function applyWideContentLayout(onlyContainer = null, publishReading = true) {
       const table = container.querySelector('table');
       if (table) table.classList.toggle('wrap-anyway', cramped[i]);
     });
+    if (!onlyContainer && publishReading) splitTableLayout = { width, zoom: zoomFactor, available, tables };
+    if (onlyContainer && splitTableLayout) {
+      const table = tables[0].table, item = splitTableLayout.tables.find(item => item.table === table);
+      if (item) item.hash = tables[0].hash;
+    }
     if (publishReading) refreshReadingPresentation();
     return;
   }

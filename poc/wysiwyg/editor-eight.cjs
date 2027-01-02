@@ -1125,7 +1125,7 @@ cases.set('advanced-table-all', async row => {
     const at=source.indexOf(text)+text.length; assert.ok(at>=text.length);
     await raw(at); const result=await step(`${r}-${c}`,()=>type(r===8&&c===3?' - D':'Q'),null,{expression:`viewer.querySelectorAll('table')[2].rows[${r}].cells[${c-1}]`,expected:text+(r===8&&c===3?' - D':'Q')});
     const addition=r===8&&c===3?' - D':'Q';
-    const exactSource=result.source; row.cells.push({row:r,column:c,outer:result.outer,mutation:result.mutation,anyMutation:result.anyMutation,targetMutation:result.targetMutation,targetMounted:result.targetMounted,target:result.target,hit:result.hit,expectedText:result.expectedText,expectText:result.expectText,text:result.text,timeout:result.mutationTimeout,raf:result.raf,roots:result.roots,exact:exactSource===source.replace(text,text+addition)});
+    const exactSource=result.source; row.cells.push({row:r,column:c,outer:result.outer,actionOuter:result.actionOuter,mutation:result.mutation,anyMutation:result.anyMutation,targetMutation:result.targetMutation,targetMounted:result.targetMounted,target:result.target,hit:result.hit,expectedText:result.expectedText,expectText:result.expectText,text:result.text,timeout:result.mutationTimeout,raf:result.raf,roots:result.roots,exact:exactSource===source.replace(text,text+addition)});
     if(r===8&&c===3)row.trace=await page('({table:window.qaTableTrace,advanced:window.qaAdvancedTrace,scroll:editorScroll.diagnostics()})');
     await key('Z',2); await ready();
   }
